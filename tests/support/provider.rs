@@ -256,11 +256,17 @@ impl Provider {
                 .clone()
                 .model(model)
                 .vcs(self.vcs.clone())
-                .keyvalue(PrefixedKeyValue::new(scope.clone(), self.backends.keyvalue.clone()))
-                .blobstore(PrefixedBlobStore::new(scope.clone(), self.backends.blobstore.clone()));
+                .keyvalue(PrefixedKeyValue::new(scope.clone(), self.storage.keyvalue()))
+                .blobstore(PrefixedBlobStore::new(scope.clone(), self.storage.blobstore()));
             captured.run(backends, link_stores).await.expect("emery runs")
         } else {
-            let backends = self.backends.clone().model(model).vcs(self.vcs.clone());
+            let backends = self
+                .backends
+                .clone()
+                .model(model)
+                .vcs(self.vcs.clone())
+                .keyvalue(self.storage.keyvalue())
+                .blobstore(self.storage.blobstore());
             captured.run(backends, link_stores).await.expect("emery runs")
         };
         self.files.record_accesses();
