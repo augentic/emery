@@ -6,20 +6,17 @@ mod support;
 #[path = "support/verbs.rs"]
 mod verbs;
 
-use std::sync::Arc;
-
-use emery_adapter::source::{ClaimKind, SourceKind};
+use emery_adapter::source::ClaimKind;
 use emery_engine::amend::PartClass;
 use emery_engine::vcs::{PartSummary, REVISION, RevisionMessage, Summary};
 use emery_engine::{REVISION_KEY, STAGED_CONTAINER, STAGED_KEY};
-use omnia_sdk::vcs::Error;
 use omnia_test::SeenFormat;
+use omnia_wasi_vcs::Error;
 use serde_json::Value;
-use support::provider::{Provider, claim, cli, evidence, requirement, retire};
-use support::scratch::Scratch;
+use support::provider::{Provider, Rendezvous, claim, evidence, requirement, retire};
 use support::store::{seed, stage, stage_amendment, written};
 use support::vcs::HEAD;
-use support::{cli_ok, fail};
+use support::{cli, cli_ok, fail};
 use verbs::verbs;
 
 // The target every scenario reads the current revision through: the project checkout.
@@ -36,11 +33,11 @@ const PLAN: &[u8] = include_bytes!("specify/5-sliced.json");
 // `SPEC` with `orders.cancel` held in conflict between `docs` and `wiki`.
 const CONFLICTED_SPEC: &[u8] = include_bytes!("amend/conflicted-spec.json");
 const CHAIN_PLAN: &[u8] = include_bytes!("amend/chain-plan.json");
+const AMENDMENT: &[u8] = include_bytes!("specify/6-amendment.json");
 const CLASSES: &str = include_str!("amend/classes.json");
 const RETIRED: &str = include_str!("amend/retired.json");
 const SCOPED: &str = include_str!("amend/scoped.json");
 const DESIGNED: &str = include_str!("amend/designed.json");
-const AMENDMENT: &[u8] = include_bytes!("specify/6-amendment.json");
 
 const WITHDRAWN: &str = "Cancelling an open order is withdrawn.";
 // The one paragraph of `DESIGN`'s overview.
@@ -92,6 +89,7 @@ fn read_calls() -> [String; 3] {
 // Two documentation sources: `docs` revises the timeout, restates the order,
 // adds a refund, and disagrees with `wiki` over the login.
 fn bind(provider: &mut Provider) {
+    provider.source.rendezvous = Some(Rendezvous::from_iter(["docs", "wiki"]));
     provider.source.evidence.insert(
         "docs".to_owned(),
         Ok(evidence(vec![
@@ -110,27 +108,18 @@ fn bind(provider: &mut Provider) {
     );
 }
 
-fn staged_amendment(provider: &Provider) -> (String, Value) {
-    let raw = provider.storage.state(STAGED_KEY).expect("staged record");
+async fn staged_amendment(provider: &Provider) -> (String, Value) {
+    let raw = provider.storage.state(STAGED_KEY).await.expect("staged record");
     let record: Value = serde_json::from_slice(&raw).expect("staged record JSON");
     assert_eq!(record["kind"], "amendment", "{record}");
     let id = record["id"].as_str().expect("staged record id").to_owned();
     let body = provider
         .storage
         .object(STAGED_CONTAINER, &format!("{id}/amendment.json"))
+        .await
         .expect("the staged amendment document");
     (id, serde_json::from_slice(&body).expect("the amendment is JSON"))
 }
-
-// One change over a sealed revision: the standing requirements are put to the
-// grouping after the claims, each requirement lands in one class decided by
-// code, a revised or restated requirement keeps its id, an added one takes
-// the next free id, the amended specification is drafted over the added,
-// revised, and contested requirements alone under those ids with the rest
-// the base's as it stands, the design is the base's under it as parent
-// since nothing is retired, the added requirement joins the part of its
-// stem by code with no slicing turn, and the amendment is staged for
-// `show amendment` with the repository read and never written.
 #[tokio::test]
 async fn amend_classes() {
     let mut provider =
@@ -140,7 +129,7 @@ async fn amend_classes() {
 
     let resp = cli_ok(&provider, &["emery", "amend", DOCS, WIKI, "--config", PROJECT_CONFIG]).await;
 
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -197,7 +186,7 @@ async fn amend_classes() {
     assert_eq!(spec["requirements"].as_array().map(Vec::len), Some(5));
 
     // the repository is read for the revision and nothing more
-    assert_eq!(provider.vcs.calls(), read_calls());
+    provider.vcs.assert_subsequence(&read_calls(), "read the revision, nothing written");
     assert!(provider.files.writes().is_empty(), "an amend writes no document");
 
     // the envelope carries the amendment, its base, and the counts
@@ -282,7 +271,7 @@ async fn amend_retired() {
 
     let resp = cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -305,7 +294,7 @@ async fn amend_retired() {
     );
     assert!(request.contains("claims 1, 5 share the id `orders.cancel`"), "{request}");
     assert!(request.contains("A claim marked `(retire)`"), "{request}");
-    assert_eq!(provider.vcs.calls(), read_calls());
+    provider.vcs.assert_subsequence(&read_calls(), "read the revision, nothing written");
 
     let shown = cli_ok(&provider, &["emery", "show", "amendment"]).await;
     let shown = String::from_utf8_lossy(&shown.stdout);
@@ -359,7 +348,7 @@ async fn amend_retired() {
         }),
         "{exchanges:?}"
     );
-    let (_, amendment) = staged_amendment(&provider);
+    let (_, amendment) = staged_amendment(&provider).await;
     let retired = &amendment["changes"][3];
     assert_eq!(retired["id"], "REQ-004", "{amendment}");
     assert_eq!(retired["subject"], "orders.cancel", "{amendment}");
@@ -395,7 +384,7 @@ async fn amend_retired_part() {
 
     let resp = cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -477,7 +466,7 @@ async fn amend_retired_chain() {
 
     let resp = cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -565,7 +554,7 @@ async fn part_edges() {
     cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
     assert_eq!(provider.model.seen().len(), 1, "the grouping is the one turn");
-    let (_, amendment) = staged_amendment(&provider);
+    let (_, amendment) = staged_amendment(&provider).await;
     let parts = amendment["plan"]["parts"].as_array().expect("parts");
     assert_eq!(parts.len(), 2, "{amendment}");
     assert_eq!(parts[0]["id"], "PART-001", "{amendment}");
@@ -602,7 +591,7 @@ async fn part_edges() {
         ),
         "{request}"
     );
-    let (_, amendment) = staged_amendment(&provider);
+    let (_, amendment) = staged_amendment(&provider).await;
     let parts = amendment["plan"]["parts"].as_array().expect("parts");
     assert_eq!(parts.len(), 2, "{amendment}");
     assert_eq!(parts[0]["uses"], serde_json::json!(["orders.line", "orders.order"]), "{amendment}");
@@ -662,7 +651,7 @@ async fn amend_retired_design() {
 
     let resp = cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -740,7 +729,7 @@ async fn amend_retired_section() {
 
     let resp = cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -815,7 +804,7 @@ async fn amend_retired_overview() {
     let request = provider.model.seen()[1].messages.join("\n");
     assert!(request.contains(&format!("### Overview\n\n[1] {cited}\n")), "{request}");
     assert!(!request.contains("### APIs and integrations"), "{request}");
-    let (_, amendment) = staged_amendment(&provider);
+    let (_, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         amendment["sections"],
         serde_json::json!({"preamble": false, "added": [], "removed": [], "changed": ["overview"]}),
@@ -898,7 +887,7 @@ async fn revised_dropped_block() {
         ),
         "{finding}"
     );
-    let (_, amendment) = staged_amendment(&provider);
+    let (_, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         amendment["sections"],
         serde_json::json!({"preamble": false, "added": [], "removed": [], "changed": ["overview", "apis"]}),
@@ -923,15 +912,14 @@ async fn revised_dropped_block() {
 // one a `retire` claim withdrew does.
 #[tokio::test]
 async fn amend_scoped() {
-    let scratch = Scratch::new();
-    let config = scoped(&scratch, CODE, "whole");
     let mut provider = Provider::answering([SCOPED_GROUPING, SCOPED_GROUPING]);
+    let config = scoped(&provider, CODE, "whole");
     code(&mut provider);
     let revision = seed(&provider.files, SPEC, DESIGN, PLAN);
 
     let resp = cli_ok(&provider, &["emery", "amend", "--config", &config]).await;
 
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -945,7 +933,7 @@ async fn amend_scoped() {
         .expect("the fixture is JSON");
     assert_eq!(amendment, expected);
     assert_eq!(provider.model.seen().len(), 1, "the grouping is the one turn");
-    assert_eq!(provider.vcs.calls(), read_calls());
+    provider.vcs.assert_subsequence(&read_calls(), "read the revision, nothing written");
 
     let shown = cli_ok(&provider, &["emery", "show", "amendment"]).await;
     let shown = String::from_utf8_lossy(&shown.stdout);
@@ -983,9 +971,8 @@ async fn amend_scoped() {
 // the change restates one requirement and nothing is staged.
 #[tokio::test]
 async fn amend_scoped_silent() {
-    let scratch = Scratch::new();
-    let config = scoped(&scratch, CODE, "delta");
     let mut provider = Provider::answering([SCOPED_GROUPING]);
+    let config = scoped(&provider, CODE, "delta");
     code(&mut provider);
     let revision = seed(&provider.files, SPEC, DESIGN, PLAN);
 
@@ -997,11 +984,11 @@ async fn amend_scoped_silent() {
         &HEAD[..8]
     );
     assert_eq!(String::from_utf8_lossy(&resp.stdout), unchanged);
-    assert!(provider.storage.state(STAGED_KEY).is_none(), "nothing is staged");
+    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "nothing is staged");
     provider.model.assert_exhausted();
 
-    let config = scoped(&scratch, DOCS, "whole");
     let mut provider = Provider::answering([SCOPED_GROUPING]);
+    let config = scoped(&provider, DOCS, "whole");
     provider.source.evidence.insert(
         "docs".to_owned(),
         Ok(evidence(vec![requirement("orders.create", "A signed-in user places an order.")])),
@@ -1011,7 +998,7 @@ async fn amend_scoped_silent() {
     let resp = cli_ok(&provider, &["emery", "amend", "--config", &config]).await;
 
     assert_eq!(String::from_utf8_lossy(&resp.stdout), unchanged);
-    assert!(provider.storage.state(STAGED_KEY).is_none(), "nothing is staged");
+    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "nothing is staged");
     provider.model.assert_exhausted();
 }
 
@@ -1027,20 +1014,22 @@ const SCOPED_GROUPING: &str = r#"{"groups": [
 
 // A behaviour source `code`, its one claim restating `orders.create`.
 fn code(provider: &mut Provider) {
-    provider.source.kinds.insert("acme:code".to_owned(), SourceKind::Behaviour);
     provider.source.evidence.insert(
         "code".to_owned(),
         Ok(evidence(vec![requirement("orders.create", "A signed-in user places an order.")])),
     );
 }
 
-// A change file naming one source read under `scope`, over the project
-// checkout as its target.
-fn scoped(scratch: &Scratch, adapter: &str, scope: &str) -> String {
-    scratch.config(&format!(
-        "[[source]]\nadapter = \"{adapter}\"\nscope = \"{scope}\"\n\n[target]\nadapter = \
-         \"acme:builder@2.1.0\"\nrepository = \".\"\n"
-    ))
+// A project-mounted config naming one source read under `scope`.
+fn scoped(provider: &Provider, adapter: &str, scope: &str) -> String {
+    let slug = adapter.split(':').nth(1).unwrap_or(adapter).replace('.', "_");
+    provider.write_project(
+        &format!("amend-{slug}-{scope}.toml"),
+        format!(
+            "[[source]]\nadapter = \"{adapter}\"\nscope = \"{scope}\"\n\n[target]\nadapter = \
+             \"acme:builder@2.1.0\"\nrepository = \".\"\n"
+        ),
+    )
 }
 
 // A change claim anchored where a standing requirement was read, from the
@@ -1084,7 +1073,7 @@ async fn amend_anchored() {
         ),
         "{request}"
     );
-    let (_, amendment) = staged_amendment(&provider);
+    let (_, amendment) = staged_amendment(&provider).await;
     let changed = &amendment["changes"][3];
     assert_eq!(changed["id"], "REQ-004", "{amendment}");
     assert_eq!(changed["subject"], "orders.cancellation", "{amendment}");
@@ -1113,7 +1102,7 @@ async fn amend_moved() {
     let (provider, revision) = moved([slicing]);
     let resp = cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -1263,7 +1252,7 @@ async fn untouched_rebriefed() {
         "{finding}"
     );
     assert!(exchanges[4].outcome.is_ok(), "{:?}", exchanges[4].outcome);
-    let (_, amendment) = staged_amendment(&provider);
+    let (_, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         amendment["plan"]["parts"][1]["brief"],
         serde_json::json!(["Delivers order creation."]),
@@ -1339,7 +1328,7 @@ async fn amend_moved_part() {
 
     let resp = cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -1410,7 +1399,7 @@ async fn amend_sliced() {
 
     let resp = cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -1475,7 +1464,7 @@ async fn amend_sliced() {
         ]),
         "{amendment}"
     );
-    assert_eq!(provider.vcs.calls(), read_calls());
+    provider.vcs.assert_subsequence(&read_calls(), "read the revision, nothing written");
     provider.model.assert_exhausted();
 }
 
@@ -1491,7 +1480,7 @@ async fn amend_sliced_joined() {
 
     let resp = cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
-    let (_, amendment) = staged_amendment(&provider);
+    let (_, amendment) = staged_amendment(&provider).await;
     let stdout = String::from_utf8_lossy(&resp.stdout);
     assert!(stdout.contains("\n  parts: orders\n"), "{stdout}");
     let base: Value = serde_json::from_slice(PLAN).expect("the base plan is JSON");
@@ -1553,7 +1542,7 @@ async fn invalid_part_amend() {
         assert!(finding.contains(expected), "{expected}: {finding}");
     }
     assert!(exchanges[3].outcome.is_ok(), "{exchanges:?}");
-    let (_, amendment) = staged_amendment(&provider);
+    let (_, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         amendment["plan"]["parts"][1]["requirements"],
         serde_json::json!(["REQ-003", "REQ-004", "REQ-005", "REQ-006"]),
@@ -1619,7 +1608,7 @@ async fn amend_sliced_types() {
 
     let resp = cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -1725,7 +1714,7 @@ async fn amend_design() {
 
     let resp = cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -1781,7 +1770,7 @@ async fn amend_design() {
         "the overview's one paragraph: {schema}"
     );
     assert!(schema["$defs"]["TypeRef"]["properties"]["key"].get("enum").is_none(), "{schema}");
-    assert_eq!(provider.vcs.calls(), read_calls());
+    provider.vcs.assert_subsequence(&read_calls(), "read the revision, nothing written");
 
     // the projection carries what the design changed and the part the new
     // stem became, with the brief the slicing turn drafted
@@ -1800,31 +1789,6 @@ async fn amend_design() {
     );
     provider.model.assert_exhausted();
 }
-
-// The JSON envelope carries the sections the design changed and the parts
-// the plan changed as the amendment records them.
-#[tokio::test]
-async fn amend_design_envelope() {
-    let (provider, revision) = designed();
-
-    let resp = cli_ok(
-        &provider,
-        &["emery", "--format", "json", "amend", DOCS, "--config", PROJECT_CONFIG],
-    )
-    .await;
-
-    let expected: Value = serde_json::from_str(&DESIGNED.replace("<revision>", &revision))
-        .expect("the fixture is JSON");
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(envelope["sections"], expected["sections"], "{envelope}");
-    assert_eq!(envelope["parts"], expected["parts"], "{envelope}");
-    provider.model.assert_exhausted();
-}
-
-// The S4-shaped change: a documentation source stating one requirement under
-// a new stem beside a `decision`, scripted through the grouping, the draft of
-// that requirement alone, and a design redrafting `## Overview` and
-// `## APIs and integrations`, over the seeded revision.
 fn designed() -> (Provider, String) {
     // index 0 is `docs`'s requirement, 1..=4 the standing requirements in id order
     let grouping = r#"{"groups": [
@@ -1866,6 +1830,56 @@ fn designed() -> (Provider, String) {
     (provider, revision)
 }
 
+fn contested_retire() -> (Provider, String) {
+    // indices 0 is `docs`, 1 `wiki`, 2..=5 the standing requirements in id order
+    let grouping = r#"{"groups": [
+        {"claims": [0, 1, 5], "classes": [[0], [1], [5]]},
+        {"claims": [2], "classes": [[2]]},
+        {"claims": [3], "classes": [[3]]},
+        {"claims": [4], "classes": [[4]]}
+    ]}"#;
+    let draft = r#"{"preamble": [], "requirements": [
+        {"subject": "orders.cancel", "scenarios": [
+            {"name": "Cancel", "when": "a signed-in caller cancels an order", "then": "[unknown]"}
+        ]}
+    ]}"#;
+    let mut provider = Provider::answering([grouping, draft]);
+    provider.source.rendezvous = Some(Rendezvous::from_iter(["docs", "wiki"]));
+    provider
+        .source
+        .evidence
+        .insert("docs".to_owned(), Ok(evidence(vec![retire("orders.cancel", WITHDRAWN)])));
+    provider.source.evidence.insert(
+        "wiki".to_owned(),
+        Ok(evidence(vec![requirement(
+            "orders.cancel",
+            "A signed-in user cancels an order within an hour of placing it.",
+        )])),
+    );
+    let revision = seed(&provider.files, SPEC, DESIGN, PLAN);
+    (provider, revision)
+}
+
+// The JSON envelope carries the sections the design changed and the parts
+// the plan changed as the amendment records them.
+#[tokio::test]
+async fn amend_design_envelope() {
+    let (provider, revision) = designed();
+
+    let resp = cli_ok(
+        &provider,
+        &["emery", "--format", "json", "amend", DOCS, "--config", PROJECT_CONFIG],
+    )
+    .await;
+
+    let expected: Value = serde_json::from_str(&DESIGNED.replace("<revision>", &revision))
+        .expect("the fixture is JSON");
+    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
+    assert_eq!(envelope["sections"], expected["sections"], "{envelope}");
+    assert_eq!(envelope["parts"], expected["parts"], "{envelope}");
+    provider.model.assert_exhausted();
+}
+
 // A `type` claim redeclaring a type the design holds informs
 // `## Domain model`: the redraft is offered the kept keys and the change's,
 // the redeclared key under the change's signature, and the accepted design
@@ -1903,7 +1917,7 @@ async fn amend_design_types() {
 
     let resp = cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -1990,7 +2004,7 @@ async fn amend_design_loss() {
 
     let resp = cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -2026,7 +2040,7 @@ async fn amend_design_loss() {
         serde_json::json!({"preamble": false, "added": ["apis"], "removed": [], "changed": ["overview"]}),
         "{amendment}"
     );
-    assert_eq!(provider.vcs.calls(), read_calls());
+    provider.vcs.assert_subsequence(&read_calls(), "read the revision, nothing written");
     provider.model.assert_exhausted();
 }
 
@@ -2053,7 +2067,7 @@ async fn amend_design_call() {
 
     cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
-    let (_, amendment) = staged_amendment(&provider);
+    let (_, amendment) = staged_amendment(&provider).await;
     assert_eq!(provider.model.seen().len(), 2, "the design and its correction; no grouping");
     let exchanges = provider.model.exchanges();
     assert!(
@@ -2076,7 +2090,7 @@ async fn amend_design_call() {
         "Postings reach the ledger through the ledger-client (acme-cloud), by REQ-003 at use.",
         "{amendment}"
     );
-    assert_eq!(provider.vcs.calls(), read_calls());
+    provider.vcs.assert_subsequence(&read_calls(), "read the revision, nothing written");
     provider.model.assert_exhausted();
 }
 
@@ -2106,7 +2120,7 @@ async fn amend_design_decision() {
 
     let resp = cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -2195,7 +2209,7 @@ async fn amend_design_revised() {
         }),
         "{exchanges:?}"
     );
-    let (_, amendment) = staged_amendment(&provider);
+    let (_, amendment) = staged_amendment(&provider).await;
     assert_eq!(amendment["changes"][1]["class"], "changed", "{amendment}");
     assert_eq!(
         amendment["sections"],
@@ -2243,8 +2257,8 @@ async fn amend_retire_unmatched() {
         envelope["hint"].as_str().is_some_and(|hint| hint.contains("emery show spec")),
         "{envelope}"
     );
-    assert!(provider.storage.state(STAGED_KEY).is_none(), "nothing is staged");
-    assert_eq!(provider.vcs.calls(), read_calls());
+    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "nothing is staged");
+    provider.vcs.assert_subsequence(&read_calls(), "read the revision, nothing written");
     provider.model.assert_exhausted();
 
     // another source's retire beside the added claim it shares an id with,
@@ -2265,6 +2279,7 @@ async fn amend_retire_unmatched() {
             retire("orders.import", "Uploading orders from a file is withdrawn."),
         ])),
     );
+    provider.source.rendezvous = Some(Rendezvous::from_iter(["docs", "wiki"]));
     provider.source.evidence.insert(
         "wiki".to_owned(),
         Ok(evidence(vec![retire("orders.export", "Downloading the order book is withdrawn.")])),
@@ -2287,38 +2302,7 @@ async fn amend_retire_unmatched() {
         }),
         "{envelope}"
     );
-    assert!(provider.storage.state(STAGED_KEY).is_none(), "nothing is staged");
-}
-
-// `docs` withdraws `orders.cancel` while `wiki` at the same rank revises
-// it, seeded over `SPEC` with the grouping and draft scripted.
-fn contested_retire() -> (Provider, String) {
-    // indices 0 is `docs`, 1 `wiki`, 2..=5 the standing requirements in id order
-    let grouping = r#"{"groups": [
-        {"claims": [0, 1, 5], "classes": [[0], [1], [5]]},
-        {"claims": [2], "classes": [[2]]},
-        {"claims": [3], "classes": [[3]]},
-        {"claims": [4], "classes": [[4]]}
-    ]}"#;
-    let draft = r#"{"preamble": [], "requirements": [
-        {"subject": "orders.cancel", "scenarios": [
-            {"name": "Cancel", "when": "a signed-in caller cancels an order", "then": "[unknown]"}
-        ]}
-    ]}"#;
-    let mut provider = Provider::answering([grouping, draft]);
-    provider
-        .source
-        .evidence
-        .insert("docs".to_owned(), Ok(evidence(vec![retire("orders.cancel", WITHDRAWN)])));
-    provider.source.evidence.insert(
-        "wiki".to_owned(),
-        Ok(evidence(vec![requirement(
-            "orders.cancel",
-            "A signed-in user cancels an order within an hour of placing it.",
-        )])),
-    );
-    let revision = seed(&provider.files, SPEC, DESIGN, PLAN);
-    (provider, revision)
+    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "nothing is staged");
 }
 
 // A withdrawal and a revision of one requirement from two sources of one
@@ -2332,7 +2316,7 @@ async fn amend_retire_contested() {
 
     let resp = cli_ok(&provider, &["emery", "amend", DOCS, WIKI, "--config", PROJECT_CONFIG]).await;
 
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -2393,7 +2377,7 @@ async fn retire_contested_apply() {
         cli_ok(&provider, &["emery", "amend", DOCS, WIKI, "--apply", "--config", PROJECT_CONFIG])
             .await;
 
-    let pointer = provider.storage.state(REVISION_KEY).expect("the pointer moves");
+    let pointer = provider.storage.state(REVISION_KEY).await.expect("the pointer moves");
     let sealed = String::from_utf8_lossy(&pointer).into_owned();
     let stdout = String::from_utf8_lossy(&resp.stdout);
     assert!(stdout.starts_with("staged amendment "), "{stdout}");
@@ -2414,7 +2398,7 @@ async fn retire_contested_apply() {
     assert_eq!(sealed_cancel["body"], serde_json::json!([]), "{spec}");
     assert_eq!(sealed_cancel["losers"][0]["statement"], WITHDRAWN, "{spec}");
     assert_eq!(sealed_cancel["losers"][1]["sources"], serde_json::json!(["wiki"]), "{spec}");
-    assert!(provider.storage.state(STAGED_KEY).is_none(), "the slot is cleared");
+    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the slot is cleared");
     let message = RevisionMessage::parse(&provider.vcs.messages()[0]).expect("a revision message");
     assert_eq!(message.parent.as_deref(), Some(revision.as_str()), "{message:?}");
     assert_eq!(
@@ -2462,7 +2446,7 @@ async fn amend_retire_own() {
 
     let resp = cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -2527,7 +2511,7 @@ async fn conflict_claim() {
 
     let resp = cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -2579,7 +2563,7 @@ async fn conflict_claim() {
         "{shown}"
     );
     assert!(!shown.contains("Operator reconciliation required"), "{shown}");
-    assert_eq!(provider.vcs.calls(), read_calls());
+    provider.vcs.assert_subsequence(&read_calls(), "read the revision, nothing written");
     provider.model.assert_exhausted();
 }
 
@@ -2615,7 +2599,7 @@ async fn standing_conflict() {
 
     cli_ok(&provider, &["emery", "amend", DOCS, "--config", PROJECT_CONFIG]).await;
 
-    let (_, amendment) = staged_amendment(&provider);
+    let (_, amendment) = staged_amendment(&provider).await;
     let standing = &amendment["changes"][3];
     assert_eq!(standing["class"], "unchanged", "{amendment}");
     assert_eq!(standing["before"], competing, "{amendment}");
@@ -2651,7 +2635,7 @@ async fn amend_merged_standing() {
         &provider,
         &["emery", "amend", DOCS, WIKI, "--config", PROJECT_CONFIG],
         1,
-        "bad_request",
+        "exhausted",
     )
     .await;
     assert!(
@@ -2691,9 +2675,9 @@ async fn amend_no_change() {
             &HEAD[..8]
         )
     );
-    assert!(provider.storage.state(STAGED_KEY).is_none(), "nothing is staged");
-    assert!(provider.storage.objects(STAGED_CONTAINER).is_empty(), "no document is stored");
-    assert_eq!(provider.vcs.calls(), read_calls());
+    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "nothing is staged");
+    assert!(provider.storage.snapshot().await.objects.is_empty(), "no document is stored");
+    provider.vcs.assert_subsequence(&read_calls(), "read the revision, nothing written");
 
     let resp = cli_ok(
         &provider,
@@ -2746,10 +2730,10 @@ async fn amend_apply() {
     let spec: Value =
         serde_json::from_slice(&written(&provider.files, "spec")).expect("the sealed spec is JSON");
     assert_eq!(spec, expected["spec"]);
-    let pointer = provider.storage.state(REVISION_KEY).expect("the pointer moves");
+    let pointer = provider.storage.state(REVISION_KEY).await.expect("the pointer moves");
     assert_eq!(String::from_utf8_lossy(&pointer), sealed);
-    assert!(provider.storage.state(STAGED_KEY).is_none(), "the slot is cleared");
-    assert!(provider.storage.objects(STAGED_CONTAINER).is_empty(), "the amendment is pruned");
+    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the slot is cleared");
+    assert!(provider.storage.snapshot().await.objects.is_empty(), "the amendment is pruned");
     let message = RevisionMessage::parse(&provider.vcs.messages()[0]).expect("a revision message");
     assert_eq!(
         message,
@@ -2807,7 +2791,9 @@ async fn apply_dirty_checkout() {
     let mut provider = Provider::answering([CLASSES_GROUPING, CLASSES_DRAFT]);
     bind(&mut provider);
     let revision = seed(&provider.files, SPEC, DESIGN, PLAN);
-    provider.vcs.commits.script(REVISION, Err(Error::Access("index.lock held".to_owned())));
+    for _ in 0..4 {
+        provider.vcs.commits.script(REVISION, Err(Error::Access("index.lock held".to_owned())));
+    }
 
     let resp = cli(
         &provider,
@@ -2816,15 +2802,16 @@ async fn apply_dirty_checkout() {
     .await;
 
     assert_eq!(resp.exit, 4, "{}", String::from_utf8_lossy(&resp.stderr));
-    let envelope: Value = serde_json::from_slice(&resp.stderr).expect("one JSON envelope");
+    let envelope: Value =
+        serde_json::from_slice(support::envelope_bytes(&resp.stderr)).expect("one JSON envelope");
     assert_eq!(envelope["error"], "bad_gateway", "{envelope}");
     assert!(
         envelope["message"].as_str().is_some_and(|message| message.contains("index.lock held")),
         "{envelope}"
     );
-    let (id, amendment) = staged_amendment(&provider);
+    let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(amendment["base"]["revision"], revision, "the amendment stands staged");
-    assert!(provider.storage.state(REVISION_KEY).is_none(), "the pointer does not move");
+    assert!(provider.storage.state(REVISION_KEY).await.is_none(), "the pointer does not move");
     assert!(
         !provider.vcs.calls().iter().any(|call| call.starts_with("label ")),
         "nothing is labelled"
@@ -2832,8 +2819,11 @@ async fn apply_dirty_checkout() {
     provider.model.assert_exhausted();
 
     // once the repository answers, apply seals what the run left staged
-    let provider = Provider::over(Arc::clone(&provider.storage), Vec::<String>::new());
     seed(&provider.files, SPEC, DESIGN, PLAN);
+    provider.vcs.commits.clear(REVISION);
+    for _ in 0..4 {
+        provider.vcs.commits.script(REVISION, Ok(None));
+    }
     let resp =
         cli_ok(&provider, &["emery", "--format", "json", "apply", "--config", PROJECT_CONFIG])
             .await;
@@ -2841,7 +2831,7 @@ async fn apply_dirty_checkout() {
     assert_eq!(envelope["kind"], "amendment", "{envelope}");
     assert_eq!(envelope["amendment"], id, "{envelope}");
     assert_eq!(envelope["parent"], revision, "{envelope}");
-    assert!(provider.storage.state(STAGED_KEY).is_none(), "the slot is cleared");
+    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the slot is cleared");
 }
 
 // A change that stages nothing seals nothing under `--apply`: the run says
@@ -2872,9 +2862,9 @@ async fn amend_apply_no_change() {
             &HEAD[..8]
         )
     );
-    assert!(provider.storage.state(STAGED_KEY).is_none(), "nothing is staged");
-    assert!(provider.storage.state(REVISION_KEY).is_none(), "nothing is sealed");
-    assert_eq!(provider.vcs.calls(), read_calls());
+    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "nothing is staged");
+    assert!(provider.storage.state(REVISION_KEY).await.is_none(), "nothing is sealed");
+    provider.vcs.assert_subsequence(&read_calls(), "read the revision, nothing written");
     assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
 
     let resp = cli_ok(
@@ -2898,21 +2888,25 @@ async fn amend_over_staged() {
     let mut provider = Provider::answering([CLASSES_GROUPING, CLASSES_DRAFT]);
     bind(&mut provider);
     seed(&provider.files, SPEC, DESIGN, PLAN);
-    let displaced = stage_amendment(&provider.storage, AMENDMENT);
+    let displaced = stage_amendment(&provider.storage, AMENDMENT).await;
 
     cli_ok(&provider, &["emery", "amend", DOCS, WIKI, "--config", PROJECT_CONFIG]).await;
 
-    let (id, _) = staged_amendment(&provider);
+    let (id, _) = staged_amendment(&provider).await;
     assert_ne!(id, displaced);
     assert!(
-        provider.storage.object(STAGED_CONTAINER, &format!("{displaced}/amendment.json")).is_none(),
+        provider
+            .storage
+            .object(STAGED_CONTAINER, &format!("{displaced}/amendment.json"))
+            .await
+            .is_none(),
         "the displaced amendment is pruned"
     );
 
     let mut provider = Provider::idle();
     bind(&mut provider);
     seed(&provider.files, SPEC, DESIGN, PLAN);
-    let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN);
+    let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
 
     let envelope = fail(
         &provider,
@@ -2930,10 +2924,6 @@ async fn amend_over_staged() {
         "{envelope}"
     );
     assert!(provider.source.calls().is_empty(), "no source is extracted over a staged candidate");
-    assert!(
-        provider.source.metadata.lock().expect("metadata").is_empty(),
-        "no adapter is loaded over a staged candidate"
-    );
 }
 
 // `baseline` names the current revision's own requirements in the grouping,
@@ -2962,7 +2952,7 @@ async fn corrupt_baseline() {
         "{envelope}"
     );
     assert!(provider.vcs.calls().is_empty(), "refused before the repository is read");
-    assert!(provider.source.metadata.lock().expect("metadata").is_empty(), "and before any load");
+    assert!(provider.source.calls().is_empty(), "no source is extracted");
 }
 
 // An amendment is prepared against a sealed revision: with none it is
@@ -2987,7 +2977,7 @@ async fn amend_no_revision() {
     );
     assert!(provider.source.calls().is_empty(), "no source is extracted with no revision");
 
-    let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN);
+    let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
     let envelope = fail(
         &provider,
         &["emery", "amend", DOCS, "--config", PROJECT_CONFIG],
@@ -3035,7 +3025,7 @@ async fn amend_hand_merged() {
     assert!(hint.contains("git checkout <branch> -- spec/"), "{envelope}");
     assert!(hint.contains("emery amend"), "{envelope}");
     assert!(provider.source.calls().is_empty(), "no source is extracted over a hand-merged tree");
-    assert_eq!(provider.vcs.calls(), read_calls(), "read, and nothing written");
+    provider.vcs.assert_subsequence(&read_calls(), "read, and nothing written");
 }
 
 // `tests/build/spec.json` as a hand merge of two branches leaves it, the

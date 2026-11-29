@@ -1,587 +1,482 @@
-//! Scripted capability provider for in-process CLI tests.
+//! Scripted adapter components and a deployment façade for root CLI suites.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::future::Future;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use anyhow::Result;
-use emery_adapter::source::{
-    Backing, Claim, ClaimKind, Evidence, Source, SourceInput, SourceKind, SourceMetadata,
+use emery_adapter::source::{Backing, Claim, ClaimKind, Evidence, SourceInput};
+use emery_adapter::target::{Report, Slice, Verdict};
+use futures::FutureExt as _;
+use futures::executor::block_on;
+use omnia::{Digest, RegistryConfig};
+use omnia_sdk::Error;
+use omnia_sdk::command::Response;
+use omnia_test::host::{Backends, Deployment, Run, Scratch, ScriptedModel, scratch};
+use omnia_wasi_blobstore::WasiBlobStore;
+use omnia_wasi_keyvalue::WasiKeyValue;
+use omnia_wasi_model::{
+    Answer, Error as ModelError, FutureResult, Limits, ModelClient, Request, ToolHost, WasiModel,
 };
-use emery_adapter::target::{
-    MergeRule, Outcome, Report, Slice, Target, TargetMetadata, Task, Verdict,
+use omnia_wasi_otel::WasiOtel;
+use omnia_wasi_vcs::WasiVcs;
+use test_programs::script::{
+    ARRIVED, CALLS_DIR, CombinedScript, EvidenceScript, FAILURES_DIR, MOUNT, ReportScript, STATE,
+    ScriptCall, ScriptError, SourceScriptState, TargetScriptState, VERIFIES_DIR, VerdictScript,
+    sanitise_id,
 };
-use emery_engine::{Axis, Entry, Files};
-use omnia_sdk::api::command::Response;
-use omnia_sdk::plugins::{self, Digest, Location, Plugin};
-use omnia_sdk::{
-    BlobStore, CasError, ContainerMetadata, Error, Model, ObjectMetadata, Plugins, StateStore, Vcs,
-    model, vcs,
-};
-use omnia_test::guest::{Memory, ScriptedModel};
-use tokio::sync::Barrier;
 
-use super::files::FilesScript;
+use super::guest::engine_guest;
+use super::prefix::{PrefixedBlobStore, PrefixedKeyValue};
+use super::storage::Storage;
 use super::vcs::VcsScript;
-
-const GREETING: &str = "GET /greeting returns the static string 'hello'.";
-
-// Long enough for an in-process run, short enough that a serialising engine
-// fails the scenario instead of hanging it.
-const RENDEZVOUS: Duration = Duration::from_secs(1);
 
 type Recorded = Vec<(String, SourceInput)>;
 
-// A scripted `Source` with a record of every dispatch.
-//
-// Evidence is scripted per source name, the minimum `emery` version and the
-// kind of source per adapter.
-//
-// - An unscripted source answers the greeting requirement.
-// - An unscripted adapter reads documentation.
-// - A scripted failure is the classified error the WIT bindings' lift would
-//   have produced.
-// - A held source never answers at all.
+#[derive(Clone, Debug)]
+enum HostModel {
+    Scripted(ScriptedModel),
+    Failing(FailingCompletes),
+}
+
+impl ModelClient for HostModel {
+    fn complete(&self, request: Request, tool_host: Arc<dyn ToolHost>) -> FutureResult<Answer> {
+        match self {
+            Self::Scripted(model) => model.complete(request, tool_host),
+            Self::Failing(model) => model.complete(request, tool_host),
+        }
+    }
+
+    fn limits(&self) -> Limits {
+        match self {
+            Self::Scripted(model) => ModelClient::limits(model),
+            Self::Failing(model) => ModelClient::limits(model),
+        }
+    }
+}
+
+// Refuses either the first `left` completions before delegating to `inner`, or every completion when `left` is `None`.
+#[derive(Clone, Debug)]
+struct FailingCompletes {
+    inner: ScriptedModel,
+    left: Option<Arc<Mutex<usize>>>,
+    message: String,
+}
+
+impl FailingCompletes {
+    fn first(count: usize, message: impl Into<String>, inner: ScriptedModel) -> Self {
+        Self {
+            inner,
+            left: Some(Arc::new(Mutex::new(count))),
+            message: message.into(),
+        }
+    }
+
+    fn always(message: impl Into<String>, inner: ScriptedModel) -> Self {
+        Self {
+            inner,
+            left: None,
+            message: message.into(),
+        }
+    }
+}
+
+impl ModelClient for FailingCompletes {
+    fn complete(&self, request: Request, tool_host: Arc<dyn ToolHost>) -> FutureResult<Answer> {
+        let Some(left) = &self.left else {
+            let message = self.message.clone();
+            return async move { Err(ModelError::Unavailable(message).into()) }.boxed();
+        };
+        let mut left = left.lock().expect("transport failures");
+        if *left > 0 {
+            *left -= 1;
+            let message = self.message.clone();
+            return async move { Err(ModelError::Unavailable(message).into()) }.boxed();
+        }
+        drop(left);
+        self.inner.complete(request, tool_host)
+    }
+
+    fn limits(&self) -> Limits {
+        ModelClient::limits(&self.inner)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Rendezvous {
+    expected: BTreeSet<String>,
+}
+
+impl<T: Into<String>> FromIterator<T> for Rendezvous {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        Self {
+            expected: iter.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SourceScript {
-    // Extract outcomes keyed by source name.
     pub evidence: BTreeMap<String, Result<Evidence, Error>>,
-    // Source names whose extract never resolves, so a scenario can prove the
-    // engine does not wait for them.
     pub held: BTreeSet<String>,
-    // Minimum `emery` versions keyed by adapter id, the guest name each
-    // load registers.
-    pub versions: BTreeMap<String, String>,
-    // Kinds of source by adapter id; an unscripted adapter reads
-    // documentation.
-    pub kinds: BTreeMap<String, SourceKind>,
-    // Every extract dispatch, recorded for call assertions.
     pub calls: Arc<Mutex<Recorded>>,
-    // Every metadata dispatch, by adapter id, in call order.
-    pub metadata: Arc<Mutex<Vec<String>>>,
-    // When set, every extract is held until each expected source has been
-    // requested, so a scenario can prove the engine runs its sources
-    // together.
     pub rendezvous: Option<Rendezvous>,
 }
 
 impl SourceScript {
-    // Returns every extract dispatch so far: the adapter id and its input, in dispatch order.
     pub fn calls(&self) -> Vec<(String, SourceInput)> {
         self.calls.lock().expect("calls").clone()
     }
 }
 
-// A barrier that holds a dispatch until every expected one has arrived.
-//
-// The bounded wait reports the dispatches that never came, allowing a
-// serialising engine to fail clearly instead of deadlocking the suite.
-#[derive(Clone, Debug)]
-pub struct Rendezvous {
-    expected: BTreeSet<String>,
-    arrived: Arc<Mutex<BTreeSet<String>>>,
-    barrier: Arc<Barrier>,
-}
-
-impl<T: Into<String>> FromIterator<T> for Rendezvous {
-    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        let expected: BTreeSet<String> = iter.into_iter().map(Into::into).collect();
-        Self {
-            barrier: Arc::new(Barrier::new(expected.len())),
-            arrived: Arc::default(),
-            expected,
-        }
-    }
-}
-
-impl Rendezvous {
-    // Only an expected dispatch waits: one outside the set would otherwise
-    // hold a barrier it is not counted in.
-    async fn wait(&self, key: &str) {
-        if !self.expected.contains(key) {
-            return;
-        }
-        self.arrived.lock().expect("arrived").insert(key.to_string());
-        if tokio::time::timeout(RENDEZVOUS, self.barrier.wait()).await.is_err() {
-            let missing: Vec<String> =
-                self.expected.difference(&self.arrived.lock().expect("arrived")).cloned().collect();
-            panic!(
-                "`{key}` waited {RENDEZVOUS:?} for {missing:?}, which were never dispatched: the \
-                 engine is running them one at a time"
-            );
-        }
-    }
-}
-
-// A scripted `Target` with a record of every dispatch.
-//
-// Reports are scripted per slice id, verdicts in wave order, the minimum
-// `emery` version and the merge rules per adapter.
-//
-// - An init answers at once; what it scaffolds is the scripted `Vcs`'s
-//   `pending` to say.
-// - An unscripted slice reports every requirement covered and one file
-//   written, `src/<name>.rs`.
-// - An unscripted verify passes.
-// - A scripted failure is the classified error the WIT bindings' lift would
-//   have produced.
 #[derive(Clone, Debug, Default)]
 pub struct TargetScript {
-    // Build outcomes keyed by slice id.
     pub reports: BTreeMap<String, Result<Report, Error>>,
-    // Failures queued per slice id, each consumed by one build ahead of
-    // the slice's report.
     pub failures: Arc<Mutex<BTreeMap<String, VecDeque<Error>>>>,
-    // Verify outcomes, consumed in wave order.
     pub verdicts: Arc<Mutex<VecDeque<Result<Verdict, Error>>>>,
-    // Minimum `emery` versions keyed by adapter id, the guest name each
-    // load registers.
-    pub versions: BTreeMap<String, String>,
-    // The merge rules every adapter declares.
-    pub rules: Vec<MergeRule>,
-    // The default slice budget every adapter declares.
-    pub budget: Option<u32>,
-    // Every init dispatch, recorded in dispatch order: the workspace root.
     pub inits: Arc<Mutex<Vec<String>>>,
-    // Every build dispatch, recorded in dispatch order: the adapter id, the
-    // slice, and the workspace root.
     pub calls: Arc<Mutex<Vec<(String, Slice, String)>>>,
-    // Every verify dispatch, recorded in dispatch order: the workspace root.
     pub verifies: Arc<Mutex<Vec<String>>>,
-    // Every metadata dispatch, by adapter id, in call order.
-    pub metadata: Arc<Mutex<Vec<String>>>,
-    // When set, every build of a slice it names is held until each of them
-    // has been dispatched, so a scenario can prove the engine builds a wave
-    // together.
     pub rendezvous: Option<Rendezvous>,
 }
 
 impl TargetScript {
-    // Returns the workspace root of every init dispatch so far, in dispatch order.
     pub fn inits(&self) -> Vec<String> {
         self.inits.lock().expect("inits").clone()
     }
 
-    // Returns every build dispatch so far: the adapter id, the slice, and the
-    // workspace root, in dispatch order.
     pub fn calls(&self) -> Vec<(String, Slice, String)> {
         self.calls.lock().expect("calls").clone()
     }
 
-    // Returns the workspace root of every verify dispatch so far, in dispatch order.
     pub fn verifies(&self) -> Vec<String> {
         self.verifies.lock().expect("verifies").clone()
     }
 
-    // Queues `verdict` for the next verify.
     pub fn verdict(&self, verdict: Result<Verdict, Error>) {
         self.verdicts.lock().expect("verdicts").push_back(verdict);
     }
 
-    // Queues `error` for the next build of slice `id`, ahead of its report.
     pub fn fails(&self, id: &str, error: Error) {
         self.failures.lock().expect("failures").entry(id.to_owned()).or_default().push_back(error);
     }
 }
 
-// The scripted provider behind every root scenario.
-#[derive(Debug)]
-pub struct Provider<S = Memory> {
-    // FIFO-scripted model answers.
+pub struct Provider {
     pub model: ScriptedModel,
-    // The scripted `Source`.
+    model_override: Option<FailingCompletes>,
     pub source: SourceScript,
-    // The scripted `Target`.
     pub target: TargetScript,
-    // The scripted `Vcs`.
     pub vcs: VcsScript,
-    // The scripted `Files`.
-    pub files: FilesScript,
-    // The scripted storage pair.
-    pub storage: Arc<S>,
+    pub files: super::files::Files,
+    pub storage: Storage,
+    backends: Backends,
+    project: Scratch,
+    store: Scratch,
+    registry: Scratch,
+    store_scope: Option<String>,
 }
 
-impl Provider<Memory> {
-    // Creates a provider answering `answers` over fresh in-memory storage.
+impl Provider {
     pub fn answering<T: Into<String>>(answers: impl IntoIterator<Item = T>) -> Self {
-        Self::over(Arc::new(Memory::default()), answers)
+        Self::build(ScriptedModel::answering(answers))
     }
 
-    // Creates a provider whose model is never dispatched.
     pub fn idle() -> Self {
         Self::answering(Vec::<String>::new())
     }
+
+    pub fn over(storage: Storage, answers: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        let mut provider = Self::answering(answers);
+        provider.storage = storage;
+        provider
+    }
+
+    pub fn scoped(
+        backends: Backends, scope: impl Into<String>,
+        answers: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        let storage = Storage::from_backends(&backends);
+        let mut provider = Self::build_on(backends, ScriptedModel::answering(answers));
+        provider.storage = storage;
+        provider.store_scope = Some(scope.into());
+        provider
+    }
+
+    #[must_use]
+    pub fn failing_model(mut self, count: usize, message: impl Into<String>) -> Self {
+        self.model_override = Some(FailingCompletes::first(count, message, self.model.clone()));
+        self
+    }
+
+    #[must_use]
+    pub fn upstream_failing(mut self, message: impl Into<String>) -> Self {
+        self.model_override = Some(FailingCompletes::always(message, self.model.clone()));
+        self
+    }
+
+    pub fn continuing(self, answers: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        let Self {
+            storage,
+            backends,
+            files,
+            vcs,
+            source,
+            target,
+            ..
+        } = self;
+        let mut next = Self::answering(answers);
+        next.storage = storage;
+        next.backends = backends;
+        super::store::carry(&files, &next.files);
+        next.source = source;
+        next.target = target;
+        next.vcs = vcs;
+        next.vcs.bind_project(next.project.path());
+        next.model_override = self.model_override;
+        next
+    }
+
+    pub fn write_project(&self, relative: &str, contents: impl AsRef<[u8]>) -> String {
+        self.project.write(relative, contents);
+        relative.to_owned()
+    }
+
+    pub async fn cli(&self, argv: &[&str]) -> Response {
+        self.stage_script();
+        self.files.mark_run_start();
+        let model = self.model_override.as_ref().map_or_else(
+            || HostModel::Scripted(self.model.clone()),
+            |failing| HostModel::Failing(failing.clone()),
+        );
+        let captured = self.deployment(argv).captured();
+        let run = if let Some(scope) = &self.store_scope {
+            let backends = self
+                .backends
+                .clone()
+                .model(model)
+                .vcs(self.vcs.clone())
+                .keyvalue(PrefixedKeyValue::new(scope.clone(), self.storage.keyvalue()))
+                .blobstore(PrefixedBlobStore::new(scope.clone(), self.storage.blobstore()));
+            captured.run(backends, link_stores).await.expect("emery runs")
+        } else {
+            let backends = self
+                .backends
+                .clone()
+                .model(model)
+                .vcs(self.vcs.clone())
+                .keyvalue(self.storage.keyvalue())
+                .blobstore(self.storage.blobstore());
+            captured.run(backends, link_stores).await.expect("emery runs")
+        };
+        self.files.record_accesses();
+        self.ingest_calls();
+        self.ingest_target_script();
+        response_of(run)
+    }
 }
 
-impl<S> Provider<S> {
-    // Creates a provider answering `answers` over `storage`.
-    pub fn over<T: Into<String>>(storage: Arc<S>, answers: impl IntoIterator<Item = T>) -> Self {
+impl Provider {
+    fn build(model: ScriptedModel) -> Self {
+        Self::build_on(block_on(Backends::defaults()), model)
+    }
+
+    fn build_on(backends: Backends, model: ScriptedModel) -> Self {
+        let project = scratch();
+        seed_build_fixtures(project.path());
+        let store = scratch();
+        let registry = scratch();
+        let storage = Storage::from_backends(&backends);
+        let mut files = super::files::Files::default();
+        files.bind(&project);
+        let vcs = VcsScript::default();
+        vcs.bind_project(project.path());
+        vcs.bind_files(files.clone());
+        publish_adapters(
+            &store,
+            &registry,
+            Path::new(test_programs::ADAPTER_SCRIPT_SOURCE),
+            Path::new(test_programs::ADAPTER_SCRIPT_TARGET),
+        );
         Self {
-            model: ScriptedModel::answering(answers),
+            model,
+            model_override: None,
             source: SourceScript::default(),
             target: TargetScript::default(),
-            vcs: VcsScript::default(),
-            files: FilesScript::default(),
+            vcs,
+            files,
             storage,
-        }
-    }
-}
-
-impl<S> Clone for Provider<S> {
-    fn clone(&self) -> Self {
-        Self {
-            model: self.model.clone(),
-            source: self.source.clone(),
-            target: self.target.clone(),
-            vcs: self.vcs.clone(),
-            files: self.files.clone(),
-            storage: Arc::clone(&self.storage),
-        }
-    }
-}
-
-// Several capabilities share method names, so every delegation is a fully
-// qualified trait call.
-
-impl<S: Send + Sync + 'static> Model for Provider<S> {
-    fn complete(
-        &self, request: model::Request,
-    ) -> impl Future<Output = Result<model::Reply, model::Error>> + Send {
-        Model::complete(&self.model, request)
-    }
-
-    fn complete_with<H, F>(
-        &self, request: model::Request, handler: H,
-    ) -> impl Future<Output = Result<model::Reply, model::Error>> + Send
-    where
-        H: FnMut(model::ToolCall) -> F + Send,
-        F: Future<Output = Result<String, String>> + Send,
-    {
-        Model::complete_with(&self.model, request, handler)
-    }
-}
-
-// Every load lands as the guest its location names, exporting both axes, at
-// a fixed digest: what a load resolves to is the runtime suite's to assert.
-impl<S: Send + Sync + 'static> Plugins for Provider<S> {
-    fn load(
-        &self, from: &Location, _digest: Option<&Digest>,
-    ) -> impl Future<Output = Result<Plugin, plugins::Error>> + Send {
-        let plugin = Plugin::new(from.name(), digest("ab"), Axis::INTERFACES);
-        async move { Ok(plugin) }
-    }
-}
-
-impl<S: StateStore + Send + Sync + 'static> StateStore for Provider<S> {
-    fn get(&self, key: &str) -> impl Future<Output = Result<Option<Vec<u8>>>> + Send {
-        StateStore::get(&self.storage, key)
-    }
-
-    fn set(
-        &self, key: &str, value: &[u8], ttl_secs: Option<u64>,
-    ) -> impl Future<Output = Result<()>> + Send {
-        StateStore::set(&self.storage, key, value, ttl_secs)
-    }
-
-    fn delete(&self, key: &str) -> impl Future<Output = Result<()>> + Send {
-        StateStore::delete(&self.storage, key)
-    }
-
-    fn cas(
-        &self, key: &str, expected: Option<&[u8]>, value: &[u8],
-    ) -> impl Future<Output = Result<(), CasError>> + Send {
-        StateStore::cas(&self.storage, key, expected, value)
-    }
-
-    fn increment(&self, key: &str, delta: i64) -> impl Future<Output = Result<i64>> + Send {
-        StateStore::increment(&self.storage, key, delta)
-    }
-}
-
-impl<S: BlobStore + Send + Sync + 'static> BlobStore for Provider<S> {
-    fn get(
-        &self, container: &str, name: &str,
-    ) -> impl Future<Output = Result<Option<Vec<u8>>>> + Send {
-        BlobStore::get(&self.storage, container, name)
-    }
-
-    fn put(
-        &self, container: &str, name: &str, data: &[u8],
-    ) -> impl Future<Output = Result<()>> + Send {
-        BlobStore::put(&self.storage, container, name, data)
-    }
-
-    fn delete(&self, container: &str, name: &str) -> impl Future<Output = Result<()>> + Send {
-        BlobStore::delete(&self.storage, container, name)
-    }
-
-    fn list(&self, container: &str) -> impl Future<Output = Result<Vec<String>>> + Send {
-        BlobStore::list(&self.storage, container)
-    }
-
-    fn get_range(
-        &self, container: &str, name: &str, start: u64, end: u64,
-    ) -> impl Future<Output = Result<Vec<u8>>> + Send {
-        BlobStore::get_range(&self.storage, container, name, start, end)
-    }
-
-    fn object_info(
-        &self, container: &str, name: &str,
-    ) -> impl Future<Output = Result<ObjectMetadata>> + Send {
-        BlobStore::object_info(&self.storage, container, name)
-    }
-
-    fn create_container(&self, name: &str) -> impl Future<Output = Result<()>> + Send {
-        BlobStore::create_container(&self.storage, name)
-    }
-
-    fn delete_container(&self, name: &str) -> impl Future<Output = Result<()>> + Send {
-        BlobStore::delete_container(&self.storage, name)
-    }
-
-    fn container_exists(&self, name: &str) -> impl Future<Output = Result<bool>> + Send {
-        BlobStore::container_exists(&self.storage, name)
-    }
-
-    fn container_info(
-        &self, container: &str,
-    ) -> impl Future<Output = Result<ContainerMetadata>> + Send {
-        BlobStore::container_info(&self.storage, container)
-    }
-}
-
-impl<S: Send + Sync + 'static> Source for Provider<S> {
-    fn extract(
-        &self, id: &str, input: &SourceInput,
-    ) -> impl Future<Output = Result<Evidence, Error>> + Send {
-        // record the dispatch before the future is polled, so `calls` is dispatch order
-        self.source.calls.lock().expect("calls").push((id.to_string(), input.clone()));
-        let outcome = self
-            .source
-            .evidence
-            .get(&input.name)
-            .cloned()
-            .unwrap_or_else(|| Ok(evidence(vec![requirement("greeting.behaviour", GREETING)])));
-        let rendezvous = self.source.rendezvous.clone();
-        let held = self.source.held.contains(&input.name);
-        let name = input.name.clone();
-        async move {
-            if let Some(rendezvous) = rendezvous {
-                rendezvous.wait(&name).await;
-            }
-            if held {
-                std::future::pending::<()>().await;
-            }
-            outcome
+            backends,
+            project,
+            store,
+            registry,
+            store_scope: None,
         }
     }
 
-    fn metadata(&self, id: &str) -> SourceMetadata {
-        self.source.metadata.lock().expect("metadata").push(id.to_string());
-        SourceMetadata {
-            emery_version: self.source.versions.get(id).cloned(),
-            kind: self.source.kinds.get(id).copied().unwrap_or(SourceKind::Documentation),
-        }
+    fn deployment(&self, argv: &[&str]) -> Deployment {
+        let (command_name, command_args) = deployment_command(argv);
+        Deployment::new()
+            .guest("emery", engine_guest())
+            .command(command_name)
+            .mount(self.project.mount(true))
+            .store(self.store.path())
+            .registries(local_registry(self.registry.path()))
+            .args(command_args.iter().copied())
     }
-}
 
-impl<S: Send + Sync + 'static> Target for Provider<S> {
-    fn run(
-        &self, id: &str, workspace: &str, task: &Task,
-    ) -> impl Future<Output = Result<Outcome, Error>> + Send {
-        // the slice a build waits at the rendezvous for; an init and a
-        // verify answer at once
-        let mut held = None;
-        let outcome = match task {
-            Task::Init => {
-                self.target.inits.lock().expect("inits").push(workspace.to_string());
-                Ok(Outcome::Initialised)
-            }
-            Task::Build(slice) => {
-                self.target.calls.lock().expect("calls").push((
-                    id.to_string(),
-                    slice.clone(),
-                    workspace.to_string(),
-                ));
-                let queued = self
-                    .target
-                    .failures
-                    .lock()
-                    .expect("failures")
-                    .get_mut(&slice.id)
-                    .and_then(VecDeque::pop_front);
-                held = Some(slice.id.clone());
-                queued
-                    .map_or_else(
-                        || {
-                            self.target.reports.get(&slice.id).cloned().unwrap_or_else(|| {
-                                Ok(Report {
-                                    covered: slice
-                                        .requirements
-                                        .iter()
-                                        .map(|requirement| requirement.id.clone())
-                                        .collect(),
-                                    written: vec![format!("src/{}.rs", slice.name)],
-                                })
-                            })
-                        },
-                        Err,
-                    )
-                    .map(Outcome::Built)
-            }
-            Task::Verify => {
-                self.target.verifies.lock().expect("verifies").push(workspace.to_string());
-                self.target
-                    .verdicts
-                    .lock()
-                    .expect("verdicts")
-                    .pop_front()
-                    .unwrap_or_else(|| Ok(Verdict::passed()))
-                    .map(Outcome::Verified)
-            }
+    fn stage_script(&self) {
+        let script = CombinedScript {
+            source: self.host_source_state(),
+            target: self.host_target_state(),
         };
-        let rendezvous = self.target.rendezvous.clone();
-        async move {
-            if let (Some(rendezvous), Some(key)) = (rendezvous, held) {
-                rendezvous.wait(&key).await;
+        let dir = self.project.path().join(MOUNT);
+        for subdir in [ARRIVED, CALLS_DIR, FAILURES_DIR, VERIFIES_DIR] {
+            let sub = dir.join(subdir);
+            let _ = fs::remove_dir_all(&sub);
+            fs::create_dir_all(&sub).expect("script subdir");
+        }
+        fs::write(dir.join(STATE), serde_json::to_vec_pretty(&script).expect("script JSON"))
+            .expect("script state");
+    }
+
+    fn host_source_state(&self) -> SourceScriptState {
+        SourceScriptState {
+            evidence: self
+                .source
+                .evidence
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        value.as_ref().map_or_else(
+                            |err| EvidenceScript::Err(ScriptError::from(err)),
+                            |evidence| EvidenceScript::Ok(evidence.clone()),
+                        ),
+                    )
+                })
+                .collect(),
+            held: self.source.held.clone(),
+            rendezvous: self.source.rendezvous.as_ref().map(|r| {
+                test_programs::script::RendezvousScript {
+                    expected: r.expected.clone(),
+                }
+            }),
+        }
+    }
+
+    fn host_target_state(&self) -> TargetScriptState {
+        TargetScriptState {
+            reports: self
+                .target
+                .reports
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        value.as_ref().map_or_else(
+                            |err| ReportScript::Err(ScriptError::from(err)),
+                            |report| ReportScript::Ok(report.clone()),
+                        ),
+                    )
+                })
+                .collect(),
+            failures: self
+                .target
+                .failures
+                .lock()
+                .expect("failures")
+                .iter()
+                .map(|(key, errs)| (key.clone(), errs.iter().map(ScriptError::from).collect()))
+                .collect(),
+            verdicts: self
+                .target
+                .verdicts
+                .lock()
+                .expect("verdicts")
+                .iter()
+                .map(|value| {
+                    value.as_ref().map_or_else(
+                        |err| VerdictScript::Err(ScriptError::from(err)),
+                        |verdict| VerdictScript::Ok(verdict.clone()),
+                    )
+                })
+                .collect(),
+            rendezvous: self.target.rendezvous.as_ref().map(|r| {
+                test_programs::script::RendezvousScript {
+                    expected: r.expected.clone(),
+                }
+            }),
+        }
+    }
+
+    pub fn clear_target_failures(&self, slice_id: &str) {
+        self.target.failures.lock().expect("failures").remove(slice_id);
+    }
+
+    fn ingest_target_script(&self) {
+        let base = self.project.path().join(MOUNT).join(FAILURES_DIR);
+        let mut failures = self.target.failures.lock().expect("failures");
+        for (slice_id, queue) in failures.iter_mut() {
+            let dir = base.join(sanitise_id(slice_id));
+            let Ok(entries) = fs::read_dir(dir) else {
+                continue;
+            };
+            let attempts = entries
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry.path().extension().and_then(|ext| ext.to_str()) == Some("slot")
+                })
+                .count();
+            let consumed = attempts.min(queue.len());
+            drop(queue.drain(..consumed));
+        }
+        failures.retain(|_, queue| !queue.is_empty());
+    }
+
+    fn ingest_calls(&self) {
+        let dir = self.project.path().join(MOUNT).join(CALLS_DIR);
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+            .collect();
+        files.sort();
+        for file in files {
+            let bytes =
+                fs::read(&file).unwrap_or_else(|err| panic!("reading {}: {err}", file.display()));
+            let call: ScriptCall = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|err| panic!("call JSON {}: {err}", file.display()));
+            match call {
+                ScriptCall::SourceExtract { id, input } => {
+                    self.source.calls.lock().expect("calls").push((id, input));
+                }
+                ScriptCall::TargetInit { workspace, .. } => {
+                    self.target.inits.lock().expect("inits").push(workspace);
+                }
+                ScriptCall::TargetBuild { id, workspace, slice } => {
+                    self.target.calls.lock().expect("calls").push((id, *slice, workspace));
+                }
+                ScriptCall::TargetVerify { workspace, .. } => {
+                    self.target.verifies.lock().expect("verifies").push(workspace);
+                    let _ = self.target.verdicts.lock().expect("verdicts").pop_front();
+                }
             }
-            outcome
-        }
-    }
-
-    fn metadata(&self, id: &str) -> TargetMetadata {
-        self.target.metadata.lock().expect("metadata").push(id.to_string());
-        TargetMetadata {
-            emery_version: self.target.versions.get(id).cloned(),
-            merge_rules: self.target.rules.clone(),
-            budget: self.target.budget,
         }
     }
 }
 
-impl<S: Send + Sync + 'static> Vcs for Provider<S> {
-    fn resolve(
-        &self, repo: &str, revision: &str,
-    ) -> impl Future<Output = Result<String, vcs::Error>> + Send {
-        Vcs::resolve(&self.vcs, repo, revision)
-    }
-
-    fn descends(
-        &self, repo: &str, ancestor: &str, descendant: &str,
-    ) -> impl Future<Output = Result<bool, vcs::Error>> + Send {
-        Vcs::descends(&self.vcs, repo, ancestor, descendant)
-    }
-
-    fn head(&self, at: &str) -> impl Future<Output = Result<String, vcs::Error>> + Send {
-        Vcs::head(&self.vcs, at)
-    }
-
-    fn commit(
-        &self, at: &str, message: &str,
-    ) -> impl Future<Output = Result<Option<String>, vcs::Error>> + Send {
-        Vcs::commit(&self.vcs, at, message)
-    }
-
-    fn merge(
-        &self, at: &str, revision: &str, message: &str, policy: &[vcs::Rule],
-    ) -> impl Future<Output = Result<vcs::Merged, vcs::Error>> + Send {
-        Vcs::merge(&self.vcs, at, revision, message, policy)
-    }
-
-    fn log(
-        &self, repo: &str, revision: &str, base: &str,
-    ) -> impl Future<Output = Result<Vec<vcs::Entry>, vcs::Error>> + Send {
-        Vcs::log(&self.vcs, repo, revision, base)
-    }
-
-    fn init(&self, at: &str) -> impl Future<Output = Result<(), vcs::Error>> + Send {
-        Vcs::init(&self.vcs, at)
-    }
-
-    fn add(
-        &self, repo: &str, at: &str, revision: &str,
-    ) -> impl Future<Output = Result<(), vcs::Error>> + Send {
-        Vcs::add(&self.vcs, repo, at, revision)
-    }
-
-    fn remove(&self, at: &str) -> impl Future<Output = Result<(), vcs::Error>> + Send {
-        Vcs::remove(&self.vcs, at)
-    }
-
-    fn pending(
-        &self, at: &str,
-    ) -> impl Future<Output = Result<Vec<vcs::Change>, vcs::Error>> + Send {
-        Vcs::pending(&self.vcs, at)
-    }
-
-    fn clone_repo(
-        &self, url: &str, at: &str, options: vcs::CloneOptions,
-    ) -> impl Future<Output = Result<(), vcs::Error>> + Send {
-        Vcs::clone_repo(&self.vcs, url, at, options)
-    }
-
-    fn fetch(
-        &self, repo: &str, remote: &str,
-    ) -> impl Future<Output = Result<(), vcs::Error>> + Send {
-        Vcs::fetch(&self.vcs, repo, remote)
-    }
-
-    fn label(
-        &self, repo: &str, name: &str, revision: &str,
-    ) -> impl Future<Output = Result<(), vcs::Error>> + Send {
-        Vcs::label(&self.vcs, repo, name, revision)
-    }
-
-    fn labelled(
-        &self, repo: &str, name: &str,
-    ) -> impl Future<Output = Result<String, vcs::Error>> + Send {
-        Vcs::labelled(&self.vcs, repo, name)
-    }
-
-    fn fetched(
-        &self, repo: &str, remote: &str, name: &str,
-    ) -> impl Future<Output = Result<String, vcs::Error>> + Send {
-        Vcs::fetched(&self.vcs, repo, remote, name)
-    }
-
-    fn push(
-        &self, repo: &str, remote: &str, label: &str,
-    ) -> impl Future<Output = Result<(), vcs::Error>> + Send {
-        Vcs::push(&self.vcs, repo, remote, label)
-    }
+pub async fn cli(provider: &Provider, argv: &[&str]) -> Response {
+    provider.cli(argv).await
 }
 
-impl<S: Send + Sync + 'static> Files for Provider<S> {
-    fn read(&self, at: &str, path: &str) -> impl Future<Output = Result<Vec<u8>, Error>> + Send {
-        Files::read(&self.files, at, path)
-    }
-
-    fn list(&self, at: &str, path: &str) -> impl Future<Output = Result<Vec<Entry>, Error>> + Send {
-        Files::list(&self.files, at, path)
-    }
-
-    fn write(
-        &self, at: &str, path: &str, bytes: &[u8],
-    ) -> impl Future<Output = Result<(), Error>> + Send {
-        Files::write(&self.files, at, path, bytes)
-    }
+pub fn digest(pair: &str) -> String {
+    format!("sha256:{}", pair.repeat(32))
 }
 
-// Runs one CLI invocation in-process, returning the raw response.
-pub async fn cli<S>(provider: &Provider<S>, argv: &[&str]) -> Response
-where
-    S: StateStore + BlobStore + Send + Sync + 'static,
-{
-    emery_cli::run(provider.clone(), argv.iter().copied()).await
-}
-
-// Builds a full-length `sha256:` digest from one repeated hex pair.
-pub fn digest(pair: &str) -> Digest {
-    format!("sha256:{}", pair.repeat(32)).parse().expect("a valid digest")
-}
-
-// Builds a claim of `kind` carrying one required extra.
 pub fn claim(kind: ClaimKind, id: &str, (key, value): (&str, &str)) -> Claim {
     Claim::new(kind)
         .with_id(id)
@@ -589,17 +484,143 @@ pub fn claim(kind: ClaimKind, id: &str, (key, value): (&str, &str)) -> Claim {
         .with_extra(key, value)
 }
 
-// Builds a requirement claim carrying its required `statement` extra.
 pub fn requirement(id: &str, statement: &str) -> Claim {
     claim(ClaimKind::Requirement, id, ("statement", statement))
 }
 
-// Builds a retirement claim carrying its required `statement` extra.
 pub fn retire(id: &str, statement: &str) -> Claim {
     claim(ClaimKind::Retire, id, ("statement", statement))
 }
 
-// Builds an evidence document over `claims`.
 pub const fn evidence(claims: Vec<Claim>) -> Evidence {
     Evidence { claims }
+}
+
+fn link_stores<
+    B: omnia::Provides<WasiModel>
+        + omnia::Provides<WasiKeyValue>
+        + omnia::Provides<WasiBlobStore>
+        + omnia::Provides<WasiOtel>
+        + omnia::Provides<WasiVcs>,
+>(
+    deployment: &mut omnia::Deployment<B>,
+) -> anyhow::Result<()> {
+    deployment.host::<WasiModel>()?;
+    deployment.host::<WasiKeyValue>()?;
+    deployment.host::<WasiBlobStore>()?;
+    deployment.host::<WasiOtel>()?;
+    deployment.host::<WasiVcs>()?;
+    Ok(())
+}
+
+fn response_of(run: Run) -> Response {
+    Response {
+        stdout: run.stdout.into_bytes(),
+        stderr: run.stderr.into_bytes(),
+        exit: run.status.code().try_into().unwrap_or(1),
+    }
+}
+
+pub fn builder_digest() -> String {
+    let bytes =
+        fs::read(test_programs::ADAPTER_SCRIPT_TARGET).expect("the scripted target adapter");
+    Digest::of(&bytes).to_string()
+}
+
+fn publish_adapters(store: &Scratch, registry: &Scratch, source: &Path, target: &Path) {
+    let root = store.path();
+    for reference in [
+        "acme:source@1.0.0",
+        "acme:source@0.1.0",
+        "acme:docs@1.0.0",
+        "acme:docsv99@1.0.0",
+        "acme:docs@1.2.0",
+        "acme:wiki@1.0.0",
+        "acme:wiki-live@1.0.0",
+        "acme:code@1.0.0",
+        "acme:api@1.0.0",
+        "acme:intent@1.0.0",
+        "acme:local@1.0.0",
+        "acme:builder@1.0.0",
+        "acme:builder@2.1.0",
+        "acme:builderv100@2.1.0",
+        "acme:builderb4@2.1.0",
+        "acme:builderb10@2.1.0",
+        "acme:target@0.1.0",
+        "emery:documentation@1.2.0",
+        "emery:intent@1.0.0",
+        "emery:demo@1.2.0",
+        "emery:docs@1.2.0",
+        "acme:ledger@2.1.0",
+    ] {
+        let wasm = if reference.starts_with("acme:builder") || reference == "acme:target@0.1.0" {
+            target
+        } else {
+            source
+        };
+        copy_pkg(root, reference, wasm);
+        publish_registry(registry.path(), reference, wasm);
+    }
+}
+
+fn publish_registry(root: &Path, reference: &str, wasm: &Path) {
+    let (package, version) = reference.split_once('@').expect("versioned reference");
+    let (namespace, name) = package.split_once(':').expect("namespaced reference");
+    let dir = root.join(namespace).join(name);
+    fs::create_dir_all(&dir).expect("registry package dir");
+    fs::copy(wasm, dir.join(format!("{version}.wasm"))).expect("publish to registry");
+}
+
+fn copy_pkg(store: &Path, reference: &str, wasm: &Path) {
+    let destination = store.join(stored_name(reference));
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent).expect("package dir");
+    }
+    fs::copy(wasm, &destination).expect("publish adapter");
+}
+
+fn stored_name(reference: &str) -> String {
+    let (package, version) = reference.split_once('@').expect("versioned reference");
+    format!("{}@{version}.wasm", package.replace(':', "_"))
+}
+
+fn seed_build_fixtures(root: &Path) {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/build");
+    let destination = root.join("tests/build");
+    copy_tree(&source, &destination);
+}
+
+fn copy_tree(source: &Path, destination: &Path) {
+    if source.is_dir() {
+        fs::create_dir_all(destination).expect("fixture dir");
+        for entry in fs::read_dir(source).expect("read fixtures") {
+            let entry = entry.expect("fixture entry");
+            let name = entry.file_name();
+            copy_tree(&entry.path(), &destination.join(name));
+        }
+    } else {
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).expect("fixture parent");
+        }
+        fs::copy(source, destination).expect("copy fixture");
+    }
+}
+
+fn deployment_command<'a>(argv: &'a [&'a str]) -> (String, Vec<&'a str>) {
+    match argv {
+        [] => ("emery".to_owned(), Vec::new()),
+        ["emery", rest @ ..] => ("emery".to_owned(), rest.to_vec()),
+        [cmd, rest @ ..] if cmd.contains(':') => (cmd.to_string(), rest.to_vec()),
+        all => ("emery".to_owned(), all.to_vec()),
+    }
+}
+
+fn local_registry(root: &Path) -> RegistryConfig {
+    format!(
+        "[namespace_registries]\nacme = \"registry.test\"\nemery = \"registry.test\"\n\n\
+         [registry.\"registry.test\"]\ndefault = \"local\"\n\n[registry.\"registry.test\".local]\n\
+         root = {:?}\n",
+        root.display()
+    )
+    .into()
 }

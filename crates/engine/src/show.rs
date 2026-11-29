@@ -9,10 +9,7 @@ use std::fmt::{self, Display, Formatter};
 use std::num::NonZeroUsize;
 
 use anyhow::Context as _;
-use emery_adapter::target::Target;
-use omnia_sdk::api::Context;
-use omnia_sdk::plugins::Digest;
-use omnia_sdk::{BlobStore, Error, Plugins, StateStore, Vcs, bad_request};
+use omnia_sdk::{Error, bad_request};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use strum::{AsRefStr, EnumString, VariantArray};
@@ -24,8 +21,8 @@ pub use crate::revision::{
     Amendment, AmendmentBase, BriefState, Change, ChangeClass, DesignDiff, PartChange, PartClass,
     SliceId, Waves,
 };
+use crate::store;
 use crate::vcs::TargetRef;
-use crate::{Files, store};
 
 /// Returns one document from the current revision, the staged candidate, or the staged amendment.
 ///
@@ -39,12 +36,12 @@ use crate::{Files, store};
 ///
 /// # Errors
 ///
-/// - Returns [`Error::NotFound`] with code `spec-not-generated` when the
+/// - Returns [`omnia_sdk::ErrorKind::NotFound`] with code `spec-not-generated` when the
 ///   repository holds no revision, naming a staged candidate where one
 ///   stands, and with code `nothing-staged` when [`ShowInput::staged`] is
 ///   set and no candidate is staged, or the amendment is asked for and none
 ///   is staged.
-/// - Returns [`Error::BadRequest`] with code `build-target-required` when
+/// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code `build-target-required` when
 ///   no target names the repository and the candidate is not asked for,
 ///   when [`ShowInput::staged`] is set for the
 ///   [`Schedule`](Artifact::Schedule), with code `amendment-pending` when a
@@ -52,43 +49,43 @@ use crate::{Files, store};
 ///   stands there, with code `spec-outdated` when the document read uses a
 ///   different grammar, and the classes [`apply`](crate::apply::apply)
 ///   reads the repository under otherwise.
-/// - Returns [`Error::ServerError`] when storage, validation, or serialisation
+/// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage, validation, or serialisation
 ///   fails.
-pub async fn show<P: Target + Plugins + StateStore + BlobStore + Vcs + Files>(
-    context: Context<P>, input: ShowInput,
-) -> Result<ShowOutput, Error> {
-    let store = context.provider();
-    if input.artifact == Artifact::Amendment {
-        let staged =
-            store::staged_amendment(store).await?.ok_or_else(store::no_amendment_staged)?;
-        tracing::debug!(amendment = %staged.id, "amendment read");
-        return ShowOutput::new(&staged.amendment, staged.id);
-    }
-    if input.artifact == Artifact::Schedule && input.staged {
-        return Err(bad_request!(
+pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
+    match input.artifact {
+        Artifact::Amendment => {
+            let staged = store::staged_amendment().await?.ok_or_else(store::no_amendment_staged)?;
+            tracing::debug!(amendment = %staged.id, "amendment read");
+            ShowOutput::new(&staged.amendment, staged.id)
+        }
+        Artifact::Spec => {
+            let (id, revision) = input.revision().await?;
+            ShowOutput::new(&revision.spec, id)
+        }
+        Artifact::Design => {
+            let (id, revision) = input.revision().await?;
+            ShowOutput::new(&revision.design, id)
+        }
+        Artifact::Plan => {
+            let (id, revision) = input.revision().await?;
+            ShowOutput::new(&revision.plan, id)
+        }
+        Artifact::Schedule if input.staged => Err(bad_request!(
             "`emery show schedule` cuts the sealed plan `emery build` reads, not the staged \
              candidate; inspect the staged parts with `emery show plan --staged`"
-        ));
-    }
-
-    let (id, revision) = input.revision(store).await?;
-    match input.artifact {
-        Artifact::Spec => ShowOutput::new(&revision.spec, id),
-        Artifact::Design => ShowOutput::new(&revision.design, id),
-        Artifact::Plan => ShowOutput::new(&revision.plan, id),
+        )),
         Artifact::Schedule => {
+            let (id, revision) = input.revision().await?;
             let (budget, source) = BudgetSource::resolve_with(
-                store,
                 input.budget,
                 input.budget_source,
                 input.adapter.as_ref(),
-                input.digest.as_ref(),
+                input.digest.as_deref(),
             )
             .await?;
             let schedule = Schedule::new(&revision, budget, source);
             ShowOutput::new(&schedule, id)
         }
-        Artifact::Amendment => unreachable!("handled above"),
     }
 }
 
@@ -129,7 +126,7 @@ pub struct ShowInput {
     pub adapter: Option<AdapterRef>,
     /// The `sha256:` digest the target adapter's component must resolve to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub digest: Option<Digest>,
+    pub digest: Option<String>,
 }
 
 impl ShowInput {
@@ -150,19 +147,17 @@ impl ShowInput {
     // The revision a document of `self.artifact` is read from, with its id:
     // the staged candidate, or the current revision of `self.target`'s
     // repository.
-    async fn revision<P: StateStore + BlobStore + Vcs + Files>(
-        &self, store: &P,
-    ) -> Result<(String, Revision), Error> {
+    async fn revision(&self) -> Result<(String, Revision), Error> {
         let (id, revision) = if self.staged {
-            let candidate = store::staged(store).await?.ok_or_else(store::nothing_staged)?;
+            let candidate = store::staged().await?.ok_or_else(store::nothing_staged)?;
             (candidate.id, candidate.revision)
         } else {
             let target =
                 self.target.as_ref().ok_or_else(|| store::target_required("`emery show`"))?;
             let repo = target.repo()?;
-            let standing = store::current(store, &repo).await?;
+            let standing = store::current(&repo).await?;
             let Some(current) = standing.current else {
-                return Err(store::not_generated(store, &standing).await);
+                return Err(store::not_generated(&standing).await);
             };
             (current.id, current.revision?)
         };

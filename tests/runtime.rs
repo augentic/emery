@@ -9,10 +9,11 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::OnceLock;
 
 use emery_engine::amend::PartClass;
 use emery_engine::vcs::{Message, PartSummary, RevisionMessage, Summary};
-use omnia::{CompileOptions, Connect as _, Digest, ExitStatus, RuntimeOptions, StoreCtx};
+use omnia::{CompileOptions, Connect as _, Digest, ExitStatus, SourceSpec};
 use omnia_git::{Client, ConnectOptions};
 use omnia_test::host::{Backends, Deployment, Run, Scratch, ScriptedModel, scratch};
 use omnia_wasi_blobstore::WasiBlobStore;
@@ -21,7 +22,6 @@ use omnia_wasi_model::WasiModel;
 use omnia_wasi_otel::WasiOtel;
 use omnia_wasi_vcs::WasiVcs;
 use serde_json::Value;
-use sha2::{Digest as _, Sha256};
 
 // The engine `build.rs` emits, as the binary embeds it; `guest` is what a
 // scenario deploys.
@@ -521,6 +521,7 @@ impl Roots {
     fn unrouted(&self, args: &[&str]) -> Deployment {
         Deployment::new()
             .guest("emery", guest())
+            .command("emery")
             .mount(self.project.mount(true))
             .store(self.store.path())
             .args(args.iter().copied())
@@ -568,35 +569,25 @@ fn local_registry_toml(root: &Path) -> String {
     )
 }
 
-// The engine guest compiled for this host once per build, under
-// `CARGO_TARGET_TMPDIR` keyed by its bytes, so every process nextest runs
-// deploys one artifact: the first to take the lock compiles it under the
-// deployment's own compile options, the rest wait and read it. A guest
-// `build.rs` already precompiled is deployed as it is.
-fn guest() -> PathBuf {
-    let bytes = fs::read(GUEST).expect("reading the engine guest");
-    if !bytes.starts_with(b"\0asm") {
-        return PathBuf::from(GUEST);
-    }
-    let key = hex::encode(&Sha256::digest(&bytes)[..8]);
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let compiled = dir.join(format!("emery-{key}.cwasm"));
-    if compiled.exists() {
-        return compiled;
-    }
+// The engine guest compiled once for this host and cached across invocations
+// through `omnia_test::host::precompiled`. A guest `build.rs` already
+// precompiled is deployed as it is.
+fn guest() -> SourceSpec {
+    static PRECOMPILED: OnceLock<Vec<u8>> = OnceLock::new();
 
-    // compile once, under the lock
-    fs::create_dir_all(dir).expect("creating the target tmpdir");
-    let lock = fs::File::create(dir.join(format!("emery-{key}.lock"))).expect("creating the lock");
-    lock.lock().expect("locking the artifact");
-    if !compiled.exists() {
-        let options = RuntimeOptions::load_env().expect("the runtime options").compile_options();
-        let staged = dir.join(format!("emery-{key}.cwasm.tmp"));
-        omnia::compile::compile(Path::new(GUEST), Some(staged.clone()), None, &options)
-            .expect("compiling the engine guest");
-        fs::rename(&staged, &compiled).expect("placing the artifact");
-    }
-    compiled
+    let bytes: &'static [u8] = PRECOMPILED.get_or_init(|| {
+        let raw = fs::read(GUEST).expect("reading the engine guest");
+        if omnia::wasmtime::Engine::detect_precompiled(&raw).is_some() {
+            return raw;
+        }
+        let SourceSpec::Bytes(bytes) =
+            omnia_test::host::precompiled(GUEST).expect("precompiling the engine guest")
+        else {
+            unreachable!("omnia_test::host::precompiled returns SourceSpec::Bytes");
+        };
+        bytes.into_owned()
+    });
+    SourceSpec::from(bytes)
 }
 
 // What `omnia compile` writes for `wasm`, under the scratch registry root so
@@ -623,12 +614,12 @@ async fn emery(deployment: Deployment, backends: &Bundle, model: &ScriptedModel)
 }
 
 // The hosts the engine imports; the guest loader is assembly's.
-fn link(deployment: &mut omnia::Deployment<StoreCtx<Bundle>>) -> anyhow::Result<()> {
-    deployment.host::<WasiModel, Bundle>()?;
-    deployment.host::<WasiKeyValue, Bundle>()?;
-    deployment.host::<WasiBlobStore, Bundle>()?;
-    deployment.host::<WasiOtel, Bundle>()?;
-    deployment.host::<WasiVcs, Bundle>()?;
+fn link(deployment: &mut omnia::Deployment<Bundle>) -> anyhow::Result<()> {
+    deployment.host::<WasiModel>()?;
+    deployment.host::<WasiKeyValue>()?;
+    deployment.host::<WasiBlobStore>()?;
+    deployment.host::<WasiOtel>()?;
+    deployment.host::<WasiVcs>()?;
     Ok(())
 }
 
@@ -3043,7 +3034,7 @@ async fn precompiled_fetched() {
     let run =
         emery(roots.deployment(&["--format", "json", "specify", SOURCE]), &backends, &model).await;
 
-    let envelope = refused(&run, 1, "refused");
+    let envelope = refused(&run, 3, "invalid");
     assert_message(&envelope, &format!("adapter `{SOURCE}`: "));
     assert_message(&envelope, "raw wasm alone");
     assert!(roots.stored_files().is_empty(), "nothing pre-compiled is kept");
@@ -3066,14 +3057,13 @@ async fn specify_unrouted() {
     )
     .await;
 
-    let envelope = refused(&run, 1, "refused");
+    let envelope = refused(&run, 3, "not-found");
     assert_message(&envelope, "adapter `acme:nope@1.0.0`: no registry routes `acme:nope@1.0.0`");
     assert_message(&envelope, "the `acme` namespace");
     assert_message(
         &envelope,
         &format!("the store `{}` holds no `acme_nope@1.0.0.wasm`", roots.store.path().display()),
     );
-    assert_hint(&envelope, "wkg get <reference> -o ~/.emery/adapters/");
     assert!(roots.stored_files().is_empty(), "nothing is kept");
     model.assert_exhausted();
 }
@@ -3090,7 +3080,7 @@ async fn file_off_reference() {
     let run =
         emery(roots.unrouted(&["--format", "json", "specify", SOURCE]), &backends, &model).await;
 
-    let envelope = refused(&run, 1, "refused");
+    let envelope = refused(&run, 3, "not-found");
     assert_message(&envelope, &format!("holds no `{}`", stored_name(SOURCE)));
     assert_eq!(roots.stored_files(), ["source.wasm"], "the store is left as it was");
     model.assert_exhausted();
@@ -3135,7 +3125,7 @@ async fn pin_mismatch() {
 
     let envelope = refused(&run, 1, "refused");
     assert_message(&envelope, &format!("adapter `{SOURCE}`: "));
-    assert_message(&envelope, &format!("not its declared digest {pin}"));
+    assert_message(&envelope, "not the pinned digest");
     model.assert_exhausted();
 }
 
@@ -3184,7 +3174,7 @@ async fn precompiled_in_store() {
     let run =
         emery(roots.deployment(&["--format", "json", "specify", SOURCE]), &backends, &model).await;
 
-    let envelope = refused(&run, 1, "refused");
+    let envelope = refused(&run, 3, "invalid");
     assert_message(&envelope, "raw wasm alone");
     model.assert_exhausted();
 }

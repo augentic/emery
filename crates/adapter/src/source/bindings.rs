@@ -25,11 +25,11 @@ mod generated {
     });
 }
 
-// The shared `types` interface, which the target axis binds through this
-// generation rather than its own.
-use omnia_sdk::{Error, bad_gateway, bad_request};
+use omnia_sdk::{Error, ErrorKind, bad_gateway, bad_request};
 
 use self::generated::emery::adapter::source as wit;
+// The shared `types` interface, which the target axis binds through this
+// generation rather than its own.
 pub use self::generated::emery::adapter::types;
 use crate::source::{
     Backing, Claim, ClaimKind, Evidence, SourceContent, SourceInput, SourceKind, SourceMetadata,
@@ -54,7 +54,7 @@ pub fn metadata(id: &str) -> SourceMetadata {
 pub async fn extract(id: &str, input: &SourceInput) -> Result<Evidence, Error> {
     let name = &input.name;
     let answer =
-        wit::extract(id.to_string(), input.clone().into()).await.map_err(|err| match err {
+        wit::extract(id.to_owned(), input.clone().into()).await.map_err(|err| match err {
             types::Error::InvalidRequest(detail) => {
                 bad_request!("adapter `{id}` for source `{name}`: {detail}")
             }
@@ -259,18 +259,16 @@ impl TryFrom<wit::Evidence> for Evidence {
     }
 }
 
-// The WIT variant carries the description alone; the lifts in
-// `Source::extract` and `Target::run` restore the class.
-impl From<omnia_sdk::Error> for types::Error {
-    fn from(error: omnia_sdk::Error) -> Self {
-        let description = error.description();
-        match error {
-            omnia_sdk::Error::BadRequest { .. } | omnia_sdk::Error::NotFound { .. } => {
+// The WIT variant carries the description alone; the lifts in `extract` and
+// `run` restore the class.
+impl From<Error> for types::Error {
+    fn from(error: Error) -> Self {
+        let description = error.description().to_owned();
+        match error.kind() {
+            ErrorKind::BadRequest | ErrorKind::NotFound | ErrorKind::Conflict => {
                 Self::InvalidRequest(description)
             }
-            omnia_sdk::Error::ServerError { .. } | omnia_sdk::Error::BadGateway { .. } => {
-                Self::Internal(description)
-            }
+            _ => Self::Internal(description),
         }
     }
 }

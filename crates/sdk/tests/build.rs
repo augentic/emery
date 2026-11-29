@@ -1,167 +1,56 @@
 //! Tests `target::build` report gating and file writing over a scripted model.
 
+#![cfg(not(target_arch = "wasm32"))]
+
+mod support;
+
 use std::fs;
-use std::num::NonZeroU32;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use emery_sdk::target::{
-    BuildContext, DesignType, Grant, Guarded, Marker, MergeRule, Metadata, Report, Requirement,
-    Scaffold, Scenario, Slice, TargetMetadata, metadata,
+    Grant, Guarded, Marker, MergeRule, Metadata, Report, Scaffold, Slice, TargetMetadata, metadata,
 };
-use emery_sdk::{Doc, Error};
-use omnia_sdk::model::ToolCall;
-use omnia_test::guest::ScriptedModel;
+use omnia_sdk::ErrorKind;
+use omnia_test::host::{Scratch, ScriptedModel, scratch};
 use omnia_test::{Seen, SeenFormat, SeenWorker};
+use support::build_fixtures::{VALID, designed, slice};
+use support::harness::{DriverRun, build};
+use test_programs::protocol::{BuildCheck, BuildOutcome, BuildScenario};
 
-const PROSE: &[Doc] = &[
-    Doc {
-        path: "build.md",
-        body: "BUILD",
-    },
-    Doc {
-        path: "references/layout.md",
-        body: "One module per requirement.",
-    },
-];
-
-const VALID: &str = r#"{"covered":["REQ-001","REQ-002"],"written":["src/orders.rs","Cargo.toml"]}"#;
-
-fn requirement(id: &str, subject: &str, statement: &str, when: &str, then: &str) -> Requirement {
-    Requirement {
-        id: id.to_owned(),
-        subject: subject.to_owned(),
-        statement: vec![statement.to_owned()],
-        scenarios: vec![Scenario {
-            name: subject.rsplit('.').next().unwrap_or(subject).to_owned(),
-            given: Vec::new(),
-            when: when.to_owned(),
-            then: then.to_owned(),
-            and: Vec::new(),
-        }],
-        trigger: None,
-    }
-}
-
-fn slice() -> Slice {
-    Slice {
-        id: "SLICE-001".to_owned(),
-        part: "PART-001".to_owned(),
-        name: "orders".to_owned(),
-        index: 1,
-        count: 1,
-        base: "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".to_owned(),
-        requirements: vec![
-            requirement(
-                "REQ-001",
-                "orders.create",
-                "Orders are created.",
-                "an order is placed",
-                "it is created",
-            ),
-            requirement(
-                "REQ-002",
-                "orders.list",
-                "Orders are listed.",
-                "the orders are asked for",
-                "each is listed",
-            ),
-        ],
-        types: vec![DesignType {
-            key: "orders.order".to_owned(),
-            signature: "interface Order { id: string }".to_owned(),
-        }],
-        brief: vec!["Build the orders module.".to_owned()],
-        spec: "## REQ-001\n\nOrders are created.\n\n## REQ-002\n\nOrders are listed.\n".to_owned(),
-        design: "## Types\n\n`Order`\n".to_owned(),
-        plan: "## SLICE-001 orders\n\nBuild the orders module.\n".to_owned(),
-    }
-}
-
-async fn ask(model: &ScriptedModel, slice: &Slice, workspace: &str) -> Result<Report, Error> {
-    ask_as(model, slice, workspace, &[]).await
+async fn ask(project: &Scratch, model: &ScriptedModel, slice: &Slice) -> Report {
+    build(project, &BuildScenario::new(slice.clone()), model.clone()).await.report()
 }
 
 async fn ask_as(
-    model: &ScriptedModel, slice: &Slice, workspace: &str, grants: &[Grant],
-) -> Result<Report, Error> {
-    ask_checked(model, slice, workspace, grants, |_| Ok(Vec::new())).await
-}
-
-async fn ask_checked(
-    model: &ScriptedModel, slice: &Slice, workspace: &str, grants: &[Grant],
-    check: impl FnMut(&Report) -> Result<Vec<String>, Error> + Send,
-) -> Result<Report, Error> {
-    ask_scaffolded(model, slice, workspace, grants, None, check).await
+    project: &Scratch, model: &ScriptedModel, slice: &Slice, grants: &[Grant],
+) -> Report {
+    let scenario = BuildScenario::new(slice.clone()).with_grants(grants);
+    build(project, &scenario, model.clone()).await.report()
 }
 
 async fn ask_scaffolded(
-    model: &ScriptedModel, slice: &Slice, workspace: &str, grants: &[Grant], brief: Option<&str>,
-    check: impl FnMut(&Report) -> Result<Vec<String>, Error> + Send,
-) -> Result<Report, Error> {
-    let scaffold = brief.map(|brief| Scaffold {
-        brief,
+    project: &Scratch, model: &ScriptedModel, slice: &Slice, brief: &str,
+) -> Report {
+    let scaffold = Scaffold {
+        brief: brief.to_owned(),
         ..Scaffold::default()
-    });
-    ask_guarded(model, slice, workspace, grants, scaffold, check).await
+    };
+    ask_guarded(project, model, slice, scaffold).await
 }
 
 async fn ask_guarded(
-    model: &ScriptedModel, slice: &Slice, workspace: &str, grants: &[Grant],
-    scaffold: Option<Scaffold<'_>>,
-    check: impl FnMut(&Report) -> Result<Vec<String>, Error> + Send,
-) -> Result<Report, Error> {
-    let ctx = BuildContext {
-        adapter_id: "target:probe",
-        slice,
-        workspace,
-        grants,
-        model,
-        scaffold: None,
-    };
-    let ctx = scaffold.map_or(ctx, |scaffold| ctx.with_scaffold(scaffold));
-    emery_sdk::target::build(&ctx, PROSE, check).await
+    project: &Scratch, model: &ScriptedModel, slice: &Slice, scaffold: Scaffold,
+) -> Report {
+    let scenario = BuildScenario::new(slice.clone()).with_scaffold(scaffold);
+    build(project, &scenario, model.clone()).await.report()
 }
 
-// Writes files beneath `root` with the content given, so a report naming
-// them passes the tree rule and a write over them meets what they hold.
-fn write<'a>(root: &Path, files: impl IntoIterator<Item = (&'a str, &'a str)>) {
-    for (file, content) in files {
-        let path = root.join(file);
-        fs::create_dir_all(path.parent().expect("a file has a parent")).expect("written dir");
-        fs::write(path, content).expect("written file");
-    }
-}
-
-// Writes empty files beneath `root`.
-fn seed<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) {
-    write(root, files.into_iter().map(|file| (file, "")));
-}
-
-fn write_files(id: &str, files: &[(&str, &str)]) -> ToolCall {
-    let files: Vec<_> = files
-        .iter()
-        .map(|(path, content)| serde_json::json!({ "path": path, "content": content }))
-        .collect();
-    ToolCall {
-        id: id.to_owned(),
-        name: "write_files".to_owned(),
-        arguments: serde_json::json!({ "files": files }).to_string(),
-    }
-}
-
-fn edit_files(id: &str, edits: &[(&str, &str, &str)]) -> ToolCall {
-    let edits: Vec<_> = edits
-        .iter()
-        .map(|(path, find, replace)| {
-            serde_json::json!({ "path": path, "find": find, "replace": replace })
-        })
-        .collect();
-    ToolCall {
-        id: id.to_owned(),
-        name: "edit_files".to_owned(),
-        arguments: serde_json::json!({ "edits": edits }).to_string(),
-    }
+async fn ask_checked(
+    project: &Scratch, model: &ScriptedModel, slice: &Slice, check: BuildCheck,
+) -> DriverRun<BuildOutcome> {
+    let scenario = BuildScenario::new(slice.clone()).with_check(check);
+    build(project, &scenario, model.clone()).await
 }
 
 fn names(dir: &Path) -> Vec<String> {
@@ -173,18 +62,48 @@ fn names(dir: &Path) -> Vec<String> {
     names
 }
 
+fn stage<'a>(root: &Path, files: impl IntoIterator<Item = (&'a str, &'a str)>) {
+    for (file, content) in files {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().expect("a file has a parent")).expect("written dir");
+        fs::write(path, content).expect("written file");
+    }
+}
+
+fn seed<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) {
+    stage(root, files.into_iter().map(|file| (file, "")));
+}
+
+fn write_files(files: &[(&str, &str)]) -> (String, String) {
+    let files: Vec<_> = files
+        .iter()
+        .map(|(path, content)| serde_json::json!({ "path": path, "content": content }))
+        .collect();
+    ("write_files".to_owned(), serde_json::json!({ "files": files }).to_string())
+}
+
+fn edit_files(edits: &[(&str, &str, &str)]) -> (String, String) {
+    let edits: Vec<_> = edits
+        .iter()
+        .map(|(path, find, replace)| {
+            serde_json::json!({ "path": path, "find": find, "replace": replace })
+        })
+        .collect();
+    ("edit_files".to_owned(), serde_json::json!({ "edits": edits }).to_string())
+}
+
 // The turn carries the slice's three documents, the lend, writable, and the
 // write tool beside the reference tools; the answer is steered by the report
 // schema.
 #[tokio::test]
 async fn request_shape() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    seed(tmp.path(), ["src/orders.rs", "Cargo.toml"]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
+    let host_root = project.path().to_str().expect("UTF-8 scratch root");
+    seed(project.path(), ["src/orders.rs", "Cargo.toml"]);
     let model = ScriptedModel::answering([VALID]);
     let slice = slice();
 
-    let report = ask(&model, &slice, root).await.expect("accepted");
+    let report = ask(&project, &model, &slice).await;
     assert_eq!(report.covered, ["REQ-001", "REQ-002"]);
     assert_eq!(report.written, ["Cargo.toml", "src/orders.rs"], "`written` is answered sorted");
 
@@ -192,7 +111,8 @@ async fn request_shape() {
     assert_eq!(seen.len(), 1);
     let request = &seen[0];
     assert_eq!(request.system.as_deref(), Some("BUILD"));
-    assert_eq!(request.workspace.as_deref(), Some(root), "the tree is lent");
+    assert_eq!(request.workspace.as_deref(), Some(""), "the tree is lent");
+    assert_eq!(model.lent(), [Some(project.path().to_path_buf())], "the tree is lent");
     assert_eq!(request.worker, None, "no grants put no worker grant");
     assert_eq!(request.tools, ["list_docs", "read_doc", "write_files", "edit_files"]);
     assert!(request.check, "acceptance is the check");
@@ -258,7 +178,7 @@ async fn request_shape() {
         ),
         "{user}"
     );
-    assert!(!user.contains(root), "the lend carries the root, not the brief: {user}");
+    assert!(!user.contains(host_root), "the lend carries the root, not the brief: {user}");
     assert!(user.ends_with("rather than claim what the tree does not hold."), "{user}");
     model.assert_exhausted();
 }
@@ -267,14 +187,14 @@ async fn request_shape() {
 // rules and default slice budget beside the SDK's version pin.
 #[test]
 fn target_metadata() {
-    const RULES: &[MergeRule] = &[MergeRule::ours("Cargo.lock")];
+    let rules = vec![MergeRule::ours("Cargo.lock")];
     let declared = Metadata {
-        rules: RULES,
-        grants: &[],
-        budget: NonZeroU32::new(12),
+        rules: rules.clone(),
+        grants: Vec::new(),
+        budget: Some(12),
     };
     let lowered = TargetMetadata::from(declared);
-    assert_eq!(lowered, metadata(RULES, NonZeroU32::new(12)));
+    assert_eq!(lowered, metadata(rules, Some(12)));
     assert_eq!(lowered.emery_version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
     assert_eq!(lowered.merge_rules, [MergeRule::ours("Cargo.lock")]);
     assert_eq!(lowered.budget, Some(12));
@@ -286,9 +206,8 @@ fn target_metadata() {
 // rather than writing them over; the tools and the lend are the same.
 #[tokio::test]
 async fn build_scaffolded() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    seed(tmp.path(), ["src/orders.rs", "Cargo.toml"]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
+    seed(project.path(), ["src/orders.rs", "Cargo.toml"]);
     let model = ScriptedModel::answering([VALID]);
     let scaffold = "- `src/orders.rs`: scaffolded; fill `todo!(\"REQ-001 orders.create: the \
                     handler\")`\n- `Cargo.toml`: held\n\n";
@@ -297,9 +216,7 @@ async fn build_scaffolded() {
     slice.index = 2;
     slice.count = 3;
 
-    ask_scaffolded(&model, &slice, root, &[], Some(scaffold), |_| Ok(Vec::new()))
-        .await
-        .expect("accepted");
+    ask_scaffolded(&project, &model, &slice, scaffold).await;
 
     let seen = model.seen();
     assert_eq!(seen.len(), 1);
@@ -328,39 +245,17 @@ async fn build_scaffolded() {
     model.assert_exhausted();
 }
 
-// The design the engine renders, with a data type per role the brief's cut
-// decides over: one the slice owns, one another slice owns that the
-// slice's text names, one nothing of the slice names, and a mechanism.
-const DESIGN: &str = "# Design\n\n## Domain model\n\nThe shapes the system stores.\n\nType: \
-                      orders.order\n```\ninterface Order {\n  id: string;\n\n  lines: \
-                      OrderLine[];\n}\n```\n\nType: orders.order-line\n```\ninterface OrderLine \
-                      {\n  sku: string;\n}\n```\n\nType: billing.Invoice (src/billing.ts#L3)\n\
-                      ```\ninterface Invoice {\n  total: number;\n}\n```\n\nType: start.Config \
-                      (mechanism)\n```\nclass Config {\n  readonly port: number;\n}\n```\n\n## \
-                      APIs and integrations\n\nThe store holds every order.\n";
-
-// The slice over `DESIGN`, owning `orders.order` with the design's
-// signature, whose `lines` field spells the `order-line` type.
-fn designed() -> Slice {
-    let mut slice = slice();
-    DESIGN.clone_into(&mut slice.design);
-    "interface Order {\n  id: string;\n\n  lines: OrderLine[];\n}"
-        .clone_into(&mut slice.types[0].signature);
-    slice
-}
-
 // With nothing scaffolded, the design keeps every paragraph, the owned type
 // whole, the type the owned signature names whole, and the mechanism, and
 // leaves out the type nothing of the slice spells, listing it by key.
 #[tokio::test]
 async fn design_cut() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    seed(tmp.path(), ["src/orders.rs", "Cargo.toml"]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
+    seed(project.path(), ["src/orders.rs", "Cargo.toml"]);
     let model = ScriptedModel::answering([VALID]);
     let slice = designed();
 
-    ask(&model, &slice, root).await.expect("accepted");
+    ask(&project, &model, &slice).await;
 
     let seen = model.seen();
     let user = &seen[0].messages[0];
@@ -386,22 +281,18 @@ async fn design_cut() {
 // it names stays whole.
 #[tokio::test]
 async fn design_cut_scaffolded() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    seed(tmp.path(), ["src/orders.rs", "Cargo.toml"]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
+    seed(project.path(), ["src/orders.rs", "Cargo.toml"]);
     let model = ScriptedModel::answering([VALID]);
     let slice = designed();
-    let types = ["orders.order".to_owned(), "start.Config".to_owned()];
     let scaffold = Scaffold {
-        brief: "- `src/orders.rs`: scaffolded, `Order` laid; an `Invoice` is read as a value.\n",
-        passages: "",
-        files: &[],
-        types: &types,
+        brief: "- `src/orders.rs`: scaffolded, `Order` laid; an `Invoice` is read as a value.\n"
+            .to_owned(),
+        types: vec!["orders.order".to_owned(), "start.Config".to_owned()],
+        ..Scaffold::default()
     };
 
-    ask_guarded(&model, &slice, root, &[], Some(scaffold), |_| Ok(Vec::new()))
-        .await
-        .expect("accepted");
+    ask_guarded(&project, &model, &slice, scaffold).await;
 
     let seen = model.seen();
     let user = &seen[0].messages[0];
@@ -426,23 +317,20 @@ async fn design_cut_scaffolded() {
 // names is left out of the design's cut as if nothing named it.
 #[tokio::test]
 async fn design_cut_passages() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    seed(tmp.path(), ["src/orders.rs", "Cargo.toml"]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
+    seed(project.path(), ["src/orders.rs", "Cargo.toml"]);
     let model = ScriptedModel::answering([VALID]);
     let slice = designed();
-    let files = [Guarded::new("src/orders.rs", ["REQ-001"])];
     let scaffold = Scaffold {
-        brief: "- `src/orders.rs`: scaffolded\n",
+        brief: "- `src/orders.rs`: scaffolded\n".to_owned(),
         passages: "From the references, for this slice:\n\n## A probe\n\nAn `Invoice` is read as \
-                   a value and answered whole.\n",
-        files: &files,
-        types: &[],
+                   a value and answered whole.\n"
+            .to_owned(),
+        files: vec![Guarded::new("src/orders.rs", ["REQ-001"])],
+        ..Scaffold::default()
     };
 
-    ask_guarded(&model, &slice, root, &[], Some(scaffold), |_| Ok(Vec::new()))
-        .await
-        .expect("accepted");
+    ask_guarded(&project, &model, &slice, scaffold).await;
 
     let seen = model.seen();
     let user = &seen[0].messages[0];
@@ -469,9 +357,8 @@ async fn design_cut_passages() {
 // `order-line`, while `order lines` does.
 #[tokio::test]
 async fn design_cut_phrase() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    seed(tmp.path(), ["src/orders.rs", "Cargo.toml"]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
+    seed(project.path(), ["src/orders.rs", "Cargo.toml"]);
     let mut apart = designed();
     "interface Order {\n  id: string;\n}".clone_into(&mut apart.types[0].signature);
     "## SLICE-001 orders\n\nBuild the orders module. Each line of the listing is one order.\n"
@@ -481,7 +368,7 @@ async fn design_cut_phrase() {
         .clone_into(&mut together.plan);
 
     let model = ScriptedModel::answering([VALID]);
-    ask(&model, &apart, root).await.expect("accepted");
+    ask(&project, &model, &apart).await;
     let user = &model.seen()[0].messages[0];
     assert!(
         user.contains(
@@ -493,7 +380,7 @@ async fn design_cut_phrase() {
     model.assert_exhausted();
 
     let model = ScriptedModel::answering([VALID]);
-    ask(&model, &together, root).await.expect("accepted");
+    ask(&project, &model, &together).await;
     let user = &model.seen()[0].messages[0];
     assert!(
         user.contains(
@@ -519,55 +406,40 @@ async fn design_cut_phrase() {
 // section.
 #[tokio::test]
 async fn write_scaffolded_drop() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let project = scratch();
     let skeleton = "pub fn create() {\n    todo!(\"REQ-001 orders.create: the handler\")\n}\n";
-    write(tmp.path(), [("src/orders.rs", skeleton), ("Cargo.toml", "[package]\n")]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    stage(project.path(), [("src/orders.rs", skeleton), ("Cargo.toml", "[package]\n")]);
     let model =
         ScriptedModel::answering([r#"{"covered":["REQ-001"],"written":["src/orders.rs"]}"#])
             .calling(
                 0,
                 [
-                    write_files(
-                        "1",
-                        &[
-                            ("src/orders.rs", "pub fn create() {}\n"),
-                            ("src/lib.rs", "pub mod orders;\n"),
-                        ],
-                    ),
-                    ToolCall {
-                        id: "2".to_owned(),
-                        name: "write_files".to_owned(),
-                        arguments: r#"{"delete":["./src/orders.rs"]}"#.to_owned(),
-                    },
-                    edit_files(
-                        "3",
-                        &[(
-                            "src/orders.rs",
-                            "todo!(\"REQ-001 orders.create: the handler\")",
-                            "Ok(())",
-                        )],
-                    ),
-                    write_files("4", &[("src/lib.rs", "pub mod orders;\n")]),
+                    write_files(&[
+                        ("src/orders.rs", "pub fn create() {}\n"),
+                        ("src/lib.rs", "pub mod orders;\n"),
+                    ]),
+                    ("write_files".to_owned(), r#"{"delete":["./src/orders.rs"]}"#.to_owned()),
+                    edit_files(&[(
+                        "src/orders.rs",
+                        "todo!(\"REQ-001 orders.create: the handler\")",
+                        "Ok(())",
+                    )]),
+                    write_files(&[("src/lib.rs", "pub mod orders;\n")]),
                 ],
             );
-    let files = [
-        Guarded::new("src/orders.rs", ["pub fn create", "REQ-001 orders.create"]),
-        Guarded::new("Cargo.toml", Vec::<String>::new()),
-    ];
     let scaffold = Scaffold {
-        brief: "- `src/orders.rs`: scaffolded\n- `Cargo.toml`: held\n",
-        passages: "",
-        files: &files,
-        types: &[],
+        brief: "- `src/orders.rs`: scaffolded\n- `Cargo.toml`: held\n".to_owned(),
+        files: vec![
+            Guarded::new("src/orders.rs", ["pub fn create", "REQ-001 orders.create"]),
+            Guarded::new("Cargo.toml", Vec::<String>::new()),
+        ],
+        ..Scaffold::default()
     };
 
-    let report = ask_guarded(&model, &slice(), root, &[], Some(scaffold), |_| Ok(Vec::new()))
-        .await
-        .expect("accepted");
+    let report = ask_guarded(&project, &model, &slice(), scaffold).await;
     assert_eq!(report.written, ["src/lib.rs", "src/orders.rs"]);
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/orders.rs")).expect("edited"),
+        fs::read_to_string(project.path().join("src/orders.rs")).expect("edited"),
         "pub fn create() {\n    Ok(())\n}\n",
         "the skeleton is edited, never written over"
     );
@@ -620,15 +492,14 @@ async fn write_scaffolded_drop() {
 // other. A refusal names at most ten dropped tokens and counts the rest.
 #[tokio::test]
 async fn write_scaffolded_kept() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let project = scratch();
     let skeleton = "pub fn create() {\n    todo!(\"REQ-001 orders.create: the handler\")\n}\n";
     let listing = "pub mod orders;\n// token1 token2 token3 token4 token5 token6 token7 token8 \
                    token9 token10 token11 token12\n";
-    write(
-        tmp.path(),
+    stage(
+        project.path(),
         [("src/orders.rs", skeleton), ("Cargo.toml", "[package]\n"), ("src/lib.rs", listing)],
     );
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
     let filled = "//! Orders.\n\npub fn create() -> Result<(), Error> {\n    // REQ-001 \
                   orders.create: the handler\n    Ok(())\n}\n";
     let tokens: Vec<String> = (1..=12).map(|n| format!("token{n}")).collect();
@@ -637,41 +508,37 @@ async fn write_scaffolded_kept() {
             .calling(
                 0,
                 [
-                    write_files("1", &[("src/orders.rs", filled)]),
-                    write_files("2", &[("src/orders/mod.rs", "pub struct Order;\n")]),
-                    write_files("3", &[("Cargo.toml", "[package]\nname = \"orders\"\n")]),
-                    write_files("4", &[("src/lib.rs", "pub mod orders;\npub mod billing;\n")]),
+                    write_files(&[("src/orders.rs", filled)]),
+                    write_files(&[("src/orders/mod.rs", "pub struct Order;\n")]),
+                    write_files(&[("Cargo.toml", "[package]\nname = \"orders\"\n")]),
+                    write_files(&[("src/lib.rs", "pub mod orders;\npub mod billing;\n")]),
                 ],
             );
-    let files = [
-        Guarded::new("src/orders.rs", ["pub fn create", "REQ-001 orders.create"]),
-        Guarded::new("src/orders/mod.rs", ["pub struct Order"]),
-        Guarded::new("Cargo.toml", Vec::<String>::new()),
-        Guarded::new("src/lib.rs", tokens),
-    ];
     let scaffold = Scaffold {
-        brief: "- `src/orders.rs`: scaffolded\n",
-        passages: "",
-        files: &files,
-        types: &[],
+        brief: "- `src/orders.rs`: scaffolded\n".to_owned(),
+        files: vec![
+            Guarded::new("src/orders.rs", ["pub fn create", "REQ-001 orders.create"]),
+            Guarded::new("src/orders/mod.rs", ["pub struct Order"]),
+            Guarded::new("Cargo.toml", Vec::<String>::new()),
+            Guarded::new("src/lib.rs", tokens),
+        ],
+        ..Scaffold::default()
     };
 
-    let report = ask_guarded(&model, &slice(), root, &[], Some(scaffold), |_| Ok(Vec::new()))
-        .await
-        .expect("accepted");
+    let report = ask_guarded(&project, &model, &slice(), scaffold).await;
     assert_eq!(report.written, ["Cargo.toml", "src/orders.rs", "src/orders/mod.rs"]);
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/orders.rs")).expect("written"),
+        fs::read_to_string(project.path().join("src/orders.rs")).expect("written"),
         filled,
         "a whole write keeping the tokens lands"
     );
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/orders/mod.rs")).expect("written"),
+        fs::read_to_string(project.path().join("src/orders/mod.rs")).expect("written"),
         "pub struct Order;\n",
         "a guarded path the tree lacked is written"
     );
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/lib.rs")).expect("held"),
+        fs::read_to_string(project.path().join("src/lib.rs")).expect("held"),
         listing,
         "the refused write lands nothing"
     );
@@ -698,10 +565,9 @@ async fn write_scaffolded_kept() {
 // whose entry drops a token is refused for the content alone.
 #[tokio::test]
 async fn write_scaffolded_edit() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let project = scratch();
     let skeleton = "pub fn create() {\n    todo!(\"REQ-001 orders.create: the handler\")\n}\n";
-    write(tmp.path(), [("src/orders.rs", skeleton)]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    stage(project.path(), [("src/orders.rs", skeleton)]);
     let filled = "//! Orders.\n\npub fn create() -> Result<(), Error> {\n    // REQ-001 \
                   orders.create: the handler\n    Ok(())\n}\n";
     let model =
@@ -709,40 +575,34 @@ async fn write_scaffolded_edit() {
             .calling(
             0,
             [
-                ToolCall {
-                    id: "1".to_owned(),
-                    name: "write_files".to_owned(),
-                    arguments: serde_json::json!({
+                (
+                    "write_files".to_owned(),
+                    serde_json::json!({
                         "files": [{ "path": "src/orders.rs", "content": "pub fn create() {}\n" }],
                         "delete": ["src/orders.rs"],
                     })
                     .to_string(),
-                },
-                ToolCall {
-                    id: "2".to_owned(),
-                    name: "write_files".to_owned(),
-                    arguments: serde_json::json!({
+                ),
+                (
+                    "write_files".to_owned(),
+                    serde_json::json!({
                         "files": [{ "path": "src/orders.rs", "content": filled }],
                         "delete": ["./src/orders.rs"],
                     })
                     .to_string(),
-                },
+                ),
             ],
         );
-    let files = [Guarded::new("src/orders.rs", ["pub fn create", "REQ-001 orders.create"])];
     let scaffold = Scaffold {
-        brief: "- `src/orders.rs`: scaffolded\n",
-        passages: "",
-        files: &files,
-        types: &[],
+        brief: "- `src/orders.rs`: scaffolded\n".to_owned(),
+        files: vec![Guarded::new("src/orders.rs", ["pub fn create", "REQ-001 orders.create"])],
+        ..Scaffold::default()
     };
 
-    let report = ask_guarded(&model, &slice(), root, &[], Some(scaffold), |_| Ok(Vec::new()))
-        .await
-        .expect("accepted");
+    let report = ask_guarded(&project, &model, &slice(), scaffold).await;
     assert_eq!(report.written, ["src/orders.rs"]);
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/orders.rs")).expect("replaced"),
+        fs::read_to_string(project.path().join("src/orders.rs")).expect("replaced"),
         filled,
         "the entry replaces the file, and the delete removes nothing"
     );
@@ -772,28 +632,22 @@ async fn write_scaffolded_edit() {
 // host's to apply.
 #[tokio::test]
 async fn worker_grant() {
-    const CARGO: Grant = Grant {
-        egress: &["index.crates.io", "static.crates.io"],
-        read: &["~/.cargo/bin"],
-        env: &[],
-    };
-    const RUSTUP: Grant = Grant {
-        egress: &[],
-        read: &["~/.rustup", "~/.cargo/bin"],
-        env: &[("RUSTUP_HOME", "~/.rustup")],
-    };
-    const GRANTS: &[Grant] = &[CARGO, RUSTUP];
-    let tmp = tempfile::tempdir().expect("tempdir");
-    seed(tmp.path(), ["src/orders.rs", "Cargo.toml"]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let grants = [
+        Grant::new().egress(["index.crates.io", "static.crates.io"]).read(["~/.cargo/bin"]),
+        Grant::new().read(["~/.rustup", "~/.cargo/bin"]).env([("RUSTUP_HOME", "~/.rustup")]),
+    ];
+    let project = scratch();
+
+    seed(project.path(), ["src/orders.rs", "Cargo.toml"]);
     let model = ScriptedModel::answering([VALID]);
     let slice = slice();
 
-    ask_as(&model, &slice, root, GRANTS).await.expect("accepted");
+    ask_as(&project, &model, &slice, &grants).await;
 
     let seen = model.seen();
     assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].workspace.as_deref(), Some(root));
+    assert_eq!(seen[0].workspace.as_deref(), Some(""));
+    assert_eq!(model.lent(), [Some(project.path().to_path_buf())], "the tree is lent");
     assert_eq!(
         seen[0].worker,
         Some(SeenWorker {
@@ -812,33 +666,32 @@ async fn worker_grant() {
 // entry at or above half, lands.
 #[tokio::test]
 async fn write_halved_file() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let project = scratch();
     let whole = "pub struct Order;\npub struct Line;\npub struct Total;\n";
-    write(tmp.path(), [("src/orders.rs", whole), ("src/empty.rs", "")]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    stage(project.path(), [("src/orders.rs", whole), ("src/empty.rs", "")]);
     let model = ScriptedModel::answering([r#"{"covered":["REQ-001"],"written":["src/orders.rs"]}"#])
         .calling(
             0,
             [
-                write_files("1", &[("src/orders.rs", ""), ("src/lib.rs", "pub mod orders;\n")]),
-                write_files("2", &[("src/orders.rs", "pub struct Order;\n")]),
-                ToolCall {
-                    id: "3".to_owned(),
-                    name: "write_files".to_owned(),
-                    arguments: r#"{"files":{"path":"src/orders.rs","content":"pub struct Order;\n","shrink":true}}"#.to_owned(),
-                },
-                write_files("4", &[("src/orders.rs", "pub struct Order; pub struct Line;\n")]),
-                write_files("5", &[("src/empty.rs", "")]),
+                write_files(&[("src/orders.rs", ""), ("src/lib.rs", "pub mod orders;\n")]),
+                write_files(&[("src/orders.rs", "pub struct Order;\n")]),
+                (
+                    "write_files".to_owned(),
+                    r#"{"files":{"path":"src/orders.rs","content":"pub struct Order;\n","shrink":true}}"#
+                        .to_owned(),
+                ),
+                write_files(&[("src/orders.rs", "pub struct Order; pub struct Line;\n")]),
+                write_files(&[("src/empty.rs", "")]),
             ],
         );
 
-    let report = ask(&model, &slice(), root).await.expect("accepted");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, ["src/empty.rs", "src/orders.rs"]);
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/orders.rs")).expect("written"),
+        fs::read_to_string(project.path().join("src/orders.rs")).expect("written"),
         "pub struct Order; pub struct Line;\n"
     );
-    assert!(!tmp.path().join("src/lib.rs").exists(), "a refused call lands nothing");
+    assert!(!project.path().join("src/lib.rs").exists(), "a refused call lands nothing");
 
     let exchanges = model.exchanges();
     assert_eq!(exchanges.len(), 6, "five calls, then the check");
@@ -879,17 +732,16 @@ async fn write_halved_file() {
 // trims a file lands without `shrink`.
 #[tokio::test]
 async fn write_minor_shrink() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    write(tmp.path(), [("src/orders.rs", "pub struct Order;\npub struct Line;\n")]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
+    stage(project.path(), [("src/orders.rs", "pub struct Order;\npub struct Line;\n")]);
     let model =
         ScriptedModel::answering([r#"{"covered":["REQ-001"],"written":["src/orders.rs"]}"#])
-            .calling(0, [write_files("1", &[("src/orders.rs", "pub struct Order;\n")])]);
+            .calling(0, [write_files(&[("src/orders.rs", "pub struct Order;\n")])]);
 
-    let report = ask(&model, &slice(), root).await.expect("accepted");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, ["src/orders.rs"]);
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/orders.rs")).expect("written"),
+        fs::read_to_string(project.path().join("src/orders.rs")).expect("written"),
         "pub struct Order;\n"
     );
 
@@ -908,24 +760,20 @@ async fn write_minor_shrink() {
 // before the call.
 #[tokio::test]
 async fn write_empty_new_file() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
     let model = ScriptedModel::answering([r#"{"covered":["REQ-001"],"written":["src/mod.rs"]}"#])
         .calling(
             0,
-            [write_files(
-                "1",
-                &[
-                    ("src/mod.rs", ""),
-                    ("src/draft.rs", "pub struct Draft;\n"),
-                    ("src/draft.rs", ""),
-                ],
-            )],
+            [write_files(&[
+                ("src/mod.rs", ""),
+                ("src/draft.rs", "pub struct Draft;\n"),
+                ("src/draft.rs", ""),
+            ])],
         );
 
-    let report = ask(&model, &slice(), root).await.expect("accepted");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, ["src/draft.rs", "src/mod.rs"]);
-    assert_eq!(fs::read_to_string(tmp.path().join("src/draft.rs")).expect("written"), "");
+    assert_eq!(fs::read_to_string(project.path().join("src/draft.rs")).expect("written"), "");
 
     let exchanges = model.exchanges();
     assert_eq!(exchanges.len(), 2, "the write, then the check");
@@ -944,40 +792,39 @@ async fn write_empty_new_file() {
 // tree does in the answer.
 #[tokio::test]
 async fn edit_tool() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    write(
-        tmp.path(),
+    let project = scratch();
+    stage(
+        project.path(),
         [
             ("src/orders.rs", "pub struct Order;\npub fn total(&token: &str) {}\n"),
             ("Cargo.toml", "[package]\nname = \"orders\"\n"),
         ],
     );
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
     let model =
         ScriptedModel::answering([r#"{"covered":["REQ-001"],"written":["src/orders.rs"]}"#])
             .calling(
                 0,
-                [edit_files(
-                    "1",
-                    &[
-                        ("./src//orders.rs", "&token", "token"),
-                        (
-                            "src/orders.rs",
-                            "pub fn total(token: &str) {}",
-                            "pub fn total(token: &str) -> u32 { 0 }",
-                        ),
-                        ("Cargo.toml", "name = \"orders\"\n", ""),
-                    ],
-                )],
+                [edit_files(&[
+                    ("./src//orders.rs", "&token", "token"),
+                    (
+                        "src/orders.rs",
+                        "pub fn total(token: &str) {}",
+                        "pub fn total(token: &str) -> u32 { 0 }",
+                    ),
+                    ("Cargo.toml", "name = \"orders\"\n", ""),
+                ])],
             );
 
-    let report = ask(&model, &slice(), root).await.expect("accepted");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, ["Cargo.toml", "src/orders.rs"], "an edited file is written");
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/orders.rs")).expect("edited"),
+        fs::read_to_string(project.path().join("src/orders.rs")).expect("edited"),
         "pub struct Order;\npub fn total(token: &str) -> u32 { 0 }\n"
     );
-    assert_eq!(fs::read_to_string(tmp.path().join("Cargo.toml")).expect("edited"), "[package]\n");
+    assert_eq!(
+        fs::read_to_string(project.path().join("Cargo.toml")).expect("edited"),
+        "[package]\n"
+    );
 
     let exchanges = model.exchanges();
     assert_eq!(exchanges.len(), 2, "the edit, then the check");
@@ -994,33 +841,28 @@ async fn edit_tool() {
 // in the call included; an empty `find` is refused the same way.
 #[tokio::test]
 async fn edit_ambiguous() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let project = scratch();
     let before = "pub struct Order;\npub struct Line;\n";
-    write(tmp.path(), [("src/orders.rs", before)]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    stage(project.path(), [("src/orders.rs", before)]);
     let model = ScriptedModel::answering([r#"{"covered":["REQ-001"],"written":[]}"#]).calling(
         0,
         [
-            edit_files(
-                "1",
-                &[
-                    ("src/orders.rs", "Order", "Purchase"),
-                    ("src/orders.rs", "pub struct", "pub(crate) struct"),
-                    ("src/orders.rs", "struct Total", "struct Sum"),
-                    ("src/orders.rs", "", "x"),
-                ],
-            ),
-            ToolCall {
-                id: "2".to_owned(),
-                name: "edit_files".to_owned(),
-                arguments: r#"{"edits":[]}"#.to_owned(),
-            },
+            edit_files(&[
+                ("src/orders.rs", "Order", "Purchase"),
+                ("src/orders.rs", "pub struct", "pub(crate) struct"),
+                ("src/orders.rs", "struct Total", "struct Sum"),
+                ("src/orders.rs", "", "x"),
+            ]),
+            ("edit_files".to_owned(), r#"{"edits":[]}"#.to_owned()),
         ],
     );
 
-    let report = ask(&model, &slice(), root).await.expect("accepted");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, Vec::<String>::new());
-    assert_eq!(fs::read_to_string(tmp.path().join("src/orders.rs")).expect("as it was"), before);
+    assert_eq!(
+        fs::read_to_string(project.path().join("src/orders.rs")).expect("as it was"),
+        before
+    );
 
     let exchanges = model.exchanges();
     assert_eq!(exchanges.len(), 3, "two calls, then the check");
@@ -1047,12 +889,12 @@ async fn edit_ambiguous() {
 // when no line holds it; and the file's emptiness.
 #[tokio::test]
 async fn edit_nearest_line() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let project = scratch();
     let create = "pub fn create() {\n    let order = Order::new();\n    order.save()?;\n    \
                   Ok(())\n}\n";
     let twice = "fn a() {\n    x();\n}\nfn b() {\n    x();\n    y();\n}\n";
-    write(
-        tmp.path(),
+    stage(
+        project.path(),
         [
             ("src/lib.rs", "//! Orders.\n//!\n//! The crate.\npub mod orders;\n"),
             ("src/create.rs", create),
@@ -1063,29 +905,25 @@ async fn edit_nearest_line() {
             ("src/empty.rs", ""),
         ],
     );
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
     let model = ScriptedModel::answering([r#"{"covered":["REQ-001"],"written":[]}"#]).calling(
         0,
-        [edit_files(
-            "1",
-            &[
-                ("src/lib.rs", "//! Orders.\n\n//! The crate.", "//! Orders.\n//!\n//! A crate."),
-                (
-                    "src/create.rs",
-                    "pub fn create() {\n    let order = Order::new();\n    order.save();\n    \
+        [edit_files(&[
+            ("src/lib.rs", "//! Orders.\n\n//! The crate.", "//! Orders.\n//!\n//! A crate."),
+            (
+                "src/create.rs",
+                "pub fn create() {\n    let order = Order::new();\n    order.save();\n    \
                      Ok(())\n}",
-                    "pub fn create() {}",
-                ),
-                ("src/twice.rs", "    x();\n    y();\n    z();", "    z();"),
-                ("src/last.rs", "  pub struct B;\n}", "pub struct B;"),
-                ("src/ends.rs", "pub struct A;\npub struct B;\npub struct C;", "pub struct C;"),
-                ("src/one.rs", "pub struct Uno;", "pub struct One;"),
-                ("src/empty.rs", "x", "y"),
-            ],
-        )],
+                "pub fn create() {}",
+            ),
+            ("src/twice.rs", "    x();\n    y();\n    z();", "    z();"),
+            ("src/last.rs", "  pub struct B;\n}", "pub struct B;"),
+            ("src/ends.rs", "pub struct A;\npub struct B;\npub struct C;", "pub struct C;"),
+            ("src/one.rs", "pub struct Uno;", "pub struct One;"),
+            ("src/empty.rs", "x", "y"),
+        ])],
     );
 
-    let report = ask(&model, &slice(), root).await.expect("accepted");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, Vec::<String>::new());
 
     let exchanges = model.exchanges();
@@ -1109,7 +947,6 @@ async fn edit_nearest_line() {
     );
     model.assert_exhausted();
 }
-
 // A `find` that matches nowhere as written matches with its layout
 // whitespace read past: a one-line `todo!("…")` meets the three lines the
 // formatter broke it over, the indentation before the opening line is
@@ -1120,7 +957,7 @@ async fn edit_nearest_line() {
 // places modulo layout, is refused as one as written is.
 #[tokio::test]
 async fn edit_relaid() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let project = scratch();
     let module = "pub(crate) async fn read(input: ReadInput) -> Output {\n    \
                   let _ = (&input, &context);\n    \
                   todo!(\n        \"REQ-001 orders.read: the handler\"\n    )\n}\n\n\
@@ -1131,8 +968,8 @@ async fn edit_relaid() {
                  )\n}\n";
     let literal = "fn c() {\n    say(\"two  spaces\")\n}\n";
     let words = "pub struct Order;\npubstruct Line;\n";
-    write(
-        tmp.path(),
+    stage(
+        project.path(),
         [
             ("src/orders.rs", module),
             ("src/twice.rs", twice),
@@ -1140,38 +977,34 @@ async fn edit_relaid() {
             ("src/words.rs", words),
         ],
     );
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
     let model = ScriptedModel::answering([r#"{"covered":["REQ-001"],"written":[]}"#]).calling(
         0,
         [
-            edit_files(
-                "1",
-                &[
-                    (
-                        "src/orders.rs",
-                        "    let _ = (&input, &context);\n    todo!(\"REQ-001 orders.read: the \
+            edit_files(&[
+                (
+                    "src/orders.rs",
+                    "    let _ = (&input, &context);\n    todo!(\"REQ-001 orders.read: the \
                          handler\")",
-                        "    let _ = &context;\n    Ok(Output::from(input))",
-                    ),
-                    (
-                        "src/orders.rs",
-                        "// REQ-002 orders.list: the statement\npub fn list() {\n    let \
+                    "    let _ = &context;\n    Ok(Output::from(input))",
+                ),
+                (
+                    "src/orders.rs",
+                    "// REQ-002 orders.list: the statement\npub fn list() {\n    let \
                          store_up = probe(\"SELECT 1\").await;\n    ",
-                        "// REQ-002 orders.list: the statement\npub fn list() {\n    let \
+                    "// REQ-002 orders.list: the statement\npub fn list() {\n    let \
                          store_up = probe(\"SELECT 1\").await.is_ok();\n    ",
-                    ),
-                ],
-            ),
-            edit_files("2", &[("src/twice.rs", "todo!(\"x\")", "x()")]),
-            edit_files("3", &[("src/literal.rs", "say(\"two spaces\")", "say(\"two\")")]),
-            edit_files("4", &[("src/words.rs", "pub struct Line;", "pub struct Row;")]),
+                ),
+            ]),
+            edit_files(&[("src/twice.rs", "todo!(\"x\")", "x()")]),
+            edit_files(&[("src/literal.rs", "say(\"two spaces\")", "say(\"two\")")]),
+            edit_files(&[("src/words.rs", "pub struct Line;", "pub struct Row;")]),
         ],
     );
 
-    let report = ask(&model, &slice(), root).await.expect("accepted");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, ["src/orders.rs"]);
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/orders.rs")).expect("edited"),
+        fs::read_to_string(project.path().join("src/orders.rs")).expect("edited"),
         "pub(crate) async fn read(input: ReadInput) -> Output {\n    \
          let _ = &context;\n    Ok(Output::from(input))\n}\n\n\
          // REQ-002 orders.list: the statement\n\
@@ -1182,7 +1015,7 @@ async fn edit_relaid() {
     for untouched in [("src/twice.rs", twice), ("src/literal.rs", literal), ("src/words.rs", words)]
     {
         assert_eq!(
-            fs::read_to_string(tmp.path().join(untouched.0)).expect("as it was"),
+            fs::read_to_string(project.path().join(untouched.0)).expect("as it was"),
             untouched.1
         );
     }
@@ -1219,25 +1052,21 @@ async fn edit_relaid() {
 // their indentation read past.
 #[tokio::test]
 async fn edit_nearest_broken() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let project = scratch();
     let module = "fn a() {\n    todo!(\n        \"REQ-001 orders.create: the handler\"\n    \
                   )\n}\nfn b() {\n    todo!(\n        \"REQ-002 orders.list: the handler\"\n    \
                   )\n}\n";
     let indented = "fn c() {\n        let x = 1;\n        let y = 2;\n}\n";
-    write(tmp.path(), [("src/orders.rs", module), ("src/indented.rs", indented)]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    stage(project.path(), [("src/orders.rs", module), ("src/indented.rs", indented)]);
     let model = ScriptedModel::answering([r#"{"covered":["REQ-001"],"written":[]}"#]).calling(
         0,
-        [edit_files(
-            "1",
-            &[
-                ("src/orders.rs", "todo!(\"REQ-002 orders.list: the hander\")", "Ok(())"),
-                ("src/indented.rs", "fn c() {\n    let x = 1;\n    let y = 3;", "fn c() {}"),
-            ],
-        )],
+        [edit_files(&[
+            ("src/orders.rs", "todo!(\"REQ-002 orders.list: the hander\")", "Ok(())"),
+            ("src/indented.rs", "fn c() {\n    let x = 1;\n    let y = 3;", "fn c() {}"),
+        ])],
     );
 
-    let report = ask(&model, &slice(), root).await.expect("accepted");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, Vec::<String>::new());
 
     let exchanges = model.exchanges();
@@ -1261,7 +1090,7 @@ async fn edit_nearest_broken() {
 // naming the marker.
 #[tokio::test]
 async fn edit_marker_key() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let project = scratch();
     let module = "pub(crate) async fn create(input: CreateInput) -> Output {\n    \
                   let _ = (&input, &context);\n    \
                   todo!(\n        \"REQ-001 orders.create: the handler\"\n    )\n}\n\n\
@@ -1269,32 +1098,28 @@ async fn edit_marker_key() {
     let tests = "#[tokio::test]\n#[ignore = \"REQ-001 create: unfilled\"]\nasync fn create() {\n    \
                  let provider = provider();\n    let _ = &provider;\n    \
                  todo!(\"REQ-001 create: arrange, act, assert\")\n}\n";
-    write(tmp.path(), [("src/orders.rs", module), ("tests/orders.rs", tests)]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    stage(project.path(), [("src/orders.rs", module), ("tests/orders.rs", tests)]);
     let model = ScriptedModel::answering([
         r#"{"covered":["REQ-001"],"written":["src/orders.rs"]}"#,
     ])
     .calling(
         0,
         [
-            edit_files(
-                "1",
-                &[
-                    (
-                        "src/orders.rs",
-                        "REQ-001 orders.create: the handler",
-                        "    let _ = &context;\n    Ok(Output::from(input))",
-                    ),
-                    ("src/orders.rs", " REQ-002 orders.list: the behaviour ", "    Ok(())"),
-                    (
-                        "tests/orders.rs",
-                        "REQ-001 create: unfilled",
-                        "async fn create() {\n    let (status, _) = send(provider()).await;\n    \
+            edit_files(&[
+                (
+                    "src/orders.rs",
+                    "REQ-001 orders.create: the handler",
+                    "    let _ = &context;\n    Ok(Output::from(input))",
+                ),
+                ("src/orders.rs", " REQ-002 orders.list: the behaviour ", "    Ok(())"),
+                (
+                    "tests/orders.rs",
+                    "REQ-001 create: unfilled",
+                    "async fn create() {\n    let (status, _) = send(provider()).await;\n    \
                              assert_eq!(status, 201);\n}",
-                    ),
-                ],
-            ),
-            edit_files("2", &[("src/orders.rs", "REQ-001 orders.create: the handler", "")]),
+                ),
+            ]),
+            edit_files(&[("src/orders.rs", "REQ-001 orders.create: the handler", "")]),
         ],
     );
     let files = [
@@ -1318,25 +1143,22 @@ async fn edit_marker_key() {
         )]),
     ];
     let scaffold = Scaffold {
-        brief: "- `src/orders.rs`: scaffolded\n- `tests/orders.rs`: scaffolded\n",
-        passages: "",
-        files: &files,
-        types: &[],
+        brief: "- `src/orders.rs`: scaffolded\n- `tests/orders.rs`: scaffolded\n".to_owned(),
+        files: files.into(),
+        ..Scaffold::default()
     };
 
-    let report = ask_guarded(&model, &slice(), root, &[], Some(scaffold), |_| Ok(Vec::new()))
-        .await
-        .expect("accepted");
+    let report = ask_guarded(&project, &model, &slice(), scaffold).await;
     assert_eq!(report.written, ["src/orders.rs", "tests/orders.rs"]);
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/orders.rs")).expect("edited"),
+        fs::read_to_string(project.path().join("src/orders.rs")).expect("edited"),
         "pub(crate) async fn create(input: CreateInput) -> Output {\n    \
          let _ = &context;\n    Ok(Output::from(input))\n}\n\n\
          pub fn total() {\n    Ok(())\n}\n",
         "each block is replaced whole, the re-laid one included"
     );
     assert_eq!(
-        fs::read_to_string(tmp.path().join("tests/orders.rs")).expect("edited"),
+        fs::read_to_string(project.path().join("tests/orders.rs")).expect("edited"),
         "#[tokio::test]\nasync fn create() {\n    let (status, _) = send(provider()).await;\n    \
          assert_eq!(status, 201);\n}\n",
         "the test's block is replaced from its `#[ignore]` line"
@@ -1360,9 +1182,9 @@ async fn edit_marker_key() {
 // one.
 #[tokio::test]
 async fn edit_marker_scoped() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    write(
-        tmp.path(),
+    let project = scratch();
+    stage(
+        project.path(),
         [
             (
                 "src/orders.rs",
@@ -1371,11 +1193,8 @@ async fn edit_marker_scoped() {
             ("tests/orders.rs", "#[tokio::test]\nasync fn create() {}\n"),
         ],
     );
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
-    let model = ScriptedModel::answering([r#"{"covered":["REQ-001"],"written":[]}"#]).calling(
-        0,
-        [edit_files("1", &[("tests/orders.rs", "REQ-002 orders.list: the behaviour", "")])],
-    );
+    let model = ScriptedModel::answering([r#"{"covered":["REQ-001"],"written":[]}"#])
+        .calling(0, [edit_files(&[("tests/orders.rs", "REQ-002 orders.list: the behaviour", "")])]);
     let files = [
         Guarded::new("src/orders.rs", ["REQ-002 orders.list"]).with_markers([Marker::new(
             "REQ-002 orders.list: the behaviour",
@@ -1384,15 +1203,12 @@ async fn edit_marker_scoped() {
         Guarded::new("tests/orders.rs", Vec::<String>::new()),
     ];
     let scaffold = Scaffold {
-        brief: "- `src/orders.rs`: scaffolded\n- `tests/orders.rs`: scaffolded\n",
-        passages: "",
-        files: &files,
-        types: &[],
+        brief: "- `src/orders.rs`: scaffolded\n- `tests/orders.rs`: scaffolded\n".to_owned(),
+        files: files.into(),
+        ..Scaffold::default()
     };
 
-    let report = ask_guarded(&model, &slice(), root, &[], Some(scaffold), |_| Ok(Vec::new()))
-        .await
-        .expect("accepted");
+    let report = ask_guarded(&project, &model, &slice(), scaffold).await;
     assert_eq!(report.written, Vec::<String>::new());
 
     let exchanges = model.exchanges();
@@ -1420,28 +1236,24 @@ async fn edit_marker_scoped() {
 // refuses, refuses the call whole as a write there would.
 #[tokio::test]
 async fn edit_unheld() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    write(tmp.path(), [("src/orders.rs", "pub struct Order;\n")]);
-    symlink("orders.rs", tmp.path().join("src/link.rs")).expect("file symlink");
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
+    stage(project.path(), [("src/orders.rs", "pub struct Order;\n")]);
+    symlink("orders.rs", project.path().join("src/link.rs")).expect("file symlink");
     let model = ScriptedModel::answering([r#"{"covered":["REQ-001"],"written":[]}"#]).calling(
         0,
-        [edit_files(
-            "1",
-            &[
-                ("src/orders.rs", "Order", "Purchase"),
-                ("src/missing.rs", "Order", "Purchase"),
-                ("src/link.rs", "Order", "Purchase"),
-                ("../outside.rs", "Order", "Purchase"),
-                (".emery/storage/x", "Order", "Purchase"),
-            ],
-        )],
+        [edit_files(&[
+            ("src/orders.rs", "Order", "Purchase"),
+            ("src/missing.rs", "Order", "Purchase"),
+            ("src/link.rs", "Order", "Purchase"),
+            ("../outside.rs", "Order", "Purchase"),
+            (".emery/storage/x", "Order", "Purchase"),
+        ])],
     );
 
-    let report = ask(&model, &slice(), root).await.expect("accepted");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, Vec::<String>::new());
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/orders.rs")).expect("as it was"),
+        fs::read_to_string(project.path().join("src/orders.rs")).expect("as it was"),
         "pub struct Order;\n"
     );
 
@@ -1462,46 +1274,41 @@ async fn edit_unheld() {
 // content does; the report naming what was written is accepted.
 #[tokio::test]
 async fn write_tool() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
     let model = ScriptedModel::answering([
         r#"{"covered":["REQ-001"],"written":["src/orders.rs","Cargo.toml"]}"#,
     ])
     .calling(
         0,
         [
-            write_files(
-                "1",
-                &[("./src//orders.rs", "pub struct Order;\n"), ("Cargo.toml", "[package]\n")],
-            ),
-            write_files(
-                "2",
-                &[
-                    ("src/lib.rs", "pub mod orders;\n"),
-                    ("../escape.rs", ""),
-                    (".emery/storage/x", ""),
-                    ("docs/spec.md", ""),
-                    ("spec/spec.json", ""),
-                ],
-            ),
-            ToolCall {
-                id: "3".to_owned(),
-                name: "write_files".to_owned(),
-                arguments: r#"{"files":[{"path":"src/lib.rs"}]}"#.to_owned(),
-            },
-            write_files("4", &[]),
+            write_files(&[
+                ("./src//orders.rs", "pub struct Order;\n"),
+                ("Cargo.toml", "[package]\n"),
+            ]),
+            write_files(&[
+                ("src/lib.rs", "pub mod orders;\n"),
+                ("../escape.rs", ""),
+                (".emery/storage/x", ""),
+                ("docs/spec.md", ""),
+                ("spec/spec.json", ""),
+            ]),
+            ("write_files".to_owned(), r#"{"files":[{"path":"src/lib.rs"}]}"#.to_owned()),
+            write_files(&[]),
         ],
     );
 
-    let report = ask(&model, &slice(), root).await.expect("accepted");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, ["Cargo.toml", "src/orders.rs"]);
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/orders.rs")).expect("written"),
+        fs::read_to_string(project.path().join("src/orders.rs")).expect("written"),
         "pub struct Order;\n"
     );
-    assert_eq!(fs::read_to_string(tmp.path().join("Cargo.toml")).expect("written"), "[package]\n");
-    assert_eq!(names(tmp.path()), ["Cargo.toml", "src"], "the one accepted call lands alone");
-    assert_eq!(names(&tmp.path().join("src")), ["orders.rs"], "the refused call wrote nothing");
+    assert_eq!(
+        fs::read_to_string(project.path().join("Cargo.toml")).expect("written"),
+        "[package]\n"
+    );
+    assert_eq!(names(project.path()), ["Cargo.toml", "src"], "the one accepted call lands alone");
+    assert_eq!(names(&project.path().join("src")), ["orders.rs"], "the refused call wrote nothing");
 
     let exchanges = model.exchanges();
     assert_eq!(exchanges.len(), 5, "four tool calls, then the check");
@@ -1532,29 +1339,29 @@ async fn write_tool() {
 // is, in the order the call spells it.
 #[tokio::test]
 async fn write_map_shape() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
     let model = ScriptedModel::answering([
         r#"{"covered":["REQ-001"],"written":["src/orders.rs","Cargo.toml"]}"#,
     ])
     .calling(
         0,
-        [ToolCall {
-            id: "1".to_owned(),
-            name: "write_files".to_owned(),
-            arguments:
-                r#"{"files":{"src/orders.rs":"pub struct Order;\n","Cargo.toml":"[package]\n"}}"#
-                    .to_owned(),
-        }],
+        [(
+            "write_files".to_owned(),
+            r#"{"files":{"src/orders.rs":"pub struct Order;\n","Cargo.toml":"[package]\n"}}"#
+                .to_owned(),
+        )],
     );
 
-    let report = ask(&model, &slice(), root).await.expect("accepted");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, ["Cargo.toml", "src/orders.rs"]);
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/orders.rs")).expect("written"),
+        fs::read_to_string(project.path().join("src/orders.rs")).expect("written"),
         "pub struct Order;\n"
     );
-    assert_eq!(fs::read_to_string(tmp.path().join("Cargo.toml")).expect("written"), "[package]\n");
+    assert_eq!(
+        fs::read_to_string(project.path().join("Cargo.toml")).expect("written"),
+        "[package]\n"
+    );
 
     let exchanges = model.exchanges();
     assert_eq!(exchanges.len(), 2, "the write, then the check");
@@ -1570,54 +1377,50 @@ async fn write_map_shape() {
 // spelling no JSON is refused naming the shapes expected.
 #[tokio::test]
 async fn write_string_shape() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
     let model = ScriptedModel::answering([
         r#"{"covered":["REQ-001"],"written":["src/orders.rs","Cargo.toml","src/lib.rs"]}"#,
     ])
     .calling(
         0,
         [
-            ToolCall {
-                id: "1".to_owned(),
-                name: "write_files".to_owned(),
-                arguments: serde_json::json!({
+            (
+                "write_files",
+                serde_json::json!({
                     "files": r#"[{"path":"src/orders.rs","content":"pub struct Order;\n"}]"#
                 })
                 .to_string(),
-            },
-            ToolCall {
-                id: "2".to_owned(),
-                name: "write_files".to_owned(),
-                arguments: serde_json::json!({ "files": r#"{"Cargo.toml":"[package]\n"}"# })
-                    .to_string(),
-            },
-            ToolCall {
-                id: "3".to_owned(),
-                name: "write_files".to_owned(),
-                arguments: serde_json::json!({
+            ),
+            (
+                "write_files",
+                serde_json::json!({ "files": r#"{"Cargo.toml":"[package]\n"}"# }).to_string(),
+            ),
+            (
+                "write_files",
+                serde_json::json!({
                     "files": r#"{"path":"src/lib.rs","content":"pub mod orders;\n"}"#
                 })
                 .to_string(),
-            },
-            ToolCall {
-                id: "4".to_owned(),
-                name: "write_files".to_owned(),
-                arguments: serde_json::json!({ "files": "src/lib.rs: pub mod orders;" })
-                    .to_string(),
-            },
+            ),
+            (
+                "write_files",
+                serde_json::json!({ "files": "src/lib.rs: pub mod orders;" }).to_string(),
+            ),
         ],
     );
 
-    let report = ask(&model, &slice(), root).await.expect("accepted");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, ["Cargo.toml", "src/lib.rs", "src/orders.rs"]);
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/orders.rs")).expect("written"),
+        fs::read_to_string(project.path().join("src/orders.rs")).expect("written"),
         "pub struct Order;\n"
     );
-    assert_eq!(fs::read_to_string(tmp.path().join("Cargo.toml")).expect("written"), "[package]\n");
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/lib.rs")).expect("written"),
+        fs::read_to_string(project.path().join("Cargo.toml")).expect("written"),
+        "[package]\n"
+    );
+    assert_eq!(
+        fs::read_to_string(project.path().join("src/lib.rs")).expect("written"),
         "pub mod orders;\n"
     );
 
@@ -1656,52 +1459,39 @@ async fn write_string_shape() {
 // `files` and a bare entry is refused whole.
 #[tokio::test]
 async fn write_object_shape() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
     let model = ScriptedModel::answering([
         r#"{"covered":["REQ-001"],"written":["src/orders.rs"]}"#,
     ])
     .calling(
         0,
         [
-            ToolCall {
-                id: "1".to_owned(),
-                name: "write_files".to_owned(),
-                arguments: r#"{"files":{"path":"src/orders.rs","content":"pub struct Order;\n"}}"#
+            (
+                "write_files".to_owned(),
+                r#"{"files":{"path":"src/orders.rs","content":"pub struct Order;\n"}}"#.to_owned(),
+            ),
+            ("write_files".to_owned(), r#"{"files":{"path":"src/lib.rs"}}"#.to_owned()),
+            (
+                "write_files".to_owned(),
+                r#"{"files":{"path":"src/lib.rs","content":"","mode":"644"}}"#.to_owned(),
+            ),
+            (
+                "write_files".to_owned(),
+                r#"{"path":"src/lib.rs","content":"pub mod orders;\n","delete":["src/old.rs"]}"#
                     .to_owned(),
-            },
-            ToolCall {
-                id: "2".to_owned(),
-                name: "write_files".to_owned(),
-                arguments: r#"{"files":{"path":"src/lib.rs"}}"#.to_owned(),
-            },
-            ToolCall {
-                id: "3".to_owned(),
-                name: "write_files".to_owned(),
-                arguments: r#"{"files":{"path":"src/lib.rs","content":"","mode":"644"}}"#
+            ),
+            (
+                "write_files".to_owned(),
+                r#"{"files":[{"path":"src/a.rs","content":""}],"path":"src/b.rs","content":""}"#
                     .to_owned(),
-            },
-            ToolCall {
-                id: "4".to_owned(),
-                name: "write_files".to_owned(),
-                arguments:
-                    r#"{"path":"src/lib.rs","content":"pub mod orders;\n","delete":["src/old.rs"]}"#
-                        .to_owned(),
-            },
-            ToolCall {
-                id: "5".to_owned(),
-                name: "write_files".to_owned(),
-                arguments:
-                    r#"{"files":[{"path":"src/a.rs","content":""}],"path":"src/b.rs","content":""}"#
-                        .to_owned(),
-            },
+            ),
         ],
     );
 
-    let report = ask(&model, &slice(), root).await.expect("accepted");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, ["src/lib.rs", "src/orders.rs"]);
-    assert_eq!(names(tmp.path()), ["src"], "no file named `path` or `content`");
-    assert_eq!(names(&tmp.path().join("src")), ["lib.rs", "orders.rs"]);
+    assert_eq!(names(project.path()), ["src"], "no file named `path` or `content`");
+    assert_eq!(names(&project.path().join("src")), ["lib.rs", "orders.rs"]);
 
     let exchanges = model.exchanges();
     assert_eq!(exchanges.len(), 6, "five calls, then the check");
@@ -1731,53 +1521,43 @@ async fn write_object_shape() {
 // bare edit is refused whole.
 #[tokio::test]
 async fn edit_object_shape() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    write(tmp.path(), [("src/orders.rs", "pub struct Order;\npub struct Line;\n")]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
+    stage(project.path(), [("src/orders.rs", "pub struct Order;\npub struct Line;\n")]);
     let model =
         ScriptedModel::answering([r#"{"covered":["REQ-001"],"written":["src/orders.rs"]}"#])
             .calling(
-            0,
-            [
-                ToolCall {
-                    id: "1".to_owned(),
-                    name: "edit_files".to_owned(),
-                    arguments:
+                0,
+                [
+                    (
+                        "edit_files".to_owned(),
                         r#"{"edits":{"path":"src/orders.rs","find":"Order","replace":"Purchase"}}"#
                             .to_owned(),
-                },
-                ToolCall {
-                    id: "2".to_owned(),
-                    name: "edit_files".to_owned(),
-                    arguments: r#"{"path":"src/orders.rs","find":"Line","replace":"Item"}"#
-                        .to_owned(),
-                },
-                ToolCall {
-                    id: "3".to_owned(),
-                    name: "edit_files".to_owned(),
-                    arguments: r#"{"edits":{"path":"src/orders.rs","replace":"Row"}}"#.to_owned(),
-                },
-                ToolCall {
-                    id: "4".to_owned(),
-                    name: "edit_files".to_owned(),
-                    arguments:
+                    ),
+                    (
+                        "edit_files".to_owned(),
+                        r#"{"path":"src/orders.rs","find":"Line","replace":"Item"}"#.to_owned(),
+                    ),
+                    (
+                        "edit_files".to_owned(),
+                        r#"{"edits":{"path":"src/orders.rs","replace":"Row"}}"#.to_owned(),
+                    ),
+                    (
+                        "edit_files".to_owned(),
                         r#"{"path":"src/orders.rs","find":"Item","replace":"Row","mode":"644"}"#
                             .to_owned(),
-                },
-                ToolCall {
-                    id: "5".to_owned(),
-                    name: "edit_files".to_owned(),
-                    arguments:
+                    ),
+                    (
+                        "edit_files".to_owned(),
                         r#"{"edits":[],"path":"src/orders.rs","find":"Item","replace":"Row"}"#
                             .to_owned(),
-                },
-            ],
-        );
+                    ),
+                ],
+            );
 
-    let report = ask(&model, &slice(), root).await.expect("accepted");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, ["src/orders.rs"]);
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/orders.rs")).expect("edited"),
+        fs::read_to_string(project.path().join("src/orders.rs")).expect("edited"),
         "pub struct Purchase;\npub struct Item;\n",
         "the two bare edits landed and the three refused calls changed nothing"
     );
@@ -1807,42 +1587,35 @@ async fn edit_object_shape() {
 // expected.
 #[tokio::test]
 async fn edit_string_shape() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    write(tmp.path(), [("src/orders.rs", "pub struct Order;\npub struct Line;\n")]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
+    stage(project.path(), [("src/orders.rs", "pub struct Order;\npub struct Line;\n")]);
     let model =
         ScriptedModel::answering([r#"{"covered":["REQ-001"],"written":["src/orders.rs"]}"#])
             .calling(
             0,
             [
-                ToolCall {
-                    id: "1".to_owned(),
-                    name: "edit_files".to_owned(),
-                    arguments: serde_json::json!({
+                (
+                    "edit_files",
+                    serde_json::json!({
                         "edits": r#"[{"path":"src/orders.rs","find":"Order","replace":"Purchase"}]"#
                     })
                     .to_string(),
-                },
-                ToolCall {
-                    id: "2".to_owned(),
-                    name: "edit_files".to_owned(),
-                    arguments: serde_json::json!({
+                ),
+                (
+                    "edit_files",
+                    serde_json::json!({
                         "edits": r#"{"path":"src/orders.rs","find":"Line","replace":"Item"}"#
                     })
                     .to_string(),
-                },
-                ToolCall {
-                    id: "3".to_owned(),
-                    name: "edit_files".to_owned(),
-                    arguments: serde_json::json!({ "edits": "replace Item with Row" }).to_string(),
-                },
+                ),
+                ("edit_files", serde_json::json!({ "edits": "replace Item with Row" }).to_string()),
             ],
         );
 
-    let report = ask(&model, &slice(), root).await.expect("accepted");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, ["src/orders.rs"]);
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/orders.rs")).expect("edited"),
+        fs::read_to_string(project.path().join("src/orders.rs")).expect("edited"),
         "pub struct Purchase;\npub struct Item;\n"
     );
 
@@ -1877,15 +1650,13 @@ async fn edit_string_shape() {
 // a link names no regular file.
 #[tokio::test]
 async fn write_through_symlink() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let outside = tmp.path().join("outside");
+    let project = scratch();
+    let outside = project.path().join("outside");
     fs::create_dir(&outside).expect("outside dir");
     fs::write(outside.join("config"), "[core]\n").expect("outside file");
-    let tree = tmp.path().join("tree");
-    seed(&tree, ["src/real.rs"]);
-    symlink("../outside", tree.join("link")).expect("dir symlink");
-    symlink("../../outside/config", tree.join("src/config")).expect("file symlink");
-    let root = tree.to_str().expect("a UTF-8 scratch root");
+    seed(project.path(), ["src/real.rs"]);
+    symlink("outside", project.path().join("link")).expect("dir symlink");
+    symlink("../outside/config", project.path().join("src/config")).expect("file symlink");
     let model = ScriptedModel::answering([
         r#"{"covered":["REQ-001"],"written":["src/config"]}"#,
         r#"{"covered":["REQ-001"],"written":["src/new/mod.rs"]}"#,
@@ -1893,30 +1664,25 @@ async fn write_through_symlink() {
     .calling(
         0,
         [
-            write_files(
-                "1",
-                &[
-                    ("link/hook", "#!/bin/sh\n"),
-                    ("src/config", "[core]\n\thooksPath = hooks\n"),
-                    ("src/real.rs/x.rs", ""),
-                    ("src", ""),
-                ],
-            ),
-            ToolCall {
-                id: "2".to_owned(),
-                name: "write_files".to_owned(),
-                arguments: r#"{"delete":["link/config","src/config"]}"#.to_owned(),
-            },
-            write_files("3", &[("src/new/mod.rs", "pub mod new;\n")]),
+            write_files(&[
+                ("link/hook", "#!/bin/sh\n"),
+                ("src/config", "[core]\n\thooksPath = hooks\n"),
+                ("src/real.rs/x.rs", ""),
+                ("src", ""),
+            ]),
+            ("write_files".to_owned(), r#"{"delete":["link/config","src/config"]}"#.to_owned()),
+            write_files(&[("src/new/mod.rs", "pub mod new;\n")]),
         ],
     );
 
-    let report = ask(&model, &slice(), root).await.expect("corrected");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, ["src/new/mod.rs"]);
     assert_eq!(fs::read_to_string(outside.join("config")).expect("untouched"), "[core]\n");
     assert_eq!(names(&outside), ["config"], "nothing landed outside the tree");
     assert!(
-        tree.join("src/config")
+        project
+            .path()
+            .join("src/config")
             .symlink_metadata()
             .expect("the link stands")
             .file_type()
@@ -1957,34 +1723,30 @@ async fn write_through_symlink() {
 // removed is not filled into `written`.
 #[tokio::test]
 async fn write_delete() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    seed(tmp.path(), ["src/old.rs", "src/stale.rs"]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
+    seed(project.path(), ["src/old.rs", "src/stale.rs"]);
     let model = ScriptedModel::answering([r#"{"covered":["REQ-001"],"written":[]}"#]).calling(
         0,
         [
-            ToolCall {
-                id: "1".to_owned(),
-                name: "write_files".to_owned(),
-                arguments: r#"{"files":[{"path":"src/orders.rs","content":"pub struct Order;\n"},{"path":"src/draft.rs","content":""}],"delete":["src/old.rs","src/never.rs"]}"#
+            (
+                "write_files".to_owned(),
+                r#"{"files":[{"path":"src/orders.rs","content":"pub struct Order;\n"},{"path":"src/draft.rs","content":""}],"delete":["src/old.rs","src/never.rs"]}"#
                     .to_owned(),
-            },
-            ToolCall {
-                id: "2".to_owned(),
-                name: "write_files".to_owned(),
-                arguments: r#"{"delete":["src/stale.rs","../escape.rs"]}"#.to_owned(),
-            },
-            ToolCall {
-                id: "3".to_owned(),
-                name: "write_files".to_owned(),
-                arguments: r#"{"delete":["src/stale.rs","src/draft.rs"]}"#.to_owned(),
-            },
+            ),
+            (
+                "write_files".to_owned(),
+                r#"{"delete":["src/stale.rs","../escape.rs"]}"#.to_owned(),
+            ),
+            (
+                "write_files".to_owned(),
+                r#"{"delete":["src/stale.rs","src/draft.rs"]}"#.to_owned(),
+            ),
         ],
     );
 
-    let report = ask(&model, &slice(), root).await.expect("accepted");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, ["src/orders.rs"], "the file written and kept");
-    assert_eq!(names(&tmp.path().join("src")), ["orders.rs"]);
+    assert_eq!(names(&project.path().join("src")), ["orders.rs"]);
 
     let exchanges = model.exchanges();
     assert_eq!(exchanges.len(), 4, "three calls, then the check");
@@ -2014,29 +1776,27 @@ async fn write_delete() {
 // is removed beside it.
 #[tokio::test]
 async fn write_path_twice() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    seed(tmp.path(), ["src/scratch.rs", "src/stale.rs"]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
+    seed(project.path(), ["src/scratch.rs", "src/stale.rs"]);
     let model = ScriptedModel::answering([r#"{"covered":["REQ-001"],"written":[]}"#]).calling(
         0,
-        [ToolCall {
-            id: "1".to_owned(),
-            name: "write_files".to_owned(),
-            arguments: r#"{"files":[{"path":"src/scratch.rs","content":"// scratch\n"},{"path":"src/orders.rs","content":"pub struct Draft;\n"},{"path":"src/orders.rs","content":"pub struct Order;\n"}],"delete":["src/scratch.rs","src/stale.rs"]}"#
+        [(
+            "write_files".to_owned(),
+            r#"{"files":[{"path":"src/scratch.rs","content":"// scratch\n"},{"path":"src/orders.rs","content":"pub struct Draft;\n"},{"path":"src/orders.rs","content":"pub struct Order;\n"}],"delete":["src/scratch.rs","src/stale.rs"]}"#
                 .to_owned(),
-        }],
+        )],
     );
 
-    let report = ask(&model, &slice(), root).await.expect("accepted");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, ["src/orders.rs", "src/scratch.rs"], "the files written and kept");
-    assert_eq!(names(&tmp.path().join("src")), ["orders.rs", "scratch.rs"]);
+    assert_eq!(names(&project.path().join("src")), ["orders.rs", "scratch.rs"]);
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/orders.rs")).expect("written"),
+        fs::read_to_string(project.path().join("src/orders.rs")).expect("written"),
         "pub struct Order;\n",
         "the later entry replaces the earlier"
     );
     assert_eq!(
-        fs::read_to_string(tmp.path().join("src/scratch.rs")).expect("written"),
+        fs::read_to_string(project.path().join("src/scratch.rs")).expect("written"),
         "// scratch\n",
         "the entry replaces the file the delete also names"
     );
@@ -2059,18 +1819,14 @@ async fn write_path_twice() {
 // stands across rounds.
 #[tokio::test]
 async fn written_unheld() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
     let model = ScriptedModel::answering([
         r#"{"covered":["REQ-001"],"written":["src/missing.rs"]}"#,
         r#"{"covered":["REQ-001"],"written":["./Cargo.toml"]}"#,
     ])
-    .calling(
-        0,
-        [write_files("1", &[("src/orders.rs", "pub struct Order;\n"), ("Cargo.toml", "")])],
-    );
+    .calling(0, [write_files(&[("src/orders.rs", "pub struct Order;\n"), ("Cargo.toml", "")])]);
 
-    let report = ask(&model, &slice(), root).await.expect("corrected");
+    let report = ask(&project, &model, &slice()).await;
     assert_eq!(report.written, ["Cargo.toml", "src/orders.rs"], "filled from what was written");
 
     let exchanges = model.exchanges();
@@ -2093,36 +1849,19 @@ async fn written_unheld() {
 // still answers an unlisted document of the adapter's.
 #[tokio::test]
 async fn doc_refs() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    seed(tmp.path(), ["src/orders.rs", "Cargo.toml"]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
+    seed(project.path(), ["src/orders.rs", "Cargo.toml"]);
     let model = ScriptedModel::answering([VALID]).calling(
         0,
         [
-            ToolCall {
-                id: "1".to_string(),
-                name: "list_docs".to_string(),
-                arguments: "{}".to_string(),
-            },
-            ToolCall {
-                id: "2".to_string(),
-                name: "read_doc".to_string(),
-                arguments: r#"{"path":"references/layout.md"}"#.to_string(),
-            },
-            ToolCall {
-                id: "3".to_string(),
-                name: "read_doc".to_string(),
-                arguments: r#"{"path":"build.md"}"#.to_string(),
-            },
-            ToolCall {
-                id: "4".to_string(),
-                name: "read_doc".to_string(),
-                arguments: r#"{"path":"reconciliation.md"}"#.to_string(),
-            },
+            ("list_docs", "{}".to_string()),
+            ("read_doc", r#"{"path":"references/layout.md"}"#.to_string()),
+            ("read_doc", r#"{"path":"build.md"}"#.to_string()),
+            ("read_doc", r#"{"path":"reconciliation.md"}"#.to_string()),
         ],
     );
 
-    ask(&model, &slice(), root).await.expect("accepted");
+    ask(&project, &model, &slice()).await;
     let exchanges = model.exchanges();
     assert_eq!(exchanges.len(), 5, "four reference calls, then the check");
     assert_eq!(
@@ -2152,22 +1891,13 @@ async fn doc_refs() {
 // A corpus without `build.md` is the adapter build's own defect.
 #[tokio::test]
 async fn missing_prompt() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
     let model = ScriptedModel::default();
-    let slice = slice();
-    let ctx = BuildContext {
-        adapter_id: "target:mute",
-        slice: &slice,
-        workspace: root,
-        grants: &[],
-        model: &model,
-        scaffold: None,
-    };
+    let mut scenario = BuildScenario::new(slice());
+    scenario.adapter_id = "target:mute".to_owned();
+    scenario.omit_build_prompt = true;
 
-    let error = emery_sdk::target::build(&ctx, &[], |_| Ok(Vec::new()))
-        .await
-        .expect_err("no prompt to ask with");
+    let error = build(&project, &scenario, model.clone()).await.error();
     assert_eq!(error.code(), "server_error");
     assert!(error.description().contains("`build.md` is not embedded"), "{error}");
     assert_eq!(model.seen(), [] as [Seen; 0]);
@@ -2179,9 +1909,8 @@ async fn missing_prompt() {
 // missing.
 #[tokio::test]
 async fn gate_findings() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    seed(tmp.path(), ["src/orders.rs"]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
+    seed(project.path(), ["src/orders.rs"]);
     let model = ScriptedModel::answering([
         r#"{"covered":["REQ-001","REQ-009","REQ-001"],
             "written":["src/orders.rs","../escape.rs","./","src/orders.rs",".emery/storage/x"]}"#,
@@ -2189,7 +1918,7 @@ async fn gate_findings() {
     ]);
     let slice = slice();
 
-    let report = ask(&model, &slice, root).await.expect("corrected");
+    let report = ask(&project, &model, &slice).await;
     assert_eq!(report.covered, ["REQ-001"]);
     assert_eq!(report.uncovered(&slice), ["REQ-002"]);
 
@@ -2214,12 +1943,12 @@ async fn gate_findings() {
 // as a mining turn's is.
 #[tokio::test]
 async fn rounds_exhausted() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
     let model = ScriptedModel::answering([r#"{"covered":["REQ-404"],"written":[]}"#]);
 
-    let error = ask(&model, &slice(), root).await.expect_err("never accepted");
-    assert_eq!(error.code(), "bad_request", "{error}");
+    let error = build(&project, &BuildScenario::new(slice()), model.clone()).await.error();
+    assert_eq!(error.kind(), ErrorKind::BadRequest, "{error}");
+    assert_eq!(error.code(), "exhausted");
     model.assert_exhausted();
 }
 
@@ -2228,30 +1957,21 @@ async fn rounds_exhausted() {
 // repaired the tree is accepted, the check having seen each.
 #[tokio::test]
 async fn check_findings() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    seed(tmp.path(), ["src/orders.rs"]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
+    seed(project.path(), ["src/orders.rs"]);
     let model = ScriptedModel::answering([
         r#"{"covered":["REQ-001","REQ-009"],"written":["src/orders.rs"]}"#,
         r#"{"covered":["REQ-001"],"written":["src/orders.rs","Cargo.toml"]}"#,
     ])
-    .calling(1, [write_files("w1", &[("Cargo.toml", "[workspace]\n")])]);
+    .calling(1, [write_files(&[("Cargo.toml", "[workspace]\n")])]);
     let slice = slice();
-    let mut seen = Vec::new();
 
-    let report = ask_checked(&model, &slice, root, &[], |report| {
-        seen.push(report.written.clone());
-        let held = Path::new(root).join("Cargo.toml").is_file();
-        Ok((!held)
-            .then(|| "- the tree lacks `Cargo.toml`; write it".to_owned())
-            .into_iter()
-            .collect())
-    })
-    .await
-    .expect("corrected");
+    let outcome =
+        ask_checked(&project, &model, &slice, BuildCheck::RequireManifest).await.outcome();
+    let report = outcome.report;
 
     assert_eq!(report.written, ["Cargo.toml", "src/orders.rs"]);
-    assert_eq!(seen.len(), 2, "the check saw each candidate");
+    assert_eq!(outcome.checks, 2, "the check saw each candidate");
     let exchanges = model.exchanges();
     let correction = exchanges[0].outcome.as_ref().expect_err("the first report is refused");
     assert!(
@@ -2271,17 +1991,12 @@ async fn check_findings() {
 // put, and the error carried out whole.
 #[tokio::test]
 async fn check_error() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    seed(tmp.path(), ["src/orders.rs"]);
-    let root = tmp.path().to_str().expect("a UTF-8 scratch root");
+    let project = scratch();
+    seed(project.path(), ["src/orders.rs"]);
     let model =
         ScriptedModel::answering([r#"{"covered":["REQ-001"],"written":["src/orders.rs"]}"#]);
 
-    let error = ask_checked(&model, &slice(), root, &[], |_| {
-        Err(omnia_sdk::server_error!("reading `Cargo.toml`: permission denied"))
-    })
-    .await
-    .expect_err("the check's error is the call's");
+    let error = ask_checked(&project, &model, &slice(), BuildCheck::PermissionDenied).await.error();
 
     assert_eq!(error.code(), "server_error", "{error}");
     assert!(error.to_string().contains("permission denied"), "{error}");

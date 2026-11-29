@@ -1,138 +1,332 @@
-//! Scripted `Files` capability recording working-copy reads, listings, and writes.
+//! Revision trees and working-copy fixtures on the project scratch mount.
 
-use std::collections::BTreeMap;
-use std::future::Future;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
-use emery_engine::{Entry, EntryKind, Files};
-use omnia_sdk::{Error, server_error};
+use emery_engine::EntryKind;
+use emery_engine::vcs::SPECIFICATION;
+use omnia_test::host::Scratch;
 
-// `None` scripts a path the read fails at.
-type Keyed = BTreeMap<(String, String), Option<Vec<u8>>>;
-type Listings = BTreeMap<(String, String), Vec<Entry>>;
-type Write = (String, String, Vec<u8>);
+type BytesSnapshot = BTreeMap<String, Vec<u8>>;
 
-// A scripted `Files` with a record of every read, listing, and write.
+const REVISION_DIR: &str = ".emery/vcs/revision";
+const INTEGRATION: &str = "./.emery/vcs/integration";
+
+type Preserved = BTreeMap<String, BTreeMap<String, Vec<u8>>>;
+
 #[derive(Clone, Debug, Default)]
-pub struct FilesScript {
-    // What each path beneath a working copy reads as, keyed by both.
-    pub contents: Arc<Mutex<Keyed>>,
-    // What each directory beneath a working copy lists as, keyed by both.
-    pub listings: Arc<Mutex<Listings>>,
-    // Every read, in order: the working copy and the path.
-    pub reads: Arc<Mutex<Vec<(String, String)>>>,
-    // Every listing, in order: the working copy and the directory.
-    pub listed: Arc<Mutex<Vec<(String, String)>>>,
-    // Every write, in order: the working copy, the path, and the bytes.
-    pub writes: Arc<Mutex<Vec<Write>>>,
+pub struct Files {
+    project: Option<PathBuf>,
+    before_revision: Arc<Mutex<BytesSnapshot>>,
+    before_project: Arc<Mutex<BytesSnapshot>>,
+    preserved: Arc<Mutex<Preserved>>,
+    access_before: Arc<Mutex<HashMap<String, SystemTime>>>,
+    read_order: Arc<Mutex<Vec<(String, String)>>>,
 }
 
-impl FilesScript {
-    // Scripts what `path` beneath `at` reads as.
+impl Files {
+    pub fn bind(&mut self, project: &Scratch) {
+        self.project = Some(project.path().to_path_buf());
+    }
+
+    pub fn seed(&self, spec: &[u8], design: &[u8], plan: &[u8]) -> String {
+        for (name, body) in [("spec", spec), ("design", design), ("plan", plan)] {
+            self.write_revision(&document(name), body);
+        }
+        super::store::revision(spec, design, plan)
+    }
+
+    pub fn mark_run_start(&self) {
+        self.before_revision.lock().expect("before revision").clone_from(&self.snapshot_revision());
+        self.before_project.lock().expect("before project").clone_from(&self.snapshot_project());
+        self.read_order.lock().expect("reads").clear();
+        self.access_before.lock().expect("access before").clone_from(&self.access_times());
+    }
+
+    pub fn record_accesses(&self) {
+        let before = self.access_before.lock().expect("access before").clone();
+        let after = self.access_times();
+        let paths: BTreeSet<String> = after.keys().chain(before.keys()).cloned().collect();
+        let root = self.project.as_ref().expect("project bound");
+        let mut read_batch = Vec::new();
+        for rel in paths {
+            let Some(after_time) = after.get(&rel) else {
+                continue;
+            };
+            if before.get(&rel) == Some(after_time) || rel.contains("/.git/") {
+                continue;
+            }
+            let Some((at, path)) = working_copy_path(&rel) else {
+                continue;
+            };
+            if path.is_empty() {
+                continue;
+            }
+            let full = root.join(rel.strip_prefix("./").unwrap_or(&rel));
+            if !full.is_dir() {
+                read_batch.push((at, path));
+            }
+        }
+        *self.read_order.lock().expect("reads") = read_batch;
+    }
+
+    pub fn accessed_reads(&self) -> Vec<(String, String)> {
+        self.read_order.lock().expect("reads").clone()
+    }
+
+    pub fn writes(&self) -> Vec<(String, String)> {
+        let before = self.before_revision.lock().expect("before revision");
+        let after = self.snapshot_revision();
+        after
+            .into_iter()
+            .filter(|(path, bytes)| before.get(path) != Some(bytes))
+            .map(|(path, _)| (format!("./{REVISION_DIR}"), path))
+            .collect()
+    }
+
+    pub fn worktree_writes(&self) -> Vec<(String, String, Vec<u8>)> {
+        let before = self.before_project.lock().expect("before project");
+        let after = self.snapshot_project();
+        after
+            .into_iter()
+            .filter(|(path, bytes)| before.get(path) != Some(bytes))
+            .filter(|(path, _)| !path.starts_with(REVISION_DIR))
+            .filter_map(|(path, bytes)| {
+                working_copy_at(&path).map(|at| {
+                    let path = strip_working_path(&path, &at);
+                    (at, path, bytes)
+                })
+            })
+            .collect()
+    }
+
+    // Lays a directory at `path` so a credential read answers as neither file nor link.
+    pub fn unreadable(&self, at: &str, path: &str) {
+        self.remove(at, path);
+        self.ensure_working_copy(at);
+        let dir = self.resolve(at, path);
+        std::fs::create_dir_all(&dir).expect("unreadable directory");
+    }
+
+    pub fn remove(&self, at: &str, path: &str) {
+        if let Some(paths) = self.preserved.lock().expect("preserved").get_mut(at) {
+            paths.remove(path);
+        }
+        let file = self.resolve(at, path);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    pub fn purge(&self, at: &str) {
+        let root = self.project.as_ref().expect("project bound");
+        let at = at.strip_prefix("./").unwrap_or(at);
+        let dir = root.join(at);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    pub fn clear_preserved(&self, at: &str) {
+        let stripped = at.strip_prefix("./").unwrap_or(at);
+        let mut keys = vec![at.to_owned(), stripped.to_owned()];
+        if !at.starts_with("./") {
+            keys.push(format!("./{stripped}"));
+        }
+        let mut preserved = self.preserved.lock().expect("preserved");
+        for key in keys {
+            preserved.remove(&key);
+        }
+        drop(preserved);
+    }
+
     pub fn holds(&self, at: &str, path: &str, content: &str) {
         self.holds_bytes(at, path, content.as_bytes());
     }
 
-    // Scripts what `path` beneath `at` reads as, byte for byte.
     pub fn holds_bytes(&self, at: &str, path: &str, content: &[u8]) {
-        self.script(at, path, Some(content.to_vec()));
-    }
-
-    // Scripts `path` beneath `at` as one whose read fails.
-    pub fn unreadable(&self, at: &str, path: &str) {
-        self.script(at, path, None);
-    }
-
-    // Scripts what the directory `path` beneath `at` lists as: each entry's name and kind.
-    pub fn lists(&self, at: &str, path: &str, entries: &[(&str, EntryKind)]) {
-        let entries = entries
-            .iter()
-            .map(|(name, kind)| Entry {
-                name: (*name).to_owned(),
-                kind: *kind,
-            })
-            .collect();
-        self.listings.lock().expect("listings").insert((at.to_owned(), path.to_owned()), entries);
-    }
-
-    // Returns every read so far, in order.
-    pub fn reads(&self) -> Vec<(String, String)> {
-        self.reads.lock().expect("reads").clone()
-    }
-
-    // Returns every listing so far, in order.
-    pub fn listed(&self) -> Vec<(String, String)> {
-        self.listed.lock().expect("listed").clone()
-    }
-
-    // Returns every write so far, in order.
-    pub fn writes(&self) -> Vec<Write> {
-        self.writes.lock().expect("writes").clone()
-    }
-
-    fn script(&self, at: &str, path: &str, content: Option<Vec<u8>>) {
-        self.contents.lock().expect("contents").insert((at.to_owned(), path.to_owned()), content);
-    }
-}
-
-impl Files for FilesScript {
-    fn read(&self, at: &str, path: &str) -> impl Future<Output = Result<Vec<u8>, Error>> + Send {
-        self.reads.lock().expect("reads").push((at.to_owned(), path.to_owned()));
-        let scripted =
-            self.contents.lock().expect("contents").get(&(at.to_owned(), path.to_owned())).cloned();
-        let answer = match scripted {
-            Some(Some(bytes)) => Ok(bytes),
-            Some(None) => Err(server_error!("reading `{path}` under `{at}`: scripted unreadable")),
-            None => Ok(Vec::new()),
-        };
-        async move { answer }
-    }
-
-    fn list(&self, at: &str, path: &str) -> impl Future<Output = Result<Vec<Entry>, Error>> + Send {
-        self.listed.lock().expect("listed").push((at.to_owned(), path.to_owned()));
-        let entries = self
-            .listings
+        self.preserved
             .lock()
-            .expect("listings")
-            .get(&(at.to_owned(), path.to_owned()))
-            .cloned()
-            .unwrap_or_default();
-        async move { Ok(entries) }
+            .expect("preserved")
+            .entry(at.to_owned())
+            .or_default()
+            .insert(path.to_owned(), content.to_vec());
+        self.ensure_working_copy(at);
+        let file = self.resolve(at, path);
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent).expect("mkdir working copy path");
+        }
+        std::fs::write(file, content).expect("write working copy file");
     }
 
-    fn write(
-        &self, at: &str, path: &str, bytes: &[u8],
-    ) -> impl Future<Output = Result<(), Error>> + Send {
-        self.writes.lock().expect("writes").push((at.to_owned(), path.to_owned(), bytes.to_vec()));
-        self.script(at, path, Some(bytes.to_vec()));
-        self.place(at, path);
-        async move { Ok(()) }
-    }
-}
-
-impl FilesScript {
-    // Lists a written file under its directory and each directory on the way
-    // under its parent, so a listing after the write sees what it wrote.
-    fn place(&self, at: &str, path: &str) {
-        let mut directory = String::from(".");
-        let segments: Vec<&str> = path.split('/').filter(|segment| !segment.is_empty()).collect();
-        for (position, segment) in segments.iter().enumerate() {
-            let kind =
-                if position + 1 == segments.len() { EntryKind::File } else { EntryKind::Directory };
-            let mut listings = self.listings.lock().expect("listings");
-            let entries = listings.entry((at.to_owned(), directory.clone())).or_default();
-            if !entries.iter().any(|entry| entry.name == *segment) {
-                entries.push(Entry {
-                    name: (*segment).to_owned(),
-                    kind,
-                });
+    pub fn replant(&self, at: &str) {
+        let Some(paths) = self.preserved.lock().expect("preserved").get(at).cloned() else {
+            return;
+        };
+        self.ensure_working_copy(at);
+        for (path, content) in paths {
+            let file = self.resolve(at, &path);
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent).expect("mkdir working copy path");
             }
-            drop(listings);
-            directory = if directory == "." {
-                (*segment).to_owned()
-            } else {
-                format!("{directory}/{segment}")
-            };
+            std::fs::write(file, content).expect("replant working copy file");
         }
     }
+
+    pub fn lists(&self, at: &str, path: &str, entries: &[(&str, EntryKind)]) {
+        self.ensure_working_copy(at);
+        let base = self.resolve(at, path);
+        std::fs::create_dir_all(&base).expect("mkdir for listing");
+        for (name, kind) in entries {
+            let entry = base.join(name);
+            match kind {
+                EntryKind::Directory => {
+                    std::fs::create_dir_all(&entry).expect("mkdir entry");
+                }
+                EntryKind::File => {
+                    if let Some(parent) = entry.parent() {
+                        std::fs::create_dir_all(parent).expect("mkdir file parent");
+                    }
+                    if !entry.exists() {
+                        std::fs::write(&entry, b"").expect("touch file");
+                    }
+                }
+                EntryKind::Link => {
+                    if let Some(parent) = entry.parent() {
+                        std::fs::create_dir_all(parent).expect("mkdir link parent");
+                    }
+                    #[cfg(unix)]
+                    {
+                        let _ = std::fs::remove_file(&entry);
+                        std::os::unix::fs::symlink("orders.rs", &entry).expect("symlink");
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        std::fs::write(&entry, b"orders.rs").expect("link stand-in");
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn read_at(&self, working_copy: &str, path: &str) -> Vec<u8> {
+        let file = self.resolve(working_copy, path);
+        std::fs::read(&file)
+            .unwrap_or_else(|err| panic!("read `{path}` under `{working_copy}`: {err}"))
+    }
+
+    pub fn written(&self, name: &str) -> Vec<u8> {
+        let root = self.project.as_ref().expect("project bound");
+        let path = root.join(REVISION_DIR).join(document(name));
+        std::fs::read(path).unwrap_or_else(|err| panic!("{name} sealed: {err}"))
+    }
+
+    pub fn carry(&self, to: &Self) -> String {
+        let spec = self.written("spec");
+        let design = self.written("design");
+        let plan = self.written("plan");
+        to.seed(&spec, &design, &plan)
+    }
+
+    fn resolve(&self, at: &str, path: &str) -> PathBuf {
+        let root = self.project.as_ref().expect("project bound");
+        let at = at.strip_prefix("./").unwrap_or(at);
+        root.join(at).join(path)
+    }
+
+    fn ensure_working_copy(&self, at: &str) {
+        let root = self.project.as_ref().expect("project bound");
+        let at = at.strip_prefix("./").unwrap_or(at);
+        std::fs::create_dir_all(root.join(at)).expect("mkdir working copy");
+    }
+
+    fn write_revision(&self, path: &str, body: &[u8]) {
+        let root = self.project.as_ref().expect("project bound");
+        let file = root.join(REVISION_DIR).join(path);
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent).expect("mkdir revision tree");
+        }
+        std::fs::write(file, body).expect("write revision file");
+    }
+
+    fn snapshot_revision(&self) -> BytesSnapshot {
+        let root = self.project.as_ref().expect("project bound").join(REVISION_DIR);
+        let mut snap = BytesSnapshot::new();
+        walk_snapshot(&root, &root, &mut snap);
+        snap
+    }
+
+    fn snapshot_project(&self) -> BytesSnapshot {
+        let root = self.project.as_ref().expect("project bound");
+        let mut snap = BytesSnapshot::new();
+        walk_snapshot(root, root, &mut snap);
+        snap
+    }
+
+    fn access_times(&self) -> HashMap<String, SystemTime> {
+        let root = self.project.as_ref().expect("project bound");
+        let mut out = HashMap::new();
+        walk_access_times(root, root, &mut out);
+        out
+    }
+}
+
+fn walk_snapshot(base: &Path, at: &Path, snap: &mut BytesSnapshot) {
+    if !at.exists() {
+        return;
+    }
+    let meta = std::fs::symlink_metadata(at).expect("metadata");
+    if meta.file_type().is_file() {
+        let rel = at.strip_prefix(base).expect("under project").display().to_string();
+        let bytes = std::fs::read(at).expect("read file");
+        snap.insert(rel, bytes);
+        return;
+    }
+    if meta.file_type().is_dir() {
+        for entry in std::fs::read_dir(at).expect("read dir") {
+            let entry = entry.expect("dir entry");
+            walk_snapshot(base, &entry.path(), snap);
+        }
+    }
+}
+
+fn walk_access_times(base: &Path, at: &Path, out: &mut HashMap<String, SystemTime>) {
+    if !at.exists() {
+        return;
+    }
+    let meta = std::fs::symlink_metadata(at).expect("metadata");
+    let rel = at.strip_prefix(base).expect("under project").display().to_string();
+    if let Ok(accessed) = meta.accessed() {
+        out.insert(rel, accessed);
+    }
+    if meta.file_type().is_dir() {
+        for entry in std::fs::read_dir(at).expect("read dir") {
+            let entry = entry.expect("dir entry");
+            walk_access_times(base, &entry.path(), out);
+        }
+    }
+}
+
+fn working_copy_at(rel: &str) -> Option<String> {
+    if rel == ".emery/vcs/integration" || rel.starts_with(".emery/vcs/integration/") {
+        return Some(INTEGRATION.to_owned());
+    }
+    if let Some(suffix) = rel.strip_prefix(".emery/vcs/worktrees/") {
+        let slice = suffix.split('/').next()?;
+        return Some(format!("./.emery/vcs/worktrees/{slice}"));
+    }
+    None
+}
+
+fn working_copy_path(rel: &str) -> Option<(String, String)> {
+    let at = working_copy_at(rel)?;
+    let path = strip_working_path(rel, &at);
+    Some((at, path))
+}
+
+fn strip_working_path(rel: &str, at: &str) -> String {
+    let prefix = at.strip_prefix("./").unwrap_or(at);
+    rel.strip_prefix(prefix).and_then(|rest| rest.strip_prefix('/')).unwrap_or(rel).to_owned()
+}
+
+pub fn document(name: &str) -> String {
+    format!("{SPECIFICATION}/{name}.json")
 }

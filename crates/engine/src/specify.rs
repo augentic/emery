@@ -17,11 +17,11 @@ use std::path::Path;
 
 use emery_adapter::is_kebab;
 pub use emery_adapter::source::SourceContent;
-use emery_adapter::source::{Evidence, Source, SourceInput, SourceKind, SourceMetadata};
+use emery_adapter::source::{
+    self as source_adapter, Evidence, SourceInput, SourceKind, SourceMetadata,
+};
 use futures::future;
-use omnia_sdk::api::Context;
-use omnia_sdk::plugins::Digest;
-use omnia_sdk::{BlobStore, Error, Model, Plugins, StateStore, Vcs, bad_request, server_error};
+use omnia_sdk::{Error, bad_request, server_error};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use self::basis::{BASELINE, Basis, Contributor, GroupingBrief};
@@ -31,14 +31,14 @@ pub use self::spec::SPEC_CHUNK;
 pub(crate) use self::spec::SpecBrief;
 use crate::adapter::{self, AdapterRef, Loaded};
 pub use crate::apply::ApplyOutput;
-use crate::brief::Brief as _;
+use crate::brief::Brief;
 use crate::revision::Revision;
 pub use crate::revision::{
     BadId, Changed, DesignDiff, Diff, Entry, PartEntry, PartId, PlanDiff, ReqId, Retired, Role,
     SectionKind, SpecDiff, Waves,
 };
 use crate::vcs::{SourceClone, TargetRef, WorkingCopy};
-use crate::{Files, Rank, apply, preopen_path, store, vcs};
+use crate::{Rank, apply, preopen_path, store, vcs};
 
 /// Generates and stages a specification candidate from `input`, sealing it when asked.
 ///
@@ -63,7 +63,7 @@ use crate::{Files, Rank, apply, preopen_path, store, vcs};
 ///
 /// # Errors
 ///
-/// - Returns [`Error::BadRequest`] when the run is refused:
+/// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when the run is refused:
 ///   - an empty source list, with code `specify-source-required`;
 ///   - an amendment standing staged, with code `amendment-pending`;
 ///   - a current revision that amends an earlier one, without
@@ -85,24 +85,20 @@ use crate::{Files, Rank, apply, preopen_path, store, vcs};
 ///   - a source that refuses its input;
 ///   - sources that between them contribute no requirement claim;
 ///   - a synthesis or slicing answer that cannot be accepted.
-/// - Returns [`Error::NotFound`] with code `revision-not-found` when a
+/// - Returns [`omnia_sdk::ErrorKind::NotFound`] with code `revision-not-found` when a
 ///   repository, or the revision a source reads it at, does not exist.
-/// - Returns [`Error::ServerError`] when evidence has [`Evidence::findings`],
+/// - Returns [`omnia_sdk::ErrorKind::ServerError`] when evidence has [`Evidence::findings`],
 ///   or serialisation, storage, or version control fails.
-/// - Returns [`Error::BadGateway`] when an adapter, its acquisition, the
+/// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when an adapter, its acquisition, the
 ///   model, or a repository's remote fails upstream.
 /// - Returns what [`apply`](crate::apply::apply) fails with reading the
 ///   target's repository, before any adapter loads, and sealing the
 ///   candidate under [`SpecifyInput::apply`], the candidate left staged.
 ///
 /// A loader's or a source's error keeps its own class and code.
-pub async fn specify<P: Model + Source + StateStore + BlobStore + Plugins + Vcs + Files>(
-    context: Context<P>, input: SpecifyInput,
-) -> Result<SpecifyOutput, Error> {
-    let provider = context.provider();
-
-    let bound = Bound::all(&input.sources)?;
-    store::no_amendment(provider).await?;
+pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
+    let bound = Bound::all(input.sources)?;
+    store::no_amendment().await?;
 
     // the repository the specification lives in, read before any load so
     // the diff and the seal land over what it holds
@@ -112,7 +108,7 @@ pub async fn specify<P: Model + Source + StateStore + BlobStore + Plugins + Vcs 
         None => None,
     };
     let standing = match &repo {
-        Some(repo) => Some(store::current(provider, repo).await?),
+        Some(repo) => Some(store::current(repo).await?),
         None => None,
     };
     if !input.fresh
@@ -124,21 +120,19 @@ pub async fn specify<P: Model + Source + StateStore + BlobStore + Plugins + Vcs 
     let Extracted {
         extracts,
         repositories,
-    } = Bound::extract_all(provider, &bound).await?;
+    } = Bound::extract_all(&bound).await?;
 
-    let bases = GroupingBrief::new(&extracts).derive(provider).await?;
+    let bases = GroupingBrief::new(&extracts).derive().await?;
     let chunks = SpecBrief::chunked(&extracts, &bases);
 
     // the slicing owns the design's data types alone, so it follows the design
-    let (drafts, (design, plan)) = future::try_join(
-        future::try_join_all(chunks.into_iter().map(|chunk| chunk.judge(provider))),
-        async {
-            let design = DesignBrief::new(&extracts, &bases).judge(provider).await?;
-            let plan = PartBrief::new(&bases, Types::of(&design)).derive(provider).await?;
+    let (drafts, (design, plan)) =
+        future::try_join(future::try_join_all(chunks.into_iter().map(Brief::judge)), async {
+            let design = DesignBrief::new(&extracts, &bases).judge().await?;
+            let plan = PartBrief::new(&bases, Types::of(&design)).derive().await?;
             Ok::<_, Error>((design, plan))
-        },
-    )
-    .await?;
+        })
+        .await?;
     let spec = SpecBrief::assemble(drafts);
     let waves = plan.waves();
 
@@ -146,7 +140,7 @@ pub async fn specify<P: Model + Source + StateStore + BlobStore + Plugins + Vcs 
     // seal would displace; sealed in the same run when asked
     let candidate = Revision { spec, design, plan };
     let diff = standing.as_ref().and_then(|standing| standing.diff(&candidate));
-    let revision = store::stage(provider, &candidate, input.fresh).await?;
+    let revision = store::stage(&candidate, input.fresh).await?;
     tracing::info!(
         candidate = %revision,
         parts = candidate.plan.parts.len(),
@@ -154,7 +148,7 @@ pub async fn specify<P: Model + Source + StateStore + BlobStore + Plugins + Vcs 
         "staged"
     );
     let applied = match (input.apply, repo, standing) {
-        (true, Some(repo), Some(standing)) => Some(apply::seal(provider, &repo, standing).await?),
+        (true, Some(repo), Some(standing)) => Some(apply::seal(&repo, standing).await?),
         _ => None,
     };
 
@@ -225,7 +219,7 @@ pub struct SourceConfig {
     /// bytes to it, stored or fetched. `None` trusts whatever the load
     /// resolves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub digest: Option<Digest>,
+    pub digest: Option<String>,
     /// The authority rank the source is reconciled under.
     ///
     /// `None` ranks the source by its adapter's kind ([`Rank::from`]): intent
@@ -239,27 +233,35 @@ pub struct SourceConfig {
 
 impl SourceConfig {
     // The one place an operator root meets the guest preopen.
-    fn prepare(&self) -> Result<SourceInput, Error> {
-        let name = &self.name;
-        if !is_kebab(name) {
+    fn into_bound(self) -> Result<Bound, Error> {
+        let Self {
+            name,
+            adapter,
+            content,
+            repository,
+            digest,
+            rank,
+            scope,
+        } = self;
+        if !is_kebab(&name) {
             return Err(bad_request!("source `{name}` is not a kebab-case name"));
         }
 
         // spell a lent root beneath the `.` mount: the project root or the
         // source's working copy itself, or `<root>/<path>`
-        let content = match (&self.content, &self.repository) {
+        let content = match (content, &repository) {
             (SourceContent::Workspace(relative), None) => {
-                let relative = preopen_path(relative)?.display().to_string();
+                let relative = preopen_path(&relative)?.display().to_string();
                 let root = if relative == "." { relative } else { format!("./{relative}") };
                 SourceContent::Workspace(root)
             }
             (SourceContent::Workspace(relative), Some(_)) => {
-                let Ok(within) = preopen_path(relative) else {
+                let Ok(within) = preopen_path(&relative) else {
                     return Err(bad_request!(
                         "source `{name}`: path `{relative}` must lie within the repository"
                     ));
                 };
-                let checkout = vcs::source_checkout(name);
+                let checkout = vcs::source_checkout(&name);
                 let root = if within == Path::new(".") {
                     checkout
                 } else {
@@ -267,7 +269,7 @@ impl SourceConfig {
                 };
                 SourceContent::Workspace(root)
             }
-            (value @ SourceContent::Value(_), None) => value.clone(),
+            (value @ SourceContent::Value(_), None) => value,
             (SourceContent::Value(_), Some(_)) => {
                 return Err(bad_request!(
                     "source `{name}` names a repository beside inline text; a repository is \
@@ -276,9 +278,13 @@ impl SourceConfig {
             }
         };
 
-        Ok(SourceInput {
-            name: name.clone(),
-            content,
+        Ok(Bound {
+            adapter,
+            digest,
+            repository,
+            rank,
+            scope,
+            input: SourceInput { name, content },
         })
     }
 }
@@ -355,39 +361,29 @@ pub struct RepositorySource {
 
 // A source as a run binds it: checked, its input prepared, and ready to
 // extract once its adapter is loaded.
-pub(crate) struct Bound<'a> {
-    adapter: &'a AdapterRef,
-    digest: Option<&'a Digest>,
-    repository: Option<&'a SourceRepository>,
+pub(crate) struct Bound {
+    adapter: AdapterRef,
+    digest: Option<String>,
+    repository: Option<SourceRepository>,
     rank: Option<Rank>,
     scope: Scope,
     input: SourceInput,
 }
 
-impl<'a> Bound<'a> {
-    pub(crate) fn all(sources: &'a [SourceConfig]) -> Result<Vec<Self>, Error> {
+impl Bound {
+    pub(crate) fn all(sources: Vec<SourceConfig>) -> Result<Vec<Self>, Error> {
         if sources.is_empty() {
-            return Err(Error::BadRequest {
-                code: "specify-source-required".into(),
-                description: "no sources".into(),
-            });
+            return Err(Error::bad_request("specify-source-required", "no sources"));
         }
 
         let mut names = BTreeSet::new();
         let mut bound = Vec::with_capacity(sources.len());
         for source in sources {
-            let input = source.prepare()?;
-            if !names.insert(source.name.as_str()) {
-                return Err(bad_request!("source `{}` appears twice", source.name));
+            let entry = source.into_bound()?;
+            if !names.insert(entry.input.name.clone()) {
+                return Err(bad_request!("source `{}` appears twice", entry.input.name));
             }
-            bound.push(Self {
-                adapter: &source.adapter,
-                digest: source.digest.as_ref(),
-                repository: source.repository.as_ref(),
-                rank: source.rank,
-                scope: source.scope,
-                input,
-            });
+            bound.push(entry);
         }
 
         Ok(bound)
@@ -402,16 +398,14 @@ impl<'a> Bound<'a> {
     // working copy that lasts the extraction, and extracts every source at
     // once; the first failure ends the run and the copies go whether or not
     // extraction succeeded.
-    pub(crate) async fn extract_all<P: Source + Plugins + Vcs>(
-        provider: &P, bound: &[Self],
-    ) -> Result<Extracted, Error> {
+    pub(crate) async fn extract_all(bound: &[Self]) -> Result<Extracted, Error> {
         let loaded =
-            &adapter::load(provider, bound.iter().map(|source| (source.adapter, source.digest)))
+            &adapter::load(bound.iter().map(|source| (&source.adapter, source.digest.as_deref())))
                 .await?;
-        let checkouts = Checkouts::prepare(provider, bound).await?;
+        let checkouts = Checkouts::prepare(bound).await?;
         let extracted =
-            future::try_join_all(bound.iter().map(|source| source.extract(provider, loaded))).await;
-        let removed = checkouts.remove(provider).await;
+            future::try_join_all(bound.iter().map(|source| source.extract(loaded))).await;
+        let removed = checkouts.remove().await;
         Ok(Extracted {
             extracts: extracted?,
             repositories: removed?,
@@ -419,11 +413,11 @@ impl<'a> Bound<'a> {
     }
 
     #[tracing::instrument(skip_all, fields(source = %self.input.name, adapter = %self.adapter))]
-    async fn extract<S: Source>(
-        &self, provider: &S, loaded: &BTreeMap<AdapterRef, Loaded<SourceMetadata>>,
+    async fn extract(
+        &self, loaded: &BTreeMap<AdapterRef, Loaded<SourceMetadata>>,
     ) -> Result<Extract, Error> {
         let source = &self.input.name;
-        let adapter = self.adapter;
+        let adapter = &self.adapter;
 
         let Loaded { id, metadata } = loaded
             .get(adapter)
@@ -431,7 +425,7 @@ impl<'a> Bound<'a> {
         let kind = metadata.kind;
         let rank = self.rank.unwrap_or_else(|| Rank::from(kind));
         tracing::info!(%source, adapter = %id, %kind, %rank, "extracting");
-        let evidence = Source::extract(provider, id, &self.input).await?;
+        let evidence = source_adapter::extract(id, &self.input).await?;
 
         let findings = evidence.findings();
         if !findings.is_empty() {
@@ -484,20 +478,21 @@ struct Checkouts {
 }
 
 impl Checkouts {
-    async fn prepare<V: Vcs>(vcs: &V, bound: &[Bound<'_>]) -> Result<Self, Error> {
+    async fn prepare(bound: &[Bound]) -> Result<Self, Error> {
         let mut ensured = BTreeSet::new();
         let mut copies = Vec::new();
         let mut read = Vec::new();
         for source in bound {
-            let Some(repository) = source.repository else { continue };
-            let name = &source.input.name;
+            let Some(repository) = &source.repository else { continue };
+            let name = source.name();
             let repo = SourceClone::new(&repository.url);
-            if ensured.insert(repo.path()) {
-                repo.ensure(vcs).await?;
+            let path = repo.path();
+            if ensured.insert(path.clone()) {
+                repo.ensure().await?;
             }
-            let commit = repo.resolve(vcs, &repository.revision).await?;
+            let commit = repo.resolve(&repository.revision).await?;
             let at = vcs::source_checkout(name);
-            copies.push(WorkingCopy::cut(vcs, &repo.path(), &at, &commit).await?);
+            copies.push(WorkingCopy::cut(&path, &at, &commit).await?);
             tracing::info!(
                 source = %name,
                 repository = %repo.url(),
@@ -506,7 +501,7 @@ impl Checkouts {
                 "checked out"
             );
             read.push(RepositorySource {
-                source: name.clone(),
+                source: name.to_owned(),
                 repository: repo.url().to_owned(),
                 revision: repository.revision.clone(),
                 commit,
@@ -515,9 +510,9 @@ impl Checkouts {
         Ok(Self { copies, read })
     }
 
-    async fn remove<V: Vcs>(self, vcs: &V) -> Result<Vec<RepositorySource>, Error> {
+    async fn remove(self) -> Result<Vec<RepositorySource>, Error> {
         for copy in self.copies {
-            copy.remove(vcs).await?;
+            copy.remove().await?;
         }
         Ok(self.read)
     }

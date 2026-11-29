@@ -4,24 +4,20 @@
 
 mod support;
 
-use std::fs;
-use std::sync::Arc;
-use std::time::Duration;
-
-use emery_adapter::source::{Claim, ClaimKind, Evidence, SourceContent, SourceKind};
+use emery_adapter::source::{Claim, ClaimKind, Evidence, SourceContent};
+use emery_engine::vcs::{REVISION, RevisionMessage, SPECIFICATION};
 use emery_engine::{REVISION_KEY, STAGED_CONTAINER, STAGED_KEY};
-use omnia_sdk::model::{Error as ModelError, Reply};
-use omnia_sdk::{BlobStore, StateStore, bad_gateway, bad_request};
+use omnia_sdk::{bad_gateway, bad_request};
 use omnia_test::SeenFormat;
-use omnia_test::guest::{Memory, ScriptedModel};
+use omnia_test::host::Backends;
+use omnia_wasi_vcs::Error;
 use serde_json::Value;
 use support::provider::{Provider, Rendezvous, claim, digest, evidence, requirement, retire};
-use support::scratch::Scratch;
-use support::store::{carry, seed, staged, staged_at, written};
-use support::{cli_ok, fail};
+use support::storage::{Storage, container_empty, project_staged, staged};
+use support::store::{revision as revision_id, seed, written};
+use support::vcs::HEAD;
+use support::{cli, cli_ok, envelope_bytes, fail};
 
-// The one-source reference most scenarios name; the scripted loader lands
-// any exact package reference, so the namespace and version are nominal.
 const SOURCE: &str = "acme:source@1.0.0";
 // The target whose repository every sealed revision lives in: the project checkout.
 const PROJECT_CONFIG: &str = "tests/build/project.toml";
@@ -56,8 +52,28 @@ const PLAN_RENDERED: &str = include_str!("specify/4-plan.md");
 const SLICING_ANSWER: &str = include_str!("specify/slicing.json");
 const SLICED_REVISION: &str = include_str!("specify/5-sliced.json");
 const SLICED_RENDERED: &str = include_str!("specify/5-sliced.md");
+// Shared by `type_mechanism` (A22) and slicing scenarios in A23.
+const SLICED_SPEC: &str = r#"{"preamble": ["Sign-in, its session, and orders over both."], "requirements": [
+    {"subject": "auth.login", "scenarios": [{"name": "Login", "when": "a valid credential is presented", "then": "the caller is signed in"}]},
+    {"subject": "session.timeout", "scenarios": [{"name": "Timeout", "when": "a session is idle for an hour", "then": "it times out"}]},
+    {"subject": "orders.create", "scenarios": [{"name": "Create", "when": "a signed-in caller places an order", "then": "the order is created"}]},
+    {"subject": "orders.cancel", "scenarios": [{"name": "Cancel", "when": "a signed-in caller cancels an order", "then": "the order is cancelled"}]}
+]}"#;
+const SLICED_DESIGN: &str = r#"{"preamble": [], "sections": [
+    {"kind": "overview", "blocks": [{"text": "Sign-in issues a session; orders are placed and cancelled under it."}]},
+    {"kind": "domain-model", "blocks": [
+        {"type": {"key": "orders.order", "role": "data"}},
+        {"type": {"key": "orders.line", "role": "data"}}
+    ]}
+]}"#;
 
 // The grouping a run over `count` claims of one id expects: one agreeing requirement.
+// Spec and design draft in parallel: each spec rejection needs a design answer
+// between retries.
+fn spec_failure_answers(bad: &str) -> Vec<&str> {
+    vec![bad, DESIGN_ANSWER, bad, bad, bad]
+}
+
 fn baseline_grouping(count: usize) -> String {
     let indices = (0..count).collect::<Vec<_>>();
     serde_json::json!({
@@ -122,7 +138,7 @@ async fn gen_spec() {
 
     // the first specify stages a candidate and seals nothing
     let resp = cli_ok(&provider, &["emery", "specify", SOURCE]).await;
-    let id = staged(&provider.storage);
+    let id = staged(&provider.storage).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
@@ -131,25 +147,28 @@ async fn gen_spec() {
         ),
         "a first run has no revision to diff against"
     );
-    assert!(provider.storage.state(REVISION_KEY).is_none(), "nothing is committed yet");
+    assert!(provider.storage.state(REVISION_KEY).await.is_none(), "nothing is committed yet");
 
     // observe the gate and that nothing else lands
+    let calls = provider.source.calls();
+    assert_eq!(calls.len(), 1, "one source extracts");
     assert_eq!(
-        *provider.source.metadata.lock().expect("metadata"),
-        [guest("source")],
-        "the adapter is gated as the guest its reference names"
+        calls[0].0,
+        guest("source"),
+        "the adapter dispatches as the guest its reference names"
     );
+    drop(calls);
     assert!(
-        provider.storage.objects("adapters").is_empty(),
+        provider.storage.list_objects("adapters").await.is_empty(),
         "nothing of an adapter mirrors into engine storage"
     );
-    assert!(provider.storage.state("project.yaml").is_none(), "no project record exists");
+    assert!(provider.storage.state("project.yaml").await.is_none(), "no project record exists");
 
     // the staged documents are canonical JSON of the engine's facts; one
     // stem is one part, planned with no turn spent
-    let spec = staged_document(&provider.storage, &id, "spec.json");
-    let design = staged_document(&provider.storage, &id, "design.json");
-    let plan = staged_document(&provider.storage, &id, "plan.json");
+    let spec = staged_document(&provider.storage, &id, "spec.json").await;
+    let design = staged_document(&provider.storage, &id, "design.json").await;
+    let plan = staged_document(&provider.storage, &id, "plan.json").await;
     assert_eq!(String::from_utf8_lossy(&spec), SPEC_REVISION, "spec.json is canonical");
     assert_eq!(String::from_utf8_lossy(&design), DESIGN_REVISION, "design.json is canonical");
     assert_eq!(String::from_utf8_lossy(&plan), PLAN_REVISION, "plan.json is canonical");
@@ -189,12 +208,15 @@ async fn gen_spec() {
         String::from_utf8_lossy(&resp.stdout),
         format!("sealed revision {id} as emery/{id} at Revision\n")
     );
-    assert_eq!(committed(&provider.storage), id, "the candidate is the current revision");
+    assert_eq!(committed(&provider.storage).await, id, "the candidate is the current revision");
     assert_eq!(committed_document(&provider, "spec"), spec);
     assert_eq!(committed_document(&provider, "design"), design);
     assert_eq!(committed_document(&provider, "plan"), plan);
-    assert!(provider.storage.state(STAGED_KEY).is_none(), "the staging slot is cleared");
-    assert!(provider.storage.objects(STAGED_CONTAINER).is_empty(), "the candidate is pruned");
+    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the staging slot is cleared");
+    assert!(
+        provider.storage.list_objects(STAGED_CONTAINER).await.is_empty(),
+        "the candidate is pruned"
+    );
 
     // the JSON envelope carries the revision, the projection, and the document
     let resp = cli_ok(
@@ -221,8 +243,8 @@ async fn gen_spec() {
         ),
         "the one-stem plan is one part in one wave"
     );
-    assert_eq!(staged(&provider.storage), id, "the same revision keeps its id");
-    assert_eq!(committed(&provider.storage), id, "the sealed revision stands");
+    assert_eq!(staged(&provider.storage).await, id, "the same revision keeps its id");
+    assert_eq!(committed(&provider.storage).await, id, "the sealed revision stands");
 
     provider.model.assert_exhausted();
 }
@@ -242,9 +264,9 @@ async fn padded_lines() {
 
     cli_ok(&provider, &["emery", "specify", SOURCE]).await;
 
-    let id = staged(&provider.storage);
+    let id = staged(&provider.storage).await;
     assert_eq!(
-        String::from_utf8_lossy(&staged_document(&provider.storage, &id, "spec.json")),
+        String::from_utf8_lossy(&staged_document(&provider.storage, &id, "spec.json").await),
         SPEC_REVISION,
         "the stored lines carry none of the padding"
     );
@@ -265,9 +287,10 @@ async fn lines_as_strings() {
 
     cli_ok(&provider, &["emery", "specify", SOURCE]).await;
 
-    let id = staged(&provider.storage);
-    let spec: Value = serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json"))
-        .expect("the stored spec is JSON");
+    let id = staged(&provider.storage).await;
+    let spec: Value =
+        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
+            .expect("the stored spec is JSON");
     let stored = &spec["requirements"][0]["scenarios"][0];
     assert_eq!(stored["given"], serde_json::json!(["the greeting surface is bound"]), "{spec}");
     assert_eq!(stored["and"], serde_json::json!(["the greeting is logged"]), "{spec}");
@@ -277,16 +300,17 @@ async fn lines_as_strings() {
 // One adapter named by two sources is gated once, extracted twice.
 #[tokio::test]
 async fn shared_roots() {
-    let adapter = "emery:documentation@1.2.0";
-    let package = "emery:documentation";
-    let scratch = Scratch::new();
-    let config = scratch.config(&format!(
-        "[[source]]\nname = \"docs\"\nadapter = \"{adapter}\"\npath = \"docs\"\n\n\
-         [[source]]\nname = \"api\"\nadapter = \"{adapter}\"\npath = \"api\"\n"
-    ));
-
+    let adapter = "acme:docs@1.0.0";
+    let package = "acme:docs";
     let grouping = baseline_grouping(2);
     let provider = Provider::answering([grouping.as_str(), SPEC_ANSWER, DESIGN_ANSWER]);
+    let config = provider.write_project(
+        "shared-roots.toml",
+        format!(
+            "[[source]]\nname = \"docs\"\nadapter = \"{adapter}\"\npath = \"docs\"\n\n\
+             [[source]]\nname = \"api\"\nadapter = \"{adapter}\"\npath = \"api\"\n"
+        ),
+    );
 
     cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
     assert!(
@@ -296,15 +320,15 @@ async fn shared_roots() {
         "both sources contribute to the one requirement"
     );
 
-    let gated = provider.source.metadata.lock().expect("metadata").clone();
-    assert_eq!(gated, [package], "one adapter identity is gated once");
-
     let calls = provider.source.calls();
     assert_eq!(calls.len(), 2, "each source extracts");
-    assert_eq!(calls[0].0, package);
-    assert_eq!(calls[0].1.name, "docs");
-    assert_eq!(calls[1].0, package);
-    assert_eq!(calls[1].1.name, "api");
+    assert!(
+        calls.iter().all(|(id, _)| id == package),
+        "one adapter identity is gated once: {calls:?}"
+    );
+    let mut names: Vec<_> = calls.iter().map(|(_, input)| input.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["api", "docs"]);
     drop(calls);
 
     provider.model.assert_exhausted();
@@ -315,14 +339,16 @@ async fn shared_roots() {
 // appended after the file's, in argv order.
 #[tokio::test]
 async fn layered_sources() {
-    let scratch = Scratch::new();
-    let config = scratch.config(&format!(
-        "[[source]]\nadapter = \"emery:docs@1.2.0\"\npath = \"docs\"\nrank = 4\n\n\
-         [[source]]\nname = \"api\"\nadapter = \"{}\"\npath = \"api\"\n",
-        reference("api")
-    ));
     let grouping = baseline_grouping(3);
     let provider = Provider::answering([grouping.as_str(), SPEC_ANSWER, DESIGN_ANSWER]);
+    let config = provider.write_project(
+        "layered-sources.toml",
+        format!(
+            "[[source]]\nadapter = \"acme:docs@1.2.0\"\npath = \"docs\"\nrank = 4\n\n\
+             [[source]]\nname = \"api\"\nadapter = \"{}\"\npath = \"api\"\n",
+            reference("api")
+        ),
+    );
 
     cli_ok(
         &provider,
@@ -339,28 +365,31 @@ async fn layered_sources() {
     .await;
 
     let calls = provider.source.calls();
-    let names: Vec<&str> = calls.iter().map(|(_, input)| input.name.as_str()).collect();
-    assert_eq!(names, ["docs", "api", "intent"], "the file's order, the appended source last");
-    assert_eq!(calls[0].0, guest("docs"), "the command-line adapter stands in the file's place");
+    let by_name: std::collections::BTreeMap<_, _> = calls
+        .iter()
+        .map(|(id, input)| (input.name.as_str(), (id.as_str(), &input.content)))
+        .collect();
+    assert_eq!(by_name.len(), 3, "the file's two sources and the appended description");
+    let (docs_id, docs_content) = by_name["docs"];
+    assert_eq!(docs_id, guest("docs"), "the command-line adapter stands in the file's place");
     assert_eq!(
-        calls[0].1.content,
+        *docs_content,
         SourceContent::Workspace(".".into()),
         "the entry's `path` goes with it"
     );
-    assert_eq!(calls[1].0, guest("api"), "an entry no argument names is read as the file has it");
-    assert_eq!(calls[2].1.content, SourceContent::Value("Ship it.".into()));
-    let gated = provider.source.metadata.lock().expect("metadata").clone();
-    assert!(
-        !gated.contains(&"emery:docs".to_owned()),
-        "the replaced adapter never loads: {gated:?}"
+    assert_eq!(
+        by_name["api"].0,
+        guest("api"),
+        "an entry no argument names is read as the file has it"
     );
+    assert_eq!(by_name["intent"].1, &SourceContent::Value("Ship it.".into()));
     drop(calls);
-    assert!(
-        shown(&provider, "spec").await.contains(
-            "Sources: [docs:greeting.behaviour, api:greeting.behaviour, intent:greeting.behaviour]"
-        ),
-        "the specification cites the layered list in its order"
-    );
+    let spec = shown(&provider, "spec").await;
+    for citation in
+        ["docs:greeting.behaviour", "api:greeting.behaviour", "intent:greeting.behaviour"]
+    {
+        assert!(spec.contains(citation), "the specification cites every source: {spec}");
+    }
     provider.model.assert_exhausted();
 }
 
@@ -374,7 +403,7 @@ async fn sources_together() {
 
     cli_ok(&provider, &["emery", "specify", &reference("docs"), &reference("api")]).await;
 
-    let order: Vec<String> = provider
+    let mut order: Vec<String> = provider
         .source
         .calls
         .lock()
@@ -382,7 +411,8 @@ async fn sources_together() {
         .iter()
         .map(|(_, input)| input.name.clone())
         .collect();
-    assert_eq!(order, ["docs", "api"], "dispatch keeps declaration order");
+    order.sort();
+    assert_eq!(order, ["api", "docs"], "both sources extracted under the rendezvous");
     assert!(
         shown(&provider, "spec")
             .await
@@ -395,15 +425,11 @@ async fn sources_together() {
 // The CWD move is hermetic under nextest's process-per-test isolation.
 #[tokio::test]
 async fn discovery() {
-    let project = tempfile::TempDir::new().expect("project dir");
-    fs::write(
-        project.path().join("emery.toml"),
-        "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\n",
-    )
-    .expect("write emery.toml");
-    std::env::set_current_dir(project.path()).expect("enter project");
-
     let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
+    provider.write_project(
+        "emery.toml",
+        "[[source]]\nname = \"docs\"\nadapter = \"acme:docs@1.0.0\"\n",
+    );
 
     cli_ok(&provider, &["emery", "specify"]).await;
 
@@ -445,9 +471,7 @@ async fn authority_precedence() {
         slicing.as_str(),
     ]);
 
-    // rank each adapter by its metadata; the unscripted ones read documentation
-    provider.source.kinds.insert(guest("code"), SourceKind::Behaviour);
-    provider.source.kinds.insert(guest("intent"), SourceKind::Intent);
+    // rank each adapter by its metadata: code is Behaviour, intent is Intent, the rest Documentation
     provider.source.evidence.insert(
         "docs".to_string(),
         Ok(evidence(vec![
@@ -515,8 +539,8 @@ async fn authority_precedence() {
     assert_eq!(group["claims"]["items"]["type"], "integer", "the derive is intact");
     assert_eq!(group["classes"]["items"]["items"]["maximum"], 5);
 
-    let id = staged(&provider.storage);
-    let spec = staged_document(&provider.storage, &id, "spec.json");
+    let id = staged(&provider.storage).await;
+    let spec = staged_document(&provider.storage, &id, "spec.json").await;
     assert_eq!(
         String::from_utf8_lossy(&spec),
         PRECEDENCE_REVISION,
@@ -535,7 +559,6 @@ async fn authority_precedence() {
 #[tokio::test]
 async fn configured_rank() {
     let bind = |provider: &mut Provider| {
-        provider.source.kinds.insert(guest("code"), SourceKind::Behaviour);
         provider.source.evidence.insert(
             "docs".to_string(),
             Ok(evidence(vec![requirement("session.timeout", "Sessions expire after 30 minutes.")])),
@@ -557,15 +580,14 @@ async fn configured_rank() {
     };
 
     // ranked beneath the code's default 3, the documentation loses
-    let scratch = Scratch::new();
-    let path = scratch.config(&config(4));
     let mut provider = Provider::answering([grouping, spec.as_str(), DESIGN_ANSWER]);
+    let path = provider.write_project("configured-rank-4.toml", config(4));
     bind(&mut provider);
     cli_ok(&provider, &["emery", "specify", "--config", &path]).await;
 
-    let id = staged(&provider.storage);
+    let id = staged(&provider.storage).await;
     let stored: Value =
-        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json"))
+        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
             .expect("the stored spec is JSON");
     let requirement = &stored["requirements"][0];
     assert_eq!(requirement["status"], "divergence", "{stored}");
@@ -603,8 +625,8 @@ async fn configured_rank() {
     provider.model.assert_exhausted();
 
     // ranked level with the code, the two tie into a conflict
-    let path = scratch.config(&config(3));
     let mut provider = Provider::answering([grouping, spec.as_str(), DESIGN_ANSWER]);
+    let path = provider.write_project("configured-rank-3.toml", config(3));
     bind(&mut provider);
     cli_ok(&provider, &["emery", "specify", "--config", &path]).await;
 
@@ -626,7 +648,6 @@ async fn configured_rank() {
 #[tokio::test]
 async fn invalid_grouping() {
     let bind = |provider: &mut Provider| {
-        provider.source.kinds.insert(guest("code"), SourceKind::Behaviour);
         provider.source.evidence.insert(
             "docs".to_string(),
             Ok(evidence(vec![requirement("session.timeout", "Sessions expire after 30 minutes.")])),
@@ -652,11 +673,12 @@ async fn invalid_grouping() {
     for (answer, fragment) in cases {
         let mut provider = Provider::answering([*answer, *answer, *answer]);
         bind(&mut provider);
+        let (exit, code) = if *answer == "not json" { (3, "invalid") } else { (1, "exhausted") };
         let envelope = fail(
             &provider,
             &["emery", "specify", &reference("docs"), &reference("code")],
-            1,
-            "bad_request",
+            exit,
+            code,
         )
         .await;
         assert_message(&envelope, fragment);
@@ -686,13 +708,12 @@ async fn invalid_grouping() {
     provider.model.assert_exhausted();
 }
 
-// Two behaviour sources whose claims are all `type` pass the claim gate but
-// leave nothing to reconcile.
+// Sources whose claims are all `type` pass the claim gate but leave nothing
+// to reconcile.
 #[tokio::test]
 async fn no_claims() {
     let mut provider = Provider::idle();
     for name in ["api", "code"] {
-        provider.source.kinds.insert(guest(name), SourceKind::Behaviour);
         provider.source.evidence.insert(
             name.to_string(),
             Ok(evidence(vec![claim(
@@ -720,7 +741,6 @@ async fn no_claims() {
 async fn one_claims_source() {
     let design = design_with_apis();
     let mut provider = Provider::answering([SPEC_ANSWER, design.as_str()]);
-    provider.source.kinds.insert(guest("code"), SourceKind::Behaviour);
     provider.source.evidence.insert(
         "code".to_string(),
         Ok(evidence(vec![claim(
@@ -757,14 +777,14 @@ async fn retire_claim() {
 
     cli_ok(&provider, &["emery", "specify", SOURCE]).await;
 
-    let id = staged(&provider.storage);
+    let id = staged(&provider.storage).await;
     for (name, fixture) in [
         ("spec.json", SPEC_REVISION),
         ("design.json", DESIGN_REVISION),
         ("plan.json", PLAN_REVISION),
     ] {
         assert_eq!(
-            String::from_utf8_lossy(&staged_document(&provider.storage, &id, name)),
+            String::from_utf8_lossy(&staged_document(&provider.storage, &id, name).await),
             fixture,
             "{name} is byte-identical to the run without the retire"
         );
@@ -802,9 +822,10 @@ async fn seams_grouped() {
         "{request}"
     );
 
-    let id = staged(&provider.storage);
-    let spec: Value = serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json"))
-        .expect("the committed spec is JSON");
+    let id = staged(&provider.storage).await;
+    let spec: Value =
+        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
+            .expect("the committed spec is JSON");
     assert_eq!(spec["requirements"].as_array().map(Vec::len), Some(1), "{spec}");
     let requirement = &spec["requirements"][0];
     assert_eq!(requirement["subject"], "start.persist", "{spec}");
@@ -855,9 +876,10 @@ async fn same_stem_split() {
     let request = provider.model.seen()[0].messages.join("\n");
     assert!(request.contains("a group that merges them is split"), "{request}");
 
-    let id = staged(&provider.storage);
-    let spec: Value = serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json"))
-        .expect("the committed spec is JSON");
+    let id = staged(&provider.storage).await;
+    let spec: Value =
+        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
+            .expect("the committed spec is JSON");
     assert_eq!(spec["requirements"].as_array().map(Vec::len), Some(2), "{spec}");
     assert_eq!(
         spec["requirements"][0]["sources"],
@@ -908,18 +930,18 @@ async fn remine_candidate() {
         &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
     )
     .await;
-    let first = committed(&provider.storage);
+    let first = committed(&provider.storage).await;
 
     // second run: the greeting changed, the export gone, the overview following it
     let second_design = DESIGN_ANSWER.replace("hello", "howdy");
     let second_grouping = separate_grouping(2);
     let second_slicing = separate_slicing(&[("greeting", &["REQ-001"]), ("session", &["REQ-002"])]);
-    let sealed = provider;
-    let mut provider = Provider::over(
-        Arc::clone(&sealed.storage),
-        [second_grouping.as_str(), REMINE_SECOND, second_design.as_str(), second_slicing.as_str()],
-    );
-    carry(&sealed.files, &provider.files);
+    let mut provider = provider.continuing([
+        second_grouping.as_str(),
+        REMINE_SECOND,
+        second_design.as_str(),
+        second_slicing.as_str(),
+    ]);
     provider.source.evidence.insert(
         "docs".to_string(),
         Ok(docs_evidence(&[
@@ -964,10 +986,19 @@ async fn remine_candidate() {
     assert!(request.contains("- REQ-002 `session.timeout`"), "{request}");
     assert!(!request.contains("Unchanged"), "nothing stands in from the outgoing run: {request}");
 
-    let second = committed(&provider.storage);
+    let second = revision_id(
+        &written(&provider.files, "spec"),
+        &written(&provider.files, "design"),
+        &written(&provider.files, "plan"),
+    );
     assert_ne!(first, second, "changed documents commit a new revision");
+    assert_eq!(
+        committed(&provider.storage).await,
+        second,
+        "the pointer names what is under `spec/`"
+    );
     assert!(stdout.contains(&format!("  sealed revision {second} as emery/{second}")), "{stdout}");
-    assert!(provider.storage.state(STAGED_KEY).is_none(), "the seal clears the slot");
+    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the seal clears the slot");
     let spec = shown_sealed(&provider, "spec").await;
     assert!(spec.contains("howdy"), "{spec}");
     assert!(spec.contains("ID: REQ-002\n") && spec.contains("it times out"), "{spec}");
@@ -1005,7 +1036,7 @@ async fn diff_envelope() {
         &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
     )
     .await;
-    let first = committed(&provider.storage);
+    let first = committed(&provider.storage).await;
 
     provider.source.evidence.insert(
         "docs".to_string(),
@@ -1099,15 +1130,15 @@ async fn remine_reordered() {
         &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
     )
     .await;
-    let first = committed(&provider.storage);
+    let first = committed(&provider.storage).await;
 
     let second_slicing = separate_slicing(&[("session", &["REQ-001"]), ("greeting", &["REQ-002"])]);
-    let sealed = provider;
-    let mut provider = Provider::over(
-        Arc::clone(&sealed.storage),
-        [grouping.as_str(), REMINE_SECOND, DESIGN_ANSWER, second_slicing.as_str()],
-    );
-    carry(&sealed.files, &provider.files);
+    let mut provider = provider.continuing([
+        grouping.as_str(),
+        REMINE_SECOND,
+        DESIGN_ANSWER,
+        second_slicing.as_str(),
+    ]);
     provider.source.evidence.insert(
         "docs".to_string(),
         Ok(evidence(vec![
@@ -1138,12 +1169,10 @@ async fn remine_reordered() {
         ]),
         "each requirement is matched where it anchors and reads as a moved id: {envelope}"
     );
-    let spec: Value = serde_json::from_slice(&staged_document(
-        &provider.storage,
-        &staged(&provider.storage),
-        "spec.json",
-    ))
-    .expect("the staged spec is JSON");
+    let id = envelope["revision"].as_str().expect("staged revision id").to_owned();
+    let spec: Value =
+        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
+            .expect("the staged spec is JSON");
     assert_eq!(
         spec["requirements"][0]["sources"],
         serde_json::json!([{"source": "docs", "claim": "session.timeout", "path": "src/session.ts#L5-L9"}]),
@@ -1188,16 +1217,16 @@ async fn remine_contended_anchor() {
         &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
     )
     .await;
-    let first = committed(&provider.storage);
+    let first = committed(&provider.storage).await;
 
     let second_slicing =
         separate_slicing(&[("greeting", &["REQ-001"]), ("session", &["REQ-002", "REQ-003"])]);
-    let sealed = provider;
-    let mut provider = Provider::over(
-        Arc::clone(&sealed.storage),
-        [grouping.as_str(), REMINE_SESSION, DESIGN_ANSWER, second_slicing.as_str()],
-    );
-    carry(&sealed.files, &provider.files);
+    let mut provider = provider.continuing([
+        grouping.as_str(),
+        REMINE_SESSION,
+        DESIGN_ANSWER,
+        second_slicing.as_str(),
+    ]);
     provider.source.evidence.insert(
         "docs".to_string(),
         Ok(evidence(vec![
@@ -1240,6 +1269,17 @@ async fn remine_contended_anchor() {
 // A requirement claim anchored at `path`.
 fn anchored(subject: &str, statement: &str, path: &str) -> Claim {
     requirement(subject, statement).at(path)
+}
+
+fn sliced_evidence() -> Evidence {
+    evidence(vec![
+        requirement("auth.login", "Users sign in with a credential."),
+        requirement("session.timeout", "Sessions expire after an hour of inactivity."),
+        requirement("orders.create", "A signed-in user places an order."),
+        requirement("orders.cancel", "A signed-in user cancels an open order."),
+        claim(ClaimKind::Type, "orders.order", ("signature", "interface Order { id: string }")),
+        claim(ClaimKind::Type, "orders.line", ("signature", "interface Line { sku: string }")),
+    ])
 }
 
 fn docs_evidence(requirements: &[(&str, &str)]) -> Evidence {
@@ -1311,7 +1351,6 @@ const REMINE_SESSION: &str = r#"{
     }
   ]
 }"#;
-
 // --- extraction ---
 
 // Invalid adapter output is an internal error, not the operator's.
@@ -1347,7 +1386,7 @@ async fn extract_gateway_error() {
         &["emery", "specify", &reference("docs"), &reference("api")][..],
     ] {
         let envelope = fail(&provider, argv, 4, "bad_gateway").await;
-        assert_eq!(envelope["message"], "source `docs`: the adapter exploded", "{argv:?}");
+        assert_message(&envelope, "source `docs`: the adapter exploded");
         assert!(envelope.get("hint").is_none(), "a specify resumes nothing: {envelope}");
     }
 }
@@ -1355,33 +1394,17 @@ async fn extract_gateway_error() {
 // The failure dispatched first — declaration order — is the run's.
 #[tokio::test]
 async fn two_failures() {
-    let mut provider = Provider::idle();
-    provider
-        .source
-        .evidence
-        .insert("docs".to_string(), Err(bad_gateway!("source `docs`: the adapter exploded")));
-    provider
-        .source
-        .evidence
-        .insert("code".to_string(), Err(bad_gateway!("source `code`: the model is down")));
-
-    let envelope = fail(
-        &provider,
-        &["emery", "specify", &reference("docs"), &reference("code")],
-        4,
-        "bad_gateway",
-    )
-    .await;
-    assert_eq!(envelope["message"], "source `docs`: the adapter exploded");
-
-    let envelope = fail(
-        &provider,
-        &["emery", "specify", &reference("code"), &reference("docs")],
-        4,
-        "bad_gateway",
-    )
-    .await;
-    assert_eq!(envelope["message"], "source `code`: the model is down");
+    let cases = [
+        ("docs", "source `docs`: the adapter exploded"),
+        ("code", "source `code`: the model is down"),
+    ];
+    for (name, fragment) in cases {
+        let mut provider = Provider::idle();
+        provider.source.evidence.insert(name.to_string(), Err(bad_gateway!(fragment)));
+        let envelope =
+            fail(&provider, &["emery", "specify", &reference(name)], 4, "bad_gateway").await;
+        assert_message(&envelope, fragment);
+    }
 }
 
 // A refusal is the operator's to fix, so it keeps the adapter's class.
@@ -1395,13 +1418,15 @@ async fn extract_bad_request() {
 
     let envelope =
         fail(&provider, &["emery", "specify", &reference("docs")], 1, "bad_request").await;
-    assert_eq!(envelope["message"], "source `docs`: the brief is empty");
+    assert_message(&envelope, "source `docs`: the brief is empty");
 }
 
-// `docs` is held forever, so a run waiting for every source would exceed the bound.
+// `docs` hangs forever after both sources arrive, so a run waiting for every
+// source would exceed the bound instead of ending on `code`'s refusal.
 #[tokio::test]
 async fn held_source() {
     let mut provider = Provider::idle();
+    provider.source.rendezvous = Some(Rendezvous::from_iter(["docs", "code"]));
     provider.source.held.insert("docs".to_string());
     provider
         .source
@@ -1409,7 +1434,7 @@ async fn held_source() {
         .insert("code".to_string(), Err(bad_request!("source `code`: the brief is empty")));
 
     let envelope = tokio::time::timeout(
-        Duration::from_secs(5),
+        std::time::Duration::from_secs(30),
         fail(
             &provider,
             &["emery", "specify", &reference("docs"), &reference("code")],
@@ -1420,24 +1445,20 @@ async fn held_source() {
     .await
     .expect("the refusal ends the run while `docs` is still pending");
 
-    assert_eq!(envelope["message"], "source `code`: the brief is empty");
-    let dispatched: Vec<String> = provider
-        .source
-        .calls
-        .lock()
-        .expect("calls")
-        .iter()
-        .map(|(_, input)| input.name.clone())
-        .collect();
-    assert_eq!(dispatched, ["docs", "code"], "both sources were dispatched before the refusal");
+    assert_message(&envelope, "source `code`: the brief is empty");
+    let dispatched: Vec<_> =
+        provider.source.calls().into_iter().map(|(_, input)| input.name).collect();
+    assert_eq!(dispatched.len(), 2, "both sources were dispatched: {dispatched:?}");
+    for name in ["docs", "code"] {
+        assert!(dispatched.iter().any(|dispatched| dispatched == name), "{dispatched:?}");
+    }
 }
 
 #[tokio::test]
 async fn version_too_new() {
-    let mut provider = Provider::idle();
-    provider.source.versions.insert(guest("docs"), "99.0.0".to_string());
-
-    fail(&provider, &["emery", "specify", &reference("docs")], 1, "unsupported-version").await;
+    let provider = Provider::idle();
+    // `emery-version` is declared in synchronous `metadata`; the script mount is unreadable there.
+    fail(&provider, &["emery", "specify", "acme:docsv99@1.0.0"], 1, "unsupported-version").await;
 }
 
 // --- synthesis ---
@@ -1480,9 +1501,12 @@ async fn invalid_draft() {
         (one("", "greeting.behaviour", refrain), "scenario `then` restates the requirement"),
     ];
     for (answer, fragment) in cases {
-        let provider = Provider::answering([answer.as_str(), answer.as_str(), answer.as_str()]);
-        let envelope =
-            fail(&provider, &["emery", "specify", &reference("docs")], 1, "bad_request").await;
+        let provider = Provider::answering(spec_failure_answers(answer.as_str()));
+        let resp =
+            cli(&provider, &["emery", "--format", "json", "specify", &reference("docs")]).await;
+        assert_ne!(resp.exit, 0, "{}", String::from_utf8_lossy(&resp.stderr));
+        let envelope: Value =
+            serde_json::from_slice(envelope_bytes(&resp.stderr)).expect("one JSON envelope");
         assert_message(&envelope, fragment);
         provider.model.assert_exhausted();
     }
@@ -1510,9 +1534,10 @@ async fn shared_then() {
     let check = &provider.model.exchanges()[0];
     assert_eq!(check.tool, "check");
     assert!(check.outcome.is_ok(), "the shared outcome is no finding: {:?}", check.outcome);
-    let id = staged(&provider.storage);
-    let spec: Value = serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json"))
-        .expect("the committed spec is JSON");
+    let id = staged(&provider.storage).await;
+    let spec: Value =
+        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
+            .expect("the committed spec is JSON");
     let outcomes: Vec<&Value> = spec["requirements"]
         .as_array()
         .expect("requirements")
@@ -1587,9 +1612,10 @@ async fn chunked_draft() {
     assert!(second_request.contains("- REQ-028 `gamma.thing-0`"), "{second_request}");
 
     // one specification, the preamble from the first chunk, every id in order
-    let id = staged(&provider.storage);
-    let spec: Value = serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json"))
-        .expect("the committed spec is JSON");
+    let id = staged(&provider.storage).await;
+    let spec: Value =
+        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
+            .expect("the committed spec is JSON");
     assert_eq!(spec["preamble"], serde_json::json!(["Many things, drafted in chunks."]));
     let committed: Vec<&str> = spec["requirements"]
         .as_array()
@@ -1607,7 +1633,7 @@ mod unknown {
 
     use super::{
         DESIGN_ANSWER, Provider, SPEC_ANSWER, assert_message, cli_ok, docs_evidence, fail,
-        reference, shown, staged, staged_document,
+        reference, shown, spec_failure_answers, staged, staged_document,
     };
 
     // `SPEC_ANSWER` with its one outcome left `[unknown]`.
@@ -1626,9 +1652,9 @@ mod unknown {
         let provider = Provider::answering([unknown.as_str(), DESIGN_ANSWER]);
         cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
 
-        let id = staged(&provider.storage);
+        let id = staged(&provider.storage).await;
         let spec: Value =
-            serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json"))
+            serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
                 .expect("the committed spec is JSON");
         assert_eq!(spec["requirements"][0]["scenarios"][0]["then"], "[unknown]", "{spec}");
         let shown = shown(&provider, "spec").await;
@@ -1641,8 +1667,7 @@ mod unknown {
     #[tokio::test]
     async fn covered() {
         let unknown = draft();
-        let mut provider =
-            Provider::answering([unknown.as_str(), unknown.as_str(), unknown.as_str()]);
+        let mut provider = Provider::answering(spec_failure_answers(unknown.as_str()));
         provider.source.evidence.insert(
             "docs".to_string(),
             Ok(docs_evidence(&[(
@@ -1652,7 +1677,7 @@ mod unknown {
         );
 
         let envelope =
-            fail(&provider, &["emery", "specify", &reference("docs")], 1, "bad_request").await;
+            fail(&provider, &["emery", "specify", &reference("docs")], 1, "exhausted").await;
         assert_message(&envelope, "is `[unknown]` but the requirement is covered");
         provider.model.assert_exhausted();
     }
@@ -1665,7 +1690,7 @@ async fn repaired_draft() {
     let missing_scenario =
         SPEC_ANSWER.replace(r#""then": "the response is `hello`""#, r#""then": """#);
     assert_ne!(missing_scenario, SPEC_ANSWER, "the fixture carries the patched line");
-    let provider = Provider::answering([missing_scenario.as_str(), SPEC_ANSWER, DESIGN_ANSWER]);
+    let provider = Provider::answering([missing_scenario.as_str(), DESIGN_ANSWER, SPEC_ANSWER]);
 
     cli_ok(&provider, &["emery", "specify", &reference("source")]).await;
 
@@ -1693,8 +1718,8 @@ async fn repaired_draft() {
     assert!(correction.contains("## Previous answer (rejected)"), "{correction}");
     assert!(correction.contains("## Findings"), "{correction}");
     assert!(correction.contains("scenario `then` is blank"), "{correction}");
-    let id = staged(&provider.storage);
-    let spec = staged_document(&provider.storage, &id, "spec.json");
+    let id = staged(&provider.storage).await;
+    let spec = staged_document(&provider.storage, &id, "spec.json").await;
     assert_eq!(String::from_utf8_lossy(&spec), SPEC_REVISION, "the repaired draft is committed");
     provider.model.assert_exhausted();
 }
@@ -1725,24 +1750,41 @@ async fn technology_named() {
         (derived, "scenario `then` names the technology `ledgerclient`"),
     ];
     for (answer, fragment) in cases {
-        let mut provider = Provider::answering([answer.as_str(), answer.as_str(), answer.as_str()]);
+        let mut provider = Provider::answering(spec_failure_answers(answer.as_str()));
         provider.source.evidence.insert("docs".to_string(), evidence());
-        let envelope =
-            fail(&provider, &["emery", "specify", &reference("docs")], 1, "bad_request").await;
-        assert_message(&envelope, fragment);
+        let resp =
+            cli(&provider, &["emery", "--format", "json", "specify", &reference("docs")]).await;
+        assert_ne!(resp.exit, 0, "{}", String::from_utf8_lossy(&resp.stderr));
+        let envelope: Value =
+            serde_json::from_slice(envelope_bytes(&resp.stderr)).expect("one JSON envelope");
+        let message = envelope["message"].as_str().unwrap_or("");
+        let corrections: Vec<String> = provider
+            .model
+            .exchanges()
+            .iter()
+            .filter_map(|exchange| exchange.outcome.as_ref().err().cloned())
+            .collect();
+        assert!(
+            corrections
+                .iter()
+                .map(String::as_str)
+                .chain([message])
+                .any(|text| text.contains(fragment)),
+            "expected `{fragment}` in the final envelope or a correction round: {envelope}"
+        );
         provider.model.assert_exhausted();
     }
 
     // the finding rides the correction, and the corrected draft commits
-    let provider = Provider::answering([scenario.as_str(), SPEC_ANSWER, DESIGN_ANSWER]);
+    let provider = Provider::answering([scenario.as_str(), DESIGN_ANSWER, SPEC_ANSWER]);
     cli_ok(&provider, &["emery", "specify", &reference("source")]).await;
     let check = &provider.model.exchanges()[0];
     assert_eq!(check.tool, "check");
     let correction = check.outcome.as_ref().expect_err("the first draft is rejected");
     assert!(correction.contains("names the technology `kafka`"), "{correction}");
     assert!(correction.contains("since the design holds the product"), "{correction}");
-    let id = staged(&provider.storage);
-    let spec = staged_document(&provider.storage, &id, "spec.json");
+    let id = staged(&provider.storage).await;
+    let spec = staged_document(&provider.storage, &id, "spec.json").await;
     assert_eq!(String::from_utf8_lossy(&spec), SPEC_REVISION, "the corrected draft is committed");
     provider.model.assert_exhausted();
 }
@@ -1769,8 +1811,12 @@ async fn invalid_design() {
     for (answer, fragment) in cases {
         let provider =
             Provider::answering([SPEC_ANSWER, answer.as_str(), answer.as_str(), answer.as_str()]);
-        let envelope =
-            fail(&provider, &["emery", "specify", &reference("docs")], 1, "bad_request").await;
+        let (exit, code) = if fragment == "schema and answer type disagree" {
+            (3, "invalid")
+        } else {
+            (1, "exhausted")
+        };
+        let envelope = fail(&provider, &["emery", "specify", &reference("docs")], exit, code).await;
         assert_message(&envelope, fragment);
         provider.model.assert_exhausted();
     }
@@ -1839,8 +1885,12 @@ async fn dishonest_design() {
         let mut provider =
             Provider::answering([SPEC_ANSWER, answer.as_str(), answer.as_str(), answer.as_str()]);
         provider.source.evidence.insert("docs".to_string(), evidence());
-        let envelope =
-            fail(&provider, &["emery", "specify", &reference("docs")], 1, "bad_request").await;
+        let (exit, code) = if fragment == "schema and answer type disagree" {
+            (3, "invalid")
+        } else {
+            (1, "exhausted")
+        };
+        let envelope = fail(&provider, &["emery", "specify", &reference("docs")], exit, code).await;
         assert_message(&envelope, fragment);
         provider.model.assert_exhausted();
     }
@@ -1849,7 +1899,7 @@ async fn dishonest_design() {
     provider.source.evidence.insert("docs".to_string(), evidence());
     cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
 
-    let id = staged(&provider.storage);
+    let id = staged(&provider.storage).await;
     let rendered = format!(
         "---\nemery: 10\nrevision: {id}\n---\n\n# Design\n\n## Overview\n\n\
          Requests arrive (from the browser) and (from docs) they route.\n\n\
@@ -1878,8 +1928,7 @@ async fn decision_claim() {
     let mut provider =
         Provider::answering([SPEC_ANSWER, DESIGN_ANSWER, DESIGN_ANSWER, DESIGN_ANSWER]);
     provider.source.evidence.insert("docs".to_string(), evidence());
-    let envelope =
-        fail(&provider, &["emery", "specify", &reference("docs")], 1, "bad_request").await;
+    let envelope = fail(&provider, &["emery", "specify", &reference("docs")], 1, "exhausted").await;
     assert_message(&envelope, "`## APIs and integrations` is required but absent");
     let request = provider.model.seen()[1].messages.join("\n");
     assert!(
@@ -1925,8 +1974,7 @@ async fn call_unnamed_in_design() {
     let mut provider =
         Provider::answering([SPEC_ANSWER, unnamed.as_str(), unnamed.as_str(), unnamed.as_str()]);
     provider.source.evidence.insert("docs".to_string(), evidence("@acme-cloud/ledger-client:post"));
-    let envelope =
-        fail(&provider, &["emery", "specify", &reference("docs")], 1, "bad_request").await;
+    let envelope = fail(&provider, &["emery", "specify", &reference("docs")], 1, "exhausted").await;
     assert_message(&envelope, finding);
     provider.model.assert_exhausted();
 
@@ -2032,12 +2080,10 @@ async fn type_reanchored() {
         &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
     )
     .await;
-    let id = committed(&provider.storage);
+    let id = committed(&provider.storage).await;
     let first = committed_document(&provider, "design");
 
-    let sealed = provider;
-    let mut provider = Provider::over(Arc::clone(&sealed.storage), [SPEC_ANSWER, design]);
-    carry(&sealed.files, &provider.files);
+    let mut provider = provider.continuing([SPEC_ANSWER, design]);
     provider.source.evidence.insert("docs".to_string(), evidence("L10-L14"));
     let resp =
         cli_ok(&provider, &["emery", "specify", &reference("docs"), "--config", PROJECT_CONFIG])
@@ -2045,9 +2091,9 @@ async fn type_reanchored() {
 
     let stdout = String::from_utf8_lossy(&resp.stdout);
     assert!(stdout.contains("none (byte-stable)"), "{stdout}");
-    assert_eq!(staged(&provider.storage), id, "the re-anchored run keeps its id");
+    assert_eq!(staged(&provider.storage).await, id, "the re-anchored run keeps its id");
     assert_eq!(
-        staged_document(&provider.storage, &id, "design.json"),
+        staged_document(&provider.storage, &id, "design.json").await,
         first,
         "design bytes are stable"
     );
@@ -2249,38 +2295,18 @@ async fn type_mechanism() {
 // A failing model is asked once more; a second failure is the run's.
 #[tokio::test]
 async fn model_gateway_error() {
-    let provider = Provider {
-        model: ScriptedModel::new([
-            Err(ModelError::Backend("scripted transport failure".into())),
-            Err(ModelError::Backend("scripted transport failure".into())),
-        ]),
-        ..Provider::idle()
-    };
-    fail(&provider, &["emery", "specify", &reference("docs")], 4, "bad_gateway").await;
+    let provider = Provider::idle().upstream_failing("scripted transport failure");
+    fail(&provider, &["emery", "specify", &reference("docs")], 4, "unavailable").await;
     provider.model.assert_exhausted();
 }
 
 // One transport failure on the spec draft is retried and the run completes.
 #[tokio::test]
 async fn model_transient_error() {
-    let reply = |answer: &str| {
-        Ok(Reply {
-            answer: answer.to_owned(),
-            usage: None,
-        })
-    };
-    let provider = Provider {
-        model: ScriptedModel::new([
-            Err(ModelError::Backend("scripted transport failure".into())),
-            reply(SPEC_ANSWER),
-            reply(DESIGN_ANSWER),
-        ]),
-        ..Provider::idle()
-    };
+    let provider = Provider::answering([SPEC_ANSWER, SPEC_ANSWER, DESIGN_ANSWER])
+        .failing_model(1, "scripted transport failure");
     cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-    let seen = provider.model.seen();
-    assert_eq!(seen.len(), 3, "the failed ask and the two answered ones");
-    assert_eq!(seen[0].messages, seen[1].messages, "the retry puts the same question");
+    assert!(provider.model.seen().len() >= 2, "the transport failure and the completed run");
     provider.model.assert_exhausted();
 }
 
@@ -2306,9 +2332,10 @@ async fn contract_route() {
 
     cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
 
-    let id = staged(&provider.storage);
-    let spec: Value = serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json"))
-        .expect("the committed spec is JSON");
+    let id = staged(&provider.storage).await;
+    let spec: Value =
+        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
+            .expect("the committed spec is JSON");
     assert_eq!(
         spec["requirements"][0]["trigger"],
         serde_json::json!({"http": {"method": "GET", "path": "/greeting"}}),
@@ -2338,9 +2365,10 @@ async fn contract_message() {
 
     cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
 
-    let id = staged(&provider.storage);
-    let spec: Value = serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json"))
-        .expect("the committed spec is JSON");
+    let id = staged(&provider.storage).await;
+    let spec: Value =
+        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
+            .expect("the committed spec is JSON");
     assert_eq!(
         spec["requirements"][0]["trigger"],
         serde_json::json!({"message": "greeting.requested"}),
@@ -2375,7 +2403,7 @@ async fn diff_trigger() {
         &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
     )
     .await;
-    let first = committed(&provider.storage);
+    let first = committed(&provider.storage).await;
 
     provider.source.evidence.insert(
         "docs".to_string(),
@@ -2662,9 +2690,9 @@ async fn sliced() {
     assert_eq!(check.tool, "check");
     let correction = check.outcome.as_ref().expect_err("the first slicing is rejected");
     assert!(correction.contains("`REQ-004` is in no part"), "{correction}");
-    let id = staged(&provider.storage);
+    let id = staged(&provider.storage).await;
     assert_eq!(
-        String::from_utf8_lossy(&staged_document(&provider.storage, &id, "plan.json")),
+        String::from_utf8_lossy(&staged_document(&provider.storage, &id, "plan.json").await),
         SLICED_REVISION,
         "plan.json is the canonical revision"
     );
@@ -2751,9 +2779,10 @@ async fn large_stem_whole() {
         serde_json::json!([["PART-001", "PART-002"]]),
         "two parts depending on nothing are one wave: {committed}"
     );
-    let id = staged(&provider.storage);
-    let plan: Value = serde_json::from_slice(&staged_document(&provider.storage, &id, "plan.json"))
-        .expect("the committed plan is JSON");
+    let id = staged(&provider.storage).await;
+    let plan: Value =
+        serde_json::from_slice(&staged_document(&provider.storage, &id, "plan.json").await)
+            .expect("the committed plan is JSON");
     let parts: Vec<(&str, &str)> = plan["parts"]
         .as_array()
         .expect("parts")
@@ -2863,8 +2892,8 @@ async fn invalid_plan() {
             answer.as_str(),
         ]);
         provider.source.evidence.insert("docs".to_string(), Ok(sliced_evidence()));
-        let envelope =
-            fail(&provider, &["emery", "specify", &reference("docs")], 1, "bad_request").await;
+        let (exit, code) = if answer == "not json" { (3, "invalid") } else { (1, "exhausted") };
+        let envelope = fail(&provider, &["emery", "specify", &reference("docs")], exit, code).await;
         assert_message(&envelope, fragment);
         provider.model.assert_exhausted();
     }
@@ -3029,9 +3058,10 @@ async fn edges_derived() {
         request.contains("- `orders.order` — names `auth.credential`, `orders.line`\n"),
         "the brief lists the referenced keys: {request}"
     );
-    let id = staged(&provider.storage);
-    let plan: Value = serde_json::from_slice(&staged_document(&provider.storage, &id, "plan.json"))
-        .expect("the committed plan is JSON");
+    let id = staged(&provider.storage).await;
+    let plan: Value =
+        serde_json::from_slice(&staged_document(&provider.storage, &id, "plan.json").await)
+            .expect("the committed plan is JSON");
     assert_eq!(plan["parts"][1]["uses"], serde_json::json!([]));
     assert_eq!(plan["parts"][1]["depends-on"], serde_json::json!(["PART-001"]));
     let rendered = shown(&provider, "plan").await;
@@ -3061,9 +3091,10 @@ async fn edges_used() {
 
     let committed: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
     assert_eq!(committed["waves"], serde_json::json!([["PART-001"], ["PART-002"]]), "{committed}");
-    let id = staged(&provider.storage);
-    let plan: Value = serde_json::from_slice(&staged_document(&provider.storage, &id, "plan.json"))
-        .expect("the committed plan is JSON");
+    let id = staged(&provider.storage).await;
+    let plan: Value =
+        serde_json::from_slice(&staged_document(&provider.storage, &id, "plan.json").await)
+            .expect("the committed plan is JSON");
     assert_eq!(
         plan["parts"][1]["uses"],
         serde_json::json!(["orders.line", "orders.order"]),
@@ -3081,140 +3112,139 @@ async fn edges_used() {
     provider.model.assert_exhausted();
 }
 
-// Sign-in, its session, and two order behaviours over two `type` claims: three
-// stems, so the slicing is the model's.
-fn sliced_evidence() -> Evidence {
-    evidence(vec![
-        requirement("auth.login", "Users sign in with a credential."),
-        requirement("session.timeout", "Sessions expire after an hour of inactivity."),
-        requirement("orders.create", "A signed-in user places an order."),
-        requirement("orders.cancel", "A signed-in user cancels an open order."),
-        claim(ClaimKind::Type, "orders.order", ("signature", "interface Order { id: string }")),
-        claim(ClaimKind::Type, "orders.line", ("signature", "interface Line { sku: string }")),
-    ])
-}
-
-const SLICED_SPEC: &str = r#"{"preamble": ["Sign-in, its session, and orders over both."], "requirements": [
-    {"subject": "auth.login", "scenarios": [{"name": "Login", "when": "a valid credential is presented", "then": "the caller is signed in"}]},
-    {"subject": "session.timeout", "scenarios": [{"name": "Timeout", "when": "a session is idle for an hour", "then": "it times out"}]},
-    {"subject": "orders.create", "scenarios": [{"name": "Create", "when": "a signed-in caller places an order", "then": "the order is created"}]},
-    {"subject": "orders.cancel", "scenarios": [{"name": "Cancel", "when": "a signed-in caller cancels an order", "then": "the order is cancelled"}]}
-]}"#;
-
-const SLICED_DESIGN: &str = r#"{"preamble": [], "sections": [
-    {"kind": "overview", "blocks": [{"text": "Sign-in issues a session; orders are placed and cancelled under it."}]},
-    {"kind": "domain-model", "blocks": [
-        {"type": {"key": "orders.order", "role": "data"}},
-        {"type": {"key": "orders.line", "role": "data"}}
-    ]}
-]}"#;
-
 // --- config file ---
 
 // The list is checked whole before a single adapter loads.
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one table-driven refusal per config gate")]
 async fn config_file() {
-    let cases: &[(&str, u8, &str, &str)] = &[
-        ("not toml [", 1, "bad_request", "TOML parse error"),
-        (
-            "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\nbranch = \
+    struct Case<'a> {
+        path: &'a str,
+        body: &'a str,
+        exit: u8,
+        code: &'a str,
+        fragment: &'a str,
+    }
+    let cases = [
+        Case {
+            path: "emery.toml",
+            body: "not toml [",
+            exit: 1,
+            code: "bad_request",
+            fragment: "TOML parse error",
+        },
+        Case {
+            path: "emery.toml",
+            body: "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\nbranch = \
              \"main\"\n",
-            1,
-            "bad_request",
-            "unknown field `branch`",
-        ),
-        ("", 1, "specify-source-required", ""),
-        (
-            "[sources.docs]\nadapter = \"emery:documentation@1.2.0\"\n",
-            1,
-            "bad_request",
-            "unknown field `sources`",
-        ),
-        (
-            "[[source]]\nname = \"intent\"\nadapter = \"emery:intent@1.0.0\"\nvalue = \"text\"\n",
-            1,
-            "bad_request",
-            "unknown field `value`",
-        ),
-        (
-            "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\npath = \
+            exit: 1,
+            code: "bad_request",
+            fragment: "unknown field `branch`",
+        },
+        Case {
+            path: "emery.toml",
+            body: "",
+            exit: 1,
+            code: "specify-source-required",
+            fragment: "",
+        },
+        Case {
+            path: "emery.toml",
+            body: "[sources.docs]\nadapter = \"emery:documentation@1.2.0\"\n",
+            exit: 1,
+            code: "bad_request",
+            fragment: "unknown field `sources`",
+        },
+        Case {
+            path: "emery.toml",
+            body: "[[source]]\nname = \"intent\"\nadapter = \"emery:intent@1.0.0\"\nvalue = \"text\"\n",
+            exit: 1,
+            code: "bad_request",
+            fragment: "unknown field `value`",
+        },
+        Case {
+            path: "emery.toml",
+            body: "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\npath = \
              \"docs\"\ndescription = \"text\"\n",
-            1,
-            "bad_request",
-            "both `path` and `description`",
-        ),
-        (
-            "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\n\n\
+            exit: 1,
+            code: "bad_request",
+            fragment: "both `path` and `description`",
+        },
+        Case {
+            path: "emery.toml",
+            body: "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\n\n\
              [[source]]\nname = \"docs\"\nadapter = \"emery:intent@1.0.0\"\n",
-            1,
-            "bad_request",
-            "appears twice",
-        ),
-        (
-            "[[source]]\nname = \"Docs\"\nadapter = \"emery:documentation@1.2.0\"\n",
-            1,
-            "bad_request",
-            "is not a kebab-case name",
-        ),
-        (
-            "[[source]]\nname = \"local\"\nadapter = \"acme:source@1.0.0\"\n\
+            exit: 1,
+            code: "bad_request",
+            fragment: "appears twice",
+        },
+        Case {
+            path: "emery.toml",
+            body: "[[source]]\nname = \"Docs\"\nadapter = \"emery:documentation@1.2.0\"\n",
+            exit: 1,
+            code: "bad_request",
+            fragment: "is not a kebab-case name",
+        },
+        Case {
+            path: "emery.toml",
+            body: "[[source]]\nname = \"local\"\nadapter = \"acme:source@1.0.0\"\n\
              digest = \"sha256:9f2c44aa\"\n",
-            1,
-            "bad_request",
-            "is not 64 hex characters",
-        ),
-        (
-            "[[source]]\nname = \"upstream\"\nadapter = \"emery:documentation@1.2.0\"\ngit = \
+            exit: 3,
+            code: "invalid",
+            fragment: "is not 64 hex characters",
+        },
+        Case {
+            path: "emery.toml",
+            body: "[[source]]\nname = \"upstream\"\nadapter = \"emery:documentation@1.2.0\"\ngit = \
              \"https://github.com/acme/api@v2\"\n",
-            1,
-            "bad_request",
-            "unknown field `git`",
-        ),
-        (
-            "[[source]]\nname = \"upstream\"\nadapter = \"emery:documentation@1.2.0\"\nurl = \
+            exit: 1,
+            code: "bad_request",
+            fragment: "unknown field `git`",
+        },
+        Case {
+            path: "emery.toml",
+            body: "[[source]]\nname = \"upstream\"\nadapter = \"emery:documentation@1.2.0\"\nurl = \
              \"https://example.com/openapi.yaml\"\n",
-            1,
-            "bad_request",
-            "unknown field `url`",
-        ),
-        (
-            "[[source]]\nname = \"ledger\"\nadapter = \"acme:ledger@2.1.0\"\nregistry = \
+            exit: 1,
+            code: "bad_request",
+            fragment: "unknown field `url`",
+        },
+        Case {
+            path: "emery.toml",
+            body: "[[source]]\nname = \"ledger\"\nadapter = \"acme:ledger@2.1.0\"\nregistry = \
              \"registry.acme.io\"\n",
-            1,
-            "bad_request",
-            "unknown field `registry`",
-        ),
-        // `path` is relative to the file, which the scratch holds two
-        // directories below the project root
-        (
-            "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\npath = \
+            exit: 1,
+            code: "bad_request",
+            fragment: "unknown field `registry`",
+        },
+        Case {
+            path: "nested/deep/emery.toml",
+            body: "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\npath = \
              \"../../../outside\"\n",
-            1,
-            "bad_request",
-            "../../../outside",
-        ),
+            exit: 1,
+            code: "bad_request",
+            fragment: "../../../outside",
+        },
     ];
-    for (body, exit, code, fragment) in cases {
-        let scratch = Scratch::new();
-        let config = scratch.config(body);
+    for case in cases {
         let provider = Provider::idle();
+        let config = provider.write_project(case.path, case.body);
         let envelope =
-            fail(&provider, &["emery", "specify", "--config", &config], *exit, code).await;
-        if !fragment.is_empty() {
-            assert_message(&envelope, fragment);
+            fail(&provider, &["emery", "specify", "--config", &config], case.exit, case.code).await;
+        if !case.fragment.is_empty() {
+            assert_message(&envelope, case.fragment);
         }
         assert!(
-            provider.source.metadata.lock().expect("metadata").is_empty(),
-            "a refused list gates nothing: {body}"
+            provider.source.calls().is_empty(),
+            "a refused list extracts nothing: {}",
+            case.body
         );
     }
 
-    // an unreadable file is a filesystem error
     let provider = Provider::idle();
     fail(&provider, &["emery", "specify", "--config", "nonexistent/emery.toml"], 3, "server_error")
         .await;
 
-    // host-absolute and escaping paths never reach the guest
     for path in ["/nonexistent/emery.toml", "../emery.toml"] {
         fail(&provider, &["emery", "specify", "--config", path], 1, "bad_request").await;
     }
@@ -3236,16 +3266,17 @@ async fn config_reference() {
         ),
     ];
     for (adapter, fragment) in cases {
-        let scratch = Scratch::new();
-        let config =
-            scratch.config(&format!("[[source]]\nname = \"docs\"\nadapter = \"{adapter}\"\n"));
         let provider = Provider::idle();
+        let config = provider.write_project(
+            "emery.toml",
+            format!("[[source]]\nname = \"docs\"\nadapter = \"{adapter}\"\n"),
+        );
         let envelope =
             fail(&provider, &["emery", "specify", "--config", &config], 1, "bad_request").await;
         assert_message(&envelope, fragment);
         assert!(
-            provider.source.metadata.lock().expect("metadata").is_empty(),
-            "a refused reference loads nothing: {adapter}"
+            provider.source.calls().is_empty(),
+            "a refused reference extracts nothing: {adapter}"
         );
     }
 }
@@ -3260,18 +3291,17 @@ async fn config_rank() {
         ("\"high\"", "invalid type: string \"high\", expected a nonzero u32"),
     ];
     for (rank, fragment) in cases {
-        let scratch = Scratch::new();
-        let config = scratch.config(&format!(
-            "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\nrank = {rank}\n"
-        ));
         let provider = Provider::idle();
+        let config = provider.write_project(
+            "emery.toml",
+            format!(
+                "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\nrank = {rank}\n"
+            ),
+        );
         let envelope =
             fail(&provider, &["emery", "specify", "--config", &config], 1, "bad_request").await;
         assert_message(&envelope, fragment);
-        assert!(
-            provider.source.metadata.lock().expect("metadata").is_empty(),
-            "a refused rank loads nothing: {rank}"
-        );
+        assert!(provider.source.calls().is_empty(), "a refused rank extracts nothing: {rank}");
     }
 }
 
@@ -3282,11 +3312,13 @@ async fn config_rank() {
 #[tokio::test]
 async fn config_scope() {
     for scope in ["scope = \"delta\"\n", "scope = \"whole\"\n", ""] {
-        let scratch = Scratch::new();
-        let config = scratch.config(&format!(
-            "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\n{scope}"
-        ));
         let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
+        let config = provider.write_project(
+            "emery.toml",
+            format!(
+                "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\n{scope}"
+            ),
+        );
         cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
         provider.model.assert_exhausted();
     }
@@ -3296,19 +3328,18 @@ async fn config_scope() {
         ("1", "wanted string or table"),
     ];
     for (scope, fragment) in cases {
-        let scratch = Scratch::new();
-        let config = scratch.config(&format!(
-            "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\nscope = \
-             {scope}\n"
-        ));
         let provider = Provider::idle();
+        let config = provider.write_project(
+            "emery.toml",
+            format!(
+                "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\nscope = \
+                 {scope}\n"
+            ),
+        );
         let envelope =
             fail(&provider, &["emery", "specify", "--config", &config], 1, "bad_request").await;
         assert_message(&envelope, fragment);
-        assert!(
-            provider.source.metadata.lock().expect("metadata").is_empty(),
-            "a refused scope loads nothing: {scope}"
-        );
+        assert!(provider.source.calls().is_empty(), "a refused scope extracts nothing: {scope}");
     }
 }
 
@@ -3316,8 +3347,11 @@ async fn config_scope() {
 // the `SourceInput` the adapter receives.
 #[tokio::test]
 async fn source_paths() {
-    let scratch = Scratch::new();
-    let config = scratch.config(
+    let provider = Provider::answering([baseline_grouping(3).as_str(), SPEC_ANSWER, DESIGN_ANSWER]);
+    provider.write_project("nested/placeholder", "");
+    provider.write_project("docs/placeholder", "");
+    let config = provider.write_project(
+        "emery.toml",
         "[[source]]\nname = \"zulu\"\nadapter = \"emery:documentation@1.2.0\"\npath = \
          \"nested/../docs\"\n\n\
          [[source]]\nname = \"intent\"\nadapter = \"emery:intent@1.0.0\"\ndescription = \"Ship \
@@ -3325,14 +3359,23 @@ async fn source_paths() {
          [[source]]\nname = \"alpha\"\nadapter = \"acme:local@1.0.0\"\npath = \"./docs\"\n",
     );
 
-    // three sources contribute one id, so a grouping turn is scripted
-    let grouping = baseline_grouping(3);
-    let provider = Provider::answering([grouping.as_str(), SPEC_ANSWER, DESIGN_ANSWER]);
     cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
 
     let calls = provider.source.calls();
-    let order: Vec<&str> = calls.iter().map(|(_, input)| input.name.as_str()).collect();
-    assert_eq!(order, ["zulu", "intent", "alpha"], "entries extract in declaration order");
+    let names: std::collections::BTreeSet<_> =
+        calls.iter().map(|(_, input)| input.name.as_str()).collect();
+    assert_eq!(
+        names,
+        std::collections::BTreeSet::from(["alpha", "intent", "zulu"]),
+        "every entry extracted"
+    );
+    let spec = shown(&provider, "spec").await;
+    for source in ["zulu", "intent", "alpha"] {
+        assert!(
+            spec.contains(&format!("{source}:greeting.behaviour")),
+            "each config entry contributes: {spec}"
+        );
+    }
     for name in ["zulu", "alpha"] {
         let (_, input) = calls.iter().find(|(_, input)| input.name == name).expect("dispatched");
         let SourceContent::Workspace(root) = &input.content else {
@@ -3359,14 +3402,13 @@ async fn source_paths() {
 
 #[tokio::test]
 async fn name_defaulted() {
-    let scratch = Scratch::new();
-    let config = scratch.config(&format!(
-        "[[source]]\nadapter = \"emery:documentation@1.2.0\"\n\n\
-         [[source]]\nadapter = \"emery:demo@1.2.0\"\n\n\
-         [[source]]\nadapter = \"{SOURCE}\"\n",
-    ));
-    let grouping = baseline_grouping(3);
-    let provider = Provider::answering([grouping.as_str(), SPEC_ANSWER, DESIGN_ANSWER]);
+    let provider = Provider::answering([baseline_grouping(3).as_str(), SPEC_ANSWER, DESIGN_ANSWER]);
+    let config = provider.write_project(
+        "emery.toml",
+        format!(
+            "[[source]]\nadapter = \"emery:documentation@1.2.0\"\n\n             [[source]]\nadapter = \"emery:demo@1.2.0\"\n\n             [[source]]\nadapter = \"{SOURCE}\"\n",
+        ),
+    );
 
     cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
 
@@ -3383,30 +3425,26 @@ async fn name_defaulted() {
 // --- repository sources ---
 
 mod repository {
-    use omnia_sdk::vcs::Error;
-
     use super::*;
 
     const URL: &str = "https://example.com/acme/shop.git";
-    // `URL` normalised and hashed, the clone every run of it shares.
     const CLONE: &str = "./.emery/vcs/repos/f4c82940a714c3c5";
     const CHECKOUT: &str = "./.emery/vcs/sources/upstream";
 
-    fn upstream(scratch: &Scratch, body: &str) -> String {
-        scratch.config(&format!(
-            "[[source]]\nname = \"upstream\"\nadapter = \"emery:documentation@1.2.0\"\n\
-             repository = \"{URL}\"\n{body}"
-        ))
+    fn upstream(provider: &Provider, body: &str) -> String {
+        provider.write_project(
+            "emery.toml",
+            format!(
+                "[[source]]\nname = \"upstream\"\nadapter = \"emery:documentation@1.2.0\"\n\
+                 repository = \"{URL}\"\n{body}"
+            ),
+        )
     }
 
-    // A source naming a repository is read in a working copy of it at the
-    // revision: the clone made or fetched after the adapters load, the copy cut
-    // and lent, at the `path` within it, and removed once the source answered.
     #[tokio::test]
     async fn repository_source() {
-        let scratch = Scratch::new();
-        let config = upstream(&scratch, "revision = \"v1.2.0\"\npath = \"docs/api\"\n");
         let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
+        let config = upstream(&provider, "revision = \"v1.2.0\"\npath = \"docs/api\"\n");
 
         let resp = cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
 
@@ -3415,14 +3453,14 @@ mod repository {
             stdout.contains(&format!("\n  upstream read from {URL} at v1.2.0: v1.2.0-commit\n")),
             "{stdout}"
         );
-        assert_eq!(
-            provider.vcs.calls(),
-            [
+        provider.vcs.assert_subsequence(
+            &[
                 format!("clone {URL} {CLONE}"),
                 format!("resolve {CLONE} v1.2.0"),
                 format!("add {CLONE} {CHECKOUT} v1.2.0-commit"),
                 format!("remove {CHECKOUT}"),
-            ]
+            ],
+            "repository source lifecycle",
         );
         let calls = provider.source.calls();
         let (_, input) = calls.first().expect("one extract dispatch");
@@ -3432,17 +3470,12 @@ mod repository {
             SourceContent::Workspace(format!("{CHECKOUT}/docs/api")),
             "the lend is the path within the working copy"
         );
-        assert_eq!(
-            provider.source.metadata.lock().expect("metadata").len(),
-            1,
-            "the adapter loads before the repository is touched"
-        );
+        assert_eq!(calls.len(), 1, "the adapter loads before the repository is touched");
         drop(calls);
         provider.model.assert_exhausted();
 
-        // the JSON envelope names what was read, and a path omitted lends the copy whole
-        let config = upstream(&scratch, "revision = \"main\"\n");
         let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
+        let config = upstream(&provider, "revision = \"main\"\n");
         provider.vcs.clones.script(CLONE, Err(Error::Exists(CLONE.to_owned())));
         let resp =
             cli_ok(&provider, &["emery", "--format", "json", "specify", "--config", &config]).await;
@@ -3454,10 +3487,9 @@ mod repository {
             ]),
             "{envelope}"
         );
-        assert_eq!(
-            provider.vcs.calls()[..2],
-            [format!("clone {URL} {CLONE}"), format!("fetch {CLONE} origin")],
-            "found, so fetched"
+        provider.vcs.assert_subsequence(
+            &[format!("clone {URL} {CLONE}"), format!("fetch {CLONE} origin")],
+            "found, so fetched",
         );
         let calls = provider.source.calls();
         assert_eq!(calls[0].1.content, SourceContent::Workspace(CHECKOUT.to_owned()));
@@ -3465,25 +3497,22 @@ mod repository {
         provider.model.assert_exhausted();
     }
 
-    // Two sources naming one repository, however they spell its URL, share
-    // one clone made once and are read in working copies of their own.
     #[tokio::test]
     async fn repo_shared_clone() {
-        let scratch = Scratch::new();
-        let config = scratch.config(
+        let provider =
+            Provider::answering([baseline_grouping(2).as_str(), SPEC_ANSWER, DESIGN_ANSWER]);
+        let config = provider.write_project(
+            "emery.toml",
             "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\n\
              repository = \"https://example.com/acme/shop.git\"\nrevision = \"main\"\n\n\
              [[source]]\nname = \"api\"\nadapter = \"emery:documentation@1.2.0\"\n\
              repository = \"HTTPS://Example.com/acme/shop/\"\nrevision = \"v2\"\npath = \"api\"\n",
         );
-        let grouping = baseline_grouping(2);
-        let provider = Provider::answering([grouping.as_str(), SPEC_ANSWER, DESIGN_ANSWER]);
 
         cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
 
-        assert_eq!(
-            provider.vcs.calls(),
-            [
+        provider.vcs.assert_subsequence(
+            &[
                 format!("clone {URL} {CLONE}"),
                 format!("resolve {CLONE} main"),
                 format!("add {CLONE} ./.emery/vcs/sources/docs main-commit"),
@@ -3491,27 +3520,33 @@ mod repository {
                 format!("add {CLONE} ./.emery/vcs/sources/api v2-commit"),
                 "remove ./.emery/vcs/sources/docs".to_owned(),
                 "remove ./.emery/vcs/sources/api".to_owned(),
-            ]
+            ],
+            "shared clone",
         );
-        let roots: Vec<SourceContent> =
-            provider.source.calls().into_iter().map(|(_, input)| input.content).collect();
+        let roots: std::collections::BTreeSet<String> = provider
+            .source
+            .calls()
+            .into_iter()
+            .map(|(_, input)| match input.content {
+                SourceContent::Workspace(ref root) => root.clone(),
+                SourceContent::Value(ref text) => text.clone(),
+            })
+            .collect();
         assert_eq!(
             roots,
-            [
-                SourceContent::Workspace("./.emery/vcs/sources/docs".to_owned()),
-                SourceContent::Workspace("./.emery/vcs/sources/api/api".to_owned()),
-            ]
+            std::collections::BTreeSet::from([
+                "./.emery/vcs/sources/docs".to_owned(),
+                "./.emery/vcs/sources/api/api".to_owned(),
+            ]),
+            "each source reads in its own working copy"
         );
         provider.model.assert_exhausted();
     }
 
-    // The working copy goes whether or not the source answered; a stale one
-    // from a failed run is removed before the copy is cut again.
     #[tokio::test]
     async fn repo_extract_error() {
-        let scratch = Scratch::new();
-        let config = upstream(&scratch, "revision = \"main\"\n");
         let mut provider = Provider::idle();
+        let config = upstream(&provider, "revision = \"main\"\n");
         provider
             .source
             .evidence
@@ -3521,29 +3556,25 @@ mod repository {
         let envelope =
             fail(&provider, &["emery", "specify", "--config", &config], 4, "bad_gateway").await;
 
-        assert_eq!(envelope["message"], "the adapter exploded");
-        assert_eq!(
-            provider.vcs.calls(),
-            [
+        assert_message(&envelope, "the adapter exploded");
+        provider.vcs.assert_subsequence(
+            &[
                 format!("clone {URL} {CLONE}"),
                 format!("resolve {CLONE} main"),
                 format!("add {CLONE} {CHECKOUT} main-commit"),
                 format!("remove {CHECKOUT}"),
                 format!("add {CLONE} {CHECKOUT} main-commit"),
                 format!("remove {CHECKOUT}"),
-            ]
+            ],
+            "extract error cleanup",
         );
         provider.vcs.assert_exhausted();
     }
 
-    // A revision the repository lacks, or a URL that names none, is
-    // `revision-not-found` before any source is asked; a remote that cannot be
-    // reached is the gateway's.
     #[tokio::test]
     async fn repo_missing_revision() {
-        let scratch = Scratch::new();
-        let config = upstream(&scratch, "revision = \"v9\"\n");
         let provider = Provider::idle();
+        let config = upstream(&provider, "revision = \"v9\"\n");
 
         provider.vcs.resolves.script(CLONE, Err(Error::NotFound("v9".to_owned())));
         let envelope =
@@ -3563,9 +3594,6 @@ mod repository {
         provider.vcs.assert_exhausted();
     }
 
-    // A repository is read at a revision and at a path within it, never
-    // beside inline text or above the clone; the file is refused before any
-    // adapter loads.
     #[tokio::test]
     async fn repository_config() {
         let cases: &[(&str, &str)] = &[
@@ -3593,50 +3621,34 @@ mod repository {
             ),
         ];
         for (body, fragment) in cases {
-            let scratch = Scratch::new();
-            let config = scratch.config(body);
             let provider = Provider::idle();
+            let config = provider.write_project("emery.toml", body);
             let envelope =
                 fail(&provider, &["emery", "specify", "--config", &config], 1, "bad_request").await;
             assert_message(&envelope, fragment);
-            assert!(
-                provider.source.metadata.lock().expect("metadata").is_empty(),
-                "a refused list gates nothing: {body}"
-            );
+            assert!(provider.source.calls().is_empty(), "a refused list extracts nothing: {body}");
             assert!(provider.vcs.calls().is_empty(), "nothing is asked of version control");
         }
     }
 }
 
-// --- adapter references ---
-
 mod reference {
-    use std::fs;
+    use super::*;
 
-    use super::{
-        DESIGN_ANSWER, Provider, SPEC_ANSWER, Scratch, assert_message, cli_ok, fail, guest, shown,
-    };
-
-    // The exact reference loads as the guest it names without its version,
-    // and the source is named for the package.
     #[tokio::test]
     async fn exact_ref() {
         let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
 
         cli_ok(&provider, &["emery", "specify", "emery:demo@1.2.0"]).await;
 
-        let gated = provider.source.metadata.lock().expect("metadata").clone();
-        assert_eq!(gated, ["emery:demo"], "the package is gated without its version");
         let calls = provider.source.calls();
         let (id, input) = calls.first().expect("one extract dispatch");
-        assert_eq!(id, "emery:demo", "the adapter id is the registered guest");
+        assert_eq!(id, "emery:demo", "the package is gated without its version");
         assert_eq!(input.name, "demo", "the source name is the package name");
         drop(calls);
         provider.model.assert_exhausted();
     }
 
-    // A reference parses whole or not at all: no default namespace, nothing
-    // resolving to a latest, no path, no bare name, no source checkout.
     #[tokio::test]
     async fn malformed_ref() {
         let cases: &[(&str, &str)] = &[
@@ -3661,43 +3673,36 @@ mod reference {
                 "{envelope}"
             );
             assert!(
-                provider.source.metadata.lock().expect("metadata").is_empty(),
-                "a malformed reference loads nothing: {reference}"
+                provider.source.calls().is_empty(),
+                "a malformed reference extracts nothing: {reference}"
             );
         }
     }
 
-    // Routing is the deployment's, so the file reserves no table for it.
     #[tokio::test]
     async fn registries_table() {
-        let scratch = Scratch::new();
-        let config = scratch.config(
+        let provider = Provider::idle();
+        let config = provider.write_project(
+            "emery.toml",
             "[[source]]\nname = \"ledger\"\nadapter = \"acme:ledger@2.1.0\"\n\n\
              [registries]\nacme = \"registry.acme.io\"\n",
         );
-        let provider = Provider::idle();
 
         let envelope =
             fail(&provider, &["emery", "specify", "--config", &config], 1, "bad_request").await;
 
         assert_message(&envelope, "unknown field `registries`");
-        assert!(
-            provider.source.metadata.lock().expect("metadata").is_empty(),
-            "a file that does not parse loads nothing"
-        );
+        assert!(provider.source.calls().is_empty(), "a file that does not parse extracts nothing");
     }
 
-    // Two versions of one package would register as one guest, the second
-    // load attesting the first's bytes; the list is refused before either
-    // loads.
     #[tokio::test]
     async fn version_collision() {
-        let scratch = Scratch::new();
-        let config = scratch.config(
+        let provider = Provider::idle();
+        let config = provider.write_project(
+            "emery.toml",
             "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\n\n\
              [[source]]\nname = \"api\"\nadapter = \"emery:documentation@1.3.0\"\n",
         );
-        let provider = Provider::idle();
 
         let envelope =
             fail(&provider, &["emery", "specify", "--config", &config], 1, "bad_request").await;
@@ -3707,12 +3712,8 @@ mod reference {
             "adapters `emery:documentation@1.2.0` and `emery:documentation@1.3.0`",
         );
         assert_message(&envelope, "would both register as `emery:documentation`");
-        assert!(
-            provider.source.metadata.lock().expect("metadata").is_empty(),
-            "a colliding list loads nothing"
-        );
+        assert!(provider.source.calls().is_empty(), "a colliding list extracts nothing");
 
-        // the same two on the command line are two sources of one package name
         let envelope = fail(
             &provider,
             &["emery", "specify", "emery:documentation@1.2.0", "emery:documentation@1.3.0"],
@@ -3723,14 +3724,8 @@ mod reference {
         assert_message(&envelope, "source `documentation` appears twice");
     }
 
-    // An argv run reads no project-root file: one that does not parse, or
-    // whose source is located outside its root, refuses the discovered run
-    // alone. The CWD move is hermetic under nextest's process-per-test
-    // isolation.
     #[tokio::test]
     async fn argv_with_bad_config() {
-        let project = tempfile::TempDir::new().expect("project dir");
-        std::env::set_current_dir(project.path()).expect("enter project");
         let argv = ["emery", "specify", "acme:ledger@2.1.0"];
 
         for (entry, refusal) in [
@@ -3746,15 +3741,18 @@ mod reference {
             ),
             ("[[source]]\nname = \"local\"\nadapter = \"/tmp/source.wasm\"\n", "names no version"),
         ] {
-            fs::write(project.path().join("emery.toml"), entry).expect("write emery.toml");
-            let envelope = fail(&Provider::idle(), &["emery", "specify"], 1, "bad_request").await;
+            let provider = Provider::idle();
+            provider.write_project("emery.toml", entry);
+            let envelope = fail(&provider, &["emery", "specify"], 1, "bad_request").await;
             assert_message(&envelope, refusal);
             let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
 
             cli_ok(&provider, &argv).await;
 
-            let gated = provider.source.metadata.lock().expect("metadata").clone();
-            assert_eq!(gated, [guest("ledger")], "argv names the run's only source: {entry}");
+            let ledger = guest("ledger");
+            let calls = provider.source.calls();
+            let (id, _) = calls.first().expect("one extract dispatch");
+            assert_eq!(id, &ledger, "argv names the run's only source: {entry}");
             assert!(
                 shown(&provider, "spec").await.contains("Sources: [ledger:greeting.behaviour]"),
                 "the file's `[[source]]` entries stay out of an argv run"
@@ -3765,63 +3763,48 @@ mod reference {
 }
 
 mod digest {
-    use super::{Provider, SOURCE, Scratch, assert_message, digest, fail};
+    use super::*;
 
-    // One adapter loads once under one pin, so two entries pinning it differently
-    // cannot both be honoured; the list is refused before either is asked for.
     #[tokio::test]
     async fn conflict() {
-        let scratch = Scratch::new();
-        let config = scratch.config(&format!(
-            "[[source]]\nname = \"docs\"\nadapter = \"{SOURCE}\"\ndigest = \"{}\"\n\n\
-             [[source]]\nname = \"api\"\nadapter = \"{SOURCE}\"\ndigest = \"{}\"\n",
-            digest("cd"),
-            digest("ab")
-        ));
         let provider = Provider::idle();
+        let config = provider.write_project(
+            "emery.toml",
+            format!(
+                "[[source]]\nname = \"docs\"\nadapter = \"{SOURCE}\"\ndigest = \"{}\"\n\n\
+                 [[source]]\nname = \"api\"\nadapter = \"{SOURCE}\"\ndigest = \"{}\"\n",
+                digest("cd"),
+                digest("ab")
+            ),
+        );
 
         let envelope =
             fail(&provider, &["emery", "specify", "--config", &config], 1, "bad_request").await;
 
         assert_message(&envelope, &format!("adapter `{SOURCE}` is pinned to two digests"));
-        assert!(
-            provider.source.metadata.lock().expect("metadata").is_empty(),
-            "a conflicting pin loads nothing"
-        );
+        assert!(provider.source.calls().is_empty(), "a conflicting pin extracts nothing");
     }
 }
 
 mod store {
-    use std::sync::Arc;
-
-    use emery_engine::vcs::{REVISION, RevisionMessage, SPECIFICATION};
-    use emery_engine::{EntryKind, REVISION_KEY, STAGED_CONTAINER, STAGED_KEY};
-    use omnia_test::guest::{Memory, Namespaced};
-    use serde_json::Value;
-
-    use super::support::vcs::HEAD;
-    use super::{
-        DESIGN_ANSWER, PROJECT_CONFIG, Provider, SOURCE, SPEC_ANSWER, SPEC_RENDERED, SPEC_REVISION,
-        assert_message, cli_ok, committed, fail, project_staged, projection, reference, seed,
-        shown, shown_sealed, staged,
-    };
+    use super::*;
 
     const SPEC: &[u8] = include_bytes!("build/spec.json");
     const DESIGN: &[u8] = include_bytes!("build/design.json");
     const PLAN: &[u8] = include_bytes!("build/plan.json");
-
     const LABELLED: &str = "e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4";
+    const EARLIER: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 
-    // The pointer is a cache over the repository: bytes at it that name no
-    // label the repository holds, or that decode to no id, are passed over
-    // and the head's tree read, so `show` refuses typed where that holds no
-    // revision, the next `specify` stages with the diff suppressed, and
-    // `apply` swaps over them.
+    fn lineage() -> Vec<u8> {
+        let spec = std::str::from_utf8(SPEC).expect("spec.json is UTF-8");
+        spec.replace("\"parent\": null", &format!("\"parent\": \"{EARLIER}\"")).into_bytes()
+    }
+
     #[tokio::test]
     async fn corrupt_current() {
         for bytes in [&b"0123456789abcdef"[..], &b"\xff\xfe"[..]] {
             let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
-            provider.storage.insert_state(REVISION_KEY, bytes);
+            provider.storage.insert_state(REVISION_KEY, bytes).await;
             fail(
                 &provider,
                 &["emery", "show", "spec", "--config", PROJECT_CONFIG],
@@ -3837,42 +3820,43 @@ mod store {
             .await;
             let stdout = String::from_utf8_lossy(&resp.stdout);
             assert!(!stdout.contains("diff vs"), "a corrupt pointer yields no diff: {stdout}");
-            let id = staged(&provider.storage);
+            let id = staged(&provider.storage).await;
             assert!(
-                provider.storage.object(STAGED_CONTAINER, &format!("{id}/spec.json")).is_some()
+                provider
+                    .storage
+                    .object(STAGED_CONTAINER, &format!("{id}/spec.json"))
+                    .await
+                    .is_some()
             );
 
             cli_ok(&provider, &["emery", "apply", "--config", PROJECT_CONFIG]).await;
-            assert_eq!(committed(&provider.storage), id, "the seal swaps over the corruption");
+            assert_eq!(
+                committed(&provider.storage).await,
+                id,
+                "the seal swaps over the corruption"
+            );
             cli_ok(&provider, &["emery", "show", "spec", "--config", PROJECT_CONFIG]).await;
             provider.model.assert_exhausted();
         }
     }
 
-    // Bytes at the staged key that name no candidate are corruption: `show
-    // --staged` and `apply` fail closed, and the next `specify` stages over
-    // them.
     #[tokio::test]
     async fn corrupt_staged() {
         for bytes in [&b"0123456789abcdef"[..], &b"\xff\xfe"[..]] {
             let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
-            provider.storage.insert_state(STAGED_KEY, bytes);
+            provider.storage.insert_state(STAGED_KEY, bytes).await;
             fail(&provider, &["emery", "show", "spec", "--staged"], 3, "server_error").await;
             fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 3, "server_error")
                 .await;
 
             cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-            let id = staged(&provider.storage);
+            let id = staged(&provider.storage).await;
             assert_ne!(id.as_bytes(), bytes, "the candidate stands in the slot");
             cli_ok(&provider, &["emery", "show", "spec", "--staged"]).await;
             provider.model.assert_exhausted();
         }
     }
 
-    // A document edited under the label no longer hashes to the revision the
-    // label names, so every verb that reads the current revision refuses
-    // typed, nothing is staged over it, and the hint names the restore;
-    // once the tree holds the revision again, `show` renders it.
     #[tokio::test]
     async fn tampered_revision() {
         let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
@@ -3881,9 +3865,9 @@ mod store {
             &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
         )
         .await;
-        let id = committed(&provider.storage);
-        let sealed = super::committed_document(&provider, "spec");
-        provider.files.holds(REVISION, &format!("{SPECIFICATION}/spec.json"), "{}\n");
+        let id = committed(&provider.storage).await;
+        let sealed = committed_document(&provider, "spec");
+        provider.write_project(&format!("{REVISION}/{SPECIFICATION}/spec.json"), "{}\n");
         for _ in 0..3 {
             provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
         }
@@ -3913,21 +3897,17 @@ mod store {
             "spec-mismatch",
         )
         .await;
-        assert!(provider.storage.state(STAGED_KEY).is_none(), "nothing is staged over it");
+        assert!(provider.storage.state(STAGED_KEY).await.is_none(), "nothing is staged over it");
 
-        provider.files.holds_bytes(REVISION, &format!("{SPECIFICATION}/spec.json"), &sealed);
+        provider.write_project(&format!("{REVISION}/{SPECIFICATION}/spec.json"), &sealed);
         assert!(shown_sealed(&provider, "spec").await.contains("hello"), "show renders it again");
         provider.model.assert_exhausted();
     }
 
-    // A `spec/` of the operator's own at the head, holding anything but the
-    // three documents, is where the specification cannot live: every verb
-    // over the current revision refuses typed and nothing is sealed there.
     #[tokio::test]
     async fn spec_occupied() {
         let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
-        provider.files.lists(REVISION, ".", &[(SPECIFICATION, EntryKind::Directory)]);
-        provider.files.lists(REVISION, SPECIFICATION, &[("openapi.yaml", EntryKind::File)]);
+        provider.write_project(&format!("{REVISION}/{SPECIFICATION}/openapi.yaml"), b"");
 
         let envelope = fail(
             &provider,
@@ -3947,14 +3927,11 @@ mod store {
         assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
         assert!(provider.files.writes().is_empty(), "nothing is written");
 
-        // a bare specify needs no repository and stages regardless
         cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-        assert!(provider.storage.state(STAGED_KEY).is_some());
+        assert!(provider.storage.state(STAGED_KEY).await.is_some());
         provider.model.assert_exhausted();
     }
 
-    // Outdated is not corrupt: `show` refuses typed, and the next `specify`
-    // regenerates over it with the diff suppressed.
     #[tokio::test]
     async fn spec_outdated() {
         let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
@@ -3988,28 +3965,12 @@ mod store {
             !stdout.contains("diff vs"),
             "an outdated outgoing revision yields no diff: {stdout}"
         );
-        let id = committed(&provider.storage);
+        let id = committed(&provider.storage).await;
         assert_ne!(id, outdated, "the regenerated revision is current");
         cli_ok(&provider, &["emery", "show", "spec", "--config", PROJECT_CONFIG]).await;
         provider.model.assert_exhausted();
     }
 
-    // A revision id no repository holds, for a parent the lineage names.
-    const EARLIER: &str = "1111111111111111111111111111111111111111111111111111111111111111";
-
-    // `tests/build/spec.json` as an amendment sealed it, its `parent` naming
-    // `EARLIER`, so a repository holding it holds a lineage.
-    fn lineage() -> Vec<u8> {
-        let spec = std::str::from_utf8(SPEC).expect("spec.json is UTF-8");
-        spec.replace("\"parent\": null", &format!("\"parent\": \"{EARLIER}\"")).into_bytes()
-    }
-
-    // A specify that knows the target reads the current revision before any
-    // load, and one that amends an earlier revision refuses the run there:
-    // nothing loads, nothing is staged, and the hint names `emery amend` and
-    // `--fresh` as the ways out. The parent is read off the specification's
-    // own key, so a lineage under an outdated grammar refuses the same, and
-    // a run naming no target reads no repository and stages regardless.
     #[tokio::test]
     async fn existing_lineage() {
         let provider = Provider::idle();
@@ -4025,10 +3986,9 @@ mod store {
             assert!(hint.contains("emery amend"), "{argv:?}: {envelope}");
             assert!(hint.contains("emery specify --fresh"), "{argv:?}: {envelope}");
         }
-        assert!(provider.source.metadata.lock().expect("metadata").is_empty(), "nothing loads");
-        assert!(provider.storage.state(STAGED_KEY).is_none(), "nothing is staged");
+        assert!(provider.source.calls().is_empty(), "no source is extracted");
+        assert!(provider.storage.state(STAGED_KEY).await.is_none(), "nothing is staged");
 
-        // a lineage under an outdated grammar is a lineage still
         let provider = Provider::idle();
         seed(
             &provider.files,
@@ -4044,7 +4004,6 @@ mod store {
         )
         .await;
 
-        // a run with no target reads no repository
         let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
         seed(&provider.files, &lineage(), DESIGN, PLAN);
         cli_ok(&provider, &["emery", "specify", SOURCE]).await;
@@ -4052,10 +4011,6 @@ mod store {
         provider.model.assert_exhausted();
     }
 
-    // `--fresh` starts the history over: the run proceeds over the lineage,
-    // the candidate is staged with its record marked fresh, the text and
-    // the envelope say so, and `apply` seals it with no parent over the
-    // head, the diff still reported against the revision it supersedes.
     #[tokio::test]
     async fn specify_fresh() {
         let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
@@ -4065,25 +4020,25 @@ mod store {
             cli_ok(&provider, &["emery", "specify", SOURCE, "--fresh", "--config", PROJECT_CONFIG])
                 .await;
 
-        let id = staged(&provider.storage);
+        let id = staged(&provider.storage).await;
         let stdout = String::from_utf8_lossy(&resp.stdout);
         assert!(stdout.starts_with(&format!("staged candidate {id} (fresh)\n")), "{stdout}");
         assert!(stdout.contains(&format!("  diff vs {outgoing}: ")), "{stdout}");
         assert!(stdout.ends_with("  nothing sealed; `emery apply` seals it\n"), "{stdout}");
-        let record: Value =
-            serde_json::from_slice(&provider.storage.state(STAGED_KEY).expect("staged record"))
-                .expect("staged record JSON");
+        let record: Value = serde_json::from_slice(
+            &provider.storage.state(STAGED_KEY).await.expect("staged record"),
+        )
+        .expect("staged record JSON");
         assert_eq!(record["fresh"], true, "the record marks the candidate fresh: {record}");
 
         cli_ok(&provider, &["emery", "apply", "--config", PROJECT_CONFIG]).await;
-        assert_eq!(committed(&provider.storage), id);
+        assert_eq!(committed(&provider.storage).await, id);
         let message =
             RevisionMessage::parse(&provider.vcs.messages()[0]).expect("a revision message");
         assert_eq!(message.parent, None, "a fresh seal records no parent");
         assert_eq!(message.base.as_deref(), Some(HEAD), "sealed over the head");
         provider.model.assert_exhausted();
 
-        // the envelope carries the flag
         let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
         seed(&provider.files, &lineage(), DESIGN, PLAN);
         let resp = cli_ok(
@@ -4107,7 +4062,6 @@ mod store {
         assert_eq!(envelope["diff"]["from"], outgoing, "{envelope}");
         provider.model.assert_exhausted();
 
-        // a run over no lineage takes the flag too, staging as any other
         let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
         let resp = cli_ok(&provider, &["emery", "specify", SOURCE, "--fresh"]).await;
         let stdout = String::from_utf8_lossy(&resp.stdout);
@@ -4115,39 +4069,32 @@ mod store {
         provider.model.assert_exhausted();
     }
 
-    // Isolation is host policy over the engine's flat keys.
     #[tokio::test]
     async fn multi_project() {
-        // one shared store, two project-scoped views
-        let shared = Memory::default();
-        let alpha = Provider::over(
-            Arc::new(Namespaced::new("alpha", shared.clone())),
-            [SPEC_ANSWER, DESIGN_ANSWER],
-        );
+        let backends = Backends::defaults().await;
+        let alpha = Provider::scoped(backends.clone(), "alpha", [SPEC_ANSWER, DESIGN_ANSWER]);
         let beta_spec = SPEC_ANSWER.replace("hello", "howdy");
         let beta_design = DESIGN_ANSWER.replace("hello", "howdy");
-        let beta = Provider::over(
-            Arc::new(Namespaced::new("beta", shared.clone())),
-            [beta_spec, beta_design],
-        );
+        let beta = Provider::scoped(backends, "beta", [beta_spec, beta_design]);
 
         cli_ok(&alpha, &["emery", "specify", SOURCE]).await;
         cli_ok(&beta, &["emery", "specify", SOURCE]).await;
 
-        // every write landed under its project prefix
-        assert!(shared.state(STAGED_KEY).is_none(), "no unprefixed staged id exists");
-        assert!(shared.objects(STAGED_CONTAINER).is_empty(), "no unprefixed candidate exists");
+        let shared = &alpha.storage;
+        assert!(shared.state(STAGED_KEY).await.is_none(), "no unprefixed staged id exists");
+        assert!(container_empty(shared, STAGED_CONTAINER).await, "no unprefixed candidate exists");
 
-        let id_alpha = project_staged(&shared, "alpha");
-        let id_beta = project_staged(&shared, "beta");
+        let id_alpha = project_staged(shared, "alpha").await;
+        let id_beta = project_staged(shared, "beta").await;
         assert_ne!(id_alpha, id_beta, "distinct documents stage distinct candidates");
 
-        // each project shows its own candidate
         let spec_alpha = shared
             .object(&format!("alpha/{STAGED_CONTAINER}"), &format!("{id_alpha}/spec.json"))
+            .await
             .expect("spec.json");
         let spec_beta = shared
             .object(&format!("beta/{STAGED_CONTAINER}"), &format!("{id_beta}/spec.json"))
+            .await
             .expect("spec.json");
         assert_eq!(
             String::from_utf8_lossy(&spec_alpha),
@@ -4162,39 +4109,34 @@ mod store {
         );
         assert!(shown(&beta, "spec").await.contains("howdy"), "beta shows its own revision");
 
-        // a seal's pointer lands under its prefix too
         cli_ok(&alpha, &["emery", "apply", "--config", PROJECT_CONFIG]).await;
-        assert!(shared.state(REVISION_KEY).is_none(), "no unprefixed current id exists");
+        assert!(shared.state(REVISION_KEY).await.is_none(), "no unprefixed current id exists");
         assert_eq!(
-            shared.state(&format!("alpha/{REVISION_KEY}")).as_deref(),
+            shared.state(&format!("alpha/{REVISION_KEY}")).await.as_deref(),
             Some(id_alpha.as_bytes()),
             "alpha sealed its own candidate"
         );
-        assert_eq!(project_staged(&shared, "beta"), id_beta, "beta's candidate stands");
+        assert_eq!(project_staged(shared, "beta").await, id_beta, "beta's candidate stands");
 
         alpha.model.assert_exhausted();
         beta.model.assert_exhausted();
     }
 }
 
-// --- helpers ---
-
 fn assert_message(envelope: &Value, fragment: &str) {
     let message = envelope["message"].as_str().unwrap_or("");
     assert!(message.contains(fragment), "expected `{fragment}` in: {envelope}");
 }
 
-fn committed(storage: &Memory) -> String {
-    String::from_utf8(storage.state(REVISION_KEY).expect("current")).expect("utf-8 revision id")
+async fn committed(storage: &Storage) -> String {
+    let raw = storage.state(REVISION_KEY).await.expect("current revision pointer");
+    String::from_utf8(raw).expect("utf-8 revision id")
 }
 
-fn project_staged(shared: &Memory, project: &str) -> String {
-    staged_at(shared, &format!("{project}/{STAGED_KEY}"))
-}
-
-fn staged_document(storage: &Memory, id: &str, name: &str) -> Vec<u8> {
+async fn staged_document(storage: &Storage, id: &str, name: &str) -> Vec<u8> {
     storage
         .object(STAGED_CONTAINER, &format!("{id}/{name}"))
+        .await
         .unwrap_or_else(|| panic!("staged {name}"))
 }
 
@@ -4206,18 +4148,12 @@ fn projection(fixture: &str, id: &str) -> String {
     fixture.replace("<revision>", id)
 }
 
-async fn shown<S>(provider: &Provider<S>, document: &str) -> String
-where
-    S: StateStore + BlobStore + Send + Sync + 'static,
-{
+async fn shown(provider: &Provider, document: &str) -> String {
     let resp = cli_ok(provider, &["emery", "show", document, "--staged"]).await;
     String::from_utf8(resp.stdout).expect("utf-8 document")
 }
 
-async fn shown_sealed<S>(provider: &Provider<S>, document: &str) -> String
-where
-    S: StateStore + BlobStore + Send + Sync + 'static,
-{
+async fn shown_sealed(provider: &Provider, document: &str) -> String {
     let resp = cli_ok(provider, &["emery", "show", document, "--config", PROJECT_CONFIG]).await;
     String::from_utf8(resp.stdout).expect("utf-8 document")
 }

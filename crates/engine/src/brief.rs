@@ -3,12 +3,11 @@
 //! A [`Brief`] combines engine facts, prompt documents, an answer schema, and
 //! fact-based validation to produce verified engine output.
 
-use std::borrow::Cow;
 use std::fmt::Display;
 
 use emery_lexicon::Lexicon;
 use omnia_sdk::model::{Findings, Question};
-use omnia_sdk::{Error, Model, server_error};
+use omnia_sdk::{Error, server_error};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -29,8 +28,8 @@ pub trait Brief: Display + Sync + Sized {
 
     // `Self::NAME` unless a run puts the brief more than once, when each
     // question carries what tells it apart.
-    fn label(&self) -> Cow<'static, str> {
-        Cow::Borrowed(Self::NAME)
+    fn label(&self) -> String {
+        Self::NAME.to_owned()
     }
 
     // Schema changes guide generation; `Self::verify` remains the
@@ -49,17 +48,19 @@ pub trait Brief: Display + Sync + Sized {
     fn into_output(self, answer: Self::Answer) -> Result<Self::Output, Error>;
 
     #[tracing::instrument(skip_all, fields(question = %self.label()))]
-    async fn judge<M: Model>(self, model: &M) -> Result<Self::Output, Error> {
+    async fn judge(self) -> Result<Self::Output, Error> {
         tracing::info!("asking the model");
-        let mut system = Vec::with_capacity(Self::PROSE.len());
-        for path in Self::PROSE {
-            let prose = emery_prose::body(PROSE, path)
-                .ok_or_else(|| server_error!("synthesis prose `{path}` is not embedded"))?;
-            system.push(prose);
-        }
+        let system = Self::PROSE
+            .iter()
+            .map(|path| {
+                emery_prose::body(PROSE, path)
+                    .ok_or_else(|| server_error!("synthesis prose `{path}` is not embedded"))
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .join("\n\n---\n\n");
         let mut tightened = Ok(());
         let question = Question::<Self::Answer>::new(&self.label())
-            .system(system.join("\n\n---\n\n"))
+            .system(system)
             .schema(|schema| tightened = self.tighten(schema));
         tightened?;
         let check = |answer: &Self::Answer| {
@@ -70,24 +71,23 @@ pub trait Brief: Display + Sync + Sized {
 
         // a failure of the transport or the backend's time, not of the
         // answer, is put once more, fresh, before the run is given up
-        let turn = self.to_string();
         let mut attempt = 0;
         let answer = loop {
             attempt += 1;
-            match question.ask(model, &turn, None, check).await {
+            let outcome = question
+                .ask(self.to_string(), None, check)
+                .await
+                .and_then(|res| res.map_err(Error::from));
+            match outcome {
                 Ok(answer) => break answer,
-                Err(failure) => {
-                    let error = Error::from(failure);
-                    if attempt < RETRIES && is_retryable(&error) {
-                        tracing::warn!(
-                            attempt,
-                            description = %error.description(),
-                            "the model failed upstream or timed out; asking once more"
-                        );
-                        continue;
-                    }
-                    return Err(error);
+                Err(error) if attempt < RETRIES && is_retryable(&error) => {
+                    tracing::warn!(
+                        attempt,
+                        description = %error.description(),
+                        "the model failed upstream or timed out; asking once more"
+                    );
                 }
+                Err(error) => return Err(error),
             }
         };
         tracing::info!("answered");
@@ -181,7 +181,7 @@ mod tests {
     use std::path::Path;
 
     use super::Brief as _;
-    use crate::build::merge::MergeBrief;
+    use crate::build::MergeBrief;
     use crate::specify::{
         DesignAmend, DesignBrief, GroupingBrief, PartAmend, PartBrief, SpecBrief,
     };

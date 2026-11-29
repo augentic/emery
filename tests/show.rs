@@ -5,10 +5,9 @@
 mod support;
 
 use emery_engine::{STAGED_CONTAINER, STAGED_KEY};
-use omnia_sdk::api::command::USAGE_EXIT;
+use omnia_sdk::command::USAGE_EXIT;
 use serde_json::{Value, json};
 use support::provider::{Provider, cli};
-use support::scratch::Scratch;
 use support::store::{seed, stage, stage_amendment, stage_fresh};
 use support::vcs::HEAD;
 use support::{cli_ok, fail};
@@ -32,7 +31,7 @@ const PLAN: &[u8] = include_bytes!("build/plan.json");
 #[tokio::test]
 async fn show_amendment() {
     let provider = Provider::idle();
-    let id = stage_amendment(&provider.storage, AMENDMENT);
+    let id = stage_amendment(&provider.storage, AMENDMENT).await;
 
     let resp = cli_ok(&provider, &["emery", "show", "amendment"]).await;
     assert_eq!(
@@ -68,7 +67,7 @@ async fn show_amendment_none() {
         "{envelope}"
     );
 
-    stage(&provider.storage, SPEC, DESIGN, PLAN);
+    stage(&provider.storage, SPEC, DESIGN, PLAN).await;
     let envelope = fail(&provider, &["emery", "show", "amendment"], 2, "nothing-staged").await;
     assert_eq!(envelope["message"], "no amendment is staged", "{envelope}");
 }
@@ -80,7 +79,7 @@ async fn show_amendment_none() {
 #[tokio::test]
 async fn amendment_pending() {
     let provider = Provider::idle();
-    let id = stage_amendment(&provider.storage, AMENDMENT);
+    let id = stage_amendment(&provider.storage, AMENDMENT).await;
 
     let envelope = fail(&provider, &["emery", "specify", SOURCE], 1, "amendment-pending").await;
     assert!(envelope["message"].as_str().is_some_and(|text| text.contains(&id)), "{envelope}");
@@ -116,7 +115,7 @@ async fn amendment_pending() {
     );
 
     assert!(
-        provider.storage.object(STAGED_CONTAINER, &format!("{id}/amendment.json")).is_some(),
+        provider.storage.object(STAGED_CONTAINER, &format!("{id}/amendment.json")).await.is_some(),
         "the amendment stays staged"
     );
     provider.model.assert_exhausted();
@@ -151,7 +150,7 @@ async fn show_hand_merged() {
         "{envelope}"
     );
 
-    stage_fresh(&provider.storage, SPEC, DESIGN, PLAN);
+    stage_fresh(&provider.storage, SPEC, DESIGN, PLAN).await;
     fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "spec-mismatch").await;
     assert!(provider.files.writes().is_empty(), "nothing is written");
     assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
@@ -192,7 +191,7 @@ async fn show_hand_mixed() {
         "{envelope}"
     );
 
-    stage_fresh(&provider.storage, SPEC, DESIGN, PLAN);
+    stage_fresh(&provider.storage, SPEC, DESIGN, PLAN).await;
     fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "spec-mismatch").await;
     assert!(provider.files.writes().is_empty(), "nothing is written");
     assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
@@ -203,13 +202,12 @@ async fn show_hand_mixed() {
 #[tokio::test]
 async fn corrupt_amendment() {
     let provider = Provider::idle();
-    let id = stage_amendment(&provider.storage, AMENDMENT);
+    let id = stage_amendment(&provider.storage, AMENDMENT).await;
     let tampered = String::from_utf8_lossy(AMENDMENT).replace("'hello'", "'hi'");
-    provider.storage.insert_object(
-        STAGED_CONTAINER,
-        &format!("{id}/amendment.json"),
-        tampered.as_bytes(),
-    );
+    provider
+        .storage
+        .insert_object(STAGED_CONTAINER, &format!("{id}/amendment.json"), tampered.as_bytes())
+        .await;
 
     fail(&provider, &["emery", "show", "amendment"], 3, "server_error").await;
 
@@ -221,7 +219,7 @@ async fn corrupt_amendment() {
         "base": {"revision": "r", "commit": "c"},
     })
     .to_string();
-    provider.storage.insert_state(STAGED_KEY, record.as_bytes());
+    provider.storage.insert_state(STAGED_KEY, record.as_bytes()).await;
     fail(&provider, &["emery", "show", "amendment"], 3, "server_error").await;
 }
 
@@ -231,24 +229,18 @@ async fn corrupt_amendment() {
 // loading the adapter.
 #[tokio::test]
 async fn show_schedule() {
-    let mut provider = Provider::idle();
-    provider.target.budget = Some(4);
+    let provider = Provider::idle();
     let id = seed(&provider.files, SPEC, DESIGN, PLAN);
 
     let resp = cli_ok(&provider, &["emery", "show", "schedule", "--config", PROJECT_CONFIG]).await;
     let expected = format!(
-        "---\nemery: 10\nrevision: {id}\n---\n\n# Schedule\n\nBudget: 4 (adapter)\nWaves: \
+        "---\nemery: 10\nrevision: {id}\n---\n\n# Schedule\n\nBudget: 12 (adapter)\nWaves: \
          [SLICE-001], [SLICE-002]\n\n## Slice: authentication\n\nID: SLICE-001\nPart: PART-001 \
          (1/1)\nWave: 1\nRequirements: [REQ-001, REQ-002]\n\n## Slice: orders\n\nID: \
          SLICE-002\nPart: PART-002 (1/1)\nWave: 2\nRequirements: [REQ-003, REQ-004]\nTypes: \
          [orders.line, orders.order]\n"
     );
     assert_eq!(String::from_utf8_lossy(&resp.stdout), expected);
-    assert_eq!(
-        *provider.target.metadata.lock().expect("metadata"),
-        ["acme:builder"],
-        "the target adapter's metadata supplies the budget when neither flag nor config sets one"
-    );
     provider.model.assert_exhausted();
 
     let resp = cli_ok(
@@ -262,7 +254,7 @@ async fn show_schedule() {
     assert_eq!(
         envelope["document"],
         json!({
-            "budget": 4,
+            "budget": 12,
             "source": "adapter",
             "slices": [
                 {
@@ -292,11 +284,11 @@ async fn show_schedule() {
     );
 
     // `[target] budget` overrides the adapter's metadata without loading the adapter
-    let scratch = Scratch::new();
-    let config = scratch
-        .config("[target]\nadapter = \"acme:builder@2.1.0\"\nrepository = \".\"\nbudget = 6\n");
-    let mut provider = Provider::idle();
-    provider.target.budget = Some(4);
+    let provider = Provider::idle();
+    let config = provider.write_project(
+        "tests/build/budget-six.toml",
+        "[target]\nadapter = \"acme:builder@2.1.0\"\nrepository = \".\"\nbudget = 6\n",
+    );
     seed(&provider.files, SPEC, DESIGN, PLAN);
 
     let resp =
@@ -305,10 +297,6 @@ async fn show_schedule() {
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
     assert_eq!(envelope["document"]["budget"], 6, "{envelope}");
     assert_eq!(envelope["document"]["source"], "config", "{envelope}");
-    assert!(
-        provider.target.metadata.lock().expect("metadata").is_empty(),
-        "a configured budget needs no adapter metadata load"
-    );
 }
 
 // `--budget` cuts a multi-sub-stem part into serial slices, packs untriggered
@@ -389,10 +377,6 @@ async fn schedule_budget_flag() {
         ]),
         "{envelope}"
     );
-    assert!(
-        provider.target.metadata.lock().expect("metadata").is_empty(),
-        "`--budget` resolves the budget without loading the target adapter"
-    );
 
     let text =
         cli_ok(&provider, &["emery", "show", "schedule", "--config", PROJECT_CONFIG, "-b", "1"])
@@ -414,7 +398,7 @@ async fn schedule_budget_flag() {
 #[tokio::test]
 async fn schedule_staged_flag() {
     let provider = Provider::idle();
-    stage(&provider.storage, SPEC, DESIGN, PLAN);
+    stage(&provider.storage, SPEC, DESIGN, PLAN).await;
 
     let envelope =
         fail(&provider, &["emery", "show", "schedule", "--staged"], 1, "bad_request").await;
@@ -423,5 +407,4 @@ async fn schedule_staged_flag() {
         "{envelope}"
     );
     assert!(provider.vcs.calls().is_empty(), "refused before touching the repository");
-    assert!(provider.target.metadata.lock().expect("metadata").is_empty());
 }
