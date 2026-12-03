@@ -5,12 +5,18 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+#[expect(dead_code, reason = "runtime scenarios only link the board double")]
+#[path = "support/board.rs"]
+mod board;
+
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
 
+use board::{BoardScript, WithBoard};
+use emery_board::Board;
 use emery_engine::amend::PartClass;
 use emery_engine::vcs::{Message, PartSummary, RevisionMessage, Summary};
 use omnia::{CompileOptions, Connect as _, Digest, ExitStatus, SourceSpec};
@@ -608,18 +614,19 @@ fn precompiled(roots: &Roots, wasm: &str) -> PathBuf {
 async fn emery(deployment: Deployment, backends: &Bundle, model: &ScriptedModel) -> Run {
     deployment
         .captured()
-        .run(backends.clone().model(model.clone()), link)
+        .run(WithBoard::new(backends.clone().model(model.clone()), BoardScript::default()), link)
         .await
         .expect("the deployment assembles and the command runs")
 }
 
 // The hosts the engine imports; the guest loader is assembly's.
-fn link(deployment: &mut omnia::Deployment<Bundle>) -> anyhow::Result<()> {
+fn link(deployment: &mut omnia::Deployment<WithBoard<Bundle>>) -> anyhow::Result<()> {
     deployment.host::<WasiModel>()?;
     deployment.host::<WasiKeyValue>()?;
     deployment.host::<WasiBlobStore>()?;
     deployment.host::<WasiOtel>()?;
     deployment.host::<WasiVcs>()?;
+    deployment.host::<Board>()?;
     Ok(())
 }
 
@@ -3251,7 +3258,13 @@ async fn store_beneath_writable() {
             .unrouted(&["specify", SOURCE])
             .store(&beneath)
             .captured()
-            .run(backends.clone().model(ScriptedModel::default()), link)
+            .run(
+                WithBoard::new(
+                    backends.clone().model(ScriptedModel::default()),
+                    BoardScript::default(),
+                ),
+                link,
+            )
             .await
             .expect_err("the store beneath the project is refused at assembly");
         let message = format!("{error:#}");

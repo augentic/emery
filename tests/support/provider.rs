@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use emery_adapter::source::{Backing, Claim, ClaimKind, Evidence, SourceInput};
 use emery_adapter::target::{Report, Slice, Verdict};
+use emery_board::Board;
 use futures::FutureExt as _;
 use futures::executor::block_on;
 use omnia::{Digest, RegistryConfig};
@@ -26,6 +27,7 @@ use test_programs::script::{
     sanitise_id,
 };
 
+use super::board::{BoardScript, WithBoard};
 use super::guest::engine_guest;
 use super::prefix::{PrefixedBlobStore, PrefixedKeyValue};
 use super::storage::Storage;
@@ -168,6 +170,7 @@ pub struct Provider {
     pub source: SourceScript,
     pub target: TargetScript,
     pub vcs: VcsScript,
+    pub board: BoardScript,
     pub files: super::files::Files,
     pub storage: Storage,
     backends: Backends,
@@ -221,6 +224,7 @@ impl Provider {
             backends,
             files,
             vcs,
+            board,
             source,
             target,
             ..
@@ -233,6 +237,7 @@ impl Provider {
         next.target = target;
         next.vcs = vcs;
         next.vcs.bind_project(next.project.path());
+        next.board = board;
         next.model_override = self.model_override;
         next
     }
@@ -251,22 +256,26 @@ impl Provider {
         );
         let captured = self.deployment(argv).captured();
         let run = if let Some(scope) = &self.store_scope {
-            let backends = self
-                .backends
-                .clone()
-                .model(model)
-                .vcs(self.vcs.clone())
-                .keyvalue(PrefixedKeyValue::new(scope.clone(), self.storage.keyvalue()))
-                .blobstore(PrefixedBlobStore::new(scope.clone(), self.storage.blobstore()));
+            let backends = WithBoard::new(
+                self.backends
+                    .clone()
+                    .model(model)
+                    .vcs(self.vcs.clone())
+                    .keyvalue(PrefixedKeyValue::new(scope.clone(), self.storage.keyvalue()))
+                    .blobstore(PrefixedBlobStore::new(scope.clone(), self.storage.blobstore())),
+                self.board.clone(),
+            );
             captured.run(backends, link_stores).await.expect("emery runs")
         } else {
-            let backends = self
-                .backends
-                .clone()
-                .model(model)
-                .vcs(self.vcs.clone())
-                .keyvalue(self.storage.keyvalue())
-                .blobstore(self.storage.blobstore());
+            let backends = WithBoard::new(
+                self.backends
+                    .clone()
+                    .model(model)
+                    .vcs(self.vcs.clone())
+                    .keyvalue(self.storage.keyvalue())
+                    .blobstore(self.storage.blobstore()),
+                self.board.clone(),
+            );
             captured.run(backends, link_stores).await.expect("emery runs")
         };
         self.files.record_accesses();
@@ -304,6 +313,7 @@ impl Provider {
             source: SourceScript::default(),
             target: TargetScript::default(),
             vcs,
+            board: BoardScript::default(),
             files,
             storage,
             backends,
@@ -501,7 +511,8 @@ fn link_stores<
         + omnia::Provides<WasiKeyValue>
         + omnia::Provides<WasiBlobStore>
         + omnia::Provides<WasiOtel>
-        + omnia::Provides<WasiVcs>,
+        + omnia::Provides<WasiVcs>
+        + omnia::Provides<Board>,
 >(
     deployment: &mut omnia::Deployment<B>,
 ) -> anyhow::Result<()> {
@@ -510,6 +521,7 @@ fn link_stores<
     deployment.host::<WasiBlobStore>()?;
     deployment.host::<WasiOtel>()?;
     deployment.host::<WasiVcs>()?;
+    deployment.host::<Board>()?;
     Ok(())
 }
 

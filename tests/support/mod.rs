@@ -2,6 +2,7 @@
 
 #![expect(dead_code, reason = "shared by suites that each use a subset")]
 
+pub mod board;
 pub mod files;
 pub mod guest;
 pub mod prefix;
