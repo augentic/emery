@@ -13,6 +13,7 @@ mod design;
 mod diff;
 mod id;
 mod plan;
+mod portion;
 mod spec;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,6 +34,7 @@ use self::diff::BRIEF;
 pub use self::diff::{Changed, DesignDiff, Diff, Entry, PartEntry, PlanDiff, Retired, SpecDiff};
 pub use self::id::{BadId, PartId, ReqId, SliceId, leads, stem, substem};
 pub use self::plan::{DEPENDS_ON, Part, Plan, REQUIREMENTS, TYPES, USES, Waves, ranks};
+pub use self::portion::Portion;
 pub use self::spec::{Cited, ID, Loser, Requirement, Scenario, Spec, Status};
 use self::spec::{HEADING, MESSAGE, NOTE, ROUTE, SOURCES, STATUS};
 
@@ -136,6 +138,11 @@ impl Revision {
     #[must_use]
     pub fn identify(spec: &[u8], design: &[u8], plan: &[u8]) -> String {
         digest(&[spec, design, plan])
+    }
+
+    #[must_use]
+    pub fn portion(&self, id: PartId) -> Option<Portion> {
+        Portion::of(self, id)
     }
 
     // What tells the three documents apart as one revision's: the plan

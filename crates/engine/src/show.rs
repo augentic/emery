@@ -19,7 +19,7 @@ pub use crate::build::{BudgetSource, ScheduledSlice};
 use crate::revision::{self, Document, ID, REQUIREMENTS, Revision, TYPES};
 pub use crate::revision::{
     Amendment, AmendmentBase, BriefState, Change, ChangeClass, DesignDiff, PartChange, PartClass,
-    SliceId, Waves,
+    PartId, SliceId, Waves,
 };
 use crate::store;
 use crate::vcs::TargetRef;
@@ -29,7 +29,9 @@ use crate::vcs::TargetRef;
 /// The current revision is read from the repository [`ShowInput::target`]
 /// names, as [`apply`](crate::apply::apply) sealed it; the staged candidate
 /// needs no target, and neither does the [`Amendment`](Artifact::Amendment),
-/// which stands staged alone until it is sealed. The
+/// which stands staged alone until it is sealed. [`Part`](Artifact::Part)
+/// cuts one part's portion — its plan entry, its requirements, and the types
+/// it owns and uses — from the revision by [`ShowInput::part`]. The
 /// [`Schedule`](Artifact::Schedule) cuts the current revision's plan into
 /// slices under [`ShowInput::budget`], the target adapter's metadata, or
 /// [`DEFAULT_BUDGET`](crate::build::DEFAULT_BUDGET), with no model turn.
@@ -43,7 +45,9 @@ use crate::vcs::TargetRef;
 ///   is staged.
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code `build-target-required` when
 ///   no target names the repository and the candidate is not asked for,
-///   when [`ShowInput::staged`] is set for the
+///   when [`ShowInput::part`] is missing, absent from the plan, or passed for
+///   an artifact other than [`Part`](Artifact::Part), when
+///   [`ShowInput::staged`] is set for the
 ///   [`Schedule`](Artifact::Schedule), with code `amendment-pending` when a
 ///   revision document is asked for from the staging slot and an amendment
 ///   stands there, with code `spec-outdated` when the document read uses a
@@ -52,6 +56,15 @@ use crate::vcs::TargetRef;
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage, validation, or serialisation
 ///   fails.
 pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
+    if input.artifact != Artifact::Part
+        && let Some(part) = input.part
+    {
+        return Err(bad_request!(
+            "artifact `{}` takes no part id (got `{part}`)",
+            input.artifact.as_ref()
+        ));
+    }
+
     match input.artifact {
         Artifact::Amendment => {
             let staged = store::staged_amendment().await?.ok_or_else(store::no_amendment_staged)?;
@@ -69,6 +82,16 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
         Artifact::Plan => {
             let (id, revision) = input.revision().await?;
             ShowOutput::new(&revision.plan, id)
+        }
+        Artifact::Part => {
+            let part_id = input
+                .part
+                .ok_or_else(|| bad_request!("artifact `part` requires a `PART-NNN` identifier"))?;
+            let (id, revision) = input.revision().await?;
+            let portion = revision
+                .portion(part_id)
+                .ok_or_else(|| bad_request!("plan at revision `{id}` has no part `{part_id}`"))?;
+            ShowOutput::new(&portion, id)
         }
         Artifact::Schedule if input.staged => Err(bad_request!(
             "`emery show schedule` cuts the sealed plan `emery build` reads, not the staged \
@@ -95,6 +118,9 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
 pub struct ShowInput {
     /// The artifact projected as Markdown and structured JSON.
     pub artifact: Artifact,
+    /// The part projected when [`artifact`](Self::artifact) is [`Artifact::Part`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<PartId>,
     /// Whether to read the staged candidate in place of the current revision.
     ///
     /// Not read for the [`Amendment`](Artifact::Amendment), which is staged
@@ -135,6 +161,22 @@ impl ShowInput {
     pub const fn new(artifact: Artifact, target: Option<TargetRef>) -> Self {
         Self {
             artifact,
+            part: None,
+            staged: false,
+            target,
+            budget: None,
+            budget_source: None,
+            adapter: None,
+            digest: None,
+        }
+    }
+
+    /// Selects `part`'s portion from the current revision of `target`.
+    #[must_use]
+    pub const fn part(part: PartId, target: Option<TargetRef>) -> Self {
+        Self {
+            artifact: Artifact::Part,
+            part: Some(part),
             staged: false,
             target,
             budget: None,
@@ -174,7 +216,7 @@ impl ShowInput {
 /// A document available from a specification revision, or the staged amendment.
 ///
 /// String parsing, [`AsRef::as_ref`], and Serde use the lowercase names `spec`,
-/// `design`, `plan`, `schedule`, and `amendment`.
+/// `design`, `plan`, `part`, `schedule`, and `amendment`.
 ///
 /// # Examples
 ///
@@ -185,6 +227,7 @@ impl ShowInput {
 /// assert_eq!(artifact, Artifact::Spec);
 /// assert_eq!(Artifact::Design.as_ref(), "design");
 /// assert_eq!(Artifact::Plan.as_ref(), "plan");
+/// assert_eq!(Artifact::Part.as_ref(), "part");
 /// assert_eq!(Artifact::Schedule.as_ref(), "schedule");
 /// assert_eq!(Artifact::Amendment.as_ref(), "amendment");
 /// # Ok::<(), strum::ParseError>(())
@@ -201,6 +244,8 @@ pub enum Artifact {
     Design,
     /// The build plan, rendered as `plan.md`.
     Plan,
+    /// One part's portion of a revision: its plan entry, requirements, and owned and used types.
+    Part,
     /// The build schedule, rendered as `schedule.md`.
     Schedule,
     /// The staged [`Amendment`], rendered as `amendment.md`.

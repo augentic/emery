@@ -255,10 +255,12 @@ const BUILD_DESC: &str = "Build the current plan through a target adapter.\n\n\
 
 const SHOW_DESC: &str = "Print an artifact from the current revision.\n\n\
     The revision is read from the repository the `[target]` table of `--config [<path>]` \
-    (default: `emery.toml`) names, where `emery apply` sealed it. `schedule` cuts the \
+    (default: `emery.toml`) names, where `emery apply` sealed it. `part <PART-NNN>` cuts \
+    one part's portion — its plan entry, its requirements, and the types it owns and uses \
+    — from the revision. `schedule` cuts the \
     sealed plan into build slices under `--budget`, the `[target] budget`, or the target \
-    adapter's default, with no model turn. `--staged` prints `spec`, `design`, or `plan` \
-    from the candidate `emery specify` staged and `emery apply` has not sealed, and \
+    adapter's default, with no model turn. `--staged` prints `spec`, `design`, `plan`, or \
+    `part` from the candidate `emery specify` staged and `emery apply` has not sealed, and \
     needs no target. `amendment` prints the staged amendment, which stands staged alone \
     until it is sealed, and needs neither. Text output contains only the artifact body. \
     `--format json` also includes the revision id and the typed document.";
@@ -435,6 +437,9 @@ struct ShowArgs {
     /// Reviewable artifact of the current revision, or the staged amendment.
     #[arg(value_parser = artifacts())]
     artifact: Artifact,
+    /// Part identifier to print when the artifact is `part`.
+    #[arg(value_name = "PART-NNN", required_if_eq("artifact", "part"))]
+    part: Option<String>,
     /// Read the staged candidate in place of the current revision; the amendment is staged or nothing.
     #[arg(long)]
     staged: bool,
@@ -450,7 +455,14 @@ impl TryFrom<ShowArgs> for ShowInput {
     type Error = Error;
 
     fn try_from(args: ShowArgs) -> Result<Self, Error> {
-        config::show(args.artifact, args.staged, args.config.as_deref(), args.budget)
+        config::ShowCarriers {
+            artifact: args.artifact,
+            part: args.part,
+            staged: args.staged,
+            config: args.config,
+            budget: args.budget,
+        }
+        .resolve()
     }
 }
 
@@ -460,6 +472,7 @@ fn artifacts() -> impl TypedValueParser<Value = Artifact> {
             Artifact::Spec => "The behavioural specification artifact.",
             Artifact::Design => "The rebuild design artifact.",
             Artifact::Plan => "The build plan artifact.",
+            Artifact::Part => "One part's portion of the plan, specification, and design.",
             Artifact::Schedule => "The budgeted build schedule cut from the plan.",
             Artifact::Amendment => "The staged amendment, awaiting its seal.",
         };

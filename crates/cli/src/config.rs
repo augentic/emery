@@ -7,7 +7,7 @@ use std::str::FromStr as _;
 
 use anyhow::Context;
 use emery_engine::build::{BudgetSource, BuildInput};
-use emery_engine::show::{Artifact, ShowInput};
+use emery_engine::show::{Artifact, PartId, ShowInput};
 use emery_engine::specify::{Scope, SourceConfig, SourceContent, SourceRepository};
 use emery_engine::vcs::TargetRef;
 use emery_engine::{AdapterRef, Rank, preopen_join, preopen_path};
@@ -142,26 +142,79 @@ pub fn target(
     Ok(Some(entry.into_ref()))
 }
 
-// Resolves `ShowInput` from the `[target]` table of `config` (or the
-// discovered project-root file) and `--budget`: the staged candidate and
-// the amendment read no file, while a current-revision artifact carries the
-// target's repository, adapter, digest, and budget.
-pub fn show(
-    artifact: Artifact, staged: bool, config: Option<&Path>, flag_budget: Option<NonZeroUsize>,
-) -> Result<ShowInput, Error> {
-    if !staged
-        && !matches!(artifact, Artifact::Amendment)
-        && let Some(entry) = ConfigFile::load(config)?.and_then(|file| file.target)
-    {
-        return Ok(entry.into_show(artifact, flag_budget));
+// Positional artifact and optional part id, `--staged`, `--config`, and
+// `--budget`.
+//
+// The staged candidate and the amendment read no file, while a
+// current-revision artifact carries the `[target]` table's repository,
+// adapter, digest, and budget.
+pub struct ShowCarriers {
+    pub artifact: Artifact,
+    pub part: Option<String>,
+    pub staged: bool,
+    pub config: Option<PathBuf>,
+    pub budget: Option<NonZeroUsize>,
+}
+
+impl ShowCarriers {
+    pub fn resolve(self) -> Result<ShowInput, Error> {
+        let Self {
+            artifact,
+            part,
+            staged,
+            config,
+            budget: flag_budget,
+        } = self;
+
+        // parse the part id before touching any config file
+        let part = match (artifact, part) {
+            (Artifact::Part, Some(raw)) => Some(
+                raw.parse::<PartId>().map_err(|err| bad_request!("{err}: expected `PART-NNN`"))?,
+            ),
+            (_, Some(raw)) => {
+                return Err(bad_request!(
+                    "`emery show {}` takes no part id (got `{raw}`)",
+                    artifact.as_ref()
+                ));
+            }
+            (_, None) => None,
+        };
+
+        // read `[target]` only for current-revision artifacts
+        let configured = if staged || artifact == Artifact::Amendment {
+            None
+        } else {
+            ConfigFile::load(config.as_deref())?.and_then(|file| file.target)
+        };
+        let (target, adapter, digest, configured_budget) = match configured {
+            Some(TargetEntry {
+                name,
+                adapter,
+                digest,
+                repository,
+                budget,
+            }) => {
+                let target = TargetRef {
+                    name: name.unwrap_or_else(|| adapter.name().to_owned()),
+                    repository,
+                };
+                (Some(target), Some(adapter), digest, budget)
+            }
+            None => (None, None, None, None),
+        };
+        let (budget, budget_source) = resolve_budget(flag_budget, configured_budget);
+
+        Ok(ShowInput {
+            artifact,
+            part,
+            staged,
+            target,
+            budget,
+            budget_source,
+            adapter,
+            digest,
+        })
     }
-    let (budget, budget_source) = resolve_budget(flag_budget, None);
-    Ok(ShowInput {
-        staged,
-        budget,
-        budget_source,
-        ..ShowInput::new(artifact, None)
-    })
 }
 
 fn build_target_required(description: impl Into<String>) -> Error {
@@ -403,28 +456,6 @@ impl TargetEntry {
         TargetRef {
             name: self.name.unwrap_or_else(|| self.adapter.name().to_owned()),
             repository: self.repository,
-        }
-    }
-
-    fn into_show(self, artifact: Artifact, flag_budget: Option<NonZeroUsize>) -> ShowInput {
-        let Self {
-            name,
-            adapter,
-            digest,
-            repository,
-            budget,
-        } = self;
-        let (budget, budget_source) = resolve_budget(flag_budget, budget);
-        let target = TargetRef {
-            name: name.unwrap_or_else(|| adapter.name().to_owned()),
-            repository,
-        };
-        ShowInput {
-            budget,
-            budget_source,
-            adapter: Some(adapter),
-            digest,
-            ..ShowInput::new(artifact, Some(target))
         }
     }
 }

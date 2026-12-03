@@ -24,6 +24,7 @@ const AMENDMENT_RENDERED: &str = include_str!("specify/6-amendment.md");
 const SPEC: &[u8] = include_bytes!("build/spec.json");
 const DESIGN: &[u8] = include_bytes!("build/design.json");
 const PLAN: &[u8] = include_bytes!("build/plan.json");
+const PART_002_RENDERED: &str = include_str!("build/part-002.md");
 
 // A staged amendment renders as `amendment.md`: the front matter names its
 // id, the counts lead, and each class with entries follows in the fixed
@@ -407,4 +408,130 @@ async fn schedule_staged_flag() {
         "{envelope}"
     );
     assert!(provider.vcs.calls().is_empty(), "refused before touching the repository");
+}
+
+#[tokio::test]
+async fn show_part() {
+    // sealed revision with owned types
+    let provider = Provider::idle();
+    let id = seed(&provider.files, SPEC, DESIGN, PLAN);
+    let expected = PART_002_RENDERED.replace("<revision>", &id);
+
+    let resp =
+        cli_ok(&provider, &["emery", "show", "part", "PART-002", "--config", PROJECT_CONFIG]).await;
+    assert_eq!(String::from_utf8_lossy(&resp.stdout), expected);
+    provider.model.assert_exhausted();
+
+    let resp = cli_ok(
+        &provider,
+        &["emery", "--format", "json", "show", "part", "PART-002", "--config", PROJECT_CONFIG],
+    )
+    .await;
+    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
+    let spec: Value = serde_json::from_slice(SPEC).expect("spec fixture");
+    let plan: Value = serde_json::from_slice(PLAN).expect("plan fixture");
+    assert_eq!(envelope["revision"], id, "{envelope}");
+    assert_eq!(envelope["body"], expected, "{envelope}");
+    assert_eq!(
+        envelope["document"],
+        json!({
+            "part": plan["parts"][1],
+            "requirements": [spec["requirements"][2], spec["requirements"][3]],
+            "types": [
+                {
+                    "key": "orders.line",
+                    "signature": "interface Line { sku: string }",
+                    "owned": true,
+                },
+                {
+                    "key": "orders.order",
+                    "signature": "interface Order { id: string }",
+                    "owned": true,
+                },
+            ],
+        }),
+        "{envelope}"
+    );
+
+    // part with neither owned nor used types omits `## Types`
+    let first =
+        cli_ok(&provider, &["emery", "show", "part", "PART-001", "--config", PROJECT_CONFIG]).await;
+    let first_body = String::from_utf8_lossy(&first.stdout);
+    assert!(first_body.contains("# Part: authentication\n\nID: PART-001\n"), "{first_body}");
+    assert!(!first_body.contains("## Types"), "{first_body}");
+
+    // staged candidate with used and unknown types
+    let mut staged_plan: Value = serde_json::from_slice(PLAN).expect("plan fixture");
+    staged_plan["parts"][0]["uses"] = json!(["orders.line", "auth.session"]);
+    let provider = Provider::idle();
+    let staged_id =
+        stage(&provider.storage, SPEC, DESIGN, staged_plan.to_string().as_bytes()).await;
+
+    let resp =
+        cli_ok(&provider, &["emery", "--format", "json", "show", "part", "PART-001", "--staged"])
+            .await;
+    assert!(provider.vcs.calls().is_empty(), "`--staged` touches no repository");
+    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
+    assert_eq!(envelope["revision"], staged_id, "{envelope}");
+    assert_eq!(
+        envelope["document"]["types"],
+        json!([
+            {
+                "key": "orders.line",
+                "signature": "interface Line { sku: string }",
+                "owned": false,
+            },
+            {
+                "key": "auth.session",
+                "signature": null,
+                "owned": false,
+            },
+        ]),
+        "{envelope}"
+    );
+    let body = envelope["body"].as_str().expect("projected Markdown");
+    assert!(
+        body.ends_with(
+            "## Types\n\nType: orders.line (used)\n```\ninterface Line { sku: string }\n```\n\n\
+             Type: auth.session (used)\n[unknown]\n"
+        ),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn show_part_unknown() {
+    let provider = Provider::idle();
+    seed(&provider.files, SPEC, DESIGN, PLAN);
+
+    let envelope = fail(
+        &provider,
+        &["emery", "show", "part", "PART-009", "--config", PROJECT_CONFIG],
+        1,
+        "bad_request",
+    )
+    .await;
+    assert!(
+        envelope["message"].as_str().is_some_and(|text| text.contains("PART-009")),
+        "{envelope}"
+    );
+
+    let malformed = Provider::idle();
+    let envelope = fail(&malformed, &["emery", "show", "part", "PART-2"], 1, "bad_request").await;
+    assert!(envelope["message"].as_str().is_some_and(|text| text.contains("PART-2")), "{envelope}");
+    assert!(malformed.vcs.calls().is_empty(), "a malformed id is refused before reading");
+
+    let extra = Provider::idle();
+    let envelope = fail(&extra, &["emery", "show", "spec", "PART-001"], 1, "bad_request").await;
+    assert!(
+        envelope["message"].as_str().is_some_and(|text| text.contains("PART-001")),
+        "{envelope}"
+    );
+    assert!(extra.vcs.calls().is_empty(), "an unexpected id is refused before reading");
+}
+
+#[tokio::test]
+async fn show_part_unnamed() {
+    let provider = Provider::idle();
+    assert_eq!(cli(&provider, &["emery", "show", "part"]).await.exit, USAGE_EXIT);
 }

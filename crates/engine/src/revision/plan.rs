@@ -198,7 +198,7 @@ impl<T: Display> Display for Waves<T> {
 
 const HEADING: &str = "## Part:";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Part {
     pub id: PartId,
