@@ -1163,6 +1163,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "emery-board"
+version = "0.39.0"
+dependencies = [
+ "anyhow",
+ "omnia-core",
+ "tracing",
+ "wasmtime",
+]
+
+[[package]]
 name = "emery-cli"
 version = "0.39.0"
 dependencies = [

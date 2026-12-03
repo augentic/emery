@@ -128,9 +128,11 @@ tokio = { version = "1.54.1", features = ["fs", "io-util", "rt"] }
 toml = "1.2.1"
 tracing = "0.1.44"
 wasip3 = "0.10.0"
+wasmtime = { version = "51.0.0", default-features = false, features = ["anyhow", "component-model-bytes", "parallel-compilation", "component-model-async"] }
 wit-bindgen = { version = "0.63.0", features = ["async-spawn"] }
 
 emery-adapter = { path = "crates/adapter" }
+emery-board = { path = "crates/board" }
 emery-cli = { path = "crates/cli" }
 emery-engine = { path = "crates/engine" }
 emery-lexicon = { path = "crates/lexicon" }
@@ -140,6 +142,7 @@ test-programs = { path = "crates/test-programs" }
 
 omnia = { version = "0.38.1", default-features = false, features = ["jit", "link", "loader"] }
 omnia-compile = "0.38.1"
+omnia-core = { version = "0.38.1", default-features = false }
 omnia-sdk = { version = "0.38.1", default-features = false, features = ["command"] }
 omnia-test = { version = "0.38.1", default-features = false }
 omnia-wasi-blobstore = "0.38.1"

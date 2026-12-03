@@ -1,0 +1,35 @@
+package emery:board@0.1.0;
+
+interface cards {
+    record board { repository: string, project: string }
+
+    record card {
+        number: u32,
+        title: string,
+        body: string,
+        open: bool,
+        column: option<string>,
+        archived: bool,
+        key: option<string>,
+        revision: option<string>,
+    }
+
+    variant error {
+        credential(string),
+        field-required(string),
+        not-found(string),
+        unavailable(string),
+        other(string),
+    }
+
+    find:    async func(at: board, label: string) -> result<list<card>, error>;
+    create:  async func(at: board, title: string, body: string, label: string) -> result<card, error>;
+    place:   async func(at: board, number: u32, column: string, key: string, revision: string) -> result<_, error>;
+    rewrite: async func(at: board, number: u32, title: string, body: string) -> result<_, error>;
+    stamp:   async func(at: board, number: u32, key: option<string>, revision: string) -> result<_, error>;
+    comment: async func(at: board, number: u32, body: string) -> result<_, error>;
+    close:   async func(at: board, number: u32) -> result<_, error>;
+    archive: async func(at: board, number: u32) -> result<_, error>;
+}
+
+world imports { import cards; }

@@ -1,0 +1,21 @@
+[package]
+name = "emery-board"
+description = "The emery:board WIT package and its native WASI host"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+categories = ["development-tools", "wasm"]
+keywords = ["emery", "board", "wasi", "wasm"]
+readme = "../../README.md"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+anyhow.workspace = true
+omnia-core.workspace = true
+tracing.workspace = true
+wasmtime.workspace = true
+
+[lints]
+workspace = true
