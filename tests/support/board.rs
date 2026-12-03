@@ -1,6 +1,7 @@
 //! Scripted `emery:board` backend and bundle wrapper for CLI and runtime suites.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use emery_board::{Board, BoardClient, BoardRef, Card, Error, FutureResult};
@@ -12,41 +13,47 @@ use omnia_wasi_model::WasiModel;
 use omnia_wasi_otel::WasiOtel;
 use omnia_wasi_vcs::WasiVcs;
 
-const OPS: &[&str] =
-    &["find", "create", "place", "rewrite", "stamp", "comment", "close", "archive"];
-
-pub type Comment = (u32, String);
-
-#[derive(Debug, Default)]
-struct State {
-    cards: Vec<Card>,
-    failures: BTreeMap<String, VecDeque<Error>>,
-    calls: Vec<String>,
-    comments: Vec<Comment>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Operation {
+    Find,
+    Create,
+    Place,
+    Rewrite,
+    Stamp,
+    Comment,
+    Close,
+    Archive,
 }
 
-impl State {
-    fn run<T>(
-        &mut self, op: &str, call: String, apply: impl FnOnce(&mut Self) -> Result<T, Error>,
-    ) -> Result<T, Error> {
-        self.calls.push(call);
-        let failure = self.failures.get_mut(op).and_then(VecDeque::pop_front);
-        failure.map_or_else(|| apply(self), Err)
+impl fmt::Display for Operation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::Find => "find",
+            Self::Create => "create",
+            Self::Place => "place",
+            Self::Rewrite => "rewrite",
+            Self::Stamp => "stamp",
+            Self::Comment => "comment",
+            Self::Close => "close",
+            Self::Archive => "archive",
+        };
+        f.write_str(name)
     }
+}
 
-    fn card_mut(&mut self, number: u32) -> Result<&mut Card, Error> {
-        self.cards
-            .iter_mut()
-            .find(|card| card.number == number)
-            .ok_or_else(|| Error::NotFound(format!("issue #{number}")))
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comment {
+    pub number: u32,
+    pub body: String,
+}
 
-    fn unconsumed(&self) -> Vec<String> {
-        self.failures
-            .iter()
-            .filter(|(_, queue)| !queue.is_empty())
-            .map(|(op, queue)| format!("{op} ({})", queue.len()))
-            .collect()
+impl Comment {
+    #[must_use]
+    pub fn new(number: u32, body: impl Into<String>) -> Self {
+        Self {
+            number,
+            body: body.into(),
+        }
     }
 }
 
@@ -60,23 +67,16 @@ impl BoardScript {
         self.state.lock().expect("board").cards.push(card);
     }
 
-    pub fn fail(&self, op: &str, error: Error) {
-        assert!(OPS.contains(&op), "unknown board operation `{op}`");
-        self.state
-            .lock()
-            .expect("board")
-            .failures
-            .entry(op.to_owned())
-            .or_default()
-            .push_back(error);
+    pub fn fail(&self, operation: Operation, error: Error) {
+        self.state.lock().expect("board").failures.entry(operation).or_default().push_back(error);
     }
 
     pub fn calls(&self) -> Vec<String> {
-        self.state.lock().expect("board").calls.clone()
+        self.state.lock().expect("board").calls()
     }
 
     pub fn writes(&self) -> Vec<String> {
-        self.calls().into_iter().filter(|call| !call.starts_with("find ")).collect()
+        self.state.lock().expect("board").writes()
     }
 
     pub fn cards(&self) -> Vec<Card> {
@@ -92,26 +92,27 @@ impl BoardScript {
         assert!(left.is_empty(), "scripted board failures never consumed: {left:?}");
     }
 
-    fn run<T: Send + 'static>(
-        &self, op: &str, call: String, apply: impl FnOnce(&mut State) -> Result<T, Error>,
+    fn execute<T: Send + 'static>(
+        &self, operation: Operation, summary: String,
+        apply: impl FnOnce(&mut State) -> Result<T, Error>,
     ) -> FutureResult<T> {
-        let result = self.state.lock().expect("board").run(op, call, apply);
+        let result = self.state.lock().expect("board").apply(operation, summary, apply);
         futures::future::ready(result.map_err(Into::into)).boxed()
     }
 }
 
 impl BoardClient for BoardScript {
     fn find(&self, at: BoardRef, label: String) -> FutureResult<Vec<Card>> {
-        let call = format!("find {} {} {label}", at.repository, at.project);
-        self.run("find", call, |state| Ok(state.cards.clone()))
+        let summary = format!("find {} {} {label}", at.repository, at.project);
+        self.execute(Operation::Find, summary, |state| Ok(state.cards.clone()))
     }
 
     fn create(
         &self, _at: BoardRef, title: String, body: String, _label: String,
     ) -> FutureResult<Card> {
-        let call = format!("create {title}");
-        self.run("create", call, move |state| {
-            let number = state.cards.iter().map(|card| card.number).max().unwrap_or(0) + 1;
+        let summary = format!("create {title}");
+        self.execute(Operation::Create, summary, move |state| {
+            let number = state.next_number();
             let card = Card {
                 number,
                 title,
@@ -130,8 +131,8 @@ impl BoardClient for BoardScript {
     fn place(
         &self, _at: BoardRef, number: u32, column: String, key: String, revision: String,
     ) -> FutureResult<()> {
-        let call = format!("place #{number} {column} {key} {revision}");
-        self.run("place", call, move |state| {
+        let summary = format!("place #{number} {column} {key} {revision}");
+        self.execute(Operation::Place, summary, move |state| {
             let card = state.card_mut(number)?;
             card.column = Some(column);
             card.key = Some(key);
@@ -141,8 +142,8 @@ impl BoardClient for BoardScript {
     }
 
     fn rewrite(&self, _at: BoardRef, number: u32, title: String, body: String) -> FutureResult<()> {
-        let call = format!("rewrite #{number} {title}");
-        self.run("rewrite", call, move |state| {
+        let summary = format!("rewrite #{number} {title}");
+        self.execute(Operation::Rewrite, summary, move |state| {
             let card = state.card_mut(number)?;
             card.title = title;
             card.body = body;
@@ -153,8 +154,9 @@ impl BoardClient for BoardScript {
     fn stamp(
         &self, _at: BoardRef, number: u32, key: Option<String>, revision: String,
     ) -> FutureResult<()> {
-        let call = format!("stamp #{number} {} {revision}", key.as_deref().unwrap_or("-"));
-        self.run("stamp", call, move |state| {
+        let key_label = key.as_deref().unwrap_or("-");
+        let summary = format!("stamp #{number} {key_label} {revision}");
+        self.execute(Operation::Stamp, summary, move |state| {
             let card = state.card_mut(number)?;
             card.key = key;
             card.revision = Some(revision);
@@ -163,33 +165,33 @@ impl BoardClient for BoardScript {
     }
 
     fn comment(&self, _at: BoardRef, number: u32, body: String) -> FutureResult<()> {
-        let first = body.lines().next().unwrap_or_default();
-        let call = format!("comment #{number} {first}");
-        self.run("comment", call, move |state| {
-            let _ = state.card_mut(number)?;
-            state.comments.push((number, body));
+        let first_line = body.lines().next().unwrap_or_default();
+        let summary = format!("comment #{number} {first_line}");
+        self.execute(Operation::Comment, summary, move |state| {
+            state.ensure_card(number)?;
+            state.comments.push(Comment::new(number, body));
             Ok(())
         })
     }
 
     fn close(&self, _at: BoardRef, number: u32) -> FutureResult<()> {
-        let call = format!("close #{number}");
-        self.run("close", call, move |state| {
+        let summary = format!("close #{number}");
+        self.execute(Operation::Close, summary, move |state| {
             state.card_mut(number)?.open = false;
             Ok(())
         })
     }
 
     fn archive(&self, _at: BoardRef, number: u32) -> FutureResult<()> {
-        let call = format!("archive #{number}");
-        self.run("archive", call, move |state| {
+        let summary = format!("archive #{number}");
+        self.execute(Operation::Archive, summary, move |state| {
             state.card_mut(number)?.archived = true;
             Ok(())
         })
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct WithBoard<B> {
     pub inner: B,
     pub board: BoardScript,
@@ -197,8 +199,23 @@ pub struct WithBoard<B> {
 
 impl<B> WithBoard<B> {
     #[must_use]
-    pub const fn new(inner: B, board: BoardScript) -> Self {
-        Self { inner, board }
+    pub fn new(inner: B) -> Self {
+        Self {
+            inner,
+            board: BoardScript::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_board(mut self, board: BoardScript) -> Self {
+        self.board = board;
+        self
+    }
+}
+
+impl<B> From<B> for WithBoard<B> {
+    fn from(inner: B) -> Self {
+        Self::new(inner)
     }
 }
 
@@ -221,3 +238,67 @@ macro_rules! delegate_provides {
 }
 
 delegate_provides!(WasiModel, WasiKeyValue, WasiBlobStore, WasiOtel, WasiVcs);
+
+#[derive(Debug)]
+struct RecordedCall {
+    operation: Operation,
+    summary: String,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    cards: Vec<Card>,
+    failures: BTreeMap<Operation, VecDeque<Error>>,
+    calls: Vec<RecordedCall>,
+    comments: Vec<Comment>,
+}
+
+impl State {
+    fn apply<T>(
+        &mut self, operation: Operation, summary: String,
+        f: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.calls.push(RecordedCall { operation, summary });
+        let failure = self.failures.get_mut(&operation).and_then(VecDeque::pop_front);
+        failure.map_or_else(|| f(self), Err)
+    }
+
+    fn next_number(&self) -> u32 {
+        self.cards.iter().map(|card| card.number).max().unwrap_or(0) + 1
+    }
+
+    fn ensure_card(&self, number: u32) -> Result<(), Error> {
+        self.cards
+            .iter()
+            .any(|card| card.number == number)
+            .then_some(())
+            .ok_or_else(|| Error::NotFound(format!("issue #{number}")))
+    }
+
+    fn card_mut(&mut self, number: u32) -> Result<&mut Card, Error> {
+        self.cards
+            .iter_mut()
+            .find(|card| card.number == number)
+            .ok_or_else(|| Error::NotFound(format!("issue #{number}")))
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.iter().map(|call| call.summary.clone()).collect()
+    }
+
+    fn writes(&self) -> Vec<String> {
+        self.calls
+            .iter()
+            .filter(|call| call.operation != Operation::Find)
+            .map(|call| call.summary.clone())
+            .collect()
+    }
+
+    fn unconsumed(&self) -> Vec<String> {
+        self.failures
+            .iter()
+            .filter(|(_, queue)| !queue.is_empty())
+            .map(|(operation, queue)| format!("{operation} ({})", queue.len()))
+            .collect()
+    }
+}

@@ -10,7 +10,7 @@ use emery_adapter::target::{Report, Slice, Verdict};
 use emery_board::Board;
 use futures::FutureExt as _;
 use futures::executor::block_on;
-use omnia::{Digest, RegistryConfig};
+use omnia::{Digest, Provides, RegistryConfig};
 use omnia_sdk::Error;
 use omnia_sdk::command::Response;
 use omnia_test::host::{Backends, Deployment, Run, Scratch, ScriptedModel, scratch};
@@ -255,28 +255,22 @@ impl Provider {
             |failing| HostModel::Failing(failing.clone()),
         );
         let captured = self.deployment(argv).captured();
+        let base = self.backends.clone().model(model).vcs(self.vcs.clone());
         let run = if let Some(scope) = &self.store_scope {
-            let backends = WithBoard::new(
-                self.backends
-                    .clone()
-                    .model(model)
-                    .vcs(self.vcs.clone())
-                    .keyvalue(PrefixedKeyValue::new(scope.clone(), self.storage.keyvalue()))
-                    .blobstore(PrefixedBlobStore::new(scope.clone(), self.storage.blobstore())),
-                self.board.clone(),
-            );
-            captured.run(backends, link_stores).await.expect("emery runs")
+            let backends = base
+                .keyvalue(PrefixedKeyValue::new(scope.clone(), self.storage.keyvalue()))
+                .blobstore(PrefixedBlobStore::new(scope.clone(), self.storage.blobstore()));
+            captured
+                .run(WithBoard::new(backends).with_board(self.board.clone()), link_stores)
+                .await
+                .expect("emery runs")
         } else {
-            let backends = WithBoard::new(
-                self.backends
-                    .clone()
-                    .model(model)
-                    .vcs(self.vcs.clone())
-                    .keyvalue(self.storage.keyvalue())
-                    .blobstore(self.storage.blobstore()),
-                self.board.clone(),
-            );
-            captured.run(backends, link_stores).await.expect("emery runs")
+            let backends =
+                base.keyvalue(self.storage.keyvalue()).blobstore(self.storage.blobstore());
+            captured
+                .run(WithBoard::new(backends).with_board(self.board.clone()), link_stores)
+                .await
+                .expect("emery runs")
         };
         self.files.record_accesses();
         self.ingest_calls();
@@ -506,16 +500,15 @@ pub const fn evidence(claims: Vec<Claim>) -> Evidence {
     Evidence { claims }
 }
 
-fn link_stores<
-    B: omnia::Provides<WasiModel>
-        + omnia::Provides<WasiKeyValue>
-        + omnia::Provides<WasiBlobStore>
-        + omnia::Provides<WasiOtel>
-        + omnia::Provides<WasiVcs>
-        + omnia::Provides<Board>,
->(
-    deployment: &mut omnia::Deployment<B>,
-) -> anyhow::Result<()> {
+fn link_stores<B>(deployment: &mut omnia::Deployment<B>) -> anyhow::Result<()>
+where
+    B: Provides<WasiModel>
+        + Provides<WasiKeyValue>
+        + Provides<WasiBlobStore>
+        + Provides<WasiOtel>
+        + Provides<WasiVcs>
+        + Provides<Board>,
+{
     deployment.host::<WasiModel>()?;
     deployment.host::<WasiKeyValue>()?;
     deployment.host::<WasiBlobStore>()?;

@@ -5,7 +5,7 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-#[expect(dead_code, reason = "runtime scenarios only link the board double")]
+#[expect(dead_code, reason = "shared by suites that each use a subset")]
 #[path = "support/board.rs"]
 mod board;
 
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
 
-use board::{BoardScript, WithBoard};
+use board::WithBoard;
 use emery_board::Board;
 use emery_engine::amend::PartClass;
 use emery_engine::vcs::{Message, PartSummary, RevisionMessage, Summary};
@@ -614,7 +614,7 @@ fn precompiled(roots: &Roots, wasm: &str) -> PathBuf {
 async fn emery(deployment: Deployment, backends: &Bundle, model: &ScriptedModel) -> Run {
     deployment
         .captured()
-        .run(WithBoard::new(backends.clone().model(model.clone()), BoardScript::default()), link)
+        .run(WithBoard::new(backends.clone().model(model.clone())), link)
         .await
         .expect("the deployment assembles and the command runs")
 }
@@ -3258,13 +3258,7 @@ async fn store_beneath_writable() {
             .unrouted(&["specify", SOURCE])
             .store(&beneath)
             .captured()
-            .run(
-                WithBoard::new(
-                    backends.clone().model(ScriptedModel::default()),
-                    BoardScript::default(),
-                ),
-                link,
-            )
+            .run(WithBoard::new(backends.clone().model(ScriptedModel::default())), link)
             .await
             .expect_err("the store beneath the project is refused at assembly");
         let message = format!("{error:#}");
