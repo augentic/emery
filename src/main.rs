@@ -7,6 +7,8 @@
 
 cfg_select! {
     not(target_arch = "wasm32") => {
+        use emery_board::Board;
+        use emery_github::GitHub;
         use omnia_filesystem::{Client as Filesystem, ConnectOptions as FilesystemOptions};
         use omnia_git::Client as Git;
         use omnia_wasi_blobstore::WasiBlobStore;
@@ -52,6 +54,7 @@ cfg_select! {
                         "wasi:cli", "wasi:clocks", "wasi:random", "wasi:filesystem",
                         "wasi:io", "omnia:otel", "omnia:keyvalue", "omnia:blobstore",
                         "omnia:vcs", "omnia:plugins", "omnia:model", "emery:adapter",
+                        "emery:board",
                     ],
                 },
             }],
@@ -77,6 +80,7 @@ cfg_select! {
                 WasiKeyValue: Filesystem(storage()),
                 WasiBlobStore: Filesystem(storage()),
                 WasiVcs: Git,
+                Board: GitHub,
             },
         });
     }

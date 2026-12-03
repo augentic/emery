@@ -1,0 +1,22 @@
+[package]
+name = "emery-github"
+description = "GitHub Issues and Projects v2 backend for the emery:board host"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+categories = ["development-tools"]
+keywords = ["emery", "github", "projects"]
+readme = "../../README.md"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+anyhow.workspace = true
+emery-board.workspace = true
+futures.workspace = true
+omnia.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

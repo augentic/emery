@@ -24,6 +24,8 @@ path = "src/main.rs"
 genai = ["dep:omnia-genai"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+emery-board.workspace = true
+emery-github.workspace = true
 omnia.workspace = true
 omnia-cursor.workspace = true
 omnia-filesystem.workspace = true
@@ -135,6 +137,7 @@ emery-adapter = { path = "crates/adapter" }
 emery-board = { path = "crates/board" }
 emery-cli = { path = "crates/cli" }
 emery-engine = { path = "crates/engine" }
+emery-github = { path = "crates/github" }
 emery-lexicon = { path = "crates/lexicon" }
 emery-prose = { path = "crates/prose" }
 emery-sdk = { path = "crates/sdk" }
