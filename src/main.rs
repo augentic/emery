@@ -2,8 +2,9 @@
 //!
 //! Embeds `EMERY_GUEST` with the current directory mounted writable as `.`,
 //! adapters loaded from `~/.emery/adapters` or fetched from `augentic.io`,
-//! state under `.emery/storage`, version control via host `git`, and model
-//! workers confined to `.emery/vcs/worktrees` and `.emery/vcs/integration`.
+//! state under `.emery/storage`, version control via host `git`, project boards
+//! via GitHub, and model workers confined to `.emery/vcs/worktrees` and
+//! `.emery/vcs/integration`.
 
 cfg_select! {
     not(target_arch = "wasm32") => {
