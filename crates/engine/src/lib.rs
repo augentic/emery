@@ -18,6 +18,11 @@ mod authority;
 mod brief;
 pub mod build;
 pub mod files;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no verb reads the grammar 11 pair until #419; its tests do")
+)]
+mod pair;
 mod revision;
 mod secrets;
 pub mod show;
