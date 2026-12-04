@@ -14,6 +14,7 @@ use std::fs;
 use emery_adapter::target::Verdict;
 use omnia_test::host::{Run, Scratch, ScriptedModel, scratch};
 use serde_json::json;
+use test_programs::script::ScriptCall::{TargetBuild, TargetInit, TargetVerify};
 use test_programs::script::{
     CALLS_DIR, CombinedScript, FAILURES_DIR, MOUNT, STATE, ScriptCall, VERIFIES_DIR, VerdictScript,
 };
@@ -195,12 +196,14 @@ impl Journey {
         script.target.verdicts.push(VerdictScript::Ok(verdict));
         self.stage(&script);
         let run = self.invoke(step, &["build"], &ScriptedModel::default(), i32::from(broken)).await;
+        let calls = self.calls();
         assert!(
             matches!(
-                self.calls().as_slice(),
-                [ScriptCall::TargetBuild { .. }, ScriptCall::TargetVerify { .. }]
+                calls.as_slice(),
+                [TargetBuild { .. }, TargetVerify { .. }]
+                    | [TargetInit { .. }, TargetBuild { .. }, TargetVerify { .. }]
             ),
-            "{step}: one implementation, then one verification"
+            "{step}: expected optional init, one build, then one verification; got {calls:?}"
         );
         run
     }
