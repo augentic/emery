@@ -9,7 +9,7 @@ mod verbs;
 use emery_adapter::source::ClaimKind;
 use emery_engine::amend::PartClass;
 use emery_engine::vcs::{PartSummary, REVISION, RevisionMessage, Summary};
-use emery_engine::{REVISION_KEY, STAGED_CONTAINER, STAGED_KEY};
+use emery_engine::{STAGED_CONTAINER, STAGED_KEY};
 use omnia_test::SeenFormat;
 use omnia_wasi_vcs::Error;
 use serde_json::Value;
@@ -2377,15 +2377,14 @@ async fn retire_contested_apply() {
         cli_ok(&provider, &["emery", "amend", DOCS, WIKI, "--apply", "--config", PROJECT_CONFIG])
             .await;
 
-    let pointer = provider.storage.state(REVISION_KEY).await.expect("the pointer moves");
-    let sealed = String::from_utf8_lossy(&pointer).into_owned();
+    let sealed = RevisionMessage::parse(&provider.vcs.messages()[0]).expect("a seal").revision;
     let stdout = String::from_utf8_lossy(&resp.stdout);
     assert!(stdout.starts_with("staged amendment "), "{stdout}");
     assert!(
         stdout.ends_with(&format!(
             "\n  base {revision} at {}\n  0 added, 0 changed, 0 retired, 1 conflict, 3 \
              unchanged\n  conflicts: orders.cancel\n  stems: orders\n  sealed revision {sealed} \
-             as emery/{sealed} at Revision\n    amends {revision}\n",
+             on emery/builder at Revision\n    amends {revision}\n",
             &HEAD[..8]
         )),
         "{stdout}"
@@ -2720,7 +2719,7 @@ async fn amend_apply() {
     assert_eq!(envelope["applied"]["parent"], revision, "{envelope}");
     assert_eq!(envelope["applied"]["kind"], "amendment", "{envelope}");
     assert_eq!(envelope["applied"]["amendment"], amendment, "{envelope}");
-    assert_eq!(envelope["applied"]["label"], format!("emery/{sealed}"), "{envelope}");
+    assert_eq!(envelope["applied"]["branch"], "emery/builder", "{envelope}");
     assert_eq!(envelope["applied"]["commit"], "Revision-commit", "{envelope}");
     assert_eq!(envelope["applied"]["diff"]["from"], revision, "{envelope}");
 
@@ -2730,8 +2729,6 @@ async fn amend_apply() {
     let spec: Value =
         serde_json::from_slice(&written(&provider.files, "spec")).expect("the sealed spec is JSON");
     assert_eq!(spec, expected["spec"]);
-    let pointer = provider.storage.state(REVISION_KEY).await.expect("the pointer moves");
-    assert_eq!(String::from_utf8_lossy(&pointer), sealed);
     assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the slot is cleared");
     assert!(provider.storage.snapshot().await.objects.is_empty(), "the amendment is pruned");
     let message = RevisionMessage::parse(&provider.vcs.messages()[0]).expect("a revision message");
@@ -2754,7 +2751,7 @@ async fn amend_apply() {
         }
     );
     assert!(
-        provider.vcs.calls().contains(&format!("label . emery/{sealed} Revision-commit")),
+        provider.vcs.calls().contains(&"label . emery/builder Revision-commit".to_owned()),
         "{:?}",
         provider.vcs.calls()
     );
@@ -2774,7 +2771,7 @@ async fn amend_apply() {
         format!(
             "staged amendment {amendment}\n  base {revision} at {}\n  1 added, 1 changed, 0 \
              retired, 1 conflict, 2 unchanged\n  conflicts: auth.login\n  stems: auth, orders, \
-             session\n  parts: orders (brief kept)\n  sealed revision {sealed} as emery/{sealed} \
+             session\n  parts: orders (brief kept)\n  sealed revision {sealed} on emery/builder \
              at Revision\n    amends {revision}\n",
             &HEAD[..8]
         )
@@ -2811,7 +2808,6 @@ async fn apply_dirty_checkout() {
     );
     let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(amendment["base"]["revision"], revision, "the amendment stands staged");
-    assert!(provider.storage.state(REVISION_KEY).await.is_none(), "the pointer does not move");
     assert!(
         !provider.vcs.calls().iter().any(|call| call.starts_with("label ")),
         "nothing is labelled"
@@ -2863,7 +2859,6 @@ async fn amend_apply_no_change() {
         )
     );
     assert!(provider.storage.state(STAGED_KEY).await.is_none(), "nothing is staged");
-    assert!(provider.storage.state(REVISION_KEY).await.is_none(), "nothing is sealed");
     provider.vcs.assert_subsequence(&read_calls(), "read the revision, nothing written");
     assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
 

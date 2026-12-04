@@ -145,7 +145,7 @@ fn glob(pattern: &[u8], text: &[u8]) -> bool {
 /// The message a build seals one slice under, in its working copy and as its merge.
 ///
 /// The first line is `<id> <name>`; the trailers tie the commit to its
-/// revision, so a later run reads back from the labelled history which
+/// revision, so a later run reads back from the result branch's history which
 /// slices and requirements it holds. [`Display`](fmt::Display) writes it and
 /// [`parse`](Message::parse) reads it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -627,7 +627,7 @@ impl TargetRef {
     }
 }
 
-/// The repository a specification lives in, a build's base comes from, and its label goes to.
+/// The repository a specification lives in, a build's base comes from, and its result branch moves in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildRepo {
     /// The project's own repository, read through the `.` mount.
@@ -674,6 +674,18 @@ impl BuildRepo {
     #[must_use]
     pub const fn is_created(&self) -> bool {
         matches!(self, Self::Target { url: None, .. })
+    }
+
+    /// The name of the commit [`head`](Self::head) answers, as an operator spells it.
+    ///
+    /// `HEAD` for the project checkout and a created repository, and
+    /// [`DEFAULT_BRANCH`] for a clone.
+    #[must_use]
+    pub const fn head_name(&self) -> &'static str {
+        match self {
+            Self::Target { url: Some(_), .. } => DEFAULT_BRANCH,
+            Self::Project | Self::Target { url: None, .. } => "HEAD",
+        }
     }
 
     /// The commit the repository stands at, with the repository brought to where it can be read.
@@ -757,42 +769,24 @@ impl BuildRepo {
         }
     }
 
-    /// What `label` already holds over `base` for `revision`: the labelled head and the requirements merged beneath it.
+    /// The requirements of `revision` merged on the first-parent chain from `tip` back to `base`.
     ///
-    /// The label is read back as a label alone, never a tag or a remote's
-    /// branch of that spelling, and only where it descends from `base`. The
-    /// requirements are read from the [`Message`]s a build sealed along the
-    /// label's first-parent chain; a commit a build did not write, or one
-    /// of another revision, is passed over, so a label that descends from
-    /// `base` is resumed from wherever it stands, with no requirement beneath
-    /// it when the chain names none. `None` means the repository has no such
-    /// label, or the label does not descend from `base`, so a build starts
-    /// from `base`.
+    /// The requirements are read from the [`Message`]s a build sealed along
+    /// the chain; a commit a build did not write, or one of another revision,
+    /// is passed over, so a chain naming none builds every slice from `tip`.
     ///
     /// # Errors
     ///
     /// Returns [`omnia_sdk::ErrorKind::NotFound`] with code `revision-not-found` when the
-    /// repository holds no `base`, and [`omnia_sdk::ErrorKind::ServerError`] when the
-    /// capability fails otherwise.
-    pub async fn merged_under(
-        &self, label: &str, base: &str, revision: &str,
-    ) -> Result<Option<(String, BTreeSet<ReqId>)>, Error> {
-        let Some(head) = self.labelled(label).await? else {
-            return Ok(None);
-        };
-        if !self.descends(base, &head).await? {
-            tracing::warn!(
-                label,
-                base,
-                head,
-                "the label does not descend from the base; building from the base"
-            );
-            return Ok(None);
-        }
+    /// repository holds no `tip` or no `base`, and [`omnia_sdk::ErrorKind::ServerError`]
+    /// when the capability fails otherwise.
+    pub async fn merged_over(
+        &self, tip: &str, base: &str, revision: &str,
+    ) -> Result<BTreeSet<ReqId>, Error> {
         let entries = self
             .open()
             .await?
-            .log_all(&head, Some(base))
+            .log_all(tip, Some(base))
             .await
             .map_err(|error| self.subject().refusal(error))?;
         let merged: BTreeSet<ReqId> = entries
@@ -803,12 +797,11 @@ impl BuildRepo {
             .collect();
         if merged.is_empty() {
             tracing::info!(
-                label,
-                head,
-                "the label holds no slice of this revision; every slice builds from it"
+                tip,
+                "the result branch holds no slice of this revision; every slice builds from it"
             );
         }
-        Ok(Some((head, merged)))
+        Ok(merged)
     }
 
     /// Cuts the integration working copy for a build of `revision` over `head`, resuming what an earlier run staged in it.
@@ -931,15 +924,17 @@ impl BuildRepo {
         Ok(Some((staged, staged_slices)))
     }
 
-    /// The commit `label` stands at, read back as a label alone; `None` when the repository has no such label.
+    /// The commit the local branch `name` points at; `None` when the repository has no such branch.
+    ///
+    /// A tag or a remote's branch of the same spelling is never read.
     ///
     /// # Errors
     ///
     /// Returns [`omnia_sdk::ErrorKind::ServerError`] when the capability fails.
-    pub async fn labelled(&self, label: &str) -> Result<Option<String>, Error> {
+    pub async fn branch(&self, name: &str) -> Result<Option<String>, Error> {
         self.open()
             .await?
-            .bookmark(label.to_owned())
+            .bookmark(name.to_owned())
             .await
             .map_err(|error| self.subject().refusal(error))
     }
@@ -959,23 +954,25 @@ impl BuildRepo {
             .map_err(|error| self.subject().refusal(error))
     }
 
-    /// Points `label` at `commit`, creating or moving it.
+    /// Points the local branch `name` at `commit`, creating or moving it.
+    ///
+    /// No working copy moves with the branch.
     ///
     /// # Errors
     ///
     /// Returns [`omnia_sdk::ErrorKind::NotFound`] with code `revision-not-found` when the
     /// repository holds no such commit, and [`omnia_sdk::ErrorKind::ServerError`] when the
     /// capability fails otherwise.
-    pub async fn label(&self, label: &str, commit: &str) -> Result<(), Error> {
+    pub async fn move_branch(&self, name: &str, commit: &str) -> Result<(), Error> {
         self.open()
             .await?
-            .set_bookmark(label.to_owned(), commit.to_owned(), None)
+            .set_bookmark(name.to_owned(), commit.to_owned(), None)
             .await
             .map_err(|error| self.subject().refusal(error))?
             .map_err(|_conflict| {
-                server_error!("the label `{label}` could not be moved to commit `{commit}`")
+                server_error!("the branch `{name}` could not be moved to commit `{commit}`")
             })?;
-        tracing::info!(label, commit, "labelled");
+        tracing::info!(branch = name, commit, "branch moved");
         Ok(())
     }
 

@@ -40,12 +40,11 @@ The engine accesses local staging state and the cached revision pointer exclusiv
 | Surface | Capability | Container / Bucket | Key / Object name | Description |
 | --- | --- | --- | --- | --- |
 | Staged item record | `StateStore` | default bucket | `staged` | JSON record (`id`, `kind`, `base`, `fresh`) for the currently staged candidate or amendment. |
-| Cached revision pointer | `StateStore` | default bucket | `current-revision` | Cached `emery/<id>` label name (always verified against the target Git repository). |
 | Staged candidate blobs | `BlobStore` | `staged` | `<id>/spec.json`, `<id>/design.json`, `<id>/plan.json` | Unsealed candidate revision documents. |
 | Staged amendment blob | `BlobStore` | `staged` | `<id>/amendment.json` | Unsealed `Amendment` document. |
 
 > [!NOTE]
-> Sealed revisions do **not** live in `.emery/storage/`. Once [`emery apply`](cli/apply.md) runs, the authoritative revision lives in the target Git repository as `spec/{spec,design,plan}.json` on branch `emery/<id>`, and the staging container is cleared.
+> Sealed revisions do **not** live in `.emery/storage/`. Once [`emery apply`](cli/apply.md) runs, the authoritative revision lives in the target Git repository as `spec/{spec,design,plan}.json` on the target's result branch `emery/<target>`, and the staging container is cleared. Nothing in `.emery/storage/` decides which revision is current.
 
 ---
 
@@ -68,7 +67,7 @@ All local state created by Emery inside your project directory sits under `.emer
 
 | Path | Lifecycle | Purpose |
 | --- | --- | --- |
-| `.emery/storage/` | Persistent cache | Holds the single staged candidate/amendment and the `current-revision` cache pointer. |
+| `.emery/storage/` | Persistent cache | Holds the single staged candidate/amendment and the target it is bound to. Deleting it loses at most the staged item. |
 | `.emery/vcs/repos/<key>` | Persistent cache | Bare/cached Git clones for remote `[[source]] repository` URLs (keyed by normalized URL hash). |
 | `.emery/vcs/repos/<name>` | Persistent repo | Target Git repository when `[target] repository` is a URL clone or omitted (engine-managed repo). When omitted, this directory holds your sealed specifications and built branches—do not delete it unless you want to discard those builds. |
 | `.emery/vcs/revision` | Ephemeral worktree | Temporary Git worktree used by `emery apply` and `store::current` to read or write `spec/`. Removed immediately after use. |

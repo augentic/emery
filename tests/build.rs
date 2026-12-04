@@ -6,8 +6,8 @@ mod support;
 
 use emery_adapter::target::{DesignType, Report, Requirement, Scenario, Slice, Verdict};
 use emery_adapter::{Route, Trigger};
+use emery_engine::EntryKind;
 use emery_engine::vcs::REVISION;
-use emery_engine::{EntryKind, REVISION_KEY};
 use omnia_sdk::{bad_gateway, bad_request};
 use omnia_test::SeenFormat;
 use omnia_wasi_vcs::{Change, ChangeKind, Entry, Error, Merged, Rule, Strategy};
@@ -41,6 +41,8 @@ const REMOTE_URL: &str = "https://example.com/acme/shop.git";
 // The target's repository, under its name: `builder`, the adapter's, when
 // the config gives none. A clone of `REMOTE_URL`, or the one the engine creates.
 const TARGET_REPO: &str = "./.emery/vcs/repos/builder";
+// The target's result branch, under the same name.
+const BRANCH: &str = "emery/builder";
 const USAGE_EXIT: u8 = 64;
 
 const SPEC: &[u8] = include_bytes!("build/spec.json");
@@ -146,9 +148,10 @@ fn read_revision(repo: &str, commit: &str) -> Vec<String> {
 }
 
 // The exchange that opens a build into the project checkout standing at
-// `base`: the head, the revision read from it, then the checkout held clean.
+// `base` before its result branch exists: the head, the branch looked for,
+// the revision read from the head, then the checkout held clean.
 fn project(base: &str) -> Vec<String> {
-    let mut calls = vec!["head .".to_owned()];
+    let mut calls = vec!["head .".to_owned(), format!("labelled . {BRANCH}")];
     calls.extend(read_revision(".", base));
     calls.push("pending .".to_owned());
     calls
@@ -343,30 +346,41 @@ fn dispatched(provider: &Provider) -> Vec<(String, String, String)> {
         .collect()
 }
 
-// The exchange that opens a fresh build over `repo` from `base`: the label
-// looked for, the integration working copy cut, and what the adapter's
-// initialisation left in it read.
-fn opened(repo: &str, base: &str, id: &str) -> Vec<String> {
-    vec![
-        format!("labelled {repo} emery/{id}"),
-        format!("add {repo} {INTEGRATION} {base}"),
-        format!("pending {INTEGRATION}"),
-    ]
+// The exchange that opens a build into the project checkout standing at
+// `base` once its result branch stands at `tip`: the head, the branch and
+// where it stands against the head, the revision read from the tip, the
+// checkout held clean, and the branch's chain over the head read.
+fn resumed_from(base: &str, tip: &str) -> Vec<String> {
+    let mut calls = vec![
+        "head .".to_owned(),
+        format!("labelled . {BRANCH}"),
+        format!("descends . {base} {tip}"),
+    ];
+    calls.extend(read_revision(".", tip));
+    calls.extend(["pending .".to_owned(), format!("log . {tip} {base}")]);
+    calls
+}
+
+// The exchange that opens a first build over `repo` from `base`: the
+// integration working copy cut, and what the adapter's initialisation left
+// in it read.
+fn opened(repo: &str, base: &str) -> Vec<String> {
+    vec![format!("add {repo} {INTEGRATION} {base}"), format!("pending {INTEGRATION}")]
 }
 
 // The exchange a fresh two-slice build makes over `repo` from `base`: the
 // build opened, one slice per wave, the integration copy removed.
-fn integrated(repo: &str, base: &str, id: &str) -> Vec<String> {
-    let mut calls = opened(repo, base, id);
-    calls.extend(built(repo, base, id));
+fn integrated(repo: &str, base: &str) -> Vec<String> {
+    let mut calls = opened(repo, base);
+    calls.extend(built(repo, base));
     calls
 }
 
 // The two waves of a two-slice build over `repo`, one slice each, then the
 // integration copy removed once every slice is merged.
-fn built(repo: &str, base: &str, id: &str) -> Vec<String> {
-    let mut calls = wave(repo, id, base, &[AUTHENTICATION]);
-    calls.extend(wave(repo, id, HEAD, &[ORDERS]));
+fn built(repo: &str, base: &str) -> Vec<String> {
+    let mut calls = wave(repo, base, &[AUTHENTICATION]);
+    calls.extend(wave(repo, HEAD, &[ORDERS]));
     calls.push(format!("remove {INTEGRATION}"));
     calls
 }
@@ -374,7 +388,7 @@ fn built(repo: &str, base: &str, id: &str) -> Vec<String> {
 // One wave's exchange over `repo`: every slice's working copy cut at `head`,
 // then each found where it was cut, its changes read, sealed, merged, and
 // removed in id order, then the integrated head verified and labelled.
-fn wave(repo: &str, id: &str, head: &str, slices: &[(&str, &str)]) -> Vec<String> {
+fn wave(repo: &str, head: &str, slices: &[(&str, &str)]) -> Vec<String> {
     let mut calls: Vec<String> =
         slices.iter().map(|(slice, _)| format!("add {repo} {} {head}", worktree(slice))).collect();
     for (slice, name) in slices {
@@ -387,7 +401,7 @@ fn wave(repo: &str, id: &str, head: &str, slices: &[(&str, &str)]) -> Vec<String
     calls.extend([
         format!("pending {INTEGRATION}"),
         format!("head {INTEGRATION}"),
-        format!("label {repo} emery/{id} {HEAD}"),
+        format!("label {repo} {BRANCH} {HEAD}"),
     ]);
     calls
 }
@@ -429,7 +443,7 @@ async fn build_plan() {
              waves, widest 1\n  base {BASE}\n  wave 1: 1 slice verified at 9f8e7d6c\n    \
              SLICE-001 authentication: covered 2/2, written 1 file, merged m:SLICE-001\n  wave 2: \
              1 slice verified at 9f8e7d6c\n    SLICE-002 orders: covered 1/2 (uncovered REQ-004), \
-             written 3 files, merged m:SLICE-002\n  labelled emery/{id} at {HEAD}\n"
+             written 3 files, merged m:SLICE-002\n  result branch {BRANCH} at {HEAD}\n"
         )
     );
 
@@ -473,7 +487,7 @@ async fn build_plan() {
 
     // the sealed base, one commit and merge per slice, the label after each wave
     let mut expected = project(BASE);
-    expected.extend(integrated(".", BASE, &id));
+    expected.extend(integrated(".", BASE));
     provider.vcs.assert_subsequence(&expected, "the sealed base through both waves");
     let messages = [
         message(&id, AUTHENTICATION, "REQ-001, REQ-002", "REQ-001, REQ-002", BASE, 1),
@@ -527,9 +541,9 @@ async fn build_waves() {
         "the first wave over the base, in id order"
     );
     let mut expected = project(BASE);
-    expected.extend(opened(".", BASE, &id));
-    expected.extend(wave(".", &id, BASE, &[AUTHENTICATION, WIDE_ORDERS]));
-    expected.extend(wave(".", &id, HEAD, &[WIDE_SESSIONS]));
+    expected.extend(opened(".", BASE));
+    expected.extend(wave(".", BASE, &[AUTHENTICATION, WIDE_ORDERS]));
+    expected.extend(wave(".", HEAD, &[WIDE_SESSIONS]));
     expected.push(format!("remove {INTEGRATION}"));
     provider.vcs.assert_subsequence(&expected, "wide build waves");
     assert_eq!(provider.target.verifies(), [INTEGRATION, INTEGRATION]);
@@ -562,7 +576,7 @@ async fn build_waves() {
              SLICE-001 authentication: covered 1/1, written 1 file, merged m:SLICE-001\n    \
              SLICE-003 orders: covered 2/2, written 1 file, merged m:SLICE-003\n  wave 2: 1 slice \
              verified at 9f8e7d6c\n    SLICE-002 sessions: covered 1/1, written 1 file, merged \
-             m:SLICE-002\n  labelled emery/{id} at {HEAD}\n"
+             m:SLICE-002\n  result branch {BRANCH} at {HEAD}\n"
         )
     );
     provider.vcs.assert_exhausted();
@@ -574,7 +588,7 @@ async fn build_waves() {
 // usage error.
 #[tokio::test]
 async fn build_jobs_one() {
-    let (provider, id) = wide();
+    let (provider, _) = wide();
     script_heads(&provider, ".", BASE);
 
     cli_ok(&provider, &["emery", "build", "--config", PROJECT_CONFIG, "--jobs", "1"]).await;
@@ -588,9 +602,9 @@ async fn build_jobs_one() {
         ]
     );
     let mut expected = project(BASE);
-    expected.extend(opened(".", BASE, &id));
-    expected.extend(wave(".", &id, BASE, &[AUTHENTICATION, WIDE_ORDERS]));
-    expected.extend(wave(".", &id, HEAD, &[WIDE_SESSIONS]));
+    expected.extend(opened(".", BASE));
+    expected.extend(wave(".", BASE, &[AUTHENTICATION, WIDE_ORDERS]));
+    expected.extend(wave(".", HEAD, &[WIDE_SESSIONS]));
     expected.push(format!("remove {INTEGRATION}"));
     provider.vcs.assert_subsequence(&expected, "the same history as a wide run");
 
@@ -735,9 +749,8 @@ fn staged(provider: &Provider, entries: Vec<Entry>) {
 // The exchange that reads the integration copy an earlier run left and cuts
 // it again at `at`: its head, whether it descends from the head, its chain,
 // and the cut.
-fn restaged(id: &str, at: &str) -> Vec<String> {
+fn restaged(at: &str) -> Vec<String> {
     vec![
-        format!("labelled . emery/{id}"),
         format!("add . {INTEGRATION} {HEAD}"),
         format!("head {INTEGRATION}"),
         format!("descends . {HEAD} {STAGED}"),
@@ -837,7 +850,7 @@ async fn conflict_prior_merged() {
         "the resolution is sealed over the slice's commit"
     );
     let mut expected = project(BASE);
-    expected.extend(opened(".", BASE, &id));
+    expected.extend(opened(".", BASE));
     expected.extend([
         format!("add . {} {BASE}", worktree("SLICE-001")),
         format!("add . {copy} {BASE}"),
@@ -854,9 +867,9 @@ async fn conflict_prior_merged() {
         format!("remove {copy}"),
         format!("pending {INTEGRATION}"),
         format!("head {INTEGRATION}"),
-        format!("label . emery/{id} {HEAD}"),
+        format!("label . {BRANCH} {HEAD}"),
     ]);
-    expected.extend(wave(".", &id, HEAD, &[WIDE_SESSIONS]));
+    expected.extend(wave(".", HEAD, &[WIDE_SESSIONS]));
     expected.push(format!("remove {INTEGRATION}"));
     provider.vcs.assert_subsequence(&expected, "merge conflict with prior slice");
     let orders = message(&id, WIDE_ORDERS, "REQ-003, REQ-004", "REQ-003, REQ-004", BASE, 1);
@@ -954,7 +967,7 @@ async fn conflict_as_written() {
              SLICE-001 authentication: covered 1/1, written 2 files, merged m:SLICE-001\n    \
              SLICE-003 orders: covered 2/2, written 1 file, merged m:SLICE-003, resolved \
              (src/lib.rs)\n  wave 2: 1 slice verified at 9f8e7d6c\n    SLICE-002 sessions: \
-             covered 1/1, written 1 file, merged m:SLICE-002\n  labelled emery/{id} at {HEAD}\n"
+             covered 1/1, written 1 file, merged m:SLICE-002\n  result branch {BRANCH} at {HEAD}\n"
         )
     );
     provider.model.assert_exhausted();
@@ -1204,7 +1217,7 @@ fn left_for_inspection(provider: &Provider) {
 // integration working copy stays for inspection.
 #[tokio::test]
 async fn verify_verdict_fail() {
-    let (provider, id) = planned();
+    let (provider, _) = planned();
     provider.target.verdict(Ok(verdict(false, &["cargo test: 1 failed", "clippy: 2 warnings"])));
 
     let envelope =
@@ -1214,7 +1227,7 @@ async fn verify_verdict_fail() {
         &envelope,
         &format!(
             "wave 1 failed; SLICE-001 merged in it stays committed in `{INTEGRATION}`; \
-             `emery/{id}` is not set: verification failed:\n- cargo test: 1 failed\n- clippy: 2 \
+             `{BRANCH}` is not set: verification failed:\n- cargo test: 1 failed\n- clippy: 2 \
              warnings"
         ),
     );
@@ -1234,7 +1247,7 @@ async fn verify_verdict_fail() {
         &envelope,
         &format!(
             "wave 2 failed; SLICE-002 merged in it stays committed in `{INTEGRATION}`; \
-             `emery/{id}` stays at `{HEAD}`: verification failed:\n- cargo test: 3 failed"
+             `{BRANCH}` stays at `{HEAD}`: verification failed:\n- cargo test: 3 failed"
         ),
     );
     let calls = provider.vcs.calls();
@@ -1282,7 +1295,7 @@ async fn verify_repair_turn() {
             format!("pending {INTEGRATION}"),
             format!("commit {INTEGRATION} Wave 1 verified"),
             format!("head {INTEGRATION}"),
-            format!("label . emery/{id} {HEAD}"),
+            format!("label . {BRANCH} {HEAD}"),
         ],
         "wave-one verify seal",
     );
@@ -1332,7 +1345,7 @@ async fn verify_repair_turn() {
 // copy, since nothing of it is sealed until the verdict; the run lands.
 #[tokio::test]
 async fn verify_bad_gateway() {
-    let (provider, id) = planned();
+    let (provider, _) = planned();
     provider.target.verdict(Err(bad_gateway!("the model timed out")));
 
     let resp =
@@ -1340,7 +1353,7 @@ async fn verify_bad_gateway() {
             .await;
 
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(envelope["label"], json!(format!("emery/{id}")), "{envelope}");
+    assert_eq!(envelope["branch"], json!(BRANCH), "{envelope}");
     assert_eq!(
         envelope["verified"],
         verified(&[(1, &["SLICE-001"]), (2, &["SLICE-002"])]),
@@ -1411,14 +1424,9 @@ async fn build_resumed() {
         [("SLICE-002".to_owned(), LABELLED.to_owned(), worktree("SLICE-002"))],
         "the labelled slices are not built again; the rest build over the labelled head"
     );
-    let mut expected = project(HEAD);
-    expected.extend([
-        format!("labelled . emery/{id}"),
-        format!("descends . {HEAD} {LABELLED}"),
-        format!("log . {LABELLED} {HEAD}"),
-        format!("add . {INTEGRATION} {LABELLED}"),
-    ]);
-    expected.extend(wave(".", &id, LABELLED, &[WIDE_SESSIONS]));
+    let mut expected = resumed_from(HEAD, LABELLED);
+    expected.extend([format!("add . {INTEGRATION} {LABELLED}")]);
+    expected.extend(wave(".", LABELLED, &[WIDE_SESSIONS]));
     expected.push(format!("remove {INTEGRATION}"));
     provider.vcs.assert_subsequence(&expected, "resume from label chain");
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
@@ -1448,7 +1456,7 @@ async fn build_resumed() {
             "built revision {id}\n  plan: 3 parts in 2 waves; budget 12 (adapter): 3 slices in 2 \
              waves, widest 2\n  base {HEAD}\n  resumed: SLICE-001, SLICE-003\n  wave 1: 1 slice \
              verified at 9f8e7d6c\n    SLICE-002 sessions: covered 1/1, written 1 file, merged \
-             m:SLICE-002\n  labelled emery/{id} at {HEAD}\n"
+             m:SLICE-002\n  result branch {BRANCH} at {HEAD}\n"
         )
     );
     provider.vcs.assert_exhausted();
@@ -1479,20 +1487,14 @@ async fn build_resumed_complete() {
         stdout,
         format!(
             "built revision {id}\n  plan: 2 parts in 2 waves; budget 12 (adapter): 2 slices in 2 \
-             waves, widest 1\n  base {HEAD}\n  resumed: SLICE-001, SLICE-002\n  labelled \
-             emery/{id} at {LABELLED}\n"
+             waves, widest 1\n  base {HEAD}\n  resumed: SLICE-001, SLICE-002\n  result branch \
+             {BRANCH} at {LABELLED}\n"
         )
     );
     assert!(provider.target.calls().is_empty(), "nothing to build");
     assert!(provider.target.verifies().is_empty(), "nothing to verify");
-    let mut expected = project(HEAD);
-    expected.extend([
-        format!("labelled . emery/{id}"),
-        format!("descends . {HEAD} {LABELLED}"),
-        format!("log . {LABELLED} {HEAD}"),
-        format!("add . {INTEGRATION} {LABELLED}"),
-        format!("remove {INTEGRATION}"),
-    ]);
+    let mut expected = resumed_from(HEAD, LABELLED);
+    expected.extend([format!("add . {INTEGRATION} {LABELLED}"), format!("remove {INTEGRATION}")]);
     provider.vcs.assert_subsequence(&expected, "resume complete");
     provider.vcs.assert_exhausted();
 }
@@ -1529,7 +1531,7 @@ async fn build_candidate_staged() {
         format!(
             "built revision {id}\n  plan: 2 parts in 2 waves; budget 12 (adapter): 2 slices in 2 \
              waves, widest 1\n  candidate {candidate} is staged and not sealed; `emery apply` \
-             seals it\n  base {HEAD}\n  resumed: SLICE-001, SLICE-002\n  labelled emery/{id} at \
+             seals it\n  base {HEAD}\n  resumed: SLICE-001, SLICE-002\n  result branch {BRANCH} at \
              {LABELLED}\n"
         ),
         "the two-slice revision is built, not the three-slice candidate"
@@ -1575,7 +1577,7 @@ async fn build_amendment_staged() {
         format!(
             "built revision {id}\n  plan: 2 parts in 2 waves; budget 12 (adapter): 2 slices in 2 \
              waves, widest 1\n  amendment {amendment} is staged; `emery show amendment` reviews \
-             it\n  base {HEAD}\n  resumed: SLICE-001, SLICE-002\n  labelled emery/{id} at \
+             it\n  base {HEAD}\n  resumed: SLICE-001, SLICE-002\n  result branch {BRANCH} at \
              {LABELLED}\n"
         )
     );
@@ -1590,42 +1592,43 @@ async fn build_amendment_staged() {
     provider.vcs.assert_exhausted();
 }
 
-// A label that does not descend from the base is not this base's history:
-// its chain is never read, and the build starts fresh from the base, every
-// slice built and the label moved onto the new head.
+// A checkout holding commits the result branch lacks is refused before any
+// adapter loads or anything is built: `checkout-ahead` where the branch's
+// tip is among the head's ancestors, `checkout-diverged` where neither holds
+// the other. Each names both refs and both commits, and the hints tell the
+// two recoveries apart: an ahead checkout may be adopted as it stands, while
+// diverged histories are integrated on the operator's branch first.
 #[tokio::test]
-async fn build_resumed_off_base() {
-    let (provider, id) = planned();
-    provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
-    provider.vcs.descends.script(".", Ok(false));
+async fn build_checkout_ahead() {
+    for (answers, code, hint) in [
+        ([false, true], "checkout-ahead", "verify `HEAD` read-only"),
+        ([false, false], "checkout-diverged", "integrate `emery/<target>` and your branch"),
+    ] {
+        let (provider, _) = planned();
+        provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
+        for answer in answers {
+            provider.vcs.descends.script(".", Ok(answer));
+        }
 
-    let resp =
-        cli_ok(&provider, &["emery", "--format", "json", "build", "--config", PROJECT_CONFIG])
-            .await;
+        let envelope =
+            fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, code).await;
 
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert!(envelope.get("resumed").is_none_or(|resumed| resumed == &json!([])), "{envelope}");
-    assert_eq!(envelope["base"], HEAD, "{envelope}");
-    assert_eq!(envelope["slices"].as_array().map(Vec::len), Some(2), "{envelope}");
-    assert_eq!(
-        dispatched(&provider),
-        [
-            ("SLICE-001".to_owned(), HEAD.to_owned(), worktree("SLICE-001")),
-            ("SLICE-002".to_owned(), HEAD.to_owned(), worktree("SLICE-002")),
-        ],
-        "every slice builds, the first over the base"
-    );
-    let mut expected = project(HEAD);
-    expected.extend([
-        format!("labelled . emery/{id}"),
-        format!("descends . {HEAD} {LABELLED}"),
-        format!("add . {INTEGRATION} {HEAD}"),
-        format!("pending {INTEGRATION}"),
-    ]);
-    expected.extend(built(".", HEAD, &id));
-    provider.vcs.assert_subsequence(&expected, "no log over a label off the base");
-    assert_eq!(provider.target.inits(), [INTEGRATION], "a fresh build initialises the tree");
-    provider.vcs.assert_exhausted();
+        assert_message(&envelope, &format!("`HEAD` of `.` is at `{HEAD}`"));
+        assert_message(&envelope, &format!("result branch `{BRANCH}` is at `{LABELLED}`"));
+        assert!(
+            envelope["hint"].as_str().is_some_and(|text| text.contains(hint)),
+            "{code}: {envelope}"
+        );
+        assert!(provider.target.calls().is_empty(), "{code}: no slice is built");
+        assert!(provider.target.inits().is_empty(), "{code}: nothing is initialised");
+        assert!(
+            !provider.vcs.calls().iter().any(|call| call.starts_with("label ")
+                || call.starts_with(&format!("add . {INTEGRATION}"))),
+            "{code}: no branch moves and no integration copy is cut: {:?}",
+            provider.vcs.calls()
+        );
+        provider.vcs.assert_exhausted();
+    }
 }
 
 // A label over the base whose chain records no slice of this revision is
@@ -1633,7 +1636,7 @@ async fn build_resumed_off_base() {
 // head, and nothing is reported resumed.
 #[tokio::test]
 async fn build_resumed_empty() {
-    let (provider, id) = planned();
+    let (provider, _) = planned();
     provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
     provider.vcs.logs.script(
         ".",
@@ -1658,16 +1661,10 @@ async fn build_resumed_empty() {
         ("SLICE-001".to_owned(), LABELLED.to_owned(), worktree("SLICE-001")),
         "the first wave builds over the labelled head"
     );
-    let mut expected = project(HEAD);
-    expected.extend([
-        format!("labelled . emery/{id}"),
-        format!("descends . {HEAD} {LABELLED}"),
-        format!("log . {LABELLED} {HEAD}"),
-        format!("add . {INTEGRATION} {LABELLED}"),
-        format!("pending {INTEGRATION}"),
-    ]);
-    expected.extend(wave(".", &id, LABELLED, &[AUTHENTICATION]));
-    expected.extend(wave(".", &id, HEAD, &[ORDERS]));
+    let mut expected = resumed_from(HEAD, LABELLED);
+    expected.extend([format!("add . {INTEGRATION} {LABELLED}"), format!("pending {INTEGRATION}")]);
+    expected.extend(wave(".", LABELLED, &[AUTHENTICATION]));
+    expected.extend(wave(".", HEAD, &[ORDERS]));
     expected.push(format!("remove {INTEGRATION}"));
     provider.vcs.assert_subsequence(&expected, "resume empty label chain");
     assert_eq!(provider.target.inits(), [INTEGRATION], "a label naming no slice is initialised");
@@ -1710,13 +1707,13 @@ async fn build_resumed_staged() {
         "the staged wave is verified"
     );
     let mut expected = project(HEAD);
-    expected.extend(restaged(&id, STAGED));
+    expected.extend(restaged(STAGED));
     expected.extend([
         format!("pending {INTEGRATION}"),
         format!("head {INTEGRATION}"),
-        format!("label . emery/{id} {STAGED}"),
+        format!("label . {BRANCH} {STAGED}"),
     ]);
-    expected.extend(wave(".", &id, STAGED, &[WIDE_SESSIONS]));
+    expected.extend(wave(".", STAGED, &[WIDE_SESSIONS]));
     expected.push(format!("remove {INTEGRATION}"));
     provider.vcs.assert_subsequence(&expected, "resume staged integration");
     assert_eq!(
@@ -1754,7 +1751,7 @@ async fn build_resumed_staged() {
              verified at 5a6b7c8d\n    SLICE-001: staged by an earlier run, not built again\n    \
              SLICE-003: staged by an earlier run, not built again\n  wave 2: 1 slice verified at \
              9f8e7d6c\n    SLICE-002 sessions: covered 1/1, written 1 file, merged m:SLICE-002\n  \
-             labelled emery/{id} at {HEAD}\n"
+             result branch {BRANCH} at {HEAD}\n"
         )
     );
     provider.vcs.assert_exhausted();
@@ -1825,11 +1822,11 @@ async fn resume_staged_sibling() {
         "the next wave builds over the verified head: {tail:?}"
     );
     let mut expected = project(HEAD);
-    expected.extend(restaged(&id, STAGED));
-    let mut wave1 = wave(".", &id, STAGED, &[WIDE_ORDERS]);
-    *wave1.last_mut().expect("wave label") = format!("label . emery/{id} {STAGED}");
+    expected.extend(restaged(STAGED));
+    let mut wave1 = wave(".", STAGED, &[WIDE_ORDERS]);
+    *wave1.last_mut().expect("wave label") = format!("label . {BRANCH} {STAGED}");
     expected.extend(wave1);
-    expected.extend(wave(".", &id, STAGED, &[WIDE_SESSIONS]));
+    expected.extend(wave(".", STAGED, &[WIDE_SESSIONS]));
     expected.push(format!("remove {INTEGRATION}"));
     support::vcs::assert_subsequence(
         &calls_since(&provider, calls_before),
@@ -1913,7 +1910,7 @@ async fn stale_other_revision() {
     assert!(envelope.get("resumed").is_none(), "{envelope}");
     assert_eq!(envelope["slices"].as_array().map(Vec::len), Some(2), "{envelope}");
     let calls = provider.vcs.calls();
-    provider.vcs.assert_subsequence(&restaged(&id, HEAD), "stale other revision");
+    provider.vcs.assert_subsequence(&restaged(HEAD), "stale other revision");
     assert_eq!(
         dispatched(&provider)[0],
         ("SLICE-001".to_owned(), HEAD.to_owned(), worktree("SLICE-001")),
@@ -1935,7 +1932,7 @@ async fn stale_other_revision() {
     assert!(envelope.get("resumed").is_none(), "{envelope}");
     support::vcs::assert_subsequence(
         &calls_since(&provider, calls.len()),
-        &restaged(&id, HEAD),
+        &restaged(HEAD),
         "stale wave-only chain",
     );
     assert_eq!(dispatched(&provider).len(), 4, "every slice builds, each run");
@@ -1982,7 +1979,7 @@ async fn build_discovered() {
 // clone named beside the base.
 #[tokio::test]
 async fn build_repository() {
-    let (provider, id) = planned();
+    let (provider, _) = planned();
     let config = provider.write_project(
         "tests/build/a26-repository.toml",
         format!(
@@ -2000,13 +1997,13 @@ repository = \"{REMOTE_URL}\"
         stdout.contains(&format!("\n  base origin/HEAD-commit\n  repository {TARGET_REPO}\n")),
         "{stdout}"
     );
-    assert!(stdout.ends_with(&format!("  labelled emery/{id} at {HEAD}\n")), "{stdout}");
+    assert!(stdout.ends_with(&format!("  result branch {BRANCH} at {HEAD}\n")), "{stdout}");
     let mut expected = vec![
         format!("clone {REMOTE_URL} {TARGET_REPO}"),
         format!("resolve {TARGET_REPO} origin/HEAD"),
     ];
     expected.extend(read_revision(TARGET_REPO, "origin/HEAD-commit"));
-    expected.extend(integrated(TARGET_REPO, "origin/HEAD-commit", &id));
+    expected.extend(integrated(TARGET_REPO, "origin/HEAD-commit"));
     provider.vcs.assert_subsequence(&expected, "clone then build from default branch");
     let roots: Vec<String> = provider.target.calls().into_iter().map(|(_, _, root)| root).collect();
     assert_eq!(roots, [worktree("SLICE-001"), worktree("SLICE-002")]);
@@ -2032,7 +2029,7 @@ repository = \"{REMOTE_URL}\"
 // or created; one that is not kebab-case is refused before anything is read.
 #[tokio::test]
 async fn build_named() {
-    let (provider, id) = planned();
+    let (provider, _) = planned();
 
     let config = provider.write_project(
         "tests/build/a26-2.toml",
@@ -2047,7 +2044,7 @@ async fn build_named() {
     assert_eq!(envelope["repository"], "./.emery/vcs/repos/shop", "{envelope}");
     assert_eq!(provider.vcs.calls()[0], format!("clone {REMOTE_URL} ./.emery/vcs/repos/shop"));
     assert!(
-        provider.vcs.calls().contains(&format!("label ./.emery/vcs/repos/shop emery/{id} {HEAD}"))
+        provider.vcs.calls().contains(&format!("label ./.emery/vcs/repos/shop emery/shop {HEAD}"))
     );
 
     // the repository `apply` created is read under the same name, never created here
@@ -2077,7 +2074,7 @@ async fn build_named() {
 // pinned.
 #[tokio::test]
 async fn layered_target() {
-    let (provider, id) = planned();
+    let (provider, _) = planned();
     let pin = builder_digest();
     let config = provider.write_project(
         "tests/build/a26-layered.toml",
@@ -2095,7 +2092,7 @@ async fn layered_target() {
     assert_eq!(provider.target.calls().len(), 2, "the command-line adapter is the one gated");
     assert_eq!(provider.vcs.calls()[0], format!("clone {REMOTE_URL} ./.emery/vcs/repos/shop"));
     assert!(
-        provider.vcs.calls().contains(&format!("label ./.emery/vcs/repos/shop emery/{id} {HEAD}"))
+        provider.vcs.calls().contains(&format!("label ./.emery/vcs/repos/shop emery/shop {HEAD}"))
     );
     provider.vcs.assert_exhausted();
 }
@@ -2105,7 +2102,7 @@ async fn layered_target() {
 // repository of its own, and the clone in place of the one the file names.
 #[tokio::test]
 async fn repository_flag() {
-    let (provider, id) = planned();
+    let (provider, _) = planned();
     script_heads(&provider, ".", BASE);
 
     let resp =
@@ -2115,7 +2112,7 @@ async fn repository_flag() {
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
     assert_eq!(envelope["base"], BASE, "{envelope}");
     let mut expected = project(BASE);
-    expected.extend(integrated(".", BASE, &id));
+    expected.extend(integrated(".", BASE));
     provider.vcs.assert_subsequence(&expected, "built into the project checkout, nothing created");
 
     // over a file, the flag's URL is cloned in place of the file's
@@ -2161,7 +2158,7 @@ async fn build_target_grammar() {
 // build goes on; the wave is still verified and the label still lands.
 #[tokio::test]
 async fn build_nothing_changed() {
-    let (mut provider, id) = planned();
+    let (mut provider, _) = planned();
     provider
         .target
         .reports
@@ -2180,7 +2177,7 @@ async fn build_nothing_changed() {
         ),
         "{stdout}"
     );
-    assert!(stdout.ends_with(&format!("  labelled emery/{id} at {HEAD}\n")), "{stdout}");
+    assert!(stdout.ends_with(&format!("  result branch {BRANCH} at {HEAD}\n")), "{stdout}");
     assert_eq!(provider.vcs.merged().len(), 1, "nothing to merge for the first slice");
 
     provider.vcs.commits.script(&worktree("SLICE-001"), Ok(None));
@@ -2290,7 +2287,13 @@ async fn build_no_revision() {
     let envelope =
         fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 2, "spec-not-generated")
             .await;
-    assert_message(&envelope, "no specification revision is sealed in the repository");
+    assert_message(
+        &envelope,
+        &format!(
+            "no specification revision is current for target `builder`: commit `{HEAD}`, `HEAD` \
+             of `.` (result branch `{BRANCH}` absent), holds no `spec/`"
+        ),
+    );
     assert!(
         envelope["hint"].as_str().is_some_and(|hint| hint.contains("emery specify")),
         "the hint names the way out: {envelope}"
@@ -2319,53 +2322,20 @@ async fn build_no_revision() {
     }
     let before = provider.vcs.calls().len();
     let envelope = fail(&provider, &["emery", "build", BUILDER], 2, "spec-not-generated").await;
-    assert_message(&envelope, "no specification revision is sealed in the repository");
+    assert_message(&envelope, &format!("target `builder`: `{TARGET_REPO}` has no commit"));
     assert!(
         !provider.vcs.calls()[before..].iter().any(|call| call.starts_with("init ")),
         "nothing created"
     );
 }
 
-// The pointer the engine keeps names a label; one that no longer descends
-// from the head, the branch having moved on without it, is no revision, and
-// the refusal names the label so the operator merges or rebases it.
+// Once the result branch exists its tip is current with the checkout left
+// behind it: the revision is read at the tip, which is the build's resumed
+// head, and never from the head's own tree, with no engine state read or
+// written to decide it.
 #[tokio::test]
-async fn build_label_behind() {
-    let (provider, id) = planned();
-    provider.storage.insert_state(REVISION_KEY, id.as_bytes()).await;
-    provider.files.purge(REVISION);
-    provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
-    for _ in 0..8 {
-        provider.vcs.descends.script(".", Ok(false));
-    }
-    provider.files.lists(REVISION, ".", &[]);
-
-    let envelope =
-        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 2, "spec-not-generated")
-            .await;
-
-    assert_message(&envelope, &format!("label `emery/{id}` does not stand over its head"));
-    assert!(
-        envelope["hint"].as_str().is_some_and(|hint| hint.contains("merge or rebase")),
-        "{envelope}"
-    );
-    let mut expected = vec![
-        "head .".to_owned(),
-        format!("labelled . emery/{id}"),
-        format!("descends . {HEAD} {LABELLED}"),
-    ];
-    expected.extend(read_revision(".", HEAD));
-    provider.vcs.assert_subsequence(&expected, "the label passed over, the head's tree read");
-}
-
-// The pointer names a label standing over the head: the revision is read at
-// the label's commit, which is the build's resumed head, and never from the
-// head's own tree.
-#[tokio::test]
-async fn build_labelled_revision() {
-    let (provider, id) = planned();
-    provider.storage.insert_state(REVISION_KEY, id.as_bytes()).await;
-    provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
+async fn build_result_current() {
+    let (provider, _) = planned();
     provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
     let before = provider.storage.snapshot().await;
 
@@ -2374,37 +2344,25 @@ async fn build_labelled_revision() {
             .await;
 
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(envelope["base"], HEAD, "the base is the head, not the label");
-    assert!(envelope.get("resumed").is_none(), "the label's chain names no slice: {envelope}");
-    let mut expected = vec![
-        "head .".to_owned(),
-        format!("labelled . emery/{id}"),
-        format!("descends . {HEAD} {LABELLED}"),
-        format!("add . {REVISION} {LABELLED}"),
-        format!("remove {REVISION}"),
-        "pending .".to_owned(),
-        format!("labelled . emery/{id}"),
-        format!("descends . {HEAD} {LABELLED}"),
-        format!("log . {LABELLED} {HEAD}"),
-        format!("add . {INTEGRATION} {LABELLED}"),
-        format!("pending {INTEGRATION}"),
-    ];
-    expected.extend(wave(".", &id, LABELLED, &[AUTHENTICATION]));
-    expected.extend(wave(".", &id, HEAD, &[ORDERS]));
+    assert_eq!(envelope["base"], HEAD, "the base is the head, not the tip");
+    assert!(envelope.get("resumed").is_none(), "the branch's chain names no slice: {envelope}");
+    let mut expected = resumed_from(HEAD, LABELLED);
+    expected.extend([format!("add . {INTEGRATION} {LABELLED}"), format!("pending {INTEGRATION}")]);
+    expected.extend(wave(".", LABELLED, &[AUTHENTICATION]));
+    expected.extend(wave(".", HEAD, &[ORDERS]));
     expected.push(format!("remove {INTEGRATION}"));
-    provider.vcs.assert_subsequence(&expected, "read at the label, built over it");
-    assert_eq!(provider.target.inits(), [INTEGRATION], "a label naming no slice is initialised");
-    assert_eq!(provider.storage.snapshot().await, before, "the pointer stands");
+    provider.vcs.assert_subsequence(&expected, "read at the tip, built over it");
+    assert_eq!(provider.target.inits(), [INTEGRATION], "a branch naming no slice is initialised");
+    assert_eq!(provider.storage.snapshot().await, before, "no engine state is written");
     provider.vcs.assert_exhausted();
 }
 
-// A `spec/` the label's tree holds that is not the revision the label
-// names, a document edited by hand, is refused rather than served; so is a
-// `spec/` of the operator's own in a repository holding no label.
+// A `spec/` the result branch's tree holds whose documents read as no
+// revision, a document edited by hand, is refused rather than served; a
+// `spec/` of the operator's own, holding no pair, is refused as ambiguous.
 #[tokio::test]
 async fn build_spec_mismatch() {
-    let (provider, id) = planned();
-    provider.storage.insert_state(REVISION_KEY, id.as_bytes()).await;
+    let (provider, _) = planned();
     provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
     provider.files.holds(REVISION, "spec/plan.json", "{}\n");
 
@@ -2412,12 +2370,10 @@ async fn build_spec_mismatch() {
         fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "spec-mismatch").await;
     assert_message(
         &envelope,
-        &format!(
-            "`spec/` at commit `{LABELLED}`, labelled `emery/{id}`, does not match revision `{id}`"
-        ),
+        &format!("`spec/` at commit `{LABELLED}` holds documents that read as no revision"),
     );
     assert!(
-        envelope["hint"].as_str().is_some_and(|hint| hint.contains("git checkout emery/")),
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("git checkout <branch>")),
         "{envelope}"
     );
     assert!(provider.target.calls().is_empty(), "no slice is dispatched");
@@ -2428,10 +2384,10 @@ async fn build_spec_mismatch() {
     provider.files.lists(REVISION, ".", &[("spec", EntryKind::Directory)]);
     provider.files.lists(REVISION, "spec", &[("openapi.yaml", EntryKind::File)]);
     let envelope =
-        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "spec-mismatch").await;
+        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "spec-ambiguous").await;
     assert_message(
         &envelope,
-        &format!("`spec/` at commit `{HEAD}` holds `openapi.yaml`, where the three documents"),
+        &format!("`spec/` at commit `{HEAD}` holds `openapi.yaml` and no specification pair"),
     );
     provider.vcs.assert_exhausted();
 }
@@ -2447,8 +2403,9 @@ async fn build_outdated() {
     );
 
     let envelope =
-        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "spec-outdated").await;
-    assert_message(&envelope, "grammar 1");
+        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "spec-unsupported")
+            .await;
+    assert_message(&envelope, "stamped emery grammar 1; this reads 11");
     assert!(provider.target.calls().is_empty(), "no slice is dispatched");
 }
 
@@ -2468,7 +2425,10 @@ async fn unsupported_version() {
         fail(&provider, &["emery", "build", "--config", &config], 1, "unsupported-version").await;
     assert_message(&envelope, "requires emery 100.0.0 or newer");
     assert!(provider.target.calls().is_empty(), "no slice is dispatched");
-    provider.vcs.assert_subsequence(&project(HEAD)[..3], "the base is not settled");
+    let mut expected = vec!["head .".to_owned(), "labelled . emery/builderv100".to_owned()];
+    expected.extend(read_revision(".", HEAD));
+    provider.vcs.assert_subsequence(&expected, "the base is not settled");
+    assert!(!provider.vcs.calls().contains(&"pending .".to_owned()), "the base is not settled");
 }
 
 // A checkout with pending changes is no base: every path is named, those
@@ -2516,7 +2476,7 @@ async fn build_base_not_sealed() {
             .await;
     assert_message(
         &envelope,
-        "no specification revision is sealed in the repository, which has no commit",
+        "no specification revision is current for target `builder`: `.` has no commit",
     );
     assert!(
         provider.vcs.calls().iter().rev().any(|call| call == "head ."),
@@ -2554,7 +2514,7 @@ async fn build_not_repository() {
 // envelope names the repository beside the base.
 #[tokio::test]
 async fn build_laid() {
-    let (provider, id) = planned();
+    let (provider, _) = planned();
     init_target_repo(&provider, TARGET_REPO);
     initialised(&provider, &["Cargo.toml"]);
 
@@ -2570,15 +2530,15 @@ async fn build_laid() {
     );
     assert_eq!(provider.target.inits(), [INTEGRATION], "the adapter scaffolds its layout");
     assert_eq!(provider.vcs.messages()[0], "Initialise");
-    let mut expected = vec![format!("head {TARGET_REPO}")];
+    let mut expected =
+        vec![format!("head {TARGET_REPO}"), format!("labelled {TARGET_REPO} {BRANCH}")];
     expected.extend(read_revision(TARGET_REPO, BASE));
     expected.extend([
-        format!("labelled {TARGET_REPO} emery/{id}"),
         format!("add {TARGET_REPO} {INTEGRATION} {BASE}"),
         format!("pending {INTEGRATION}"),
         format!("commit {INTEGRATION} Initialise"),
     ]);
-    expected.extend(built(TARGET_REPO, "Initialise-commit", &id));
+    expected.extend(built(TARGET_REPO, "Initialise-commit"));
     provider.vcs.assert_subsequence(&expected, "read, initialised, then built as any repository");
     assert!(!provider.vcs.calls().iter().any(|call| call.starts_with("init ")), "nothing created");
     assert!(!provider.vcs.calls().contains(&"pending .".to_owned()), "the project is never read");
@@ -2635,15 +2595,15 @@ async fn build_initialised() {
     let mut expected = vec![
         format!("clone {REMOTE_URL} {TARGET_REPO}"),
         format!("resolve {TARGET_REPO} origin/HEAD"),
+        format!("labelled {TARGET_REPO} {BRANCH}"),
     ];
     expected.extend(read_revision(TARGET_REPO, BASE));
     expected.extend([
-        format!("labelled {TARGET_REPO} emery/{id}"),
         format!("add {TARGET_REPO} {INTEGRATION} {BASE}"),
         format!("pending {INTEGRATION}"),
         format!("commit {INTEGRATION} Initialise"),
     ]);
-    expected.extend(built(TARGET_REPO, "Initialise-commit", &id));
+    expected.extend(built(TARGET_REPO, "Initialise-commit"));
     provider.vcs.assert_subsequence(&expected, "initialised, sealed, then built");
     assert_eq!(
         provider.vcs.messages()[..2],
@@ -2871,7 +2831,7 @@ async fn worktree_head_moved() {
 // head, and nothing of the first reaches the history.
 #[tokio::test]
 async fn slice_bad_gateway() {
-    let (provider, id) = planned();
+    let (provider, _) = planned();
     provider.target.fails("SLICE-001", bad_gateway!("the model timed out"));
     script_heads(&provider, ".", BASE);
 
@@ -2884,7 +2844,7 @@ async fn slice_bad_gateway() {
     assert_eq!(disp[0].1, disp[1].1, "both attempts share one base");
     assert_eq!(disp[2], ("SLICE-002".to_owned(), HEAD.to_owned(), worktree("SLICE-002")));
     let mut expected = project(BASE);
-    expected.extend(opened(".", BASE, &id));
+    expected.extend(opened(".", BASE));
     expected.extend([
         format!("add . {} {BASE}", worktree("SLICE-001")),
         format!("remove {}", worktree("SLICE-001")),
@@ -2907,7 +2867,7 @@ const SPENT: &str = "adapter `acme:builder`: budget exhausted: the correction ro
 // resume for the second timeout alone.
 #[tokio::test]
 async fn slice_timeout() {
-    let (provider, id) = planned();
+    let (provider, _) = planned();
     provider.target.fails("SLICE-001", bad_request!("{TIMED_OUT}"));
     script_heads(&provider, ".", BASE);
 
@@ -2959,7 +2919,7 @@ async fn slice_timeout() {
         0,
         "no label after either refusal"
     );
-    let label = format!("label . emery/{id} {HEAD}");
+    let label = format!("label . {BRANCH} {HEAD}");
     assert_eq!(calls.iter().filter(|call| **call == label).count(), 2, "the first run's two");
     provider.vcs.assert_exhausted();
 }
@@ -2970,7 +2930,7 @@ async fn slice_timeout() {
 // class that is no timeout is the wave's at once.
 #[tokio::test]
 async fn verify_timeout() {
-    let (provider, id) = planned();
+    let (provider, _) = planned();
     provider.target.verdict(Err(bad_request!("{TIMED_OUT}")));
 
     let resp =
@@ -2978,7 +2938,7 @@ async fn verify_timeout() {
             .await;
 
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(envelope["label"], json!(format!("emery/{id}")), "{envelope}");
+    assert_eq!(envelope["branch"], json!(BRANCH), "{envelope}");
     assert_eq!(
         envelope["verified"],
         verified(&[(1, &["SLICE-001"]), (2, &["SLICE-002"])]),
@@ -3004,7 +2964,7 @@ async fn verify_timeout() {
         &envelope,
         &format!(
             "wave 1 failed; SLICE-001 merged in it stays committed in `{INTEGRATION}`; \
-             `emery/{id}` is not set:"
+             `{BRANCH}` is not set:"
         ),
     );
     assert_message(&envelope, "budget exhausted: the correction rounds are spent");
@@ -3032,7 +2992,7 @@ async fn verify_timeout() {
 // one slice is the run's.
 #[tokio::test]
 async fn wave_slice_error() {
-    let (mut provider, id) = planned();
+    let (mut provider, _) = planned();
     provider
         .target
         .reports
@@ -3055,7 +3015,7 @@ async fn wave_slice_error() {
     assert!(provider.target.calls().len() >= 3, "the failed slice is put at least twice");
     assert_eq!(provider.vcs.messages().len(), 1, "the first slice's commit stands");
     let calls = provider.vcs.calls();
-    assert!(calls.contains(&format!("label . emery/{id} {HEAD}")), "the first wave's label stands");
+    assert!(calls.contains(&format!("label . {BRANCH} {HEAD}")), "the first wave's label stands");
     assert!(!calls.contains(&format!("remove {INTEGRATION}")), "left for inspection");
     assert_eq!(
         calls.iter().filter(|call| **call == format!("remove {}", worktree("SLICE-002"))).count(),
@@ -3195,7 +3155,7 @@ async fn build_secret_file() {
 // last verified wave left it.
 #[tokio::test]
 async fn build_secret_in_repair() {
-    let (provider, id) = planned();
+    let (provider, _) = planned();
     initialised(&provider, &[]);
     script_verify_pending(&provider, || {
         Ok(vec![
@@ -3217,7 +3177,7 @@ async fn build_secret_in_repair() {
         &envelope,
         &format!(
             "wave 1 failed; SLICE-001 merged in it stays committed in `{INTEGRATION}`; \
-             `emery/{id}` is not set: what the verification wrote carries a credential, so none \
+             `{BRANCH}` is not set: what the verification wrote carries a credential, so none \
              of it is sealed:\n- .github/publish.sh: an npm token"
         ),
     );
@@ -3408,7 +3368,7 @@ async fn conflict_rewrites_spec() {
 // the last verified wave left it.
 #[tokio::test]
 async fn repair_rewrites_spec() {
-    let (provider, id) = planned();
+    let (provider, _) = planned();
     initialised(&provider, &[]);
     script_verify_pending(&provider, || {
         Ok(vec![
@@ -3424,7 +3384,7 @@ async fn repair_rewrites_spec() {
         &envelope,
         &format!(
             "wave 1 failed; SLICE-001 merged in it stays committed in `{INTEGRATION}`; \
-             `emery/{id}` is not set: what the verification wrote touches `spec/`, where the \
+             `{BRANCH}` is not set: what the verification wrote touches `spec/`, where the \
              sealed specification lives, so none of it is sealed:"
         ),
     );

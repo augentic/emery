@@ -1,4 +1,4 @@
-//! Verifies `emery apply` and `emery specify --apply [--fresh]` over scripted storage and version control.
+//! Verifies `emery apply` and `emery specify --apply` over scripted storage and version control.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -6,24 +6,28 @@ mod support;
 
 use emery_engine::amend::PartClass;
 use emery_engine::vcs::{PartSummary, REVISION, RevisionMessage, Summary};
-use emery_engine::{REVISION_KEY, STAGED_CONTAINER, STAGED_KEY};
+use emery_engine::{STAGED_CONTAINER, STAGED_KEY};
 use omnia_wasi_vcs::{Change, ChangeKind, Error};
 use serde_json::{Value, json};
 use support::files::document;
 use support::provider::{Provider, cli};
 use support::storage::staged;
-use support::store::{carry, revision, seed, stage, stage_amendment, stage_fresh, written};
+use support::store::{bind, revision, seed, stage, stage_amendment, written};
 use support::vcs::HEAD;
 use support::{cli_ok, fail};
 
 // The one-source reference `specify` names; the scripted loader lands any
 // exact package reference.
 const SOURCE: &str = "acme:source@1.0.0";
-// The target every scenario seals through, into the project checkout.
+// The target every amendment seals through, into the project checkout.
 const PROJECT_CONFIG: &str = "tests/build/project.toml";
 // The target adapter reference the created-repository scenarios name.
 const BUILDER: &str = "acme:builder@2.1.0";
 const TARGET_REPO: &str = "./.emery/vcs/repos/builder";
+// The result branch of the target, `builder` after its adapter.
+const BRANCH: &str = "emery/builder";
+// The tip of a result branch that has moved since an item was staged.
+const MOVED: &str = "e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4";
 
 const SPEC_ANSWER: &str = include_str!("specify/spec-draft.json");
 const DESIGN_ANSWER: &str = include_str!("specify/design-draft.json");
@@ -34,237 +38,219 @@ const PLAN: &[u8] = include_bytes!("build/plan.json");
 const WIDE_PLAN: &[u8] = include_bytes!("build/wide-plan.json");
 // `SPEC` with `orders.cancel` held in conflict between `docs` and `wiki`.
 const CONFLICTED_SPEC: &[u8] = include_bytes!("amend/conflicted-spec.json");
+// The grammar 11 pair the RFC 0001 journey seeds its target with.
+const PAIR_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
+const PAIR_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/design.json");
 
-// A staged candidate becomes the current revision: the repository the
-// target names is read for the revision it holds, the three documents are
-// written under `spec/` in a working copy cut at its head, sealed as one
-// commit under a `Revision` message, and labelled; the pointer names the
-// revision, the staged slot is cleared and its documents pruned, and the
-// output names the sealed revision alone, since a first seal displaces
-// nothing.
+// A config naming a target with no repository, which the engine creates on
+// its first seal; the repository does not exist yet.
+fn created(provider: &Provider) -> String {
+    for _ in 0..8 {
+        provider.vcs.heads.script(TARGET_REPO, Err(Error::NotARepository));
+    }
+    provider
+        .write_project("tests/apply/created.toml", format!("[target]\nadapter = \"{BUILDER}\"\n"))
+}
+
+// Where the last seal moved a result branch: the repository, the branch,
+// and the commit, as the `label` call recorded them.
+fn sealed_branch(provider: &Provider) -> Option<(String, String, String)> {
+    provider.vcs.calls().iter().rev().find_map(|call| {
+        let mut words = call.strip_prefix("label ")?.split(' ');
+        Some((words.next()?.to_owned(), words.next()?.to_owned(), words.next()?.to_owned()))
+    })
+}
+
+// A staged candidate bootstraps a new target: the repository the engine
+// creates is created now, the three documents sealed as its root commit
+// under a `Revision` message with no parent, and the target's result branch
+// pointed at it; the staged slot is cleared and its documents pruned.
 #[tokio::test]
 async fn staged_candidate() {
     let provider = Provider::idle();
+    let config = created(&provider);
     let id = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
 
-    let resp = cli_ok(&provider, &["emery", "apply", "--config", PROJECT_CONFIG]).await;
+    let resp = cli_ok(&provider, &["emery", "apply", "--config", &config]).await;
 
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
-        format!("sealed revision {id} as emery/{id} at Revision\n")
+        format!("sealed revision {id} on {BRANCH} at Revision\n  repository {TARGET_REPO}\n")
     );
-    assert_eq!(current(&provider).await, id, "the pointer names the sealed revision");
     provider.vcs.assert_subsequence(
         &[
-            "head .".to_owned(),
-            format!("add . {REVISION} {HEAD}"),
-            format!("remove {REVISION}"),
-            format!("add . {REVISION} {HEAD}"),
-            format!("pending {REVISION}"),
-            format!("commit {REVISION} Revision {id}"),
-            format!("label . emery/{id} Revision-commit"),
-            format!("remove {REVISION}"),
+            format!("init {TARGET_REPO}"),
+            format!("pending {TARGET_REPO}"),
+            format!("commit {TARGET_REPO} Revision {id}"),
+            format!("label {TARGET_REPO} {BRANCH} Revision-commit"),
         ],
-        "read, then written, sealed, and labelled in a working copy cut at the head",
+        "found absent, created, the revision sealed as its root commit, the branch moved",
     );
-    assert_eq!(written(&provider.files, "spec"), SPEC, "spec.json, byte for byte");
-    assert_eq!(written(&provider.files, "design"), DESIGN, "design.json, byte for byte");
-    assert_eq!(written(&provider.files, "plan"), PLAN, "plan.json, byte for byte");
-    let mut wrote = provider.files.writes().into_iter().map(|(_, path)| path).collect::<Vec<_>>();
-    wrote.sort_unstable();
-    let mut expected = vec![document("spec"), document("design"), document("plan")];
-    expected.sort_unstable();
-    assert_eq!(wrote, expected, "the three documents under the revision working copy");
+    assert!(
+        !provider.vcs.calls().iter().any(|call| call.starts_with("labelled ")),
+        "a repository with no commit has no branch to read"
+    );
+    for (name, body) in [("spec", SPEC), ("design", DESIGN), ("plan", PLAN)] {
+        assert_eq!(provider.files.read_at(TARGET_REPO, &document(name)), body, "{name}.json");
+    }
     let message = RevisionMessage::parse(&provider.vcs.messages()[0]).expect("a revision message");
     assert_eq!(
         message,
         RevisionMessage {
             revision: id.clone(),
             parent: None,
-            base: Some(HEAD.to_owned()),
+            base: None,
             summary: None,
         }
     );
     assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the staged slot is cleared");
     assert!(staged_pruned(&provider.storage).await, "the candidate is pruned");
-
-    // the sealed revision is what show and a second apply see
-    cli_ok(&provider, &["emery", "show", "plan", "--config", PROJECT_CONFIG]).await;
     fail(&provider, &["emery", "show", "plan", "--staged"], 2, "nothing-staged").await;
-    fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 2, "nothing-staged").await;
-}
+    fail(&provider, &["emery", "apply", "--config", &config], 2, "nothing-staged").await;
 
-// Sealing over a current revision displaces it: the new commit lands over
-// the one holding the outgoing revision and names it as its parent, the
-// output carries the diff against it, and the envelope names the parent,
-// the commit, the label, and the kind of candidate sealed.
-#[tokio::test]
-async fn existing_revision() {
+    // the envelope names the commit, the branch, and the kind sealed
     let provider = Provider::idle();
-    let outgoing = seed(&provider.files, SPEC, DESIGN, PLAN);
-    let candidate = stage(&provider.storage, SPEC, DESIGN, WIDE_PLAN).await;
-    assert_ne!(outgoing, candidate);
-
+    let config = created(&provider);
+    stage(&provider.storage, SPEC, DESIGN, PLAN).await;
     let resp =
-        cli_ok(&provider, &["emery", "--format", "json", "apply", "--config", PROJECT_CONFIG])
-            .await;
-
+        cli_ok(&provider, &["emery", "--format", "json", "apply", "--config", &config]).await;
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(envelope["revision"], candidate, "{envelope}");
-    assert_eq!(envelope["parent"], outgoing, "{envelope}");
+    assert_eq!(envelope["revision"], id, "{envelope}");
+    assert!(envelope.get("parent").is_none(), "a bootstrap names no parent: {envelope}");
     assert_eq!(envelope["commit"], "Revision-commit", "{envelope}");
-    assert_eq!(envelope["label"], format!("emery/{candidate}"), "{envelope}");
-    assert_eq!(envelope["repository"], ".", "{envelope}");
+    assert_eq!(envelope["branch"], BRANCH, "{envelope}");
+    assert_eq!(envelope["repository"], TARGET_REPO, "{envelope}");
     assert_eq!(envelope["kind"], "revision", "{envelope}");
-    assert_eq!(envelope["diff"]["from"], outgoing, "{envelope}");
-    assert_eq!(
-        envelope["diff"]["plan"]["added"],
-        serde_json::json!([{"id": "PART-003", "name": "orders"}]),
-        "the diff is against the revision displaced: {envelope}"
-    );
-    assert_eq!(current(&provider).await, candidate);
-    let message = RevisionMessage::parse(&provider.vcs.messages()[0]).expect("a revision message");
-    assert_eq!(message.parent.as_deref(), Some(outgoing.as_str()), "the parent is the outgoing");
-    assert_eq!(message.base.as_deref(), Some(HEAD), "sealed over the commit holding it");
-    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the staged slot is cleared");
-
-    // the text render carries the same diff on one line
-    let provider = Provider::idle();
-    seed(&provider.files, SPEC, DESIGN, PLAN);
-    stage(&provider.storage, SPEC, DESIGN, WIDE_PLAN).await;
-    let resp = cli_ok(&provider, &["emery", "apply", "--config", PROJECT_CONFIG]).await;
-    assert_eq!(
-        String::from_utf8_lossy(&resp.stdout),
-        format!(
-            "sealed revision {candidate} as emery/{candidate} at Revision\n  diff vs {outgoing}: \
-             spec +0 -0 ~0, design +0 -0 ~0, plan +1 -0 ~2 preamble\n"
-        )
-    );
+    assert!(envelope.get("diff").is_none(), "a bootstrap displaces nothing: {envelope}");
 }
 
-// Sealing a candidate identical to the current revision writes the same
-// bytes, so the working copy has nothing pending and no commit is made: the
-// label is set at the commit already holding the revision, and the pointer
-// keeps the id.
+// A candidate drafted from the sources alone bootstraps a new target only:
+// over a target holding code and no pair, a grammar 10 revision, or a
+// grammar 11 pair it is refused before anything is written, the branch is
+// not moved, and the candidate stays staged.
 #[tokio::test]
-async fn apply_same_revision() {
-    let provider = Provider::idle();
-    let id = seed(&provider.files, SPEC, DESIGN, PLAN);
-    assert_eq!(stage(&provider.storage, SPEC, DESIGN, PLAN).await, id);
-    for _ in 0..4 {
-        provider.vcs.commits.script(REVISION, Ok(None));
+async fn candidate_not_new() {
+    for (code, seeded) in
+        [("target-unmanaged", "code"), ("spec-legacy", "grammar 10"), ("", "pair")]
+    {
+        let provider = Provider::idle();
+        let candidate = stage(&provider.storage, SPEC, DESIGN, WIDE_PLAN).await;
+        match seeded {
+            "grammar 10" => {
+                seed(&provider.files, SPEC, DESIGN, PLAN);
+            }
+            "pair" => {
+                provider.files.holds_bytes(REVISION, "spec/spec.json", PAIR_SPEC);
+                provider.files.holds_bytes(REVISION, "spec/design.json", PAIR_DESIGN);
+            }
+            _ => {}
+        }
+
+        let resp =
+            cli(&provider, &["emery", "--format", "json", "apply", "--config", PROJECT_CONFIG])
+                .await;
+
+        assert_eq!(resp.exit, 1, "{seeded}: {}", String::from_utf8_lossy(&resp.stderr));
+        let envelope: Value =
+            serde_json::from_slice(support::envelope_bytes(&resp.stderr)).expect("one envelope");
+        let message = envelope["message"].as_str().expect("a message");
+        if code.is_empty() {
+            assert_eq!(envelope["error"], "bad_request", "{seeded}: {envelope}");
+            assert!(message.contains("holds a grammar 11 specification pair"), "{envelope}");
+        } else {
+            assert_eq!(envelope["error"], code, "{seeded}: {envelope}");
+        }
+        assert!(
+            message.contains(&format!("result branch `{BRANCH}` absent")),
+            "{seeded}: {envelope}"
+        );
+        assert!(provider.files.writes().is_empty(), "{seeded}: nothing is written");
+        assert!(provider.vcs.messages().is_empty(), "{seeded}: nothing is sealed");
+        assert_eq!(sealed_branch(&provider), None, "{seeded}: no branch moves");
+        assert_eq!(staged(&provider.storage).await, candidate, "{seeded}: it stays staged");
     }
-
-    let resp = cli_ok(&provider, &["emery", "apply", "--config", PROJECT_CONFIG]).await;
-
-    assert_eq!(
-        String::from_utf8_lossy(&resp.stdout),
-        format!(
-            "sealed revision {id} as emery/{id} at 9f8e7d6c\n  diff vs {id}: none (byte-stable)\n"
-        )
-    );
-    assert_eq!(current(&provider).await, id);
-    assert!(
-        provider.vcs.calls().iter().any(|call| call == &format!("label . emery/{id} {HEAD}")
-            || call == &format!("label . emery/{id} Revision-commit")),
-        "labelled at the commit already holding it: {:?}",
-        provider.vcs.calls()
-    );
-    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the staged slot is cleared");
 }
 
-// A candidate that amends the current revision, its specification's parent
-// naming it, is diffed within one history: requirements pair by id alone, so
-// an added one anchoring where a withdrawn one did is an addition and not
-// the withdrawn one under another id, and what the candidate leaves out is
-// retired with the statement withdrawn rather than removed. The same two
-// specifications drafted apart, the parent unset, pair by anchor as before.
+// A staged item seals only onto the target it was drafted for, as it stood
+// then: a candidate bound to another target, or to this one before its
+// repository moved, is refused `proposal-stale` naming both, and stays
+// staged.
 #[tokio::test]
-async fn amended_candidate() {
-    let spec = std::str::from_utf8(SPEC).expect("spec.json is UTF-8");
-    let base = spec.replace(
-        "\"claim\": \"orders.cancel\",\n          \"path\": null",
-        "\"claim\": \"orders.cancel\",\n          \"path\": \"docs/orders.md#L20-L30\"",
-    );
+async fn proposal_stale() {
+    // drafted for another target
     let provider = Provider::idle();
-    let outgoing = seed(&provider.files, base.as_bytes(), DESIGN, PLAN);
-
-    // the timeout revised, the cancellation withdrawn, a refund added at the
-    // cancellation's anchor, under the current revision as parent
-    let apart = base
-        .replace(
-            "Sessions expire after an hour of inactivity.",
-            "Sessions expire after 30 minutes of inactivity.",
-        )
-        .replace("\"id\": \"REQ-004\"", "\"id\": \"REQ-005\"")
-        .replace("\"subject\": \"orders.cancel\"", "\"subject\": \"orders.refund\"")
-        .replace("A signed-in user cancels an open order.", "A signed-in user requests a refund.");
-    let amended = apart.replace("\"parent\": null", &format!("\"parent\": \"{outgoing}\""));
-    let candidate = stage(&provider.storage, amended.as_bytes(), DESIGN, PLAN).await;
-
-    let resp =
-        cli_ok(&provider, &["emery", "--format", "json", "apply", "--config", PROJECT_CONFIG])
-            .await;
-
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(envelope["revision"], candidate, "{envelope}");
-    assert_eq!(envelope["parent"], outgoing, "{envelope}");
-    let spec = &envelope["diff"]["spec"];
+    let config = created(&provider);
+    let candidate = stage(&provider.storage, SPEC, DESIGN, WIDE_PLAN).await;
+    bind(&provider.storage, "shop", None, None).await;
+    let envelope =
+        fail(&provider, &["emery", "apply", "--config", &config], 1, "proposal-stale").await;
     assert_eq!(
-        spec["added"],
-        serde_json::json!([{"id": "REQ-005", "subject": "orders.refund"}]),
-        "the refund is added, not the cancellation under another id: {envelope}"
-    );
-    assert_eq!(spec["removed"], serde_json::json!([]), "{envelope}");
-    assert_eq!(
-        spec["retired"],
-        serde_json::json!([{
-            "id": "REQ-004",
-            "subject": "orders.cancel",
-            "statement": "A signed-in user cancels an open order.",
-        }]),
+        envelope["message"],
+        format!(
+            "candidate `{candidate}` was drafted for target `shop` with no commit, no result \
+             branch, and the target now stands as target `builder` with no commit, no result \
+             branch"
+        ),
         "{envelope}"
     );
-    assert_eq!(
-        spec["changed"],
-        serde_json::json!([{"id": "REQ-002", "subject": "session.timeout", "fields": ["body"]}]),
+    assert!(
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("for a new target")),
         "{envelope}"
     );
+    assert_eq!(sealed_branch(&provider), None, "no branch moves");
+    assert_eq!(staged(&provider.storage).await, candidate, "the candidate stays staged");
 
-    // the text render counts the retired beside the rest
+    // drafted for this target while it was new, sealed since
     let provider = Provider::idle();
-    seed(&provider.files, base.as_bytes(), DESIGN, PLAN);
-    stage(&provider.storage, amended.as_bytes(), DESIGN, PLAN).await;
-    let resp = cli_ok(&provider, &["emery", "apply", "--config", PROJECT_CONFIG]).await;
+    let candidate = stage(&provider.storage, SPEC, DESIGN, WIDE_PLAN).await;
+    bind(&provider.storage, "builder", None, None).await;
+    seed(&provider.files, SPEC, DESIGN, PLAN);
+    provider.vcs.labelleds.script(".", Ok(MOVED.to_owned()));
+    let envelope =
+        fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "proposal-stale").await;
+    assert!(
+        envelope["message"].as_str().is_some_and(|message| message.ends_with(&format!(
+            "the target now stands as target `builder` at commit `{MOVED}`, result `{MOVED}`"
+        ))),
+        "{envelope}"
+    );
+    assert!(provider.files.writes().is_empty(), "nothing is written");
+    assert_eq!(staged(&provider.storage).await, candidate, "the candidate stays staged");
+}
+
+// A seal interrupted after its commit and before its branch moved leaves
+// the created repository holding the candidate with no branch: `apply`
+// again finds the revision at the head, seals nothing more, and moves the
+// branch to the commit holding it.
+#[tokio::test]
+async fn seal_interrupted() {
+    let provider = Provider::idle();
+    let config = created(&provider);
+    let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
+    provider.vcs.labels.script(TARGET_REPO, Err(Error::Access("index.lock held".to_owned())));
+
+    let resp = cli(&provider, &["emery", "--format", "json", "apply", "--config", &config]).await;
+
+    assert_eq!(resp.exit, 4, "{}", String::from_utf8_lossy(&resp.stderr));
+    assert_eq!(staged(&provider.storage).await, candidate, "the candidate stands staged");
+
+    // the head now holds what the interrupted seal committed
+    seed(&provider.files, SPEC, DESIGN, PLAN);
+    provider.vcs.commits.script(REVISION, Ok(None));
+    let resp = cli_ok(&provider, &["emery", "apply", "--config", &config]).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
-            "sealed revision {candidate} as emery/{candidate} at Revision\n  diff vs {outgoing}: \
-             spec +1 -0 ~1 retired 1, design +0 -0 ~0, plan +0 -0 ~0\n"
+            "sealed revision {candidate} on {BRANCH} at 9f8e7d6c\n  repository {TARGET_REPO}\n  \
+             diff vs {candidate}: none (byte-stable)\n"
         )
     );
-
-    // the same candidate drafted apart pairs by anchor: the refund is the
-    // cancellation under another id, and nothing is retired
-    let provider = Provider::idle();
-    seed(&provider.files, base.as_bytes(), DESIGN, PLAN);
-    stage(&provider.storage, apart.as_bytes(), DESIGN, PLAN).await;
-    let resp =
-        cli_ok(&provider, &["emery", "--format", "json", "apply", "--config", PROJECT_CONFIG])
-            .await;
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    let spec = &envelope["diff"]["spec"];
-    assert_eq!(spec["added"], serde_json::json!([]), "{envelope}");
-    assert_eq!(spec["removed"], serde_json::json!([]), "{envelope}");
-    assert_eq!(spec["retired"], serde_json::json!([]), "{envelope}");
     assert_eq!(
-        spec["changed"],
-        serde_json::json!([
-            {"id": "REQ-002", "subject": "session.timeout", "fields": ["body"]},
-            {"id": "REQ-005", "subject": "orders.refund", "was": "REQ-004", "fields": ["id", "subject", "body"]},
-        ]),
-        "{envelope}"
+        sealed_branch(&provider),
+        Some((TARGET_REPO.to_owned(), BRANCH.to_owned(), HEAD.to_owned())),
+        "the branch moves to the commit holding the revision"
     );
+    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the staged slot is cleared");
 }
 
 // An amendment prepared against `base` at `commit`, as `emery amend` stages
@@ -319,15 +305,14 @@ fn amendment_over(base: &str, commit: &str) -> Vec<u8> {
     serde_json::to_vec_pretty(&amendment).expect("the amendment serialises")
 }
 
-// A staged amendment seals as a revision over its base: the repository is
-// read for the revision it holds, the amendment's three documents are
-// written under `spec/` in a working copy cut at the commit the base was
-// read at, sealed as one commit whose message names the base as parent and
-// carries the counts and the parts changed, and labelled; the pointer
-// names the sealed revision, the slot is cleared and the amendment pruned,
-// the base's label stands, and the output names the sealed revision, the
-// base it amends, and the diff within one history, the withdrawn
-// cancellation retired rather than removed.
+// A staged amendment seals as a revision over its base: what is current is
+// read, the amendment's three documents are written under `spec/` in a
+// working copy cut at the commit the base was read at, sealed as one commit
+// whose message names the base as parent and carries the counts and the
+// parts changed, and the result branch moved to it; the slot is cleared and
+// the amendment pruned, and the output names the sealed revision, the base
+// it amends, and the diff within one history, the withdrawn cancellation
+// retired rather than removed.
 #[tokio::test]
 async fn apply_amendment() {
     let provider = Provider::idle();
@@ -348,7 +333,7 @@ async fn apply_amendment() {
     assert_eq!(envelope["revision"], sealed, "{envelope}");
     assert_eq!(envelope["parent"], outgoing, "{envelope}");
     assert_eq!(envelope["commit"], "Revision-commit", "{envelope}");
-    assert_eq!(envelope["label"], format!("emery/{sealed}"), "{envelope}");
+    assert_eq!(envelope["branch"], BRANCH, "{envelope}");
     assert_eq!(envelope["kind"], "amendment", "{envelope}");
     assert_eq!(envelope["amendment"], amendment, "{envelope}");
     assert_eq!(envelope["diff"]["from"], outgoing, "{envelope}");
@@ -366,19 +351,19 @@ async fn apply_amendment() {
         json!([{"id": "REQ-005", "subject": "orders.refund"}]),
         "{envelope}"
     );
-    assert_eq!(current(&provider).await, sealed, "the pointer names the sealed revision");
     provider.vcs.assert_subsequence(
         &[
             "head .".to_owned(),
+            format!("labelled . {BRANCH}"),
             format!("add . {REVISION} {HEAD}"),
             format!("remove {REVISION}"),
             format!("add . {REVISION} {HEAD}"),
             format!("pending {REVISION}"),
             format!("commit {REVISION} Revision {sealed}"),
-            format!("label . emery/{sealed} Revision-commit"),
             format!("remove {REVISION}"),
+            format!("label . {BRANCH} Revision-commit"),
         ],
-        "read, then sealed and labelled in a working copy cut at the base's commit",
+        "read, then sealed in a working copy cut at the base's commit, the branch moved",
     );
     let spec: Value = serde_json::from_slice(&written(&provider.files, "spec")).expect("JSON");
     assert_eq!(spec["parent"], outgoing, "the amendment's documents are what is sealed");
@@ -404,13 +389,11 @@ async fn apply_amendment() {
     );
     assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the staged slot is cleared");
     assert!(staged_pruned(&provider.storage).await, "the amendment is pruned");
-    assert!(
-        !provider.vcs.calls().iter().any(|call| call.contains(&format!("emery/{outgoing}"))),
-        "the base's label is left standing: {:?}",
-        provider.vcs.calls()
-    );
+    let labels: Vec<String> =
+        provider.vcs.calls().into_iter().filter(|call| call.starts_with("label ")).collect();
+    assert_eq!(labels, [format!("label . {BRANCH} Revision-commit")], "one branch moves once");
 
-    // the sealed revision is what show sees, and nothing is staged now
+    // nothing is staged now
     fail(&provider, &["emery", "show", "amendment"], 2, "nothing-staged").await;
     fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 2, "nothing-staged").await;
 
@@ -422,8 +405,8 @@ async fn apply_amendment() {
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
-            "sealed revision {sealed} as emery/{sealed} at Revision\n  amends {outgoing}\n  diff \
-             vs {outgoing}: spec +1 -0 ~1 retired 1, design +0 -0 ~0, plan +0 -0 ~1\n"
+            "sealed revision {sealed} on {BRANCH} at Revision\n  amends {outgoing}\n  diff vs \
+             {outgoing}: spec +1 -0 ~1 retired 1, design +0 -0 ~0, plan +0 -0 ~1\n"
         )
     );
 }
@@ -467,8 +450,8 @@ async fn apply_amendment_conflict() {
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
-            "sealed revision {sealed} as emery/{sealed} at Revision\n  amends {outgoing}\n  diff \
-             vs {outgoing}: spec +1 -0 ~2, design +0 -0 ~0, plan +0 -0 ~1\n"
+            "sealed revision {sealed} on {BRANCH} at Revision\n  amends {outgoing}\n  diff vs \
+             {outgoing}: spec +1 -0 ~2, design +0 -0 ~0, plan +0 -0 ~1\n"
         )
     );
     let spec: Value = serde_json::from_slice(&written(&provider.files, "spec")).expect("JSON");
@@ -494,12 +477,11 @@ async fn apply_amendment_conflict() {
         }),
         "a conflict is counted under no trailer: {message:?}"
     );
-    assert_eq!(current(&provider).await, sealed, "the pointer names the sealed revision");
     assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the staged slot is cleared");
 }
 
 // An amendment prepared against a revision, or a commit, other than the one
-// the repository now holds as current is stale: the seal is refused before
+// the target now holds as current is stale: the seal is refused before
 // anything is written, naming both, and the amendment stays staged for
 // `emery amend` to prepare it again.
 #[tokio::test]
@@ -511,8 +493,7 @@ async fn apply_amendment_stale() {
     let current = seed(&provider.files, SPEC, DESIGN, PLAN);
     let amendment = stage_amendment(&provider.storage, &amendment_over(other, HEAD)).await;
     let envelope =
-        fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "amendment-stale")
-            .await;
+        fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "proposal-stale").await;
     let message = envelope["message"].as_str().expect("a message");
     assert!(
         message.contains(&format!("against revision `{other}` at commit `{HEAD}`")),
@@ -527,11 +508,16 @@ async fn apply_amendment_stale() {
         "{envelope}"
     );
     provider.vcs.assert_subsequence(
-        &["head .".to_owned(), format!("add . {REVISION} {HEAD}"), format!("remove {REVISION}")],
+        &[
+            "head .".to_owned(),
+            format!("labelled . {BRANCH}"),
+            format!("add . {REVISION} {HEAD}"),
+            format!("remove {REVISION}"),
+        ],
         "read, and nothing sealed",
     );
     assert!(provider.files.writes().is_empty(), "nothing is written");
-    assert!(provider.storage.state(REVISION_KEY).await.is_none(), "the pointer does not move");
+    assert_eq!(sealed_branch(&provider), None, "no branch moves");
     assert!(
         provider
             .storage
@@ -546,8 +532,7 @@ async fn apply_amendment_stale() {
     let current = seed(&provider.files, SPEC, DESIGN, PLAN);
     stage_amendment(&provider.storage, &amendment_over(&current, "1234567890abcdef")).await;
     let envelope =
-        fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "amendment-stale")
-            .await;
+        fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "proposal-stale").await;
     let message = envelope["message"].as_str().expect("a message");
     assert!(message.contains("at commit `1234567890abcdef`"), "{envelope}");
     assert!(
@@ -559,304 +544,65 @@ async fn apply_amendment_stale() {
     // no revision stands where the base was read
     let provider = Provider::idle();
     stage_amendment(&provider.storage, &amendment_over(other, HEAD)).await;
+    provider.files.lists(REVISION, ".", &[]);
     let envelope =
-        fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "amendment-stale")
-            .await;
+        fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "proposal-stale").await;
     assert!(
         envelope["message"].as_str().is_some_and(|message| message.ends_with("holds no revision")),
         "{envelope}"
     );
     assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
-}
 
-// The commit a labelled revision stands at when the head has moved on over it.
-const LABELLED: &str = "e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4";
-// A revision id no repository holds, for a parent the lineage names.
-const EARLIER: &str = "1111111111111111111111111111111111111111111111111111111111111111";
-
-// `SPEC` as an amendment sealed it: its `parent` naming `EARLIER`, so a
-// repository holding it holds a lineage.
-fn lineage() -> Vec<u8> {
-    let spec = std::str::from_utf8(SPEC).expect("spec.json is UTF-8");
-    spec.replace("\"parent\": null", &format!("\"parent\": \"{EARLIER}\"")).into_bytes()
-}
-
-// A candidate drafted from the sources alone does not seal over a revision
-// that amends an earlier one: the seal is refused before anything is
-// written, naming the revision and its parent, the candidate stays staged,
-// and the hint names `--fresh` and `emery amend` as the ways out; the same
-// candidate staged fresh then seals.
-#[tokio::test]
-async fn apply_lineage_exists() {
+    // the amendment was prepared before the result branch moved
     let provider = Provider::idle();
-    let held = seed(&provider.files, &lineage(), DESIGN, PLAN);
-    let candidate = stage(&provider.storage, SPEC, DESIGN, WIDE_PLAN).await;
+    let current = seed(&provider.files, SPEC, DESIGN, PLAN);
+    stage_amendment(&provider.storage, &amendment_over(&current, HEAD)).await;
+    bind(&provider.storage, "builder", Some(HEAD), None).await;
+    provider.vcs.labelleds.script(".", Ok(MOVED.to_owned()));
+    let envelope =
+        fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "proposal-stale").await;
+    assert!(
+        envelope["message"].as_str().is_some_and(|message| message.contains(&format!(
+            "was drafted for target `builder` at commit `{HEAD}`, no result branch, and the \
+             target now stands as target `builder` at commit `{MOVED}`, result `{MOVED}`"
+        ))),
+        "{envelope}"
+    );
+    assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
+}
+
+// A checkout holding commits the result branch lacks is never sealed over:
+// `apply` is refused `checkout-ahead` naming both refs and commits before
+// anything is written, and the amendment stays staged.
+#[tokio::test]
+async fn apply_ahead() {
+    let provider = Provider::idle();
+    let current = seed(&provider.files, SPEC, DESIGN, PLAN);
+    let amendment = stage_amendment(&provider.storage, &amendment_over(&current, MOVED)).await;
+    provider.vcs.labelleds.script(".", Ok(MOVED.to_owned()));
+    provider.vcs.descends.script(".", Ok(false));
 
     let envelope =
-        fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "lineage-exists").await;
+        fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "checkout-ahead").await;
 
     assert_eq!(
         envelope["message"],
         format!(
-            "the current revision `{held}` amends `{EARLIER}`, so the repository holds a lineage \
-             that a revision drafted from the sources alone would start over"
+            "`HEAD` of `.` is at `{HEAD}`, which holds commits it lacks: result branch `{BRANCH}` \
+             is at `{MOVED}`; nothing was changed"
         ),
         "{envelope}"
     );
-    let hint = envelope["hint"].as_str().expect("a hint");
-    assert!(hint.contains("emery specify --fresh"), "{envelope}");
-    assert!(hint.contains("emery amend"), "{envelope}");
-    provider.vcs.assert_subsequence(
-        &["head .".to_owned(), format!("add . {REVISION} {HEAD}"), format!("remove {REVISION}")],
-        "read, and nothing sealed",
-    );
     assert!(provider.files.writes().is_empty(), "nothing is written");
-    assert!(provider.storage.state(REVISION_KEY).await.is_none(), "the pointer does not move");
-    assert_eq!(staged(&provider.storage).await, candidate, "the candidate stays staged");
-
-    // staged fresh, the same documents seal
-    stage_fresh(&provider.storage, SPEC, DESIGN, WIDE_PLAN).await;
-    cli_ok(&provider, &["emery", "apply", "--config", PROJECT_CONFIG]).await;
-    assert_eq!(current(&provider).await, candidate);
-    let message = RevisionMessage::parse(&provider.vcs.messages()[0]).expect("a revision message");
-    assert_eq!(message.parent, None, "a fresh seal records no parent");
-}
-
-// A candidate staged fresh starts the history over: it is sealed with no
-// parent in a working copy cut at the repository's head rather than at the
-// commit the current revision stands at, labelled, and pointed at, while
-// the label of the revision it supersedes is left standing; the diff
-// against that revision is still reported.
-#[tokio::test]
-async fn apply_fresh() {
-    let provider = Provider::idle();
-    let outgoing = seed(&provider.files, &lineage(), DESIGN, PLAN);
-    provider.storage.insert_state(REVISION_KEY, outgoing.as_bytes()).await;
-    provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
-    let candidate = stage_fresh(&provider.storage, SPEC, DESIGN, WIDE_PLAN).await;
-
-    let resp =
-        cli_ok(&provider, &["emery", "--format", "json", "apply", "--config", PROJECT_CONFIG])
-            .await;
-
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(envelope["revision"], candidate, "{envelope}");
-    assert!(envelope.get("parent").is_none(), "a fresh seal names no parent: {envelope}");
-    assert_eq!(envelope["commit"], "Revision-commit", "{envelope}");
-    assert_eq!(envelope["label"], format!("emery/{candidate}"), "{envelope}");
-    assert_eq!(envelope["kind"], "revision", "{envelope}");
-    assert_eq!(envelope["diff"]["from"], outgoing, "the diff is against the lineage's head");
-    provider.vcs.assert_subsequence(
-        &[
-            "head .".to_owned(),
-            format!("labelled . emery/{outgoing}"),
-            format!("descends . {HEAD} {LABELLED}"),
-            format!("add . {REVISION} {LABELLED}"),
-            format!("remove {REVISION}"),
-            format!("add . {REVISION} {HEAD}"),
-            format!("pending {REVISION}"),
-            format!("commit {REVISION} Revision {candidate}"),
-            format!("label . emery/{candidate} Revision-commit"),
-            format!("remove {REVISION}"),
-        ],
-        "read at the label, then sealed in a working copy cut at the head",
-    );
-    let message = RevisionMessage::parse(&provider.vcs.messages()[0]).expect("a revision message");
-    assert_eq!(
-        message,
-        RevisionMessage {
-            revision: candidate.clone(),
-            parent: None,
-            base: Some(HEAD.to_owned()),
-            summary: None,
-        }
-    );
-    assert_eq!(current(&provider).await, candidate, "the pointer names the fresh revision");
+    assert_eq!(sealed_branch(&provider), None, "no branch moves");
     assert!(
-        !provider
-            .vcs
-            .calls()
-            .iter()
-            .any(|call| call.starts_with(&format!("label . emery/{outgoing}"))),
-        "the earlier label stands: {:?}",
-        provider.vcs.calls()
+        provider
+            .storage
+            .object(STAGED_CONTAINER, &format!("{amendment}/amendment.json"))
+            .await
+            .is_some(),
+        "the amendment stays staged"
     );
-    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the staged slot is cleared");
-    provider.vcs.assert_exhausted();
-
-    // the text render names no parent
-    let provider = Provider::idle();
-    seed(&provider.files, &lineage(), DESIGN, PLAN);
-    stage_fresh(&provider.storage, SPEC, DESIGN, WIDE_PLAN).await;
-    let resp = cli_ok(&provider, &["emery", "apply", "--config", PROJECT_CONFIG]).await;
-    assert_eq!(
-        String::from_utf8_lossy(&resp.stdout),
-        format!(
-            "sealed revision {candidate} as emery/{candidate} at Revision\n  diff vs {outgoing}: \
-             spec +0 -0 ~0, design +0 -0 ~0, plan +1 -0 ~2 preamble\n"
-        )
-    );
-}
-
-// A fresh candidate seals the same way whatever the repository holds: over
-// a parentless revision, with no parent and over the head rather than as
-// that revision's child, and in a repository holding none, as the first
-// seal does.
-#[tokio::test]
-async fn fresh_over_baseline() {
-    let provider = Provider::idle();
-    let outgoing = seed(&provider.files, SPEC, DESIGN, PLAN);
-    let candidate = stage_fresh(&provider.storage, SPEC, DESIGN, WIDE_PLAN).await;
-
-    let resp =
-        cli_ok(&provider, &["emery", "--format", "json", "apply", "--config", PROJECT_CONFIG])
-            .await;
-
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(envelope["revision"], candidate, "{envelope}");
-    assert!(envelope.get("parent").is_none(), "{envelope}");
-    assert_eq!(envelope["diff"]["from"], outgoing, "{envelope}");
-    let message = RevisionMessage::parse(&provider.vcs.messages()[0]).expect("a revision message");
-    assert_eq!(message.parent, None, "the parentless revision is not recorded as parent");
-    assert_eq!(message.base.as_deref(), Some(HEAD), "sealed over the head");
-    assert_eq!(current(&provider).await, candidate);
-
-    // no revision at all
-    let provider = Provider::idle();
-    let candidate = stage_fresh(&provider.storage, SPEC, DESIGN, PLAN).await;
-    let resp = cli_ok(&provider, &["emery", "apply", "--config", PROJECT_CONFIG]).await;
-    assert_eq!(
-        String::from_utf8_lossy(&resp.stdout),
-        format!("sealed revision {candidate} as emery/{candidate} at Revision\n")
-    );
-    let message = RevisionMessage::parse(&provider.vcs.messages()[0]).expect("a revision message");
-    assert_eq!(message.parent, None);
-    assert_eq!(message.base.as_deref(), Some(HEAD));
-    assert_eq!(current(&provider).await, candidate);
-}
-
-// The revision the other branch sealed, whose label a checkout's pointer names.
-const OTHER: &str = "2222222222222222222222222222222222222222222222222222222222222222";
-
-// Two branches that each sealed an amendment over one revision, merged with
-// one side's `spec/` kept whole, leave the head holding that side's three
-// documents with both labels behind it: a checkout whose pointer names the
-// other side's label reads the revision the head holds, since the pointer
-// is a cache the repository bears out or not, and an amendment prepared
-// against that revision at the merge seals over it with that revision as
-// its parent, both labels left standing.
-#[tokio::test]
-async fn apply_over_merge() {
-    let provider = Provider::idle();
-    let kept = seed(&provider.files, &lineage(), DESIGN, PLAN);
-    provider.storage.insert_state(REVISION_KEY, OTHER.as_bytes()).await;
-    provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
-    provider.vcs.descends.script(".", Ok(false));
-
-    let resp = cli_ok(
-        &provider,
-        &["emery", "--format", "json", "show", "spec", "--config", PROJECT_CONFIG],
-    )
-    .await;
-
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(envelope["revision"], kept, "the head's documents, not the pointer's: {envelope}");
-    assert_eq!(envelope["document"]["parent"], EARLIER, "{envelope}");
-    provider.vcs.assert_subsequence(
-        &[
-            "head .".to_owned(),
-            format!("labelled . emery/{OTHER}"),
-            format!("descends . {HEAD} {LABELLED}"),
-            format!("add . {REVISION} {HEAD}"),
-            format!("remove {REVISION}"),
-        ],
-        "the pointer's label found behind the head, then the head's tree read",
-    );
-
-    // the amendment prepared against what the head holds seals over the merge
-    let amendment = stage_amendment(&provider.storage, &amendment_over(&kept, HEAD)).await;
-    provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
-    provider.vcs.descends.script(".", Ok(false));
-    let resp =
-        cli_ok(&provider, &["emery", "--format", "json", "apply", "--config", PROJECT_CONFIG])
-            .await;
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(envelope["parent"], kept, "{envelope}");
-    assert_eq!(envelope["kind"], "amendment", "{envelope}");
-    assert_eq!(envelope["amendment"], amendment, "{envelope}");
-    assert_eq!(envelope["commit"], "Revision-commit", "{envelope}");
-    let message = RevisionMessage::parse(&provider.vcs.messages()[0]).expect("a revision message");
-    assert_eq!(message.parent.as_deref(), Some(kept.as_str()), "the kept side is the parent");
-    assert_eq!(message.base.as_deref(), Some(HEAD), "sealed over the merge");
-    assert_eq!(current(&provider).await, envelope["revision"], "the pointer now names the seal");
-    let calls = provider.vcs.calls();
-    assert!(
-        !calls.iter().any(|call| call.starts_with(&format!("label . emery/{OTHER}"))),
-        "the other side's label stands: {calls:?}"
-    );
-    assert!(
-        !calls.iter().any(|call| call.starts_with(&format!("label . emery/{kept}"))),
-        "the kept side's label stands: {calls:?}"
-    );
-    provider.vcs.assert_exhausted();
-}
-
-// A target naming no repository seals into one the engine creates under the
-// target's name: created now, the revision its root commit, the envelope
-// naming the repository. A later seal finds it and lands over its head.
-#[tokio::test]
-async fn created_repository() {
-    let provider = Provider::idle();
-    let config =
-        provider.write_project("emery.toml", format!("[target]\nadapter = \"{BUILDER}\"\n"));
-    let id = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
-    for _ in 0..8 {
-        provider.vcs.heads.script(TARGET_REPO, Err(Error::NotARepository));
-    }
-    for _ in 0..8 {
-        provider.vcs.heads.script(TARGET_REPO, Ok(HEAD.to_owned()));
-    }
-
-    let resp = cli_ok(&provider, &["emery", "apply", "--config", &config]).await;
-
-    assert_eq!(
-        String::from_utf8_lossy(&resp.stdout),
-        format!("sealed revision {id} as emery/{id} at Revision\n  repository {TARGET_REPO}\n")
-    );
-    provider.vcs.assert_subsequence(
-        &[
-            format!("init {TARGET_REPO}"),
-            format!("pending {TARGET_REPO}"),
-            format!("commit {TARGET_REPO} Revision {id}"),
-            format!("label {TARGET_REPO} emery/{id} Revision-commit"),
-        ],
-        "created, then the revision sealed as its root commit",
-    );
-    let message = RevisionMessage::parse(&provider.vcs.messages()[0]).expect("a revision message");
-    assert_eq!(message.base, None, "a root commit has no base");
-    assert_eq!(provider.files.read_at(TARGET_REPO, &document("spec")), SPEC);
-    assert_eq!(provider.files.read_at(TARGET_REPO, &document("design")), DESIGN);
-    assert_eq!(provider.files.read_at(TARGET_REPO, &document("plan")), PLAN);
-    assert_eq!(current(&provider).await, id);
-
-    // the repository is kept: the next seal lands over its head
-    let candidate = stage(&provider.storage, SPEC, DESIGN, WIDE_PLAN).await;
-    let before = provider.vcs.calls().len();
-    cli_ok(&provider, &["emery", "apply", "--config", &config]).await;
-    let calls = provider.vcs.calls();
-    support::vcs::assert_subsequence(
-        &calls[before..],
-        &[
-            format!("head {TARGET_REPO}"),
-            format!("labelled {TARGET_REPO} emery/{id}"),
-            format!("add {TARGET_REPO} {REVISION} {HEAD}"),
-            format!("remove {REVISION}"),
-            format!("add {TARGET_REPO} {REVISION} {HEAD}"),
-        ],
-        &format!("read, then sealed over the head: {calls:?}"),
-    );
-    assert!(!calls[before..].iter().any(|call| call.starts_with("init ")), "created once");
-    assert_eq!(current(&provider).await, candidate);
 }
 
 // The seal is refused, and nothing sealed, where the specification cannot
@@ -870,11 +616,10 @@ async fn unsealable_project() {
     stage(&provider.storage, SPEC, DESIGN, PLAN).await;
     provider.write_project(&format!("{REVISION}/spec/openapi.yaml"), b"");
     let envelope =
-        fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "spec-mismatch").await;
-    assert!(
-        envelope["message"].as_str().is_some_and(|message| message.contains(
-            "`spec/` at commit `9f8e7d6c5b4a39281706f5e4d3c2b1a0f9e8d7c6` holds `openapi.yaml`"
-        )),
+        fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "spec-ambiguous").await;
+    assert_eq!(
+        envelope["message"],
+        format!("`spec/` at commit `{HEAD}` holds `openapi.yaml` and no specification pair"),
         "{envelope}"
     );
     assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
@@ -889,36 +634,39 @@ async fn unsealable_project() {
             .await;
     assert_eq!(envelope["message"], "the project directory is not a repository", "{envelope}");
 
-    // a project repository with no commit: head refuses, so apply is bad_gateway before any seal
+    // a project repository with no commit: the engine never initialises it
     let provider = Provider::idle();
     stage(&provider.storage, SPEC, DESIGN, PLAN).await;
     for _ in 0..8 {
         provider.vcs.heads.script(".", Err(Error::NotFound("HEAD".to_owned())));
     }
-    let resp =
-        cli(&provider, &["emery", "--format", "json", "apply", "--config", PROJECT_CONFIG]).await;
-    assert_ne!(resp.exit, 0, "{}", String::from_utf8_lossy(&resp.stderr));
-    let envelope: Value =
-        serde_json::from_slice(support::envelope_bytes(&resp.stderr)).expect("one JSON envelope");
-    assert!(
-        envelope["exit-code"] != 0,
-        "a head refusal keeps the specification from sealing: {envelope}"
+    let envelope =
+        fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "base-not-sealed")
+            .await;
+    assert_eq!(
+        envelope["message"], "the project repository has no commit to hold the specification",
+        "{envelope}"
     );
     assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
 
     // a credential the seal would commit
     let provider = Provider::idle();
+    let config = created(&provider);
     stage(&provider.storage, SPEC, DESIGN, PLAN).await;
     provider.vcs.pending.script(
-        REVISION,
+        TARGET_REPO,
         Ok(vec![Change {
             path: ".npmrc".to_owned(),
             kind: ChangeKind::Added,
         }]),
     );
+    provider.files.holds(
+        TARGET_REPO,
+        ".npmrc",
+        "//registry.npmjs.org/:_authToken=npm_0123456789abcdefghijklmnopqrstuvwxyzAB\n",
+    );
     let envelope =
-        fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "secret-detected")
-            .await;
+        fail(&provider, &["emery", "apply", "--config", &config], 1, "secret-detected").await;
     assert!(
         envelope["message"].as_str().is_some_and(|message| message.starts_with(
             "what the seal wrote carries a credential, so none of it is sealed:\n- .npmrc"
@@ -926,8 +674,7 @@ async fn unsealable_project() {
         "{envelope}"
     );
     assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
-    assert_eq!(provider.vcs.calls().last(), Some(&format!("remove {REVISION}")), "the copy goes");
-    provider.vcs.assert_exhausted();
+    assert_eq!(sealed_branch(&provider), None, "no branch moves");
 }
 
 // The verbs that read or seal the current revision need the repository it
@@ -972,136 +719,75 @@ async fn apply_target_required() {
     provider.model.assert_exhausted();
 }
 
-// `specify --apply` stages the candidate and seals it in one run: the
-// output carries both lines, the envelope says the candidate is no longer
-// staged and names what was sealed, and the slot and the repository stand
-// as after `apply`.
+// `specify --apply` stages the candidate bound to the new target and seals
+// it in one run: the output carries both lines, the envelope says the
+// candidate is no longer staged and names what was sealed, and the slot and
+// the repository stand as after `apply`. Run again over the target it
+// sealed, the target is no longer new and the run is refused before any
+// source is extracted.
 #[tokio::test]
 async fn specify_apply() {
     let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
+    let config = created(&provider);
 
+    let resp = cli_ok(
+        &provider,
+        &["emery", "--format", "json", "specify", SOURCE, "--apply", "--config", &config],
+    )
+    .await;
+
+    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
+    let id = envelope["revision"].as_str().expect("a revision id").to_owned();
+    assert_eq!(envelope["staged"], false, "{envelope}");
+    assert_eq!(envelope["applied"]["revision"], id, "{envelope}");
+    assert!(envelope["applied"].get("parent").is_none(), "{envelope}");
+    assert_eq!(envelope["applied"]["commit"], "Revision-commit", "{envelope}");
+    assert_eq!(envelope["applied"]["branch"], BRANCH, "{envelope}");
+    assert_eq!(envelope["applied"]["kind"], "revision", "{envelope}");
+    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the staged slot is cleared");
+    assert!(staged_pruned(&provider.storage).await, "the candidate is pruned");
+    assert_eq!(provider.vcs.messages().len(), 1, "one revision commit");
+    assert_eq!(
+        sealed_branch(&provider),
+        Some((TARGET_REPO.to_owned(), BRANCH.to_owned(), "Revision-commit".to_owned()))
+    );
+    provider.model.assert_exhausted();
+
+    // the text render
+    let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
+    let config = created(&provider);
     let resp =
-        cli_ok(&provider, &["emery", "specify", SOURCE, "--apply", "--config", PROJECT_CONFIG])
-            .await;
-
-    let id = current(&provider).await;
+        cli_ok(&provider, &["emery", "specify", SOURCE, "--apply", "--config", &config]).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
         format!(
             "staged candidate {id}\n  plan: 1 part in 1 wave, widest 1\n  sealed revision {id} \
-             as emery/{id} at Revision\n"
+             on {BRANCH} at Revision\n"
         )
     );
-    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the staged slot is cleared");
-    assert!(staged_pruned(&provider.storage).await, "the candidate is pruned");
-    assert_eq!(provider.vcs.messages().len(), 1, "one revision commit");
-    assert!(provider.vcs.calls().contains(&format!("label . emery/{id} Revision-commit")));
-    provider.model.assert_exhausted();
 
-    // the envelope under a re-run that seals the same bytes over the head
-    // now holding them
-    let sealed = Provider::over(provider.storage.clone(), [SPEC_ANSWER, DESIGN_ANSWER]);
-    assert_eq!(carry(&provider.files, &sealed.files), id, "the written bytes are the id");
-    let provider = sealed;
-    provider.vcs.commits.script(REVISION, Ok(None));
-    let resp = cli_ok(
+    // the target holds the revision now, on its result branch
+    seed(
+        &provider.files,
+        &provider.files.read_at(TARGET_REPO, &document("spec")),
+        &provider.files.read_at(TARGET_REPO, &document("design")),
+        &provider.files.read_at(TARGET_REPO, &document("plan")),
+    );
+    provider.vcs.labelleds.script(TARGET_REPO, Ok("Revision-commit".to_owned()));
+    let envelope = fail(
         &provider,
-        &["emery", "--format", "json", "specify", SOURCE, "--apply", "--config", PROJECT_CONFIG],
-    )
-    .await;
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(envelope["revision"], id, "{envelope}");
-    assert_eq!(envelope["staged"], false, "{envelope}");
-    assert_eq!(envelope["applied"]["revision"], id, "{envelope}");
-    assert_eq!(envelope["applied"]["parent"], id, "{envelope}");
-    assert_eq!(envelope["applied"]["commit"], HEAD, "nothing to seal: {envelope}");
-    assert_eq!(envelope["applied"]["kind"], "revision", "{envelope}");
-    assert_eq!(envelope["diff"]["from"], id, "the diff is against the revision displaced");
-    assert_eq!(current(&provider).await, id);
-    provider.model.assert_exhausted();
-}
-
-// `specify --apply --fresh` over a lineage goes through the fresh seal: the
-// candidate is staged marked fresh and sealed in the same run with no
-// parent over the head, where `--apply` alone is refused before any load.
-#[tokio::test]
-async fn specify_apply_fresh() {
-    let provider = Provider::idle();
-    seed(&provider.files, &lineage(), DESIGN, PLAN);
-    fail(
-        &provider,
-        &["emery", "specify", SOURCE, "--apply", "--config", PROJECT_CONFIG],
+        &["emery", "specify", SOURCE, "--apply", "--config", &config],
         1,
-        "lineage-exists",
+        "spec-legacy",
     )
     .await;
-    assert!(provider.source.calls().is_empty(), "no source is extracted");
-
-    let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
-    let outgoing = seed(&provider.files, &lineage(), DESIGN, PLAN);
-    let resp = cli_ok(
-        &provider,
-        &["emery", "specify", SOURCE, "--apply", "--fresh", "--config", PROJECT_CONFIG],
-    )
-    .await;
-
-    let id = current(&provider).await;
-    let stdout = String::from_utf8_lossy(&resp.stdout);
-    assert!(stdout.starts_with(&format!("staged candidate {id} (fresh)\n")), "{stdout}");
-    assert!(stdout.contains(&format!("  diff vs {outgoing}: ")), "{stdout}");
-    assert!(stdout.ends_with(&format!("  sealed revision {id} as emery/{id} at Revision\n")));
-    let message = RevisionMessage::parse(&provider.vcs.messages()[0]).expect("a revision message");
-    assert_eq!(message.parent, None, "a fresh seal records no parent");
-    assert_eq!(message.base.as_deref(), Some(HEAD), "sealed over the head");
-    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the staged slot is cleared");
-    provider.model.assert_exhausted();
-}
-
-// The stage lands before the seal is attempted: a seal the repository
-// refuses fails the run after the candidate is staged, so `emery apply` can
-// seal it once the repository answers, and nothing of the current revision
-// moves.
-#[tokio::test]
-async fn specify_apply_dirty() {
-    let provider = Provider::idle();
-    let outgoing = seed(&provider.files, SPEC, DESIGN, PLAN);
-    let candidate = stage(&provider.storage, SPEC, DESIGN, WIDE_PLAN).await;
-    assert_ne!(candidate, outgoing);
-    for _ in 0..4 {
-        provider.vcs.commits.script(REVISION, Err(Error::Access("index.lock held".to_owned())));
-    }
-
-    let resp =
-        cli(&provider, &["emery", "--format", "json", "apply", "--config", PROJECT_CONFIG]).await;
-
-    assert_eq!(resp.exit, 4, "{}", String::from_utf8_lossy(&resp.stderr));
-    let envelope: Value =
-        serde_json::from_slice(support::envelope_bytes(&resp.stderr)).expect("one JSON envelope");
-    assert_eq!(envelope["error"], "bad_gateway", "{envelope}");
     assert!(
-        envelope["message"].as_str().is_some_and(|message| message.contains("index.lock held")),
+        envelope["message"].as_str().is_some_and(|message| message.starts_with(&format!(
+            "result branch `{BRANCH}` at `Revision-commit` holds grammar 10 revision `{id}`"
+        ))),
         "{envelope}"
     );
-    assert!(
-        provider
-            .storage
-            .object(STAGED_CONTAINER, &format!("{candidate}/spec.json"))
-            .await
-            .is_some(),
-        "the candidate stands staged"
-    );
-    assert!(provider.storage.state(REVISION_KEY).await.is_none(), "the pointer does not move");
-    assert!(
-        !provider.vcs.calls().iter().any(|call| call.starts_with("label ")),
-        "nothing is labelled"
-    );
-    // once the repository answers, apply seals what the run left staged
-    provider.vcs.commits.clear(REVISION);
-    for _ in 0..4 {
-        provider.vcs.commits.script(REVISION, Ok(None));
-    }
-    cli_ok(&provider, &["emery", "apply", "--config", PROJECT_CONFIG]).await;
-    assert_eq!(current(&provider).await, candidate);
+    assert_eq!(provider.source.calls().len(), 1, "no source is extracted the second time");
 }
 
 // `--apply` with no source is refused as a bare `specify` is, before any
@@ -1115,13 +801,7 @@ async fn specify_apply_no_source() {
     fail(&provider, &["emery", "specify", "--apply"], 1, "specify-source-required").await;
     assert!(provider.source.calls().is_empty(), "no source is extracted");
     assert!(provider.storage.state(STAGED_KEY).await.is_none());
-    assert!(provider.storage.state(REVISION_KEY).await.is_none());
     assert!(provider.vcs.calls().is_empty(), "nothing is asked of version control");
-}
-
-async fn current(provider: &Provider) -> String {
-    String::from_utf8(provider.storage.state(REVISION_KEY).await.expect("current"))
-        .expect("utf-8 revision id")
 }
 
 async fn staged_pruned(storage: &support::storage::Storage) -> bool {

@@ -1,7 +1,6 @@
 //! Seeds staging and revision trees for CLI scenarios.
 
 use emery_engine::{STAGED_CONTAINER, STAGED_KEY};
-use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use super::files::Files;
@@ -21,32 +20,21 @@ pub async fn stage(storage: &Storage, spec: &[u8], design: &[u8], plan: &[u8]) -
     id
 }
 
-pub async fn stage_fresh(storage: &Storage, spec: &[u8], design: &[u8], plan: &[u8]) -> String {
-    let id = stage(storage, spec, design, plan).await;
-    let record = serde_json::json!({"id": id, "kind": "revision", "fresh": true}).to_string();
-    storage.insert_state(STAGED_KEY, record.as_bytes()).await;
-    id
-}
-
 pub async fn stage_amendment(storage: &Storage, amendment: &[u8]) -> String {
     let id = digest(&[amendment]);
     storage.insert_object(STAGED_CONTAINER, &format!("{id}/amendment.json"), amendment).await;
-    let document: Value = serde_json::from_slice(amendment).expect("amendment JSON");
-    let record = serde_json::json!({
-        "id": id,
-        "kind": "amendment",
-        "base": {
-            "revision": document["base"]["revision"],
-            "commit": document["base"]["commit"],
-        },
-    })
-    .to_string();
+    let record = serde_json::json!({"id": id, "kind": "amendment"}).to_string();
     storage.insert_state(STAGED_KEY, record.as_bytes()).await;
     id
 }
 
-pub fn carry(from: &Files, to: &Files) -> String {
-    from.carry(to)
+// Binds what stands staged to `target` as a run naming it read it: at
+// `commit`, its result branch at `result`, `None` for absent.
+pub async fn bind(storage: &Storage, target: &str, commit: Option<&str>, result: Option<&str>) {
+    let raw = storage.state(STAGED_KEY).await.expect("something is staged");
+    let mut record: serde_json::Value = serde_json::from_slice(&raw).expect("the staged record");
+    record["binding"] = serde_json::json!({"target": target, "commit": commit, "result": result});
+    storage.insert_state(STAGED_KEY, record.to_string().as_bytes()).await;
 }
 
 pub fn written(files: &Files, name: &str) -> Vec<u8> {

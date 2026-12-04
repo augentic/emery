@@ -1,114 +1,116 @@
 # Merge specifications across Git branches
 
-This guide shows how to resolve Git merge conflicts in `spec/` when two developers or branches independently seal amendments against the same base revision.
+This guide shows how to resolve Git merge conflicts in `spec/` when two developers or clones independently seal amendments against the same base revision of one target.
 
 ## Contents
 
-- [Why `spec/` conflicts when branches diverge](#why-spec-conflicts-when-branches-diverge)
+- [Why `spec/` conflicts when lines diverge](#why-spec-conflicts-when-lines-diverge)
 - [Step-by-step resolution workflow](#step-by-step-resolution-workflow)
-  - [1. Merge the first branch onto `main`](#1-merge-the-first-branch-onto-main)
-  - [2. Start the merge of the second branch](#2-start-the-merge-of-the-second-branch)
-  - [3. Keep one branch's `spec/` directory whole](#3-keep-one-branchs-spec-directory-whole)
-  - [4. Re-run the second branch's `emery amend` over the merge commit](#4-re-run-the-second-branchs-emery-amend-over-the-merge-commit)
+  - [1. Merge both lines on a branch you own](#1-merge-both-lines-on-a-branch-you-own)
+  - [2. Keep one line's `spec/` directory whole](#2-keep-one-lines-spec-directory-whole)
+  - [3. Select the merge commit](#3-select-the-merge-commit)
+  - [4. Re-run the other line's `emery amend`](#4-re-run-the-other-lines-emery-amend)
 - [Why hand-merging `spec/*.json` fails (`spec-mismatch`)](#why-hand-merging-specjson-fails-spec-mismatch)
 - [Runnable example with the mock adapters](#runnable-example-with-the-mock-adapters)
 - [See also](#see-also)
 
 ---
 
-## Why `spec/` conflicts when branches diverge
+## Why `spec/` conflicts when lines diverge
 
-Suppose Branch A (`emery/<rev-a>`) and Branch B (`emery/<rev-b>`) both start from the same sealed revision and each runs `emery amend --apply`:
+Every target has one result branch, `emery/<target>`, in each repository that holds it. Suppose two operators each hold a copy of the target `shop`, both at the same sealed revision, and each runs `emery amend --apply`:
 
-- Branch A adds `REQ-010` (`orders.cancel`) and seals `spec/{spec,design,plan}.json`.
-- Branch B adds `REQ-010` (`health.ping`) and seals its own `spec/{spec,design,plan}.json`.
+- Operator A adds `REQ-010` (`orders.cancel`), and A's `emery/shop` moves onto A's seal.
+- Operator B adds `REQ-010` (`health.ping`), and B's `emery/shop` moves onto B's seal.
 
-Because each sealed revision writes `spec/spec.json` whole and content-addresses the three JSON documents together, running `git merge` between the two branches will produce a Git conflict in `spec/spec.json` (and potentially `spec/design.json` and `spec/plan.json`).
+Because each seal writes `spec/spec.json` whole and content-addresses the documents together, merging the two lines produces a Git conflict in `spec/spec.json` (and potentially `spec/design.json` and `spec/plan.json`).
 
-**Never hand-edit or line-merge `spec/*.json`.** Instead, keep one branch's `spec/` directory whole to complete the Git merge, then re-run the other branch's `emery amend` on top of the merged commit.
+Emery never merges or adopts the other line for you. A checkout that holds both lines is refused `checkout-diverged` until you select one commit as the result.
+
+**Never hand-edit or line-merge `spec/*.json`.** Instead, keep one line's `spec/` directory whole, select that merge commit, then re-run the other line's `emery amend` on top of it.
 
 ---
 
 ## Step-by-step resolution workflow
 
-### 1. Merge the first branch onto `main`
+### 1. Merge both lines on a branch you own
 
-Fast-forward or merge the first branch (`emery/<rev-a>`) onto your integration branch:
-
-```bash
-git merge --ff-only emery/<rev-a>
-```
-
-### 2. Start the merge of the second branch
-
-Merge the second branch (`emery/<rev-b>`), which may also contain source file commits alongside its `spec/` changes:
+On a branch of your own (never `emery/<target>` itself), merge the other operator's line into yours:
 
 ```bash
-git merge emery/<rev-b>
+git switch -c integrate emery/shop
+git merge <their-line>
 # Auto-merging spec/spec.json
 # CONFLICT (content): Merge conflict in spec/spec.json
 ```
 
-All non-`spec/` files (such as your updated documentation or source code from both branches) merge normally in Git.
+All non-`spec/` files (such as your updated documentation or source code from both lines) merge normally in Git.
 
-### 3. Keep one branch's `spec/` directory whole
+### 2. Keep one line's `spec/` directory whole
 
-Check out all three files under `spec/` from the first branch (`emery/<rev-a>` or `HEAD`) as a single unit, and commit the merge:
+Check out all three files under `spec/` from one line as a single unit, and commit the merge:
 
 ```bash
-# Keep the first branch's spec/{spec,design,plan}.json whole:
-git checkout emery/<rev-a> -- spec/
+# Keep your own spec/{spec,design,plan}.json whole:
+git checkout emery/shop -- spec/
 
 # Complete the Git merge commit:
 git commit --no-edit
 ```
 
-At this point, `HEAD` holds the source files from both branches, and `spec/` holds the valid, internally consistent revision `<rev-a>`. When you run any Emery command now, Emery inspects `spec/` on `HEAD` and recognizes `<rev-a>` as the current revision.
+The merge commit now holds the source files from both lines, and `spec/` holds the valid, internally consistent revision `<rev-a>`.
 
-### 4. Re-run the second branch's `emery amend` over the merge commit
+### 3. Select the merge commit
 
-Now re-run the second branch's `emery amend` (and `emery apply`) against the merged `HEAD`:
+Your checkout is now ahead of `emery/shop`, so every verb but `show` refuses `checkout-ahead`. Review what the merge changed under `spec/`, then move the result branch onto it, only if the branch still stands where you read it:
+
+```bash
+git diff emery/shop integrate -- spec/       # nothing: spec/ is <rev-a> whole
+git update-ref refs/heads/emery/shop integrate <rev-a-commit>
+```
+
+### 4. Re-run the other line's `emery amend`
+
+Now re-run the other line's `emery amend` (and `emery apply`) against the selected commit:
 
 ```bash
 # Re-apply Branch B's change on top of the kept revision <rev-a>:
 emery amend --config <branch-b-sources> --apply
 
-# Verify that both branches' changes are now present under <rev-a> as parent:
+# Verify that both lines' changes are now present under <rev-a> as parent:
 emery show spec
-
-# Fast-forward main to the newly sealed revision (or run emery build first):
-git merge --ff-only emery/<combined-rev>
 ```
 
-The new revision `<combined-rev>` cleanly incorporates Branch B's changes on top of `<rev-a>`, assigns non-colliding `REQ-NNN` and `PART-NNN` IDs, and records `Parent: <rev-a>`.
+The new revision `<combined-rev>` cleanly incorporates Branch B's changes on top of `<rev-a>`, assigns non-colliding `REQ-NNN` and `PART-NNN` IDs, records `Parent: <rev-a>`, and moves `emery/shop` onto it.
 
 ---
 
 ## Why hand-merging `spec/*.json` fails (`spec-mismatch`)
 
-Emery verifies cross-document integrity (`Revision::findings`) every time it reads `spec/` from `HEAD`:
+Emery verifies cross-document integrity (`Revision::findings`) every time it reads `spec/` at the commit that is current:
 
 - Every requirement in `spec.json` must be placed in exactly one part in `plan.json`, and `plan.json` may not reference any requirement ID absent from `spec.json`.
 - Every `data` type key in `design.json` must be owned by exactly one part in `plan.json`.
 
-If you commit conflict markers inside `spec/*.json`, hand-edit a JSON file, or take `spec.json` from Branch A alongside `design.json` and `plan.json` from Branch B, `emery show`, `emery amend`, `emery apply`, and `emery build` will all refuse with `spec-mismatch`:
+If you commit conflict markers inside `spec/*.json`, hand-edit a JSON file, or take `spec.json` from one line alongside `design.json` and `plan.json` from the other, and select that commit, `emery show`, `emery amend`, `emery apply`, and `emery build` will all refuse with `spec-mismatch`:
 
 ```text
-error spec-mismatch: `spec/` at HEAD was edited or merged by hand ...
+error[spec-mismatch]: `spec/` at commit `<commit>` holds documents that read as no revision ...
   hint: keep one side's `spec/` whole (`git checkout <branch> -- spec/`) and re-run the other side's `emery amend`
 ```
 
-Checking out one branch's `spec/` whole (`git checkout <branch> -- spec/`) and re-running the other branch's `emery amend` guarantees that requirement IDs, data type ownership, and content digests remain valid.
+Checking out one line's `spec/` whole (`git checkout <branch> -- spec/`) and re-running the other line's `emery amend` guarantees that requirement IDs, data type ownership, and content digests remain valid.
 
 ---
 
 ## Runnable example with the mock adapters
 
-Using the `$project` repository from [Evolving a specification with `emery amend`](../tutorials/amending-a-spec.md), you can reproduce a two-branch merge across two local clones:
+Using the `$project` directory from [Evolving a specification with `emery amend`](../tutorials/amending-a-spec.md), you can reproduce two diverging lines with a copy of the project, since the target's repository lives under `.emery/vcs/repos/greeting`:
 
 ```bash
-# Clone the project to simulate a second operator (reads the current revision from HEAD's tree)
-git clone --quiet "$project" "$project-b"
+# Copy the project to simulate a second operator holding the same target
+cp -R "$project" "$project-b"
+repo="$project/.emery/vcs/repos/greeting"
 
 # Each operator amends the current revision with a different inline description and seals it
 "$emery" -v amend --config \
@@ -118,30 +120,35 @@ git clone --quiet "$project" "$project-b"
   cd "$project-b" \
     && "$emery" -v amend --config \
       --description "example:source@0.1.0=GET /ping returns the static string 'pong'." \
-      --apply \
-    && git push --quiet origin 'refs/heads/emery/*:refs/heads/emery/*'
+      --apply
 )
-git for-each-ref refs/heads/emery/
 
-# Merge the first branch onto main, then merge the second (which conflicts on spec/spec.json)
-git merge --ff-only emery/<farewell-rev>
-git merge emery/<ping-rev>                  # CONFLICT (content): spec/spec.json
-git checkout emery/<farewell-rev> -- spec/  # Keep one side's three documents whole
+# Merge both lines in a clone of your own, keeping your side's three documents whole
+git clone --quiet --branch emery/greeting "$repo" "$project-integrate"
+cd "$project-integrate"
+git fetch --quiet "$project-b/.emery/vcs/repos/greeting" emery/greeting
+git switch --quiet -c integrate
+git merge FETCH_HEAD                            # CONFLICT (content): spec/spec.json
+git checkout emery/greeting -- spec/
 git commit --quiet --no-edit
-"$emery" show spec                          # Holds farewell ('so long'), no ping yet
+git push --quiet origin integrate
+cd "$project"
 
-# Re-run the second branch's amendment on top of the merged revision
+# Select the merge commit, only if the result branch has not moved since
+git -C "$repo" update-ref refs/heads/emery/greeting integrate "$(git -C "$repo" rev-parse emery/greeting)"
+"$emery" show spec                              # Holds farewell ('so long'), no ping yet
+
+# Re-run the second line's amendment on top of the selected revision
 "$emery" -v amend --config \
   --description "example:source@0.1.0=GET /ping returns the static string 'pong'." \
   --apply
-"$emery" show spec                          # Both farewell and ping, with Parent: <farewell-rev>
-git merge --ff-only emery/<combined-rev>
-rm -rf "$project-b"
+"$emery" show spec                              # Both farewell and ping, with Parent: <farewell-rev>
+rm -rf "$project-b" "$project-integrate"
 ```
 
 ---
 
 ## See also
 
-- [Revision lifecycle](../explanation/revision-lifecycle.md#how-emery-resolves-the-current-revision) — how Emery resolves revisions across `emery/<id>` labels and merged `HEAD` commits.
+- [Revision lifecycle](../explanation/revision-lifecycle.md#the-result-branch) — how the result branch decides what is current, and how you select a commit of your own.
 - [Evolving a specification with `emery amend`](../tutorials/amending-a-spec.md) — step-by-step amendment tutorial.

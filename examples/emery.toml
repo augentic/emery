@@ -22,8 +22,10 @@
 # the package's name when omitted; `repository`, where the build lands: a
 # URL to build into a clone of, from its default branch; "." for the
 # project's own repository, from its sealed head; omitted, a repository the
-# engine creates under that name and keeps. The label `emery/<revision>` stands
-# in that repository; nothing is pushed.
+# engine creates under that name and keeps. The target's one result branch,
+# `emery/<name>`, stands in that repository; nothing is pushed. `emery
+# specify` bootstraps a new target only: a repository absent or with no
+# commit.
 #
 # The `emery` namespace is fetched from augentic.io; any other namespace is
 # put in the store by hand, `wkg get <reference> -o ~/.emery/adapters/` or a
@@ -37,11 +39,11 @@ adapter = "example:source@0.1.0"
 path = "docs/"
 
 # Live journey: the mock target component, `example_target@0.1.0.wasm` in the
-# store, building into the project repository from its sealed head.
+# store, building into the repository the engine creates for the target
+# `greeting`, its result branch `emery/greeting`.
 [target]
+name = "greeting"
 adapter = "example:target@0.1.0"
-repository = "."
-# name = "shop"
 # repository = "git@github.com:acme/shop.git"
 
 # # A first-party package over the invocation directory, named `documentation`.

@@ -1,6 +1,6 @@
 # Revision lifecycle
 
-This page explains how Emery stages, seals, and resolves specification revisions across local storage and your target Git repository. It is for developers and operators who want to understand where specification state lives, how revisions are tracked on Git branches, and how history lineages work.
+This page explains how Emery stages, seals, and resolves specification revisions across local storage and your target Git repository. It is for developers and operators who want to understand where specification state lives, what decides which revision is current, and what a target must hold before `emery specify` will draft into it.
 
 ## Contents
 
@@ -8,15 +8,14 @@ This page explains how Emery stages, seals, and resolves specification revisions
 - [The staging area (`.emery/storage`)](#the-staging-area-emerystorage)
   - [Candidates vs. amendments](#candidates-vs-amendments)
   - [Preventing accidental overwrites](#preventing-accidental-overwrites)
+  - [Each staged item is bound to its target](#each-staged-item-is-bound-to-its-target)
 - [Target repository modes](#target-repository-modes)
+- [The result branch](#the-result-branch)
+  - [Where the checkout stands](#where-the-checkout-stands)
+  - [Selecting your own commit](#selecting-your-own-commit)
+- [What a target holds](#what-a-target-holds)
 - [How `emery apply` seals a revision](#how-emery-apply-seals-a-revision)
   - [Commit structure and trailers](#commit-structure-and-trailers)
-  - [The `emery/<id>` label branch](#the-emeryid-label-branch)
-- [How Emery resolves the current revision](#how-emery-resolves-the-current-revision)
-  - [1. Cached label branch](#1-cached-label-branch)
-  - [2. Direct `HEAD` tree inspection](#2-direct-head-tree-inspection)
-  - [Integrity checks and `spec-mismatch`](#integrity-checks-and-spec-mismatch)
-- [Revision lineages and `--fresh`](#revision-lineages-and---fresh)
 - [See also](#see-also)
 
 ---
@@ -26,9 +25,9 @@ This page explains how Emery stages, seals, and resolves specification revisions
 Emery separates unreviewed specification drafts from committed specifications across two distinct locations:
 
 1. **Local staging area (`.emery/storage/`):** Holds at most one unsealed draft (either a candidate revision or an incremental amendment) for local review.
-2. **Target Git repository (`spec/` on branch `emery/<id>`):** Holds the sealed, authoritative revision as three JSON files (`spec/spec.json`, `spec/design.json`, and `spec/plan.json`).
+2. **Target Git repository (`spec/` on the result branch `emery/<target>`):** Holds the sealed, authoritative revision as JSON documents under `spec/`.
 
-Commands that author specifications ([`emery specify`](../reference/cli/specify.md) and [`emery amend`](../reference/cli/amend.md)) write to the staging area first. Commands that consume sealed specifications ([`emery build`](../reference/cli/build.md) and bare [`emery show`](../reference/cli/show.md)) read exclusively from the target Git repository.
+Commands that author specifications ([`emery specify`](../reference/cli/specify.md) and [`emery amend`](../reference/cli/amend.md)) write to the staging area first. Commands that consume sealed specifications ([`emery build`](../reference/cli/build.md) and bare [`emery show`](../reference/cli/show.md)) read exclusively from the target Git repository. Nothing in `.emery/storage/` ever decides which revision is current, so deleting it loses at most the staged draft.
 
 ---
 
@@ -56,6 +55,10 @@ A candidate and an amendment cannot silently overwrite each other:
 
 To proceed, seal the staged item with [`emery apply`](../reference/cli/apply.md) (which clears the staging area), or re-run the matching command (`amend` or `specify`) that owns the staged item.
 
+### Each staged item is bound to its target
+
+A staged item records the target it was drafted for as Emery read it then: the target's name, the commit it read, and where the result branch stood (or that it did not exist yet). `emery apply` seals the item only while all three still hold. If another seal landed, the branch moved, or the item was drafted for another target, `apply` refuses with `proposal-stale` and leaves the item staged.
+
 ---
 
 ## Target repository modes
@@ -64,11 +67,68 @@ A sealed revision always lives inside the target Git repository configured by th
 
 | `[target] repository` | Where revisions and builds live | Base commit rules |
 | --- | --- | --- |
-| `"."` | Directly inside your current project's Git repository. | The directory must be a Git repository (`repository-required`) with at least one commit (`base-not-sealed`). During `emery build`, the working tree outside `.emery/` must also have no uncommitted changes. |
-| `"<url>"` | In a Git clone managed by Emery at `.emery/vcs/repos/<name>`. | Cloned on first use and fetched on subsequent runs. Revisions and builds start from the remote's default branch (`origin/HEAD`). |
+| `"."` | Directly inside your current project's Git repository. | The directory must be a Git repository (`repository-required`). During `emery build`, the working tree outside `.emery/` must also have no uncommitted changes. A project of code is no new target (`target-unmanaged`), and a project with no commit cannot be sealed over (`base-not-sealed`). |
+| `"<url>"` | In a Git clone managed by Emery at `.emery/vcs/repos/<name>`. | Cloned on first use and fetched on subsequent runs. The head is the remote's default branch (`origin/HEAD`). |
 | Omitted | In a local Git repository created and managed by Emery at `.emery/vcs/repos/<name>`. | Initialized automatically during the first `emery apply`. The first sealed `Revision <id>` commit becomes the repository's root commit. |
 
-Here `<name>` is `[target] name` in `emery.toml`, or the target adapter's package name if `name` is omitted. Each `.emery/vcs/repos/<name>` directory belongs permanently to the URL or managed repository that first created it.
+Here `<name>` is `[target] name` in `emery.toml`, or the target adapter's package name if `name` is omitted. Each `.emery/vcs/repos/<name>` directory belongs permanently to the URL or managed repository that first created it, and deleting `.emery/vcs/repos/` deletes the result branch it holds.
+
+---
+
+## The result branch
+
+Every target has exactly one **result branch**, `emery/<target>`: a local branch in the target's repository, named for the target rather than for any revision. `emery apply` moves it onto each seal, and `emery build` moves it onto each verified wave. Emery never pushes it.
+
+What is **current** for a target is decided by that branch alone:
+
+- **The branch exists:** its tip is current, wherever your checkout stands.
+- **The branch does not exist yet (first use):** the commit the repository stands at is current: `HEAD` for the project or a created repository, `origin/HEAD` for a clone.
+- **The repository is absent or has no commit:** the target is **new**.
+
+Earlier seals, `Revision:` and slice trailers, the content of `.emery/storage/`, and branches the remote holds under the same name are never read to decide it.
+
+### Where the checkout stands
+
+The repository's head is compared with the branch's tip:
+
+| The head | Outcome |
+| --- | --- |
+| At the tip, or an ancestor of it (behind) | Normal: the tip is current. |
+| A descendant of the tip (it holds commits the tip lacks) | `checkout-ahead` |
+| Neither (each holds commits the other lacks) | `checkout-diverged` |
+
+`emery show` always reads the tip. `specify`, `amend`, `apply`, and `build` refuse an ahead or diverged checkout before anything loads, and nothing is changed. The refusal names both refs and both commits.
+
+### Selecting your own commit
+
+Emery never adopts a commit it did not write. When your checkout is ahead because you committed on it, you select that commit yourself, after you have checked it:
+
+1. Review what changed: `git diff emery/<target> <commit> -- spec/`.
+2. Verify `<commit>` read-only, in a clean copy.
+3. Move the branch, only if it still stands where the refusal said: `git update-ref refs/heads/emery/<target> <commit> <result>`.
+4. Re-run the verb.
+
+For diverged lines, integrate both on a branch you own first, then select the merge commit the same way.
+
+---
+
+## What a target holds
+
+Emery reads the `spec/` directory of the commit that is current, and nothing else, and sorts it into one of these:
+
+| `spec/` at that commit | What it is | What `emery specify` does |
+| --- | --- | --- |
+| No commit at all | A new target | Drafts and stages a candidate, which `apply` seals as the root commit. |
+| No `spec/` entry | Code Emery does not manage | Refuses `target-unmanaged`. |
+| `spec.json` and `design.json` stamped grammar 10, with `plan.json` | A grammar 10 revision | Refuses `spec-legacy`. `amend`, `apply`, and `build` still read it. |
+| `spec.json` and `design.json` stamped grammar 11, nothing else | A grammar 11 pair | Passes the gate, then refuses before any adapter loads, since drafting over a pair lands later. `show spec` and `show design` render it. |
+| One pair document alone | Incomplete | Refuses `spec-incomplete`. |
+| A pair document that does not read, or breaks the pair's record or link rules | Malformed | Refuses `spec-malformed`. |
+| A grammar this binary does not read, or two grammars | Unsupported | Refuses `spec-unsupported`. |
+| A pair beside any other entry, files with no pair, or `spec` or a document that is not a regular file | Ambiguous | Refuses `spec-ambiguous`, naming what stands there. |
+| Grammar 10 documents that read as no one revision | Edited or merged by hand | Refuses `spec-mismatch`. |
+
+A grammar 10 revision is never adopted as a pair, however Emery sealed it, built it, or verified it: none of that shows its design constraints carried into a requirement or decision. To move a grammar 10 target on, write a grammar 11 pair on a branch you own that maps each operative constraint, remove the grammar 10 documents, and select that commit. No refusal ever suggests regenerating, starting over, or deleting `spec/`.
 
 ---
 
@@ -76,13 +136,13 @@ Here `<name>` is `[target] name` in `emery.toml`, or the target adapter's packag
 
 Running [`emery apply`](../reference/cli/apply.md) (or passing `--apply` to `specify` or `amend`) promotes the currently staged candidate or amendment into the target repository:
 
-1. **Selects the base commit:**
-   - For a **candidate**, Emery starts from the currently sealed revision's commit (or `HEAD` if no revision is sealed yet).
-   - For an **amendment**, Emery verifies that the target repository still stands at the exact base revision and commit the amendment was prepared against (`amendment-stale` if it moved), and starts from that commit.
-   - For a **fresh candidate** (`specify --fresh`), Emery starts directly from the repository's `HEAD` commit.
-2. **Writes `spec/` in a temporary worktree:** Emery creates a temporary Git worktree at `.emery/vcs/revision`, verifies that `spec/` does not contain unrelated user files, and writes `spec/spec.json`, `spec/design.json`, and `spec/plan.json`.
-3. **Runs the secret gate:** Emery scans the three JSON documents for accidentally embedded credentials ([Security and sandboxing](security-and-sandbox.md#the-secret-gate-secret-detected)) before creating a commit.
-4. **Commits and labels:** Emery creates a single commit, sets the local branch `emery/<id>` to point to that commit, updates the `current-revision` cache pointer in `.emery/storage/`, removes the temporary worktree, and clears the staging area.
+1. **Resolves the target and checks the binding:** Emery reads what is current as above, refuses an ahead or diverged checkout, and refuses `proposal-stale` unless the target stands as it did when the item was staged.
+2. **Selects the base commit:**
+   - A **candidate** bootstraps a new target, with no base: the engine creates the repository and seals the root commit.
+   - An **amendment** starts from the commit its base revision was read at, which must still be current.
+3. **Writes `spec/`:** in a temporary worktree at `.emery/vcs/revision` over the base, or in the checkout of a repository created now.
+4. **Runs the secret gate:** Emery scans the three JSON documents for accidentally embedded credentials ([Security and sandboxing](security-and-sandbox.md#the-secret-gate-secret-detected)) before creating a commit.
+5. **Commits and moves the branch:** Emery creates a single commit, moves `emery/<target>` to it, removes the temporary worktree, and clears the staging area.
 
 Sealing never modifies your project's checked-out working tree or moves your active Git branch.
 
@@ -105,56 +165,13 @@ When sealing an amendment, the commit message also records summary trailers afte
 - `Retired: <count>`
 - `Parts: PART-002 orders changed, PART-004 export removed` (omitted when part definitions did not change)
 
-### The `emery/<id>` label branch
-
-The local branch `emery/<id>` (where `<id>` is the full 64-character revision digest) marks the revision's tip in the target repository. Immediately after `emery apply`, `emery/<id>` points to the `Revision <id>` commit. When you run [`emery build`](../reference/cli/build.md), Emery advances `emery/<id>` as each wave of slices is merged and verified.
-
----
-
-## How Emery resolves the current revision
-
-Before running `show`, `build`, `amend`, or `specify`, Emery inspects the target repository to determine its **standing** (`HEAD`, active revision, and branch position). It resolves the current revision in two steps:
-
-### 1. Cached label branch
-
-Emery reads the cached `current-revision` ID from `.emery/storage/` and checks whether the local branch `emery/<id>` exists in the target repository:
-
-- If `emery/<id>` exists and **descends from `HEAD`** (meaning `HEAD` is an ancestor of `emery/<id>`, or they point to the same commit), Emery reads `spec/{spec,design,plan}.json` from the `emery/<id>` commit and verifies that their SHA-256 digest matches `<id>`.
-- If `emery/<id>` exists but **does not descend from `HEAD`** (for example, you committed new changes on your main branch after sealing), Emery records the label as `behind` and falls back to inspecting `HEAD`.
-
-### 2. Direct `HEAD` tree inspection
-
-If no cached label branch stands ahead of `HEAD`—for example, in a fresh clone, after merging `emery/<id>` into your main branch, or after deleting an old label branch—Emery inspects `spec/` directly on the `HEAD` commit:
-
-- If `spec/` holds `spec.json`, `design.json`, and `plan.json` that parse as a valid, internally consistent revision, Emery uses that revision as the current revision regardless of whether a local `emery/<id>` branch exists.
-- If `spec/` does not exist on `HEAD` and a cached label branch was found behind `HEAD`, commands that require a sealed revision fail with `spec-not-generated` and advise you to merge or rebase `emery/<id>` onto `HEAD` (or seal a fresh revision).
-
-### Integrity checks and `spec-mismatch`
-
-The root-level `spec/` directory in the target repository belongs exclusively to Emery. Emery refuses with `spec-mismatch` in three situations:
-
-- **Non-revision files in `spec/`:** `spec/` contains extra files, subdirectories, or symlinks (such as `spec/notes.md`). Move user files elsewhere or into a nested path like `src/spec/`.
-- **Tampered files under a label:** The files in `spec/` at `emery/<id>` do not hash to `<id>`. Restore them with `git checkout emery/<id> -- spec/`.
-- **Hand-edited or conflicted merge on `HEAD`:** At an unlabelled `HEAD`, the three JSON files contain Git conflict markers, invalid JSON, or mismatched requirements and parts from two different branches. Keep one branch's `spec/` directory whole (`git checkout <branch> -- spec/`), commit the merge, and re-run the other branch's `emery amend`.
-
----
-
-## Revision lineages and `--fresh`
-
-When you evolve a specification with [`emery amend`](../reference/cli/amend.md) and seal it with `emery apply`, the new revision records the previous revision's ID in its top-level `parent` field. A revision whose `parent` is non-null forms a **lineage**.
-
-Once a repository holds a lineage, running bare `emery specify` (which generates a brand-new specification from scratch with `parent: null` and renumbers requirements from `REQ-001`) would discard your amendment history and requirement ID stability. To prevent accidental history loss, Emery refuses bare `emery specify` (and `emery apply` of a non-fresh candidate) with `lineage-exists`.
-
-You have two explicit paths forward:
-
-1. **Continue the lineage:** Run [`emery amend`](../reference/cli/amend.md) to stage an incremental change against the current revision, preserving existing `REQ-NNN` and `PART-NNN` identifiers.
-2. **Start a new lineage:** Run `emery specify --fresh` to intentionally stage a candidate marked `fresh`. When `emery apply` seals a fresh candidate, it commits over the repository's `HEAD` with `parent: null`, starting a new history while leaving all earlier `emery/<id>` branches intact.
+These trailers are history for people and for `emery build`'s resume. They never decide what is current.
 
 ---
 
 ## See also
 
-- [Glossary](../glossary.md) — definitions of revisions, candidates, amendments, labels, and lineages.
+- [Glossary](../glossary.md) — definitions of revisions, candidates, amendments, and the result branch.
 - [Synthesis, authority, and the technology boundary](synthesis-and-authority.md) — how `emery specify` and `emery amend` turn source claims into a revision.
-- [Wave-based builds and verification](wave-builds.md) — how `emery build` turns a sealed revision on `emery/<id>` into verified commits.
+- [Wave-based builds and verification](wave-builds.md) — how `emery build` turns a sealed revision on `emery/<target>` into verified commits.
 - [`emery apply` CLI reference](../reference/cli/apply.md) — flags, JSON output, and error codes for sealing.

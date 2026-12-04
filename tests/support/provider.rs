@@ -186,12 +186,6 @@ impl Provider {
         Self::answering(Vec::<String>::new())
     }
 
-    pub fn over(storage: Storage, answers: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        let mut provider = Self::answering(answers);
-        provider.storage = storage;
-        provider
-    }
-
     pub fn scoped(
         backends: Backends, scope: impl Into<String>,
         answers: impl IntoIterator<Item = impl Into<String>>,
@@ -219,7 +213,6 @@ impl Provider {
         let Self {
             storage,
             backends,
-            files,
             vcs,
             source,
             target,
@@ -228,7 +221,6 @@ impl Provider {
         let mut next = Self::answering(answers);
         next.storage = storage;
         next.backends = backends;
-        super::store::carry(&files, &next.files);
         next.source = source;
         next.target = target;
         next.vcs = vcs;

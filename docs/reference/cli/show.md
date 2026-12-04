@@ -46,7 +46,7 @@ emery show amendment                 # read the amendment staged by emery amend
 
 For `spec`, `design`, and `plan`, `emery show` operates in two modes:
 
-1. **Current revision (default, without `--staged`):** Reads the sealed revision from the target Git repository configured in `[target]` of [`emery.toml`](../config.md). Emery checks the cached `emery/<id>` branch first (if it descends from `HEAD`), and otherwise inspects `spec/` on the `HEAD` commit directly (so fresh clones and merged branches work without local `.emery/storage/` state).
+1. **Current revision (default, without `--staged`):** Reads what is current for the target configured in `[target]` of [`emery.toml`](../config.md): the tip of its result branch `emery/<target>` where the branch exists, else the commit the repository stands at, whatever the checkout holds beyond it. Nothing in `.emery/storage/` decides it, so a fresh clone reads the same. A grammar 11 pair there is read by `spec` and `design`, under front matter naming the grammar and the commit; `plan` and `schedule` are a grammar 10 revision's alone.
 2. **Staged candidate (`--staged`):** Reads the unsealed candidate revision staged in `.emery/storage/` by [`emery specify`](specify.md). This mode does not require or read a `[target]` table.
 
 ### Previewing the build schedule (`emery show schedule`)
@@ -85,7 +85,7 @@ revision: 9f8e7d6c…
 ---
 ```
 
-*(A revision's `parent` ID is omitted from the Markdown projection; inspect it via `--format json` under `document.parent` or on the `Revision <id>` commit message with `git log -1 --format=%B emery/<id>`.)*
+*(A revision's `parent` ID is omitted from the Markdown projection; inspect it via `--format json` under `document.parent` or on the `Revision <id>` commit message with `git log -1 --format=%B emery/<target>`.)*
 
 ---
 
@@ -119,11 +119,13 @@ When `--format json` is passed, `emery show` writes a single JSON object to `std
 | --- | --- | --- | --- |
 | `build-target-required` | `1` | Bare `emery show <spec\|design\|plan\|schedule>` was run with no `[target]` table in `--config` or `emery.toml`. | Pass `--staged` to view a staged candidate, or add `[target]` to `emery.toml`. |
 | `bad_request` | `1` | `emery show schedule --staged` was run. | Use `emery show plan --staged` to inspect the staged candidate's parts, or seal first with `emery apply`. |
-| `spec-not-generated` | `2` | No sealed revision exists in the target repository, or `emery/<id>` is behind `HEAD`. | Run `emery apply` if a candidate is staged, `emery specify --apply` to create one, or merge/rebase `emery/<id>` onto `HEAD`. |
+| `spec-not-generated` | `2` | The target holds no specification: its repository is absent or has no commit, or the commit holds no `spec/`. | Run `emery apply` if a candidate is staged, or `emery specify --apply` to create one. |
 | `nothing-staged` | `2` | `--staged` was passed with no staged candidate, or `emery show amendment` was run with no staged amendment. | Run `emery specify` (for `--staged`) or `emery amend` (for `amendment`) first. |
 | `amendment-pending` | `1` | `emery show <spec\|design\|plan> --staged` was run while an amendment (not a candidate) is staged. | Run `emery show amendment` to inspect the staged amendment. |
-| `spec-mismatch` | `1` | Root-level `spec/` in the target repository was modified by hand, holds extra files, or has unresolved merge conflicts. | Restore `git checkout emery/<revision> -- spec/` or keep one branch's `spec/` whole (`git checkout <branch> -- spec/`). |
-| `spec-outdated` | `1` | The revision or staged document uses an older `emery` grammar version. | Regenerate with `emery specify`. |
+| `spec-mismatch` | `1` | Grammar 10 documents at the target's commit were edited by hand or have unresolved merge conflicts. | Keep one line's `spec/` whole (`git checkout <branch> -- spec/`) on a branch you own, then select that commit. |
+| `spec-incomplete` / `spec-malformed` / `spec-unsupported` / `spec-ambiguous` | `1` | The target's `spec/` holds one pair document alone, a broken record, another grammar, or something beside the pair. | Fix what the message names on a branch you own, then select that commit. |
+| `bad_request` | `1` | `plan` or `schedule` was asked of a grammar 11 pair, which has none. | Use `emery show spec` or `emery show design`. |
+| `spec-outdated` | `1` | The staged document uses another `emery` grammar version. | Stage it again with `emery specify`. |
 | `server_error` | `3` | Stored revision blobs are missing, corrupted, or fail digest verification. | Re-run `emery specify` or `emery amend`. |
 
 ---

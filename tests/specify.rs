@@ -4,23 +4,29 @@
 
 mod support;
 
-use emery_adapter::source::{Claim, ClaimKind, Evidence, SourceContent};
+use emery_adapter::source::{ClaimKind, Evidence, SourceContent};
 use emery_engine::vcs::{REVISION, RevisionMessage, SPECIFICATION};
-use emery_engine::{REVISION_KEY, STAGED_CONTAINER, STAGED_KEY};
+use emery_engine::{STAGED_CONTAINER, STAGED_KEY};
 use omnia_sdk::{bad_gateway, bad_request};
 use omnia_test::SeenFormat;
 use omnia_test::host::Backends;
 use omnia_wasi_vcs::Error;
 use serde_json::Value;
+use support::files::document;
 use support::provider::{Provider, Rendezvous, claim, digest, evidence, requirement, retire};
 use support::storage::{Storage, container_empty, project_staged, staged};
-use support::store::{revision as revision_id, seed, written};
-use support::vcs::HEAD;
+use support::store::seed;
 use support::{cli, cli_ok, envelope_bytes, fail};
 
 const SOURCE: &str = "acme:source@1.0.0";
-// The target whose repository every sealed revision lives in: the project checkout.
+// The target whose repository every sealed revision lives in: one the
+// engine creates, a new target until a scenario seals into it.
+const CREATED_CONFIG: &str = "tests/build/created.toml";
+// The target a scenario reads an existing revision from: the project checkout.
 const PROJECT_CONFIG: &str = "tests/build/project.toml";
+// The repository the created target keeps, and its result branch.
+const TARGET_REPO: &str = "./.emery/vcs/repos/builder";
+const BRANCH: &str = "emery/builder";
 
 // The reference an adapter `name` is named by, and the source it binds.
 fn reference(name: &str) -> String {
@@ -130,11 +136,12 @@ fn separate_slicing(stems: &[(&str, &[&str])]) -> String {
 
 // --- journey ---
 
-// One `specify` with no prior verb, then `show`, then an identical re-run that
-// drafts again from the sources alone.
+// One `specify` with no prior verb, then `show`, then `apply` bootstrapping a
+// new target, then a re-run over the target it sealed, which is no longer
+// new and is refused before any source is extracted.
 #[tokio::test]
 async fn gen_spec() {
-    let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER, SPEC_ANSWER, DESIGN_ANSWER]);
+    let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
 
     // the first specify stages a candidate and seals nothing
     let resp = cli_ok(&provider, &["emery", "specify", SOURCE]).await;
@@ -147,16 +154,12 @@ async fn gen_spec() {
         ),
         "a first run has no revision to diff against"
     );
-    assert!(provider.storage.state(REVISION_KEY).await.is_none(), "nothing is committed yet");
+    assert!(provider.vcs.messages().is_empty(), "nothing is committed yet");
 
     // observe the gate and that nothing else lands
     let calls = provider.source.calls();
     assert_eq!(calls.len(), 1, "one source extracts");
-    assert_eq!(
-        calls[0].0,
-        guest("source"),
-        "the adapter dispatches as the guest its reference names"
-    );
+    assert_eq!(calls[0].0, guest("source"), "it dispatches as the guest its reference names");
     drop(calls);
     assert!(
         provider.storage.list_objects("adapters").await.is_empty(),
@@ -191,24 +194,27 @@ async fn gen_spec() {
     );
     let envelope = fail(
         &provider,
-        &["emery", "show", "spec", "--config", PROJECT_CONFIG],
+        &["emery", "show", "spec", "--config", CREATED_CONFIG],
         2,
         "spec-not-generated",
     )
     .await;
+    assert_message(&envelope, &format!("`{TARGET_REPO}` has no commit"));
     assert_message(&envelope, &format!("candidate `{id}` is staged"));
     assert!(
         envelope["hint"].as_str().unwrap_or("").contains("emery apply"),
         "the hint names the seal: {envelope}"
     );
 
-    // apply seals it: the documents land under `spec/` in the repository and the slot clears
-    let resp = cli_ok(&provider, &["emery", "apply", "--config", PROJECT_CONFIG]).await;
+    // apply seals it: the documents land under `spec/` as the root commit of
+    // the repository the engine creates, its result branch moved there, and
+    // the slot clears
+    let resp = cli_ok(&provider, &["emery", "apply", "--config", CREATED_CONFIG]).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
-        format!("sealed revision {id} as emery/{id} at Revision\n")
+        format!("sealed revision {id} on {BRANCH} at Revision\n  repository {TARGET_REPO}\n")
     );
-    assert_eq!(committed(&provider.storage).await, id, "the candidate is the current revision");
+    assert_eq!(committed(&provider), id, "the candidate is the current revision");
     assert_eq!(committed_document(&provider, "spec"), spec);
     assert_eq!(committed_document(&provider, "design"), design);
     assert_eq!(committed_document(&provider, "plan"), plan);
@@ -218,10 +224,12 @@ async fn gen_spec() {
         "the candidate is pruned"
     );
 
-    // the JSON envelope carries the revision, the projection, and the document
+    // the JSON envelope carries the revision, the projection, and the
+    // document, read at the result branch's tip
+    sealed_on_branch(&provider);
     let resp = cli_ok(
         &provider,
-        &["emery", "--format", "json", "show", "spec", "--config", PROJECT_CONFIG],
+        &["emery", "--format", "json", "show", "spec", "--config", CREATED_CONFIG],
     )
     .await;
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
@@ -232,19 +240,21 @@ async fn gen_spec() {
     assert_eq!(envelope["document"], document, "the envelope carries the typed document");
     fail(&provider, &["emery", "show", "spec", "--staged"], 2, "nothing-staged").await;
 
-    // an identical re-run drafts again and stages the same bytes beside the revision
-    let resp = cli_ok(&provider, &["emery", "specify", SOURCE, "--config", PROJECT_CONFIG]).await;
-    let stdout = String::from_utf8_lossy(&resp.stdout);
-    assert_eq!(
-        stdout,
-        format!(
-            "staged candidate {id}\n  plan: 1 part in 1 wave, widest 1\n  diff vs {id}: none \
-             (byte-stable)\n  nothing sealed; `emery apply` seals it\n"
-        ),
-        "the one-stem plan is one part in one wave"
+    // a re-run over the target it sealed is refused: the target is no longer new
+    sealed_on_branch(&provider);
+    let envelope = fail(
+        &provider,
+        &["emery", "specify", SOURCE, "--config", CREATED_CONFIG],
+        1,
+        "spec-legacy",
+    )
+    .await;
+    assert_message(
+        &envelope,
+        &format!("result branch `{BRANCH}` at `Revision-commit` holds grammar 10 revision `{id}`"),
     );
-    assert_eq!(staged(&provider.storage).await, id, "the same revision keeps its id");
-    assert_eq!(committed(&provider.storage).await, id, "the sealed revision stands");
+    assert_eq!(provider.source.calls().len(), 1, "no source is extracted the second time");
+    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "nothing is staged");
 
     provider.model.assert_exhausted();
 }
@@ -900,377 +910,6 @@ async fn same_stem_split() {
 
 // --- regeneration ---
 
-// Every subject is drafted again and nothing of the outgoing revision reaches
-// the model; text reports a one-line diff summary while JSON carries the entries.
-#[tokio::test]
-async fn remine_candidate() {
-    // first run: a greeting, a session timeout, and a legacy export
-    let first_grouping = separate_grouping(3);
-    let first_slicing = separate_slicing(&[
-        ("greeting", &["REQ-001"]),
-        ("session", &["REQ-002"]),
-        ("legacy", &["REQ-003"]),
-    ]);
-    let mut provider = Provider::answering([
-        first_grouping.as_str(),
-        REMINE_FIRST,
-        DESIGN_ANSWER,
-        first_slicing.as_str(),
-    ]);
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(docs_evidence(&[
-            ("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            ("session.timeout", "Sessions time out after an hour."),
-            ("legacy.export", "Exports ship nightly."),
-        ])),
-    );
-    cli_ok(
-        &provider,
-        &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
-    )
-    .await;
-    let first = committed(&provider.storage).await;
-
-    // second run: the greeting changed, the export gone, the overview following it
-    let second_design = DESIGN_ANSWER.replace("hello", "howdy");
-    let second_grouping = separate_grouping(2);
-    let second_slicing = separate_slicing(&[("greeting", &["REQ-001"]), ("session", &["REQ-002"])]);
-    let mut provider = provider.continuing([
-        second_grouping.as_str(),
-        REMINE_SECOND,
-        second_design.as_str(),
-        second_slicing.as_str(),
-    ]);
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(docs_evidence(&[
-            ("greeting.behaviour", "GET /greeting returns the static string 'howdy'."),
-            ("session.timeout", "Sessions time out after an hour."),
-        ])),
-    );
-    let resp = cli_ok(
-        &provider,
-        &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
-    )
-    .await;
-
-    // observe the summary, the swap, and the prune
-    let stdout = String::from_utf8_lossy(&resp.stdout);
-    assert_eq!(
-        stdout.lines().count(),
-        4,
-        "a changed run prints the candidate, the plan's shape, one summary line, and the seal: \
-         {stdout}"
-    );
-    assert!(
-        stdout.contains("  plan: 2 parts in 1 wave, widest 2\n"),
-        "two independent parts are one wave: {stdout}"
-    );
-    assert!(
-        stdout.contains(&format!(
-            "diff vs {first}: spec +0 -1 ~1 preamble, design +0 -0 ~1, plan +0 -1 ~0"
-        )),
-        "the summary counts the changes: {stdout}"
-    );
-    assert!(!stdout.contains("REQ-"), "no per-requirement entry rides text mode: {stdout}");
-    assert!(!stdout.contains("PART-"), "no per-part entry rides text mode: {stdout}");
-
-    let seen = provider.model.seen();
-    let SeenFormat::Schema { name, .. } = &seen[0].format else {
-        panic!("one source over two stems is grouped by the model");
-    };
-    assert_eq!(name, "grouping");
-    let request = seen[1].messages.join("\n");
-    assert!(request.contains("- REQ-001 `greeting.behaviour`"), "{request}");
-    assert!(request.contains("- REQ-002 `session.timeout`"), "{request}");
-    assert!(!request.contains("Unchanged"), "nothing stands in from the outgoing run: {request}");
-
-    let second = revision_id(
-        &written(&provider.files, "spec"),
-        &written(&provider.files, "design"),
-        &written(&provider.files, "plan"),
-    );
-    assert_ne!(first, second, "changed documents commit a new revision");
-    assert_eq!(
-        committed(&provider.storage).await,
-        second,
-        "the pointer names what is under `spec/`"
-    );
-    assert!(stdout.contains(&format!("  sealed revision {second} as emery/{second}")), "{stdout}");
-    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the seal clears the slot");
-    let spec = shown_sealed(&provider, "spec").await;
-    assert!(spec.contains("howdy"), "{spec}");
-    assert!(spec.contains("ID: REQ-002\n") && spec.contains("it times out"), "{spec}");
-    assert!(!spec.contains("REQ-003"), "{spec}");
-    provider.model.assert_exhausted();
-}
-
-// The second run changes the greeting, adds an audit requirement and a `type`
-// claim, and drops both preambles.
-#[tokio::test]
-async fn diff_envelope() {
-    let second_spec = r#"{"preamble": [], "requirements": [
-        {"subject": "greeting.behaviour", "scenarios": [{"name": "Greeting", "when": "`/greeting` is requested", "then": "the response is `howdy`"}]},
-        {"subject": "access.audit", "scenarios": [{"name": "Audit", "when": "access occurs", "then": "it is audited"}]}
-    ]}"#;
-    let second_design = r#"{"preamble": [], "sections": [
-        {"kind": "overview", "blocks": [{"text": "One static `GET /greeting` endpoint returning `'howdy'`."}]},
-        {"kind": "domain-model", "blocks": [{"type": {"key": "greeting.type", "role": "data"}}]}
-    ]}"#;
-    let second_grouping = separate_grouping(2);
-    let second_slicing = r#"{"preamble": [], "parts": [
-        {"name": "greeting", "requirements": ["REQ-001"], "types": ["greeting.type"]},
-        {"name": "access", "requirements": ["REQ-002"]}
-    ]}"#;
-    let mut provider = Provider::answering([
-        SPEC_ANSWER,
-        DESIGN_ANSWER,
-        second_grouping.as_str(),
-        second_spec,
-        second_design,
-        second_slicing,
-    ]);
-    cli_ok(
-        &provider,
-        &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
-    )
-    .await;
-    let first = committed(&provider.storage).await;
-
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'howdy'."),
-            requirement("access.audit", "Access is audited."),
-            claim(
-                ClaimKind::Type,
-                "greeting.type",
-                ("signature", "interface Greeting { text: string }"),
-            ),
-        ])),
-    );
-    let resp = cli_ok(
-        &provider,
-        &["emery", "--format", "json", "specify", &reference("docs"), "--config", PROJECT_CONFIG],
-    )
-    .await;
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    let diff = &envelope["diff"];
-    assert_eq!(diff["from"], first, "{envelope}");
-    assert!(diff.get("documents").is_none(), "the diff is typed, not by file: {envelope}");
-    assert_eq!(diff["spec"]["preamble"], serde_json::json!(true), "{envelope}");
-    assert_eq!(
-        diff["spec"]["added"],
-        serde_json::json!([{"id": "REQ-002", "subject": "access.audit"}]),
-        "{envelope}"
-    );
-    assert_eq!(diff["spec"]["removed"], serde_json::json!([]), "{envelope}");
-    assert_eq!(
-        diff["spec"]["retired"],
-        serde_json::json!([]),
-        "a candidate drafted apart retires nothing: {envelope}"
-    );
-    assert_eq!(
-        diff["spec"]["changed"],
-        serde_json::json!([{
-            "id": "REQ-001",
-            "subject": "greeting.behaviour",
-            "fields": ["body", "scenarios"],
-        }]),
-        "{envelope}"
-    );
-    assert_eq!(diff["design"]["preamble"], serde_json::json!(true), "{envelope}");
-    assert_eq!(diff["design"]["changed"], serde_json::json!(["overview"]), "{envelope}");
-    assert_eq!(diff["design"]["added"], serde_json::json!(["domain-model"]), "{envelope}");
-    assert_eq!(diff["design"]["removed"], serde_json::json!([]), "{envelope}");
-    assert_eq!(diff["plan"]["preamble"], serde_json::json!(false), "{envelope}");
-    assert_eq!(
-        diff["plan"]["added"],
-        serde_json::json!([{"id": "PART-002", "name": "access"}]),
-        "{envelope}"
-    );
-    assert_eq!(diff["plan"]["removed"], serde_json::json!([]), "{envelope}");
-    assert_eq!(
-        diff["plan"]["changed"],
-        serde_json::json!([{"id": "PART-001", "name": "greeting", "fields": ["types"]}]),
-        "the greeting part now owns the new type: {envelope}"
-    );
-    provider.model.assert_exhausted();
-}
-
-// The second run extracts the same two requirements in the other order, so
-// the position ids swap; each is matched to its displaced self by the stem
-// and the anchor it cites — one range shifted by a line, still overlapping —
-// and reads as a change of `id` naming the id it carried, never as a removal
-// and an addition.
-#[tokio::test]
-async fn remine_reordered() {
-    let grouping = separate_grouping(2);
-    let first_slicing = separate_slicing(&[("greeting", &["REQ-001"]), ("session", &["REQ-002"])]);
-    let mut provider = Provider::answering([
-        grouping.as_str(),
-        REMINE_SECOND,
-        DESIGN_ANSWER,
-        first_slicing.as_str(),
-    ]);
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            anchored(
-                "greeting.behaviour",
-                "GET /greeting returns 'howdy'.",
-                "src/greeting.ts#L3-L9",
-            ),
-            anchored("session.timeout", "Sessions time out after an hour.", "src/session.ts#L4-L8"),
-        ])),
-    );
-    cli_ok(
-        &provider,
-        &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
-    )
-    .await;
-    let first = committed(&provider.storage).await;
-
-    let second_slicing = separate_slicing(&[("session", &["REQ-001"]), ("greeting", &["REQ-002"])]);
-    let mut provider = provider.continuing([
-        grouping.as_str(),
-        REMINE_SECOND,
-        DESIGN_ANSWER,
-        second_slicing.as_str(),
-    ]);
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            anchored("session.timeout", "Sessions time out after an hour.", "src/session.ts#L5-L9"),
-            anchored(
-                "greeting.behaviour",
-                "GET /greeting returns 'howdy'.",
-                "src/greeting.ts#L3-L9",
-            ),
-        ])),
-    );
-    let resp = cli_ok(
-        &provider,
-        &["emery", "--format", "json", "specify", &reference("docs"), "--config", PROJECT_CONFIG],
-    )
-    .await;
-
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    let diff = &envelope["diff"];
-    assert_eq!(diff["from"], first, "{envelope}");
-    assert_eq!(diff["spec"]["added"], serde_json::json!([]), "{envelope}");
-    assert_eq!(diff["spec"]["removed"], serde_json::json!([]), "{envelope}");
-    assert_eq!(
-        diff["spec"]["changed"],
-        serde_json::json!([
-            {"id": "REQ-001", "subject": "session.timeout", "was": "REQ-002", "fields": ["id", "sources"]},
-            {"id": "REQ-002", "subject": "greeting.behaviour", "was": "REQ-001", "fields": ["id"]},
-        ]),
-        "each requirement is matched where it anchors and reads as a moved id: {envelope}"
-    );
-    let id = envelope["revision"].as_str().expect("staged revision id").to_owned();
-    let spec: Value =
-        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
-            .expect("the staged spec is JSON");
-    assert_eq!(
-        spec["requirements"][0]["sources"],
-        serde_json::json!([{"source": "docs", "claim": "session.timeout", "path": "src/session.ts#L5-L9"}]),
-        "the citation carries the anchor: {spec}"
-    );
-    provider.model.assert_exhausted();
-}
-
-// Two requirements under one stem whose anchors meet, re-mined with the ids
-// shifted: the timeout's anchor has grown over the lines the renewal's held,
-// so the renewal's first candidate is the one the timeout takes; it pairs
-// with its own next rather than reading as a removal and an addition.
-#[tokio::test]
-async fn remine_contended_anchor() {
-    let grouping = separate_grouping(3);
-    let first_slicing =
-        separate_slicing(&[("session", &["REQ-001", "REQ-002"]), ("greeting", &["REQ-003"])]);
-    let mut provider = Provider::answering([
-        grouping.as_str(),
-        REMINE_SESSION,
-        DESIGN_ANSWER,
-        first_slicing.as_str(),
-    ]);
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            anchored("session.timeout", "Sessions time out after an hour.", "src/session.ts#L1-L3"),
-            anchored(
-                "session.renewal",
-                "Renewing a session restarts its hour.",
-                "src/session.ts#L4-L8",
-            ),
-            anchored(
-                "greeting.behaviour",
-                "GET /greeting returns 'howdy'.",
-                "src/greeting.ts#L3-L9",
-            ),
-        ])),
-    );
-    cli_ok(
-        &provider,
-        &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
-    )
-    .await;
-    let first = committed(&provider.storage).await;
-
-    let second_slicing =
-        separate_slicing(&[("greeting", &["REQ-001"]), ("session", &["REQ-002", "REQ-003"])]);
-    let mut provider = provider.continuing([
-        grouping.as_str(),
-        REMINE_SESSION,
-        DESIGN_ANSWER,
-        second_slicing.as_str(),
-    ]);
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            anchored(
-                "greeting.behaviour",
-                "GET /greeting returns 'howdy'.",
-                "src/greeting.ts#L3-L9",
-            ),
-            anchored("session.timeout", "Sessions time out after an hour.", "src/session.ts#L1-L6"),
-            anchored(
-                "session.renewal",
-                "Renewing a session restarts its hour.",
-                "src/session.ts#L7-L10",
-            ),
-        ])),
-    );
-    let resp = cli_ok(
-        &provider,
-        &["emery", "--format", "json", "specify", &reference("docs"), "--config", PROJECT_CONFIG],
-    )
-    .await;
-
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    let diff = &envelope["diff"];
-    assert_eq!(diff["from"], first, "{envelope}");
-    assert_eq!(diff["spec"]["added"], serde_json::json!([]), "{envelope}");
-    assert_eq!(diff["spec"]["removed"], serde_json::json!([]), "{envelope}");
-    assert_eq!(
-        diff["spec"]["changed"],
-        serde_json::json!([
-            {"id": "REQ-001", "subject": "greeting.behaviour", "was": "REQ-003", "fields": ["id"]},
-            {"id": "REQ-002", "subject": "session.timeout", "was": "REQ-001", "fields": ["id", "sources"]},
-            {"id": "REQ-003", "subject": "session.renewal", "was": "REQ-002", "fields": ["id", "sources"]},
-        ]),
-        "a requirement whose first candidate is taken pairs with its next: {envelope}"
-    );
-    provider.model.assert_exhausted();
-}
-
-// A requirement claim anchored at `path`.
-fn anchored(subject: &str, statement: &str, path: &str) -> Claim {
-    requirement(subject, statement).at(path)
-}
-
 fn sliced_evidence() -> Evidence {
     evidence(vec![
         requirement("auth.login", "Users sign in with a credential."),
@@ -1299,58 +938,6 @@ fn docs_evidence(requirements: &[(&str, &str)]) -> Evidence {
     evidence(claims)
 }
 
-// Out of requirement order on purpose: drafts are keyed by subject.
-const REMINE_FIRST: &str = r#"{
-  "preamble": ["The docs describe a greeting, a session timeout, and a legacy export."],
-  "requirements": [
-    {
-      "subject": "legacy.export",
-      "scenarios": [{"name": "Export", "when": "exports are produced", "then": "they ship nightly"}]
-    },
-    {
-      "subject": "greeting.behaviour",
-      "scenarios": [{"name": "Greeting", "when": "the greeting is requested", "then": "the response is hello"}]
-    },
-    {
-      "subject": "session.timeout",
-      "scenarios": [{"name": "Timeout", "when": "a session is idle for an hour", "then": "it times out"}]
-    }
-  ]
-}"#;
-
-// The timeout's scenario word for word, so it is not a change.
-const REMINE_SECOND: &str = r#"{
-  "preamble": ["The docs describe a greeting and a session timeout."],
-  "requirements": [
-    {
-      "subject": "greeting.behaviour",
-      "scenarios": [{"name": "Greeting", "when": "the greeting is requested", "then": "the response is howdy"}]
-    },
-    {
-      "subject": "session.timeout",
-      "scenarios": [{"name": "Timeout", "when": "a session is idle for an hour", "then": "it times out"}]
-    }
-  ]
-}"#;
-
-// Two session requirements beside the greeting, answered to both runs.
-const REMINE_SESSION: &str = r#"{
-  "preamble": ["The docs describe a greeting and a session that times out and renews."],
-  "requirements": [
-    {
-      "subject": "greeting.behaviour",
-      "scenarios": [{"name": "Greeting", "when": "the greeting is requested", "then": "the response is howdy"}]
-    },
-    {
-      "subject": "session.timeout",
-      "scenarios": [{"name": "Timeout", "when": "a session is idle for an hour", "then": "it times out"}]
-    },
-    {
-      "subject": "session.renewal",
-      "scenarios": [{"name": "Renewal", "when": "a session is renewed", "then": "its hour restarts"}]
-    }
-  ]
-}"#;
 // --- extraction ---
 
 // Invalid adapter output is an internal error, not the operator's.
@@ -2054,7 +1641,7 @@ async fn design_schema() {
 }
 
 // A `type` claim without an id is keyed by its path with the line anchor
-// stripped, so two runs that re-anchor the same declaration commit
+// stripped, so two runs that re-anchor the same declaration stage
 // byte-identical designs.
 #[tokio::test]
 async fn type_reanchored() {
@@ -2075,22 +1662,14 @@ async fn type_reanchored() {
 
     let mut provider = Provider::answering([SPEC_ANSWER, design]);
     provider.source.evidence.insert("docs".to_string(), evidence("L1-L4"));
-    cli_ok(
-        &provider,
-        &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
-    )
-    .await;
-    let id = committed(&provider.storage).await;
-    let first = committed_document(&provider, "design");
+    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
+    let id = staged(&provider.storage).await;
+    let first = staged_document(&provider.storage, &id, "design.json").await;
 
     let mut provider = provider.continuing([SPEC_ANSWER, design]);
     provider.source.evidence.insert("docs".to_string(), evidence("L10-L14"));
-    let resp =
-        cli_ok(&provider, &["emery", "specify", &reference("docs"), "--config", PROJECT_CONFIG])
-            .await;
+    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
 
-    let stdout = String::from_utf8_lossy(&resp.stdout);
-    assert!(stdout.contains("none (byte-stable)"), "{stdout}");
     assert_eq!(staged(&provider.storage).await, id, "the re-anchored run keeps its id");
     assert_eq!(
         staged_document(&provider.storage, &id, "design.json").await,
@@ -2381,54 +1960,6 @@ async fn contract_message() {
         draft.contains("— Message: greeting.requested\n"),
         "the outline carries the message: {draft}"
     );
-    provider.model.assert_exhausted();
-}
-
-// The second run binds the same requirement to a message where the first
-// bound a route, and nothing else moves: the diff names the trigger alone.
-#[tokio::test]
-async fn diff_trigger() {
-    let apis = design_with_apis();
-    let mut provider =
-        Provider::answering([SPEC_ANSWER, apis.as_str(), SPEC_ANSWER, apis.as_str()]);
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            claim(ClaimKind::Contract, "greeting", ("route", "GET /greeting")),
-        ])),
-    );
-    cli_ok(
-        &provider,
-        &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
-    )
-    .await;
-    let first = committed(&provider.storage).await;
-
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            claim(ClaimKind::Contract, "greeting", ("message", "greeting.requested")),
-        ])),
-    );
-    let resp = cli_ok(
-        &provider,
-        &["emery", "--format", "json", "specify", &reference("docs"), "--config", PROJECT_CONFIG],
-    )
-    .await;
-
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    let diff = &envelope["diff"];
-    assert_eq!(diff["from"], first, "{envelope}");
-    assert_eq!(diff["spec"]["added"], serde_json::json!([]), "{envelope}");
-    assert_eq!(diff["spec"]["removed"], serde_json::json!([]), "{envelope}");
-    assert_eq!(
-        diff["spec"]["changed"],
-        serde_json::json!([{"id": "REQ-001", "subject": "greeting.behaviour", "fields": ["trigger"]}]),
-        "{envelope}"
-    );
-    assert_eq!(diff["plan"]["changed"], serde_json::json!([]), "{envelope}");
     provider.model.assert_exhausted();
 }
 
@@ -3801,46 +3332,6 @@ mod store {
     }
 
     #[tokio::test]
-    async fn corrupt_current() {
-        for bytes in [&b"0123456789abcdef"[..], &b"\xff\xfe"[..]] {
-            let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
-            provider.storage.insert_state(REVISION_KEY, bytes).await;
-            fail(
-                &provider,
-                &["emery", "show", "spec", "--config", PROJECT_CONFIG],
-                2,
-                "spec-not-generated",
-            )
-            .await;
-
-            let resp = cli_ok(
-                &provider,
-                &["emery", "specify", &reference("docs"), "--config", PROJECT_CONFIG],
-            )
-            .await;
-            let stdout = String::from_utf8_lossy(&resp.stdout);
-            assert!(!stdout.contains("diff vs"), "a corrupt pointer yields no diff: {stdout}");
-            let id = staged(&provider.storage).await;
-            assert!(
-                provider
-                    .storage
-                    .object(STAGED_CONTAINER, &format!("{id}/spec.json"))
-                    .await
-                    .is_some()
-            );
-
-            cli_ok(&provider, &["emery", "apply", "--config", PROJECT_CONFIG]).await;
-            assert_eq!(
-                committed(&provider.storage).await,
-                id,
-                "the seal swaps over the corruption"
-            );
-            cli_ok(&provider, &["emery", "show", "spec", "--config", PROJECT_CONFIG]).await;
-            provider.model.assert_exhausted();
-        }
-    }
-
-    #[tokio::test]
     async fn corrupt_staged() {
         for bytes in [&b"0123456789abcdef"[..], &b"\xff\xfe"[..]] {
             let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
@@ -3857,16 +3348,13 @@ mod store {
         }
     }
 
+    // A revision the result branch holds whose documents were edited by
+    // hand reads as no revision and is refused rather than served or drafted
+    // over, and is shown again once restored.
     #[tokio::test]
     async fn tampered_revision() {
-        let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
-        cli_ok(
-            &provider,
-            &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
-        )
-        .await;
-        let id = committed(&provider.storage).await;
-        let sealed = committed_document(&provider, "spec");
+        let provider = Provider::idle();
+        seed(&provider.files, SPEC, DESIGN, PLAN);
         provider.write_project(&format!("{REVISION}/{SPECIFICATION}/spec.json"), "{}\n");
         for _ in 0..3 {
             provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
@@ -3881,13 +3369,10 @@ mod store {
         .await;
         assert_message(
             &envelope,
-            &format!("labelled `emery/{id}`, does not match revision `{id}`"),
+            &format!("`spec/` at commit `{LABELLED}` holds documents that read as no revision"),
         );
         assert!(
-            envelope["hint"]
-                .as_str()
-                .unwrap_or("")
-                .contains("git checkout emery/<revision> -- spec/"),
+            envelope["hint"].as_str().unwrap_or("").contains("git checkout <branch> -- spec/"),
             "{envelope}"
         );
         fail(
@@ -3897,13 +3382,19 @@ mod store {
             "spec-mismatch",
         )
         .await;
+        assert!(provider.source.calls().is_empty(), "no source is extracted over it");
         assert!(provider.storage.state(STAGED_KEY).await.is_none(), "nothing is staged over it");
 
-        provider.write_project(&format!("{REVISION}/{SPECIFICATION}/spec.json"), &sealed);
-        assert!(shown_sealed(&provider, "spec").await.contains("hello"), "show renders it again");
-        provider.model.assert_exhausted();
+        provider.write_project(&format!("{REVISION}/{SPECIFICATION}/spec.json"), SPEC);
+        assert!(
+            shown_sealed(&provider, "spec").await.contains("Users sign in with a credential."),
+            "show renders it again"
+        );
     }
 
+    // A `spec/` of the operator's own, holding no pair, is no target to
+    // read or bootstrap: both are refused `spec-ambiguous` naming what it
+    // holds, and a run naming no target still stages.
     #[tokio::test]
     async fn spec_occupied() {
         let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
@@ -3913,15 +3404,15 @@ mod store {
             &provider,
             &["emery", "show", "spec", "--config", PROJECT_CONFIG],
             1,
-            "spec-mismatch",
+            "spec-ambiguous",
         )
         .await;
-        assert_message(&envelope, "holds `openapi.yaml`, where the three documents");
+        assert_message(&envelope, "holds `openapi.yaml` and no specification pair");
         fail(
             &provider,
             &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
             1,
-            "spec-mismatch",
+            "spec-ambiguous",
         )
         .await;
         assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
@@ -3932,47 +3423,39 @@ mod store {
         provider.model.assert_exhausted();
     }
 
+    // Documents stamped with a grammar this engine reads neither as a pair
+    // nor as grammar 10 are refused `spec-unsupported` whether shown or
+    // drafted over, and the hint never says to regenerate them.
     #[tokio::test]
     async fn spec_outdated() {
-        let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
-        let outdated = seed(
+        let provider = Provider::idle();
+        seed(
             &provider.files,
             br#"{"emery": 1, "requirements": []}"#,
             br#"{"emery": 1, "sections": []}"#,
             br#"{"emery": 1, "slices": []}"#,
         );
 
-        let envelope = fail(
-            &provider,
-            &["emery", "show", "spec", "--config", PROJECT_CONFIG],
-            1,
-            "spec-outdated",
-        )
-        .await;
-        assert_message(&envelope, "grammar 1");
-        assert!(
-            envelope["hint"].as_str().unwrap_or("").contains("emery specify"),
-            "the hint names the way out: {envelope}"
-        );
-
-        let resp = cli_ok(
-            &provider,
-            &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
-        )
-        .await;
-        let stdout = String::from_utf8_lossy(&resp.stdout);
-        assert!(
-            !stdout.contains("diff vs"),
-            "an outdated outgoing revision yields no diff: {stdout}"
-        );
-        let id = committed(&provider.storage).await;
-        assert_ne!(id, outdated, "the regenerated revision is current");
-        cli_ok(&provider, &["emery", "show", "spec", "--config", PROJECT_CONFIG]).await;
-        provider.model.assert_exhausted();
+        for argv in [
+            vec!["emery", "show", "spec", "--config", PROJECT_CONFIG],
+            vec!["emery", "specify", SOURCE, "--apply", "--config", PROJECT_CONFIG],
+        ] {
+            let envelope = fail(&provider, &argv, 1, "spec-unsupported").await;
+            assert_message(&envelope, "stamped emery grammar 1; this reads 11");
+            let hint = envelope["hint"].as_str().unwrap_or("");
+            assert!(hint.contains("update emery"), "{argv:?}: {envelope}");
+            assert!(!hint.contains("emery specify"), "{argv:?}: {envelope}");
+        }
+        assert!(provider.source.calls().is_empty(), "no source is extracted");
     }
 
+    // A target holding a grammar 10 revision is not new, whatever its
+    // history: `specify` and `specify --apply` are refused `spec-legacy`
+    // before any source is extracted, naming the revision, and the hint
+    // names the grammar 11 pair to write rather than starting over. A run
+    // naming no target reads no repository.
     #[tokio::test]
-    async fn existing_lineage() {
+    async fn existing_revision() {
         let provider = Provider::idle();
         let held = seed(&provider.files, &lineage(), DESIGN, PLAN);
 
@@ -3980,92 +3463,19 @@ mod store {
             vec!["emery", "specify", SOURCE, "--config", PROJECT_CONFIG],
             vec!["emery", "specify", SOURCE, "--apply", "--config", PROJECT_CONFIG],
         ] {
-            let envelope = fail(&provider, &argv, 1, "lineage-exists").await;
-            assert_message(&envelope, &format!("the current revision `{held}` amends `{EARLIER}`"));
+            let envelope = fail(&provider, &argv, 1, "spec-legacy").await;
+            assert_message(&envelope, &format!("holds grammar 10 revision `{held}`"));
             let hint = envelope["hint"].as_str().expect("a hint");
-            assert!(hint.contains("emery amend"), "{argv:?}: {envelope}");
-            assert!(hint.contains("emery specify --fresh"), "{argv:?}: {envelope}");
+            assert!(hint.contains("write a grammar 11 pair"), "{argv:?}: {envelope}");
+            assert!(!hint.contains("--fresh"), "{argv:?}: {envelope}");
         }
         assert!(provider.source.calls().is_empty(), "no source is extracted");
         assert!(provider.storage.state(STAGED_KEY).await.is_none(), "nothing is staged");
-
-        let provider = Provider::idle();
-        seed(
-            &provider.files,
-            format!(r#"{{"emery": 1, "parent": "{EARLIER}", "requirements": []}}"#).as_bytes(),
-            br#"{"emery": 1, "sections": []}"#,
-            br#"{"emery": 1, "slices": []}"#,
-        );
-        fail(
-            &provider,
-            &["emery", "specify", SOURCE, "--config", PROJECT_CONFIG],
-            1,
-            "lineage-exists",
-        )
-        .await;
 
         let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
         seed(&provider.files, &lineage(), DESIGN, PLAN);
         cli_ok(&provider, &["emery", "specify", SOURCE]).await;
         assert!(provider.vcs.calls().is_empty(), "a run with no target reads no repository");
-        provider.model.assert_exhausted();
-    }
-
-    #[tokio::test]
-    async fn specify_fresh() {
-        let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
-        let outgoing = seed(&provider.files, &lineage(), DESIGN, PLAN);
-
-        let resp =
-            cli_ok(&provider, &["emery", "specify", SOURCE, "--fresh", "--config", PROJECT_CONFIG])
-                .await;
-
-        let id = staged(&provider.storage).await;
-        let stdout = String::from_utf8_lossy(&resp.stdout);
-        assert!(stdout.starts_with(&format!("staged candidate {id} (fresh)\n")), "{stdout}");
-        assert!(stdout.contains(&format!("  diff vs {outgoing}: ")), "{stdout}");
-        assert!(stdout.ends_with("  nothing sealed; `emery apply` seals it\n"), "{stdout}");
-        let record: Value = serde_json::from_slice(
-            &provider.storage.state(STAGED_KEY).await.expect("staged record"),
-        )
-        .expect("staged record JSON");
-        assert_eq!(record["fresh"], true, "the record marks the candidate fresh: {record}");
-
-        cli_ok(&provider, &["emery", "apply", "--config", PROJECT_CONFIG]).await;
-        assert_eq!(committed(&provider.storage).await, id);
-        let message =
-            RevisionMessage::parse(&provider.vcs.messages()[0]).expect("a revision message");
-        assert_eq!(message.parent, None, "a fresh seal records no parent");
-        assert_eq!(message.base.as_deref(), Some(HEAD), "sealed over the head");
-        provider.model.assert_exhausted();
-
-        let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
-        seed(&provider.files, &lineage(), DESIGN, PLAN);
-        let resp = cli_ok(
-            &provider,
-            &[
-                "emery",
-                "--format",
-                "json",
-                "specify",
-                SOURCE,
-                "--fresh",
-                "--config",
-                PROJECT_CONFIG,
-            ],
-        )
-        .await;
-        let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-        assert_eq!(envelope["revision"], id, "{envelope}");
-        assert_eq!(envelope["fresh"], true, "{envelope}");
-        assert_eq!(envelope["staged"], true, "{envelope}");
-        assert_eq!(envelope["diff"]["from"], outgoing, "{envelope}");
-        provider.model.assert_exhausted();
-
-        let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
-        let resp = cli_ok(&provider, &["emery", "specify", SOURCE, "--fresh"]).await;
-        let stdout = String::from_utf8_lossy(&resp.stdout);
-        assert!(stdout.starts_with(&format!("staged candidate {id} (fresh)\n")), "{stdout}");
         provider.model.assert_exhausted();
     }
 
@@ -4109,12 +3519,11 @@ mod store {
         );
         assert!(shown(&beta, "spec").await.contains("howdy"), "beta shows its own revision");
 
-        cli_ok(&alpha, &["emery", "apply", "--config", PROJECT_CONFIG]).await;
-        assert!(shared.state(REVISION_KEY).await.is_none(), "no unprefixed current id exists");
-        assert_eq!(
-            shared.state(&format!("alpha/{REVISION_KEY}")).await.as_deref(),
-            Some(id_alpha.as_bytes()),
-            "alpha sealed its own candidate"
+        cli_ok(&alpha, &["emery", "apply", "--config", CREATED_CONFIG]).await;
+        assert_eq!(committed(&alpha), id_alpha, "alpha sealed its own candidate");
+        assert!(
+            shared.state(&format!("alpha/{STAGED_KEY}")).await.is_none(),
+            "alpha's slot is cleared"
         );
         assert_eq!(project_staged(shared, "beta").await, id_beta, "beta's candidate stands");
 
@@ -4128,9 +3537,21 @@ fn assert_message(envelope: &Value, fragment: &str) {
     assert!(message.contains(fragment), "expected `{fragment}` in: {envelope}");
 }
 
-async fn committed(storage: &Storage) -> String {
-    let raw = storage.state(REVISION_KEY).await.expect("current revision pointer");
-    String::from_utf8(raw).expect("utf-8 revision id")
+// The revision the last seal committed, by the message it was sealed under.
+fn committed(provider: &Provider) -> String {
+    let messages = provider.vcs.messages();
+    let last = messages.last().expect("a seal");
+    RevisionMessage::parse(last).expect("a revision message").revision
+}
+
+// Lays what the last seal committed as the created repository's result
+// branch for the next run: its tip is read once, and the tree there holds
+// the three documents the seal wrote.
+fn sealed_on_branch(provider: &Provider) {
+    let [spec, design, plan] =
+        ["spec", "design", "plan"].map(|name| committed_document(provider, name));
+    seed(&provider.files, &spec, &design, &plan);
+    provider.vcs.labelleds.script(TARGET_REPO, Ok("Revision-commit".to_owned()));
 }
 
 async fn staged_document(storage: &Storage, id: &str, name: &str) -> Vec<u8> {
@@ -4141,7 +3562,7 @@ async fn staged_document(storage: &Storage, id: &str, name: &str) -> Vec<u8> {
 }
 
 fn committed_document(provider: &Provider, name: &str) -> Vec<u8> {
-    written(&provider.files, name)
+    provider.files.read_at(TARGET_REPO, &document(name))
 }
 
 fn projection(fixture: &str, id: &str) -> String {

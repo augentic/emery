@@ -70,18 +70,25 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `adapter-reference` | `1` | `specify`, `amend`, `build` | Adapter string is not an exact `namespace:name@version` package reference. |
 | `unsupported-version` | `1` | `specify`, `amend`, `build` | Adapter component requires a newer `emery-version` than this binary supports. |
 | `amendment-pending` | `1` | `specify`, `amend`, `show --staged` | An unsealed amendment blocks `specify` / `show --staged`, or an unsealed candidate blocks `amend`. |
-| `amendment-stale` | `1` | `apply`, `amend --apply` | Target repository's current revision or commit moved since the staged amendment was prepared. |
-| `lineage-exists` | `1` | `specify`, `apply` | Current revision has a `parent` (is an amendment lineage) and `--fresh` was not set. |
+| `proposal-stale` | `1` | `apply`, `specify --apply`, `amend --apply` | The staged item was drafted for another target, or the target's commit or result branch moved since it was staged, or the amendment's base is no longer current at its commit. The item stays staged. |
+| `checkout-ahead` | `1` | `specify`, `amend`, `apply`, `build` | The repository's head (`HEAD`, or `origin/HEAD` for a clone) holds commits the result branch `emery/<target>` lacks, the tip among its ancestors. The message names both refs and both commits. |
+| `checkout-diverged` | `1` | `specify`, `amend`, `apply`, `build` | The repository's head and the result branch each hold commits the other lacks. The message names both refs and both commits. |
+| `target-unmanaged` | `1` | `specify`, `apply` | The commit the target resolves to holds no `spec/`, so the target is neither new nor holds a pair. |
+| `spec-legacy` | `1` | `specify`, `apply` | The commit holds grammar 10 documents, which are never adopted as a grammar 11 pair, however they were sealed or built. |
+| `spec-incomplete` | `1` | All verbs reading the target | `spec/` holds one document of the grammar 11 pair without its companion. |
+| `spec-malformed` | `1` | All verbs reading the target | A pair document does not read, or a record or link breaks the pair's rules. |
+| `spec-unsupported` | `1` | All verbs reading the target | A pair document carries a grammar this binary does not read, or the two carry different grammars. |
+| `spec-ambiguous` | `1` | All verbs reading the target | `spec/` holds something beside the pair (a grammar 10 file left over, any other file), holds files and no pair, or `spec` or a document is not a regular file. |
 | `retire-unmatched` | `1` | `amend` | A `retire` claim failed to match any existing requirement in the current revision. |
-| `spec-outdated` | `1` | All verbs | Stored revision or staged item uses an older `emery` grammar stamp than this binary supports. |
-| `spec-mismatch` | `1` | All verbs | Root-level `spec/` contains extra files, tampered JSON, or hand-merged conflict state. |
+| `spec-outdated` | `1` | `apply`, `show --staged` | The staged item uses another `emery` grammar stamp than this binary supports. |
+| `spec-mismatch` | `1` | All verbs reading the target | Grammar 10 documents at the target's commit read as no one revision: tampered JSON, or hand-merged conflict state. |
 | `repository-required` | `1` | `specify`, `amend`, `apply`, `build`, `show` | `[target] repository = "."` is set, but the project directory is not a Git repository. |
 | `base-not-sealed` | `1` | `specify --apply`, `apply`, `build` | `[target] repository = "."` has no commits yet, or (for `build`) has uncommitted changes outside `.emery/`. |
 | `merge-unresolved` | `1` | `build` | Slice merge conflicted on a deleted/non-text path or AI merge resolution exhausted its rounds. |
 | `verify-failed` | `1` | `build` | Wave verification (`Task::Verify`) returned `passed: false`. |
 | `secret-detected` | `1` | `apply`, `build` | Secret gate caught a credential filename or token pattern in pending changes. |
 | `spec-rewritten` | `1` | `build` | A build or verification step modified files under root-level `spec/`. |
-| `spec-not-generated` | `2` | `amend`, `build`, `show` | No sealed revision exists in the target repository, or `emery/<id>` is behind `HEAD`. |
+| `spec-not-generated` | `2` | `amend`, `build`, `show` | The target holds no specification: its repository is absent or has no commit, or the commit it resolves to holds no `spec/`. |
 | `nothing-staged` | `2` | `apply`, `show --staged`, `show amendment` | No candidate or amendment is currently staged in `.emery/storage/`. |
 | `revision-not-found` | `2` | `specify`, `amend`, `apply`, `build`, `show` | Remote Git repository URL or `revision` ref could not be found. |
 
@@ -120,7 +127,7 @@ error[specify-source-required]: no sources
 
 All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 
-- **Result line first (lowercase, verb-first, no trailing period):** `staged candidate 9f8e7d6c…`, `sealed revision 9f8e7d6c… as emery/9f8e7d6c… at 4e5f6a7b`.
+- **Result line first (lowercase, verb-first, no trailing period):** `staged candidate 9f8e7d6c…`, `sealed revision 9f8e7d6c… on emery/shop at 4e5f6a7b`.
 - **Two-space indented detail lines:** `  plan: 3 parts in 2 waves, widest 2`.
 - **Explicit empty states:** Every empty state prints a lowercase line rather than silence.
 - **Exception (`emery show`):** `emery show` outputs the raw Markdown projection alone with no status header so `emery show spec > spec.md` writes a clean Markdown file.
@@ -136,27 +143,6 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
   "revision": "9f8e7d6c…",
   "waves": [["PART-001", "PART-003"], ["PART-002"]],
   "staged": true,
-  "fresh": false,
-  "diff": {
-    "from": "1a2b3c4d…",
-    "spec": {
-      "preamble": true,
-      "added": [{ "id": "REQ-003", "subject": "access.audit" }],
-      "removed": [],
-      "retired": [],
-      "changed": [
-        { "id": "REQ-002", "subject": "session.timeout", "fields": ["body", "scenarios"] },
-        { "id": "REQ-004", "subject": "orders.create", "was": "REQ-003", "fields": ["id"] }
-      ]
-    },
-    "design": { "preamble": false, "added": [], "removed": [], "changed": ["domain-model"] },
-    "plan": {
-      "preamble": false,
-      "added": [{ "id": "PART-002", "name": "access" }],
-      "removed": [],
-      "changed": [{ "id": "PART-001", "name": "authentication", "fields": ["requirements", "brief"] }]
-    }
-  },
   "repositories": [
     { "source": "upstream-api", "repository": "https://github.com/acme/api.git", "revision": "v2.3.0", "commit": "4e5f6a7b…" }
   ]
@@ -168,12 +154,6 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | `revision` | `string` | Always | Content-addressed SHA-256 ID of the three candidate documents. |
 | `waves` | `string[][]` | Always | Dependency waves of `PART-NNN` IDs in build order. |
 | `staged` | `boolean` | Always | `true` when staged in `.emery/storage/`; `false` when `--apply` sealed it. |
-| `fresh` | `boolean` | Always | `true` when staged with `--fresh`; `false` otherwise. |
-| `diff` | `Diff` | Optional | Advisory diff against the current revision in `[target]` (omitted when no `[target]` or no current revision exists). |
-| `diff.from` | `string` | In `diff` | SHA-256 ID of the outgoing revision compared against. |
-| `diff.spec` | `object` | In `diff` | `{ preamble, added, removed, retired, changed }`. Across distinct histories (`specify`), requirements are matched by shared stem + overlapping citation anchor first and by `id` second (`was` records a changed ID; `retired` is empty). Within one history (`amend`), requirements are matched by `id` alone (`retired` holds withdrawn `{ id, subject, statement }` entries; `removed` is empty). |
-| `diff.design` | `object` | In `diff` | `{ preamble, added, removed, changed }` over kebab-case section kinds (`overview`, `domain-model`, `apis`, `technical-logic`, `ui-layout`, `observability`). |
-| `diff.plan` | `object` | In `diff` | `{ preamble, added, removed, changed }` over parts (`{ id, name }`, with `fields` on `changed` entries). |
 | `repositories` | `object[]` | Optional | Remote Git sources read (`{ source, repository, revision, commit }`). Omitted when empty. |
 | `applied` | `ApplyOutput` | Optional | Present only when `--apply` sealed the candidate (see [`emery apply`](#emery-apply)). |
 
@@ -218,7 +198,7 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
   "revision": "9f8e7d6c…",
   "parent": "1a2b3c4d…",
   "commit": "4e5f6a7b…",
-  "label": "emery/9f8e7d6c…",
+  "branch": "emery/shop",
   "repository": "./.emery/vcs/repos/shop",
   "kind": "amendment",
   "amendment": "e5378831…",
@@ -245,13 +225,13 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | Field | Type | Presence | Description |
 | --- | --- | --- | --- |
 | `revision` | `string` | Always | SHA-256 ID of the sealed revision. |
-| `parent` | `string` | Optional | SHA-256 ID of the parent revision (`null`/omitted on first seal or `--fresh`). |
+| `parent` | `string` | Optional | SHA-256 ID of the revision an amendment amends (omitted for a candidate, which bootstraps a new target). |
 | `commit` | `string` | Always | Commit SHA of the `Revision <id>` commit. |
-| `label` | `string` | Always | Local branch name set on `commit` (`emery/<revision>`). |
+| `branch` | `string` | Always | The target's result branch, `emery/<target>`, now pointing at `commit`. |
 | `repository` | `string` | Always | Target repository path (`"."` or `"./.emery/vcs/repos/<name>"`). |
 | `kind` | `"revision"` \| `"amendment"` | Always | Which staged item kind was sealed. |
 | `amendment` | `string` | Optional | SHA-256 ID of the sealed amendment (present only when `kind == "amendment"`). |
-| `diff` | `Diff` | Optional | Diff against the parent/displaced revision (omitted on first seal). |
+| `diff` | `Diff` | Optional | Diff against the revision an amendment amends (omitted for a candidate): `{ from, spec, design, plan }`. `spec` is `{ preamble, added, removed, retired, changed }`, requirements matched by `id` alone, `retired` holding withdrawn `{ id, subject, statement }` entries. `design` is `{ preamble, added, removed, changed }` over kebab-case section kinds; `plan` the same over parts (`{ id, name }`, with `fields` on `changed` entries). |
 
 ---
 
@@ -332,7 +312,7 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
   "sealed": [{ "wave": 2, "commit": "7a8b9c0d…", "paths": ["Cargo.lock", "src/orders/create.rs"] }],
   "repaired": [2],
   "head": "9c0d1e2f…",
-  "label": "emery/9f8e7d6c…"
+  "branch": "emery/shop"
 }
 ```
 
@@ -348,13 +328,13 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | `base` | `string` | Always | Base commit SHA the build started from. |
 | `repository` | `string` | Always | Target repository path (`"."` or `"./.emery/vcs/repos/<name>"`). |
 | `initialised` | `{ commit, paths }` | Optional | `Initialise` commit SHA and sorted relative file paths scaffolded during `Task::Init` on this run. |
-| `resumed` | `string[]` | Optional | Slice IDs skipped because they were already merged on `emery/<revision>` or staged in `.emery/vcs/integration`. |
+| `resumed` | `string[]` | Optional | Slice IDs skipped because they were already merged on the result branch `emery/<target>` or staged in `.emery/vcs/integration`. |
 | `slices` | `BuiltSlice[]` | Always | Slices built during this run, in merge order (`{ id, part, name, index, count, wave, covered, uncovered, written, resolved, commit }`). `commit` is `null` if the slice changed no files; `resolved` is omitted when no AI merge resolution was needed. |
-| `verified` | `object[]` | Optional | Waves verified during this run (`{ wave, slices, head }`). Omitted if all slices were resumed from the label. |
+| `verified` | `object[]` | Optional | Waves verified during this run (`{ wave, slices, head }`). Omitted if all slices were resumed from the result branch. |
 | `sealed` | `object[]` | Optional | Commits created by `Task::Verify` (`{ wave, commit, paths }`). Omitted when verification left no file changes. |
 | `repaired` | `number[]` | Optional | 1-based wave numbers where verification modified paths not covered by an `ours` merge rule. |
 | `head` | `string` | Always | Final integrated and verified commit SHA. |
-| `label` | `string` | Always | Local branch name pointing to `head` (`emery/<revision>`). |
+| `branch` | `string` | Always | The target's result branch, `emery/<target>`, pointing to `head`. |
 
 ---
 
@@ -396,9 +376,9 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `revision` | `string` | SHA-256 ID of the revision, staged candidate (`--staged`), or staged amendment (`amendment`). |
+| `revision` | `string` | SHA-256 ID of the revision, staged candidate (`--staged`), or staged amendment (`amendment`); for the `spec` or `design` of a grammar 11 pair, the commit the pair was read at. |
 | `body` | `string` | Rendered Markdown projection (identical to `text` mode output). |
-| `document` | `Spec` \| `Design` \| `Plan` \| `Schedule` \| `Amendment` | Stored or projected JSON document structure, detailed in the tables below. |
+| `document` | `Spec` \| `Design` \| `Plan` \| `Schedule` \| `Amendment` | Stored or projected JSON document structure, detailed in the tables below; for a grammar 11 pair, the pair's `spec.json` or `design.json` as committed. |
 
 #### `document` schema by artifact
 

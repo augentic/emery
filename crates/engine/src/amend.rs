@@ -22,6 +22,7 @@ use self::change::ChangeSet;
 use self::plan::{Assembled, Pruned};
 pub use crate::apply::ApplyOutput;
 use crate::brief::Brief;
+use crate::current::Current;
 pub use crate::revision::{
     Amendment, AmendmentBase, BriefState, Change, ChangeClass, DesignDiff, PartChange, PartClass,
     PlanDiff,
@@ -31,6 +32,7 @@ use crate::specify::{
     BASELINE, Bound, DesignAmend, Extracted, GroupingBrief, RepositorySource, SourceConfig,
     SpecBrief, Types,
 };
+use crate::store::Binding;
 use crate::vcs::{BuildRepo, TargetRef};
 use crate::{apply, store};
 
@@ -121,12 +123,14 @@ pub async fn amend(input: AmendInput) -> Result<AmendOutput, Error> {
              source otherwise"
         ));
     }
-    let repo = input.target.ok_or_else(|| store::target_required("`emery amend`"))?.repo()?;
-    let standing = store::current(&repo).await?;
-    let Some(current) = &standing.current else {
-        return Err(store::not_generated(&standing).await);
+    let target = input.target.ok_or_else(|| store::target_required("`emery amend`"))?;
+    let repo = target.repo()?;
+    let located = Current::resolve(&repo, &target.name).await?;
+    located.modifiable()?;
+    let Some(current) = located.legacy()? else {
+        return Err(store::not_generated(&located).await);
     };
-    let revision = current.revision.as_ref().map_err(Clone::clone)?;
+    let revision = &current.revision;
     store::no_candidate().await?;
 
     let Extracted {
@@ -202,7 +206,7 @@ pub async fn amend(input: AmendInput) -> Result<AmendOutput, Error> {
     let tally = Tally::of(&amendment);
     let conflicts = amendment.conflicts();
     let stems = amendment.stems();
-    let (id, applied) = stage(&repo, standing, &amendment, tally, input.apply).await?;
+    let (id, applied) = stage(&repo, &located, &amendment, tally, input.apply).await?;
 
     Ok(AmendOutput {
         staged: id.is_some() && applied.is_none(),
@@ -222,7 +226,7 @@ pub async fn amend(input: AmendInput) -> Result<AmendOutput, Error> {
 // the stage has landed, so a refused seal leaves it staged; a run staging
 // nothing seals nothing. Answers the staged id and what was sealed.
 async fn stage(
-    repo: &BuildRepo, standing: store::Standing, amendment: &Amendment, tally: Tally, apply: bool,
+    repo: &BuildRepo, current: &Current, amendment: &Amendment, tally: Tally, apply: bool,
 ) -> Result<(Option<String>, Option<ApplyOutput>), Error> {
     if !amendment.is_change() {
         tracing::info!(base = %amendment.base.revision, "no change against the revision");
@@ -231,7 +235,7 @@ async fn stage(
         }
         return Ok((None, None));
     }
-    let id = store::stage_amendment(amendment).await?;
+    let id = store::stage_amendment(amendment, Binding::of(current)).await?;
     tracing::info!(
         amendment = %id,
         base = %amendment.base.revision,
@@ -240,7 +244,7 @@ async fn stage(
         parts = amendment.parts.len(),
         "staged"
     );
-    let applied = if apply { Some(apply::seal(repo, standing).await?) } else { None };
+    let applied = if apply { Some(apply::seal(repo, current).await?) } else { None };
     Ok((Some(id), applied))
 }
 

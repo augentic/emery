@@ -112,7 +112,7 @@ pub struct Schedule<'a> {
 impl<'a> Schedule<'a> {
     // Cuts `plan` into slices of at most `budget` requirements over `spec`.
     //
-    // `merged` are the requirements already committed on the label chain, and
+    // `merged` are the requirements already committed on the result branch, and
     // `staged` are the slice commits staged in the integration working copy
     // by an earlier run. A slice whose requirements are all in `merged` or
     // `staged` is recorded in `resumed` and not built again; a partially

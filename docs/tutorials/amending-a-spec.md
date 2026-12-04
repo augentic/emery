@@ -1,6 +1,6 @@
 # Evolving a specification with `emery amend`
 
-This tutorial walks you through updating an existing sealed specification using `emery amend`, reviewing the staged amendment diff, sealing the new revision into a lineage, and rebuilding your project. It continues directly from the scratch project created in [Your first specification and build](quickstart.md).
+This tutorial walks you through updating an existing sealed specification using `emery amend`, reviewing the staged amendment diff, sealing the new revision onto the target's result branch, and rebuilding your project. It continues directly from the scratch project created in [Your first specification and build](quickstart.md).
 
 ## Contents
 
@@ -10,7 +10,7 @@ This tutorial walks you through updating an existing sealed specification using 
 - [3. Seal the amendment and rebuild](#3-seal-the-amendment-and-rebuild)
 - [4. Add a new requirement and technology decision](#4-add-a-new-requirement-and-technology-decision)
 - [5. Trigger and resolve a source conflict](#5-trigger-and-resolve-a-source-conflict)
-- [6. Understand revision lineages and `--fresh`](#6-understand-revision-lineages-and---fresh)
+- [6. Why `emery specify` refuses a sealed target](#6-why-emery-specify-refuses-a-sealed-target)
 - [Next steps](#next-steps)
 
 ---
@@ -30,7 +30,7 @@ Once a specification is sealed and built, requirements (`REQ-001`) and plan part
 
 ## 1. Modify an existing source document
 
-In your scratch project from the previous tutorial (where the first revision and its build are merged onto your branch), update `docs/greeting.md` so the greeting returns `'hello, world'` instead of `'hello'`:
+In your scratch project from the previous tutorial (where the first revision and its build stand on `emery/greeting`), update `docs/greeting.md` so the greeting returns `'hello, world'` instead of `'hello'`:
 
 ```bash
 cat > docs/greeting.md <<'EOF'
@@ -42,8 +42,6 @@ Acceptance:
 
 - The response body is exactly `hello, world`.
 EOF
-
-git commit --quiet --all --message "greeting says hello, world"
 ```
 
 ---
@@ -83,24 +81,24 @@ Seal the staged amendment into the repository with [`emery apply`](../reference/
 ```
 
 ```text
-sealed revision <second-revision-id> as emery/<second-revision-id> at <commit-sha>
+sealed revision <second-revision-id> on emery/greeting at <commit-sha>
   amends <first-revision-id>
+  repository ./.emery/vcs/repos/greeting
   diff vs <first-revision-id>: spec +0 -0 ~1, design +0 -0 ~0, plan +0 -0 ~0
 ```
 
-Notice the `amends <first-revision-id>` line. Inspect the commit message on `emery/<second-revision-id>`:
+Notice the `amends <first-revision-id>` line. The result branch moved from the first build's head onto the new commit. Inspect its message:
 
 ```bash
-git log -1 --format=%B emery/<second-revision-id>
+git -C .emery/vcs/repos/greeting log -1 --format=%B emery/greeting
 ```
 
 The commit carries `Parent: <first-revision-id>`, `Base:`, and the summary trailers `Added: 0`, `Changed: 1`, `Retired: 0`.
 
-Now build the amended revision and fast-forward your branch:
+Now build the amended revision, which moves the same branch on again:
 
 ```bash
 "$emery" -v build
-git merge --ff-only emery/<second-revision-id>
 ```
 
 ---
@@ -129,7 +127,7 @@ staged amendment <amendment-id>
   stems: farewell
   design: overview, apis
   parts: farewell (new)
-  sealed revision <third-revision-id> as emery/<third-revision-id> at <commit-sha>
+  sealed revision <third-revision-id> on emery/greeting at <commit-sha>
     amends <second-revision-id>
 ```
 
@@ -147,11 +145,10 @@ Inspect the updated specification, design, build plan, and build schedule:
 "$emery" show schedule
 ```
 
-Build the updated plan and merge the result:
+Build the updated plan:
 
 ```bash
 "$emery" -v build
-git merge --ff-only emery/<third-revision-id>
 ```
 
 ---
@@ -183,40 +180,34 @@ To resolve the conflict, make the sources agree—either edit `docs/greeting.md`
 "$emery" apply
 "$emery" show spec
 "$emery" -v build
-git merge --ff-only emery/<fifth-revision-id>
 
-# Inspect the five revisions sealed along the lineage
-git log --oneline --first-parent
-git for-each-ref refs/heads/emery/
+# Inspect the five revisions sealed along the one result branch
+git -C .emery/vcs/repos/greeting log --oneline --first-parent emery/greeting
+git -C .emery/vcs/repos/greeting for-each-ref refs/heads/emery/
 ```
 
 ---
 
-## 6. Understand revision lineages and `--fresh`
+## 6. Why `emery specify` refuses a sealed target
 
-Because the current revision in your repository now has a `parent`, the repository holds a **lineage**. If you try to run bare `emery specify` now, Emery refuses before loading any adapters so you do not accidentally wipe out your amendment history:
+`emery specify` drafts only into a **new** target: one whose repository is absent or has no commit. `greeting` now holds a sealed revision, so `emery specify` refuses before loading any adapters, and nothing of your amendment history is touched:
 
 ```bash
 "$emery" specify
-# Error: lineage-exists (exit 1)
-# Hint: emery amend <adapter>..., or emery specify --fresh <adapter>...
+# error[spec-legacy]: ... holds grammar 10 documents ...
 ```
 
-If you ever want to intentionally discard the existing lineage and regenerate the specification from scratch over `HEAD`, pass `--fresh`:
+A sealed revision changes only through `emery amend`. To draft a specification from scratch, name a new target instead: change `name` under `[target]` in `emery.toml` (for example, to `greeting-v2`) and run `emery specify` again. The old target and its result branch stay as they are.
 
 ```bash
-"$emery" -v specify --fresh --apply
-git log -1 --format=%B emery/<fresh-revision-id>   # Revision <id> over Base: alone, no Parent: trailer
-git branch --list 'emery/*'                        # Every earlier label still stands beside the new one
+sed -i.bak 's/^name = "greeting"$/name = "greeting-v2"/' emery.toml
+"$emery" -v specify --apply
+git -C .emery/vcs/repos/greeting-v2 log -1 --format=%B emery/greeting-v2   # a root commit, no Parent: trailer
 "$emery" show spec
 
-# Build the fresh revision over the existing layout and clean up the scratch project
-"$emery" -v build
-git merge --ff-only emery/<fresh-revision-id>
+# Clean up the scratch project
 cd - && rm -rf "$project"
 ```
-
-This starts a new parentless revision (`parent: null`) over `HEAD` while leaving all earlier `emery/<id>` branches intact in Git.
 
 ---
 

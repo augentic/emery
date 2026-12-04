@@ -13,14 +13,9 @@ use crate::specify::{Diff, RepositorySource, SectionKind, SpecifyOutput, Waves};
 
 impl Render for SpecifyOutput {
     fn render(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        write!(w, "staged candidate {}", self.revision)?;
-        if self.fresh {
-            w.write_str(" (fresh)")?;
-        }
-        writeln!(w)?;
+        writeln!(w, "staged candidate {}", self.revision)?;
         waves(&self.waves, w)?;
         repositories(&self.repositories, w)?;
-        diff(self.diff.as_ref(), w)?;
         match &self.applied {
             Some(applied) => sealed(applied, "  ", w),
             None => writeln!(w, "  nothing sealed; `emery apply` seals it"),
@@ -142,7 +137,7 @@ impl Render for BuildOutput {
                 }
             }
         }
-        writeln!(w, "  labelled {} at {}", self.label, self.head)
+        writeln!(w, "  result branch {} at {}", self.branch, self.head)
     }
 }
 
@@ -175,14 +170,15 @@ fn repositories(reads: &[RepositorySource], w: &mut dyn fmt::Write) -> fmt::Resu
     Ok(())
 }
 
-// `sealed revision <id> as emery/<id> at <commit8>`, led by `indent`, and
-// `amends <parent>` beneath it, indented once more, for a sealed amendment.
+// `sealed revision <id> on emery/<target> at <commit8>`, led by `indent`,
+// and `amends <parent>` beneath it, indented once more, for a sealed
+// amendment.
 fn sealed(output: &ApplyOutput, indent: &str, w: &mut dyn fmt::Write) -> fmt::Result {
     writeln!(
         w,
-        "{indent}sealed revision {} as {} at {}",
+        "{indent}sealed revision {} on {} at {}",
         output.revision,
-        output.label,
+        output.branch,
         short_commit(&output.commit)
     )?;
     if let (StagedKind::Amendment, Some(parent)) = (output.kind, &output.parent) {

@@ -16,7 +16,7 @@ Only the **current** handler, tests and pair seed the target. Change inputs go i
 
 ## As the RFC lands
 
-The journey assumes #418 will accept this seed on first use. If #418 defines an explicit verification step, add it here. Start with **no result ref**, not a manually labelled or bootstrapped repository. #419 defines result discovery. The driver learns the ref name from Git on first publication, not from a guessed branch name or from the receipt.
+The seed is an existing grammar 11 pair, adopted on first use: with no result branch yet, the commit the repository stands at is current, and `show spec` and `show design` read the pair there. The evidence that adopts it is the first build's verification of the complete pair at that commit (#423), never an earlier seal or trailer. Start with **no result ref**, not a manually labelled or bootstrapped repository. The result branch is `emery/<target>` (#419), but the driver still learns the ref name from Git on first publication, not from a guessed branch name or from the receipt.
 
 Pending #421, the review check uses today's `show` JSON contract: `document.changes` classifies **requirements**, including unchanged ones. `before` and `after` are statements; a retirement's `after` is null. There is no ADR row or full retired record in that list. The journey also requires `document.spec` and `document.design` to equal the expected pair, so `ADR-001` must be revised under its ID and nothing may be added. When #421 replaces this projection, check the ADR classification, the retired route and the successful CSV scenario directly in the review as well. The Git and HTTP checks do not depend on the review format.
 

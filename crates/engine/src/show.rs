@@ -1,9 +1,10 @@
 //! Reads documents from the current specification revision, the staged candidate, or the staged amendment.
 //!
 //! [`show`] returns the selected document as Markdown and structured JSON,
-//! together with the identifier of what it was read from. The current
-//! revision is read from the target's repository, the staged candidate and
-//! the staged amendment from the engine's own storage.
+//! together with the identifier of what it was read from. What is current
+//! is read from the target's result branch, a grammar 11 pair or a grammar
+//! 10 revision; the staged candidate and the staged amendment from the
+//! engine's own storage.
 
 use std::fmt::{self, Display, Formatter};
 use std::num::NonZeroUsize;
@@ -16,6 +17,8 @@ use strum::{AsRefStr, EnumString, VariantArray};
 
 use crate::adapter::AdapterRef;
 pub use crate::build::{BudgetSource, ScheduledSlice};
+use crate::current::{Base, Current};
+use crate::pair::{self, Pair};
 use crate::revision::{self, Document, ID, REQUIREMENTS, Revision, TYPES};
 pub use crate::revision::{
     Amendment, AmendmentBase, BriefState, Change, ChangeClass, DesignDiff, PartChange, PartClass,
@@ -26,10 +29,14 @@ use crate::vcs::TargetRef;
 
 /// Returns one document from the current revision, the staged candidate, or the staged amendment.
 ///
-/// The current revision is read from the repository [`ShowInput::target`]
-/// names, as [`apply`](crate::apply::apply) sealed it; the staged candidate
-/// needs no target, and neither does the [`Amendment`](Artifact::Amendment),
-/// which stands staged alone until it is sealed. The
+/// What is current for [`ShowInput::target`] is read as
+/// [`apply`](crate::apply::apply) reads it: the tip of the target's result
+/// branch where it exists, else the commit the repository stands at,
+/// whatever the checkout holds beyond it. The spec and design of a grammar
+/// 11 pair are shown as well as a grammar 10 revision's; the plan and
+/// schedule are a grammar 10 revision's alone. The staged candidate needs no
+/// target, and neither does the [`Amendment`](Artifact::Amendment), which
+/// stands staged alone until it is sealed. The
 /// [`Schedule`](Artifact::Schedule) cuts the current revision's plan into
 /// slices under [`ShowInput::budget`], the target adapter's metadata, or
 /// [`DEFAULT_BUDGET`](crate::build::DEFAULT_BUDGET), with no model turn.
@@ -37,18 +44,19 @@ use crate::vcs::TargetRef;
 /// # Errors
 ///
 /// - Returns [`omnia_sdk::ErrorKind::NotFound`] with code `spec-not-generated` when the
-///   repository holds no revision, naming a staged candidate where one
+///   target holds no specification, naming a staged candidate where one
 ///   stands, and with code `nothing-staged` when [`ShowInput::staged`] is
 ///   set and no candidate is staged, or the amendment is asked for and none
 ///   is staged.
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code `build-target-required` when
 ///   no target names the repository and the candidate is not asked for,
 ///   when [`ShowInput::staged`] is set for the
-///   [`Schedule`](Artifact::Schedule), with code `amendment-pending` when a
+///   [`Schedule`](Artifact::Schedule), when the plan or the schedule is
+///   asked of a grammar 11 pair, with code `amendment-pending` when a
 ///   revision document is asked for from the staging slot and an amendment
 ///   stands there, with code `spec-outdated` when the document read uses a
-///   different grammar, and the classes [`apply`](crate::apply::apply)
-///   reads the repository under otherwise.
+///   different grammar, and the refusals of what the target holds that
+///   [`specify`](crate::specify::specify) names otherwise.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage, validation, or serialisation
 ///   fails.
 pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
@@ -58,14 +66,14 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
             tracing::debug!(amendment = %staged.id, "amendment read");
             ShowOutput::new(&staged.amendment, staged.id)
         }
-        Artifact::Spec => {
-            let (id, revision) = input.revision().await?;
-            ShowOutput::new(&revision.spec, id)
-        }
-        Artifact::Design => {
-            let (id, revision) = input.revision().await?;
-            ShowOutput::new(&revision.design, id)
-        }
+        Artifact::Spec => match input.read().await? {
+            Read::Revision(id, revision) => ShowOutput::new(&revision.spec, id),
+            Read::Pair(commit, pair) => ShowOutput::pair(&pair.spec, commit),
+        },
+        Artifact::Design => match input.read().await? {
+            Read::Revision(id, revision) => ShowOutput::new(&revision.design, id),
+            Read::Pair(commit, pair) => ShowOutput::pair(&pair.design, commit),
+        },
         Artifact::Plan => {
             let (id, revision) = input.revision().await?;
             ShowOutput::new(&revision.plan, id)
@@ -144,31 +152,48 @@ impl ShowInput {
         }
     }
 
-    // The revision a document of `self.artifact` is read from, with its id:
-    // the staged candidate, or the current revision of `self.target`'s
-    // repository.
+    // The revision a plan or a schedule is read from, with its id: the
+    // staged candidate, or the current revision of `self.target`.
     async fn revision(&self) -> Result<(String, Revision), Error> {
-        let (id, revision) = if self.staged {
+        match self.read().await? {
+            Read::Revision(id, revision) => Ok((id, revision)),
+            Read::Pair(commit, _) => Err(bad_request!(
+                "commit `{commit}` holds a grammar 11 specification pair, which has no {}; `emery \
+                 show spec` and `emery show design` read it",
+                self.artifact.as_ref()
+            )),
+        }
+    }
+
+    // What a document of `self.artifact` is read from: the staged candidate,
+    // or what is current for `self.target`.
+    async fn read(&self) -> Result<Read, Error> {
+        let read = if self.staged {
             let candidate = store::staged().await?.ok_or_else(store::nothing_staged)?;
-            (candidate.id, candidate.revision)
+            Read::Revision(candidate.id, candidate.revision)
         } else {
             let target =
                 self.target.as_ref().ok_or_else(|| store::target_required("`emery show`"))?;
             let repo = target.repo()?;
-            let standing = store::current(&repo).await?;
-            let Some(current) = standing.current else {
-                return Err(store::not_generated(&standing).await);
-            };
-            (current.id, current.revision?)
+            let current = Current::resolve(&repo, &target.name).await?;
+            match &current.base {
+                Base::Legacy(legacy) => Read::Revision(legacy.id.clone(), legacy.revision.clone()),
+                Base::Pair(pair) => {
+                    Read::Pair(current.commit.clone().unwrap_or_default(), pair.clone())
+                }
+                Base::New | Base::Unmanaged => return Err(store::not_generated(&current).await),
+            }
         };
-        tracing::debug!(
-            revision = %id,
-            staged = self.staged,
-            artifact = self.artifact.as_ref(),
-            "revision read"
-        );
-        Ok((id, revision))
+        tracing::debug!(staged = self.staged, artifact = self.artifact.as_ref(), "documents read");
+        Ok(read)
     }
+}
+
+// What `show` reads documents from: a grammar 10 revision with its id, or a
+// grammar 11 pair with the commit it was read at.
+enum Read {
+    Revision(String, Revision),
+    Pair(String, Pair),
 }
 
 /// A document available from a specification revision, or the staged amendment.
@@ -288,7 +313,8 @@ impl Display for Schedule {
 #[serde(rename_all = "kebab-case")]
 pub struct ShowOutput {
     /// The identifier of what was read: the current revision, the staged
-    /// candidate, or the staged amendment.
+    /// candidate, or the staged amendment, or, for a grammar 11 pair, the
+    /// commit it was read at.
     pub revision: String,
     /// The Markdown projection, including revision front matter.
     pub body: String,
@@ -305,6 +331,16 @@ impl ShowOutput {
         Ok(Self {
             body: document.to_markdown(&revision),
             revision,
+            document: value,
+        })
+    }
+
+    // A document of a grammar 11 pair, read at `commit`.
+    fn pair<D: Serialize + Display>(document: &D, commit: String) -> Result<Self, Error> {
+        let value = serde_json::to_value(document).context("a pair document does not serialise")?;
+        Ok(Self {
+            body: format!("---\nemery: {}\ncommit: {commit}\n---\n\n{document}", pair::EMERY),
+            revision: commit,
             document: value,
         })
     }

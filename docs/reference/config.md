@@ -113,8 +113,8 @@ The single `[target]` table configures where specifications are sealed ([`emery 
 
 | `repository` value | Target repository location | Behaviour |
 | --- | --- | --- |
-| `"."` | Project root directory | Seals revisions and commits builds onto branch `emery/<id>` in your project's own Git repository. Requires `.` to be a Git repository with at least one commit. |
-| `"<url>"` | `.emery/vcs/repos/<name>` | Clones `<url>` on first use and fetches `origin/HEAD` on subsequent runs. Seals and builds onto `emery/<id>` inside the clone. Never pushes automatically. |
+| `"."` | Project root directory | Seals revisions and commits builds onto the result branch `emery/<target>` in your project's own Git repository. Requires `.` to be a Git repository. A project of code is no new target for `emery specify` (`target-unmanaged`). |
+| `"<url>"` | `.emery/vcs/repos/<name>` | Clones `<url>` on first use and fetches `origin/HEAD` on subsequent runs. Seals and builds onto `emery/<target>` inside the clone. Never pushes automatically, and never reads the origin's branch of that name. |
 | Omitted | `.emery/vcs/repos/<name>` | Creates a local Git repository at `.emery/vcs/repos/<name>` on the first `emery apply`, with `Revision <id>` as its root commit. Your project directory does not need to be a Git repository. |
 
 See [Revision lifecycle](../explanation/revision-lifecycle.md#target-repository-modes) for details on how Emery manages target repositories.

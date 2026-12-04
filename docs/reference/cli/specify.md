@@ -1,13 +1,13 @@
 # `emery specify`
 
-This page is the CLI reference for `emery specify`, which extracts claims from configured source adapters, synthesizes a specification, design, and build plan from scratch, and stages them as a candidate revision. It is for developers and operators generating an initial specification or starting a fresh revision lineage.
+This page is the CLI reference for `emery specify`, which extracts claims from configured source adapters, synthesizes a specification, design, and build plan from scratch, and stages them as a candidate revision. It is for developers and operators generating the first specification of a new target.
 
 ## Contents
 
 - [Synopsis](#synopsis)
 - [Description](#description)
   - [Every run starts from new](#every-run-starts-from-new)
-  - [A lineage is amended or started over](#a-lineage-is-amended-or-started-over)
+  - [A target is new or refused](#a-target-is-new-or-refused)
   - [Where the revision lives](#where-the-revision-lives)
 - [The `emery.toml` config](#the-emerytoml-config)
 - [Options](#options)
@@ -26,7 +26,6 @@ emery specify --config [<path>]
 emery specify <adapter>... --config  # CLI sources layered over emery.toml
 emery specify                        # discovers the project-root emery.toml
 emery specify --config --apply       # stage and seal in one run
-emery specify --config --fresh       # start history over when a lineage exists
 ```
 
 ---
@@ -52,24 +51,30 @@ For the full synthesis pipeline, authority rank rules, and technology-neutral `L
 
 - Requirements are numbered `REQ-001` upward in source order, and parts are numbered `PART-001` upward.
 - Each document's `parent` field is `null`.
-- Existing requirements in the sealed revision are not read into synthesis; the current revision is read only to compute the advisory `diff` summary (and as the parent commit when sealing a non-lineage revision under `--apply`).
+- Nothing of a sealed revision is read into synthesis.
 
 To update an existing sealed revision while preserving `REQ-NNN` and `PART-NNN` identifiers, use [`emery amend`](amend.md) instead.
 
-### A lineage is amended or started over
+### A target is new or refused
 
-When the current revision in your target repository was created by an amendment (meaning its `parent` field names an earlier revision), the repository holds a **lineage**. Running bare `emery specify` over a lineage would discard that amendment history, so Emery refuses with `lineage-exists` (exit `1`) before loading any adapters.
+A run that names a `[target]` bootstraps a **new** target only: one whose repository is absent or has no commit. Before any adapter loads, Emery resolves what is current for the target: the tip of its result branch `emery/<target>` where the branch exists, else the commit the repository stands at. It then reads that commit's `spec/` and refuses anything but a new target:
 
-You have two choices:
+| What the commit holds | Refusal | The way on |
+| --- | --- | --- |
+| Code and no `spec/` | `target-unmanaged` | Name a new `[target]` (an absent or empty repository). Adopting existing code lands later. |
+| A sealed grammar 10 revision | `spec-legacy` | Change it with [`emery amend`](amend.md), or name a new `[target]`. No seal, build, or passing verification makes it a grammar 11 pair. |
+| A grammar 11 pair | uncoded `bad_request` | Drafting over a pair lands later; [`emery show spec`](show.md) and `emery show design` read it now. |
+| One pair document alone, a record breaking the pair's rules, another grammar, or something beside the pair | `spec-incomplete`, `spec-malformed`, `spec-unsupported`, `spec-ambiguous` | Fix what the message names on a branch you own, then select that commit. |
 
-1. **Evolve the existing revision:** Run [`emery amend`](amend.md) to stage an incremental change against the current revision.
-2. **Start a new lineage intentionally:** Run `emery specify --fresh`. This marks the staged candidate as `fresh` (`staged candidate <id> (fresh)`). When sealed with `emery apply`, a fresh candidate commits over the repository's `HEAD` with `parent: null`, starting a new history while leaving all earlier `emery/<id>` branches untouched.
+The checkout is held to the branch too: a repository whose head holds commits the result branch lacks is refused `checkout-ahead`, or `checkout-diverged` where the branch holds commits the head lacks as well. The refusal names both refs and both commits, and the hint names the conditional `git update-ref` that selects a commit you have verified. No refusal suggests regenerating, starting over, or deleting `spec/`.
 
-If an amendment is currently staged in `.emery/storage/`, `emery specify` refuses with `amendment-pending` (exit `1`) so you do not accidentally overwrite it. See [Revision lifecycle](../../explanation/revision-lifecycle.md#revision-lineages-and---fresh).
+The candidate is bound to the target as it read then. [`emery apply`](apply.md) seals it only while the target still stands so (`proposal-stale` otherwise).
+
+If an amendment is currently staged in `.emery/storage/`, `emery specify` refuses with `amendment-pending` (exit `1`) so you do not accidentally overwrite it. See [Revision lifecycle](../../explanation/revision-lifecycle.md#the-result-branch).
 
 ### Where the revision lives
 
-When `emery specify` reads a configuration file that includes a `[target]` table, it inspects the target repository before loading any adapters to check for an existing lineage and to compute the `diff` against the current revision. If you run `emery specify` with CLI sources only (and no `--config`), Emery knows no target repository: it stages the candidate without a `diff`, and passing `--apply` fails with `build-target-required` (exit `1`).
+If you run `emery specify` with CLI sources only (and no `--config`), Emery knows no target repository: it reads no repository and stages the candidate unbound, and passing `--apply` fails with `build-target-required` (exit `1`).
 
 This is the CLI command invoked by the [`/emery:specify`](../../../plugins/emery/skills/specify/SKILL.md) Cursor skill.
 
@@ -97,8 +102,8 @@ adapter = "emery:intent@1.0.0"
 description = "Ship a location-independent spec generator."
 
 [target]
+name = "shop"
 adapter = "emery:omnia@0.39.0"
-repository = "."
 ```
 
 ---
@@ -111,7 +116,6 @@ repository = "."
 | `--description <adapter>=<text>` | `-d` | Inline text source (`<adapter>=<text>`). Repeatable. Layers over `--config` by package name just like positional adapters. |
 | `--config [<path>]` | `-c` | Path to configuration file (defaults to `emery.toml` when `<path>` is omitted). |
 | `--apply` | — | Seal the staged candidate as the current revision in the same run (requires a `[target]` table via `--config` or discovered `emery.toml`). |
-| `--fresh` | — | Stage the candidate as a fresh start (`"fresh": true`), allowing `specify` and `apply` to start a new parentless history over an existing lineage. |
 | `--format <text\|json>` | — | Output format (`text` or `json`; env `EMERY_FORMAT`). |
 
 ---
@@ -125,8 +129,6 @@ When `--format json` is passed, `emery specify` writes a single JSON object to `
 | `revision` | `string` | Always | Content-addressed SHA-256 ID of the staged candidate revision. |
 | `waves` | `string[][]` | Always | Part IDs (`PART-NNN`) grouped into dependency waves in build order. |
 | `staged` | ` boolean` | Always | `true` when the candidate remains staged; `false` when `--apply` sealed it. |
-| `fresh` | `boolean` | Always | `true` when staged with `--fresh`; `false` otherwise. |
-| `diff` | `object` | When `[target]` has a readable current revision | Advisory diff (`from`, `spec`, `design`, `plan`) comparing the candidate against the current revision. |
 | `repositories` | `object[]` | When at least one source uses `repository` | Resolved Git commits for remote sources (`{ source, repository, revision, commit }`). |
 | `applied` | `object` | When `--apply` succeeded | Full [`emery apply`](apply.md#json-output) output object for the sealed revision. |
 
@@ -138,12 +140,10 @@ When `--format json` is passed, `emery specify` writes a single JSON object to `
 staged candidate 9f8e7d6c…
   plan: 3 parts in 2 waves, widest 2
   upstream-api read from https://github.com/acme/api.git at v2.3.0: 4e5f6a7b…
-  diff vs 1a2b3c4d: spec +1 -0 ~1 preamble, design +0 -0 ~1, plan +1 -0 ~1
   nothing sealed; `emery apply` seals it
 ```
 
-- When `--fresh` is passed, the first line ends with ` (fresh)`.
-- When `--apply` is passed, the final line is replaced by `  sealed revision <id> as emery/<id> at <commit8>`.
+- When `--apply` is passed, the final line is replaced by `  sealed revision <id> on emery/<target> at <commit8>`.
 
 ---
 
@@ -152,15 +152,19 @@ staged candidate 9f8e7d6c…
 | Error code | Exit | Cause | Recovery |
 | --- | --- | --- | --- |
 | `specify-source-required` | `1` | No sources passed on the CLI and no `emery.toml` found at the project root. | Pass `<adapter>...` or create `emery.toml`. |
-| `lineage-exists` | `1` | The target repository's current revision amends an earlier revision (`parent` is set) and `--fresh` was not passed. | Run `emery amend <adapter>...` to evolve the revision, or pass `emery specify --fresh` to start a new lineage. |
+| `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
+| `spec-legacy` | `1` | The target holds a sealed grammar 10 revision. | Run `emery amend <adapter>...` to change it, or name a new `[target]`. |
+| `spec-incomplete` / `spec-malformed` / `spec-unsupported` / `spec-ambiguous` | `1` | The target's `spec/` holds one pair document alone, a broken record, another grammar, or something beside the pair. | Fix what the message names on a branch you own, then select that commit. |
+| `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |
+| `proposal-stale` | `1` | Under `--apply`, the target moved between the stage and the seal. | Re-run `emery specify` for a new target. |
 | `amendment-pending` | `1` | An unsealed amendment is currently staged in `.emery/storage/`. | Review it with `emery show amendment`, seal it with `emery apply`, or replace it with `emery amend`. |
 | `build-target-required` | `1` | `--apply` was passed without a `[target]` table (for example, CLI sources without `--config`). | Pass `--config` so Emery reads `[target]` from `emery.toml`. |
 | `adapter-reference` | `1` | An adapter argument is not an exact `namespace:name@version` reference. | Specify the full reference (for example, `emery:typescript@1.2.0`). |
 | `refused` | `1` | Adapter missing from `~/.emery/adapters` under an unrouted namespace, digest mismatch, or invalid Wasm component. | Populate the store with `wkg get <reference> -o ~/.emery/adapters/` or fix the `digest` pin (see [Adapters](../adapters.md)). |
 | `unsupported-version` | `1` | The adapter requires a newer `emery` binary version. | Upgrade `emery`. |
-| `spec-mismatch` | `1` | Root-level `spec/` in the target repository contains non-revision files or hand-edited/conflicted JSON. | Restore `git checkout emery/<revision> -- spec/` or resolve the branch merge (see [`emery apply`](apply.md#spec-is-the-engines)). |
+| `spec-mismatch` | `1` | Grammar 10 documents at the target's commit were edited or merged by hand. | Keep one side's three files whole on a branch you own (see [`emery apply`](apply.md#spec-is-the-engines)). |
 | `repository-required` | `1` | `[target] repository = "."` is set, but the project directory is not a Git repository. | Run `git init` and create an initial commit, or change `[target] repository`. |
-| `base-not-sealed` | `1` | `--apply` was used with `[target] repository = "."`, but the repository has no commits yet. | Create an initial Git commit and re-run `emery apply`. |
+| `base-not-sealed` | `1` | `--apply` was used with `[target] repository = "."`, but the repository has no commits yet, which the engine cannot seal over. | Name a target with no `repository`, so Emery creates its own. |
 | `revision-not-found` | `2` | A source `repository` / `revision` or target `repository` URL could not be found. | Verify the URL and branch/tag/commit in `emery.toml`. |
 | `server_error` | `3` | A source adapter emitted claims rejected by the SDK/engine claim gate, or a local I/O failure occurred. | Check `-v` logs for the claim gate findings. |
 | `bad_gateway` / `unavailable` | `4` | Upstream model backend error, Git remote failure, or adapter registry unreachable. | Check network connectivity and model credentials, then retry. |

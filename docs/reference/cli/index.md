@@ -28,10 +28,10 @@ Every `emery` subcommand accepts these global options:
 
 | Command | Summary |
 | --- | --- |
-| [`emery specify`](specify.md) | Extract claims from sources, synthesize `spec`, `design`, and `plan`, and stage a candidate revision (`--apply` seals it; `--fresh` starts a new history). |
+| [`emery specify`](specify.md) | Extract claims from sources, synthesize `spec`, `design`, and `plan`, and stage a candidate revision for a new target (`--apply` seals it). |
 | [`emery amend`](amend.md) | Match change sources against the existing requirements in the current revision and stage an incremental `Amendment` (`--apply` seals it). |
-| [`emery apply`](apply.md) | Seal the currently staged candidate or amendment into the target Git repository under `spec/` on branch `emery/<id>`. |
-| [`emery build`](build.md) | Build the sealed plan in dependency waves through a target adapter, merging and verifying each wave on branch `emery/<id>`. |
+| [`emery apply`](apply.md) | Seal the currently staged candidate or amendment into the target Git repository under `spec/` on its result branch `emery/<target>`. |
+| [`emery build`](build.md) | Build the sealed plan in dependency waves through a target adapter, merging and verifying each wave onto the result branch `emery/<target>`. |
 | [`emery show`](show.md) | Render `spec`, `design`, `plan`, `schedule`, or `amendment` from the current revision or staging area as Markdown or JSON. |
 | `emery completions <shell>` | Print a shell-completion script (`bash`, `zsh`, `fish`, `elvish`, `powershell`) to `stdout`. |
 
