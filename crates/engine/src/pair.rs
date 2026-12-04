@@ -508,6 +508,28 @@ mod tests {
         }
     }
 
+    // A field the trigger grammar does not hold would be dropped on write.
+    #[test]
+    fn unknown_trigger_field() {
+        for trigger in [
+            json!({ "http": { "method": "GET", "path": "/orders/export/json", "query": "all" } }),
+            json!({ "http": { "method": "GET", "path": "/orders/export/json" }, "message": "x" }),
+        ] {
+            let mut spec = value(PROPOSED_SPEC);
+            spec["requirements"][0]["trigger"] = trigger.clone();
+            assert!(
+                matches!(
+                    refusal(&spec, &value(PROPOSED_DESIGN)),
+                    Refusal::Malformed {
+                        companion: Companion::Spec,
+                        ..
+                    }
+                ),
+                "{trigger} is refused"
+            );
+        }
+    }
+
     #[test]
     fn bad_message() {
         let mut spec = value(PROPOSED_SPEC);
