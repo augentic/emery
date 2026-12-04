@@ -367,6 +367,7 @@ impl Provider {
 
     fn host_target_state(&self) -> TargetScriptState {
         TargetScriptState {
+            writes: BTreeMap::new(),
             reports: self
                 .target
                 .reports

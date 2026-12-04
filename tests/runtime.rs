@@ -6,44 +6,23 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::OnceLock;
+use std::process::Command;
 
 use emery_engine::amend::PartClass;
 use emery_engine::vcs::{Message, PartSummary, RevisionMessage, Summary};
-use omnia::{CompileOptions, Connect as _, Digest, ExitStatus, SourceSpec};
-use omnia_git::{Client, ConnectOptions};
-use omnia_test::host::{Backends, Deployment, Run, Scratch, ScriptedModel, scratch};
-use omnia_wasi_blobstore::WasiBlobStore;
-use omnia_wasi_keyvalue::WasiKeyValue;
-use omnia_wasi_model::WasiModel;
-use omnia_wasi_otel::WasiOtel;
-use omnia_wasi_vcs::WasiVcs;
+use omnia::{CompileOptions, Digest, ExitStatus};
+use omnia_test::host::{Deployment, Run, Scratch, ScriptedModel, scratch};
 use serde_json::Value;
 
-// The engine `build.rs` emits, as the binary embeds it; `guest` is what a
-// scenario deploys.
-const GUEST: &str = env!("EMERY_GUEST");
+#[path = "support/real.rs"]
+mod real;
+use real::{Bundle, Git, emery, link, stored_name};
 
 // The mocks `build.rs` emits, raw wasm in every profile.
 const MOCK_SOURCE: &str = env!("EMERY_MOCK_SOURCE");
 const MOCK_TARGET: &str = env!("EMERY_MOCK_TARGET");
-
-// Every default in memory, the scripted model answering, git behind `omnia:vcs`.
-type Bundle = <Backends<ScriptedModel> as Over<Client>>::Bundle;
-
-// A type alias cannot fill the last parameter of `Backends` without naming
-// the eight before it, which are omnia-test's defaults; this projection
-// swaps the one slot, as the `vcs` setter does at the value level.
-trait Over<N> {
-    type Bundle;
-}
-
-impl<M, K, B, D, S, V, G, I, O, C, N> Over<N> for Backends<M, K, B, D, S, V, G, I, O, C> {
-    type Bundle = Backends<M, K, B, D, S, V, G, I, O, N>;
-}
 
 // The references the scenarios name, under a namespace the binary routes
 // nowhere; the scratch registry serves it where a scenario routes it.
@@ -212,71 +191,7 @@ const SPEC_BRANCH: &str = r#"{"preamble": [], "requirements": [
      "given": ["the greeting surface is bound"], "when": "`/greeting` is requested",
      "then": "the response is `hi there`"}]}]}"#;
 
-// Git under a scratch configuration: a wrapper exporting `GIT_CONFIG_GLOBAL`
-// and `GIT_CONFIG_NOSYSTEM` before handing over to the `git` on `PATH`, so
-// nothing of the developer's identity, signing, hooks, or default branch
-// reaches a scenario; the backend runs it as a deployment's `GIT_BINARY`
-// would, and the oracle reads repositories through it.
-struct Git {
-    root: Scratch,
-}
-
 impl Git {
-    fn new() -> Self {
-        let root = scratch();
-        root.write(
-            "gitconfig",
-            "[user]\n\tname = Emery Test\n\temail = test@emery.invalid\n\
-             [init]\n\tdefaultBranch = main\n\
-             [commit]\n\tgpgsign = false\n\
-             [core]\n\thooksPath = /dev/null\n",
-        );
-        let wrapper = root.path().join("git");
-        fs::write(
-            &wrapper,
-            format!(
-                "#!/bin/sh\nexport GIT_CONFIG_GLOBAL='{}' GIT_CONFIG_NOSYSTEM=1\nexec git \"$@\"\n",
-                root.path().join("gitconfig").display()
-            ),
-        )
-        .expect("writing the git wrapper");
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))
-            .expect("marking the wrapper executable");
-        Self { root }
-    }
-
-    // The backends over this git, the model set per run.
-    async fn backends(&self) -> Bundle {
-        let client = Client::connect_with(ConnectOptions {
-            binary: self.binary().to_str().expect("scratch path is UTF-8").to_owned(),
-        })
-        .await
-        .expect("connecting over the hermetic git");
-        Backends::defaults().await.vcs(client).model(ScriptedModel::default())
-    }
-
-    // The oracle: one git over the wrapper, held to success, its stdout trimmed.
-    fn run(&self, at: &Path, args: &[&str]) -> String {
-        let output = self.output(at, args);
-        assert!(
-            output.status.success(),
-            "git {args:?} at {}: {}",
-            at.display(),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
-    }
-
-    // One git over the wrapper, whatever its exit.
-    fn output(&self, at: &Path, args: &[&str]) -> Output {
-        Command::new(self.root.path().join("git"))
-            .arg("-C")
-            .arg(at)
-            .args(args)
-            .output()
-            .expect("running the oracle git")
-    }
-
     // Merges `branch` into the checkout at `at` expecting a conflict, and
     // returns the paths left unmerged, sorted, for the operator to resolve
     // and commit.
@@ -291,16 +206,6 @@ impl Git {
         unmerged.sort();
         assert!(!unmerged.is_empty(), "merging `{branch}` leaves paths unmerged");
         unmerged
-    }
-
-    // Seals everything under `at` as one commit, initialising the repository first.
-    fn seal(&self, at: &Path, message: &str) -> String {
-        if !at.join(".git").exists() {
-            self.run(at, &["init", "--quiet"]);
-        }
-        self.run(at, &["add", "--all"]);
-        self.run(at, &["commit", "--quiet", "--allow-empty", "--message", message]);
-        self.run(at, &["rev-parse", "HEAD"])
     }
 
     // Commits `path` alone under `message`, as an operator working on the
@@ -374,11 +279,6 @@ impl Git {
             args.extend(["-p", parent]);
         }
         self.run(at, &args)
-    }
-
-    // The wrapper itself, for a scenario that runs git where `run` cannot reach.
-    fn binary(&self) -> PathBuf {
-        self.root.path().join("git")
     }
 
     // The branches a repository holds, names in order, spelled the same
@@ -519,12 +419,7 @@ impl Roots {
     // The engine over these roots routing no namespace, as the binary routes
     // no `acme`.
     fn unrouted(&self, args: &[&str]) -> Deployment {
-        Deployment::new()
-            .guest("emery", guest())
-            .command("emery")
-            .mount(self.project.mount(true))
-            .store(self.store.path())
-            .args(args.iter().copied())
+        real::deployment(&self.project, &self.store, args)
     }
 
     // A release copied into the store, as `cp` or `wkg get -o` writes it.
@@ -554,12 +449,6 @@ impl Roots {
     }
 }
 
-// The file name a reference is kept under: `<namespace>_<name>@<version>.wasm`.
-fn stored_name(reference: &str) -> String {
-    let (package, version) = reference.split_once('@').expect("a versioned reference");
-    format!("{}@{version}.wasm", package.replace(':', "_"))
-}
-
 // Routes the `acme` namespace to a wasm-pkg `local` backend at `root`.
 fn local_registry_toml(root: &Path) -> String {
     format!(
@@ -567,27 +456,6 @@ fn local_registry_toml(root: &Path) -> String {
          default = \"local\"\n\n[registry.\"registry.test\".local]\nroot = {:?}\n",
         root.display().to_string()
     )
-}
-
-// The engine guest compiled once for this host and cached across invocations
-// through `omnia_test::host::precompiled`. A guest `build.rs` already
-// precompiled is deployed as it is.
-fn guest() -> SourceSpec {
-    static PRECOMPILED: OnceLock<Vec<u8>> = OnceLock::new();
-
-    let bytes: &'static [u8] = PRECOMPILED.get_or_init(|| {
-        let raw = fs::read(GUEST).expect("reading the engine guest");
-        if omnia::wasmtime::Engine::detect_precompiled(&raw).is_some() {
-            return raw;
-        }
-        let SourceSpec::Bytes(bytes) =
-            omnia_test::host::precompiled(GUEST).expect("precompiling the engine guest")
-        else {
-            unreachable!("omnia_test::host::precompiled returns SourceSpec::Bytes");
-        };
-        bytes.into_owned()
-    });
-    SourceSpec::from(bytes)
 }
 
 // What `omnia compile` writes for `wasm`, under the scratch registry root so
@@ -602,25 +470,6 @@ fn precompiled(roots: &Roots, wasm: &str) -> PathBuf {
     )
     .expect("compiling the mock");
     target
-}
-
-// One run of the engine over `backends` with `model` answering.
-async fn emery(deployment: Deployment, backends: &Bundle, model: &ScriptedModel) -> Run {
-    deployment
-        .captured()
-        .run(backends.clone().model(model.clone()), link)
-        .await
-        .expect("the deployment assembles and the command runs")
-}
-
-// The hosts the engine imports; the guest loader is assembly's.
-fn link(deployment: &mut omnia::Deployment<Bundle>) -> anyhow::Result<()> {
-    deployment.host::<WasiModel>()?;
-    deployment.host::<WasiKeyValue>()?;
-    deployment.host::<WasiBlobStore>()?;
-    deployment.host::<WasiOtel>()?;
-    deployment.host::<WasiVcs>()?;
-    Ok(())
 }
 
 // The revision id a `specify`, `apply`, or `build` run reports on its first line.

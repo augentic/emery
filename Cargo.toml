@@ -56,7 +56,7 @@ emery-engine.workspace = true
 hex.workspace = true
 omnia-sdk.workspace = true
 omnia-test = { workspace = true, features = ["host", "build"] }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }

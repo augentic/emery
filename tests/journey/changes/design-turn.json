@@ -1,0 +1,7 @@
+{
+  "preamble": ["The export returns only visible orders."],
+  "sections": [
+    {"kind": "overview", "blocks": [{"text": "The order export reports how many orders the operator received."}]},
+    {"kind": "apis", "blocks": [{"text": "Return a JSON object with an orders array and an integer orderCount alongside it. Set orderCount to the number of entries in that array."}]}
+  ]
+}
