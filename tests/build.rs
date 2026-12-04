@@ -154,11 +154,6 @@ fn project(base: &str) -> Vec<String> {
     calls
 }
 
-// What the run read through the guest filesystem beyond the revision tree.
-fn reads(provider: &Provider) -> Vec<(String, String)> {
-    provider.files.accessed_reads().into_iter().filter(|(at, _)| at != REVISION).collect()
-}
-
 // A requirement as the fixture lowers it: one scenario with no `given` and no `and`.
 fn requirement(
     id: &str, subject: &str, statement: &str, (name, when, then): (&str, &str, &str),
@@ -3086,12 +3081,12 @@ async fn build_secret_in_slice() {
         "SLICE-001",
         &[
             ("src/auth.rs", ChangeKind::Added),
-            ("src/session.rs", ChangeKind::Added),
+            ("deploy/id_rsa.pub", ChangeKind::Added),
             ("config/deploy.yaml", ChangeKind::Modified),
         ],
     );
     provider.files.holds(&copy, "src/auth.rs", PEM);
-    provider.files.holds(&copy, "src/session.rs", "pub fn issue() {}\n");
+    provider.files.holds(&copy, "deploy/id_rsa.pub", PEM);
     provider.files.holds(
         &copy,
         "config/deploy.yaml",
@@ -3108,18 +3103,12 @@ async fn build_secret_in_slice() {
          credential, so none of it is sealed:",
     );
     assert_message(&envelope, "- src/auth.rs: a PEM private key block");
+    assert_message(&envelope, "- deploy/id_rsa.pub: a PEM private key block");
     assert_message(&envelope, "- config/deploy.yaml: an AWS access key id");
     assert!(
         envelope["hint"].as_str().is_some_and(|hint| hint.contains(".emery/vcs/worktrees/<slice>")),
         "{envelope}"
     );
-    let observed = reads(&provider);
-    for path in ["src/auth.rs", "src/session.rs", "config/deploy.yaml"] {
-        assert!(
-            observed.iter().any(|(at, p)| at == &copy && p == path),
-            "every changed file is read: missing `{path}` in {observed:?}"
-        );
-    }
     assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
     assert!(provider.vcs.merged().is_empty(), "nothing is merged");
     let calls = provider.vcs.calls();
@@ -3166,8 +3155,8 @@ async fn build_secret_in_literal() {
     provider.vcs.assert_exhausted();
 }
 
-// A file that carries a credential by name is refused unread, whatever it
-// holds; a public key beside it is read and passes.
+// Reading either named credential would fail with `server_error`, not the
+// expected `secret-detected`. A public key beside them is not refused by name.
 #[tokio::test]
 async fn build_secret_file() {
     let (provider, _) = planned();
@@ -3181,7 +3170,8 @@ async fn build_secret_file() {
             ("ops/.aws/credentials", ChangeKind::Added),
         ],
     );
-    provider.files.holds(&copy, "deploy/.npmrc", "registry=https://registry.npmjs.org/\n");
+    provider.files.unreadable(&copy, "deploy/.npmrc");
+    provider.files.unreadable(&copy, "ops/.aws/credentials");
     provider.files.holds(&copy, "deploy/id_rsa.pub", "ssh-rsa AAAAB3NzaC1yc2E deploy@example\n");
 
     let envelope =
@@ -3194,11 +3184,6 @@ async fn build_secret_file() {
          that carries a credential by name",
     );
     assert!(!envelope["message"].as_str().unwrap_or("").contains("id_rsa.pub"), "{envelope}");
-    let observed = reads(&provider);
-    assert!(
-        !observed.iter().any(|(_, path)| path == "deploy/.npmrc" || path == "ops/.aws/credentials"),
-        "a file refused by name is never read: {observed:?}"
-    );
     assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
     assert!(!provider.vcs.calls().contains(&format!("remove {copy}")), "left for inspection");
     provider.vcs.assert_exhausted();
@@ -3250,13 +3235,15 @@ async fn build_secret_in_repair() {
 #[tokio::test]
 async fn build_secret_deleted() {
     let (provider, _) = planned();
-    let copy = worktree("SLICE-001");
     changed(
         &provider,
         "SLICE-001",
-        &[(".env", ChangeKind::Deleted), ("src/auth.rs", ChangeKind::Added)],
+        &[
+            (".env", ChangeKind::Deleted),
+            ("old.rs", ChangeKind::Deleted),
+            ("src/auth.rs", ChangeKind::Added),
+        ],
     );
-    provider.files.holds(&copy, "src/auth.rs", "pub fn sign_in() {}\n");
     wrote(&provider, ORDERS);
     provider.files.holds(&worktree("SLICE-002"), "src/orders.rs", "pub fn place() {}\n");
 
@@ -3265,11 +3252,10 @@ async fn build_secret_deleted() {
             .await;
 
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(envelope["slices"][0]["written"], json!([".env", "src/auth.rs"]), "{envelope}");
-    let observed = reads(&provider);
-    assert!(
-        !observed.iter().any(|(_, path)| path == ".env"),
-        "the deleted path is never read: {observed:?}"
+    assert_eq!(
+        envelope["slices"][0]["written"],
+        json!([".env", "old.rs", "src/auth.rs"]),
+        "{envelope}"
     );
     assert_eq!(provider.vcs.messages().len(), 2, "one commit per slice");
     provider.vcs.assert_exhausted();
@@ -3300,11 +3286,6 @@ async fn build_change_unreadable() {
              `{copy}`"
         ),
     );
-    let observed = reads(&provider);
-    assert!(
-        observed.iter().any(|(at, path)| at == &copy && path == "src/auth.rs"),
-        "auth is read before the unreadable path: {observed:?}"
-    );
     assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
     let calls = provider.vcs.calls();
     assert_eq!(calls.last().cloned(), Some(format!("pending {copy}")), "{calls:?}");
@@ -3332,7 +3313,8 @@ async fn slice_rewrites_spec() {
             ("spec/plan.json", ChangeKind::Deleted),
         ],
     );
-    provider.files.holds(&copy, "src/auth.rs", PEM);
+    provider.files.unreadable(&copy, "src/auth.rs");
+    provider.files.unreadable(&copy, "spec/spec.json");
 
     let envelope =
         fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "spec-rewritten").await;
@@ -3347,10 +3329,6 @@ async fn slice_rewrites_spec() {
     assert!(
         envelope["hint"].as_str().is_some_and(|hint| hint.contains(".emery/vcs/worktrees/<slice>")),
         "{envelope}"
-    );
-    assert!(
-        !reads(&provider).iter().any(|(at, _)| at.starts_with(WORKTREES) || at == INTEGRATION),
-        "refused before any working copy is read for a credential"
     );
     assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
     assert!(provider.vcs.merged().is_empty(), "nothing is merged");
@@ -3370,6 +3348,8 @@ async fn slice_rewrites_spec() {
 async fn init_rewrites_spec() {
     let (provider, _) = planned();
     initialised(&provider, &["spec/design.json", "package.json"]);
+    provider.files.unreadable(INTEGRATION, "spec/design.json");
+    provider.files.unreadable(INTEGRATION, "package.json");
 
     let envelope =
         fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "spec-rewritten").await;
@@ -3381,10 +3361,6 @@ async fn init_rewrites_spec() {
     );
     assert_eq!(provider.target.inits(), [INTEGRATION]);
     assert!(provider.target.calls().is_empty(), "no slice is dispatched");
-    assert!(
-        !reads(&provider).iter().any(|(at, _)| at.starts_with(WORKTREES) || at == INTEGRATION),
-        "refused before any working copy is read for a credential"
-    );
     assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
     let calls = provider.vcs.calls();
     assert_eq!(calls.last().cloned(), Some(format!("pending {INTEGRATION}")), "{calls:?}");

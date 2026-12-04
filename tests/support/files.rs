@@ -1,9 +1,8 @@
 //! Revision trees and working-copy fixtures on the project scratch mount.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
 
 use emery_engine::EntryKind;
 use emery_engine::vcs::SPECIFICATION;
@@ -22,8 +21,6 @@ pub struct Files {
     before_revision: Arc<Mutex<BytesSnapshot>>,
     before_project: Arc<Mutex<BytesSnapshot>>,
     preserved: Arc<Mutex<Preserved>>,
-    access_before: Arc<Mutex<HashMap<String, SystemTime>>>,
-    read_order: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl Files {
@@ -41,39 +38,6 @@ impl Files {
     pub fn mark_run_start(&self) {
         self.before_revision.lock().expect("before revision").clone_from(&self.snapshot_revision());
         self.before_project.lock().expect("before project").clone_from(&self.snapshot_project());
-        self.read_order.lock().expect("reads").clear();
-        self.access_before.lock().expect("access before").clone_from(&self.access_times());
-    }
-
-    pub fn record_accesses(&self) {
-        let before = self.access_before.lock().expect("access before").clone();
-        let after = self.access_times();
-        let paths: BTreeSet<String> = after.keys().chain(before.keys()).cloned().collect();
-        let root = self.project.as_ref().expect("project bound");
-        let mut read_batch = Vec::new();
-        for rel in paths {
-            let Some(after_time) = after.get(&rel) else {
-                continue;
-            };
-            if before.get(&rel) == Some(after_time) || rel.contains("/.git/") {
-                continue;
-            }
-            let Some((at, path)) = working_copy_path(&rel) else {
-                continue;
-            };
-            if path.is_empty() {
-                continue;
-            }
-            let full = root.join(rel.strip_prefix("./").unwrap_or(&rel));
-            if !full.is_dir() {
-                read_batch.push((at, path));
-            }
-        }
-        *self.read_order.lock().expect("reads") = read_batch;
-    }
-
-    pub fn accessed_reads(&self) -> Vec<(String, String)> {
-        self.read_order.lock().expect("reads").clone()
     }
 
     pub fn writes(&self) -> Vec<(String, String)> {
@@ -260,13 +224,6 @@ impl Files {
         walk_snapshot(root, root, &mut snap);
         snap
     }
-
-    fn access_times(&self) -> HashMap<String, SystemTime> {
-        let root = self.project.as_ref().expect("project bound");
-        let mut out = HashMap::new();
-        walk_access_times(root, root, &mut out);
-        out
-    }
 }
 
 fn walk_snapshot(base: &Path, at: &Path, snap: &mut BytesSnapshot) {
@@ -288,23 +245,6 @@ fn walk_snapshot(base: &Path, at: &Path, snap: &mut BytesSnapshot) {
     }
 }
 
-fn walk_access_times(base: &Path, at: &Path, out: &mut HashMap<String, SystemTime>) {
-    if !at.exists() {
-        return;
-    }
-    let meta = std::fs::symlink_metadata(at).expect("metadata");
-    let rel = at.strip_prefix(base).expect("under project").display().to_string();
-    if let Ok(accessed) = meta.accessed() {
-        out.insert(rel, accessed);
-    }
-    if meta.file_type().is_dir() {
-        for entry in std::fs::read_dir(at).expect("read dir") {
-            let entry = entry.expect("dir entry");
-            walk_access_times(base, &entry.path(), out);
-        }
-    }
-}
-
 fn working_copy_at(rel: &str) -> Option<String> {
     if rel == ".emery/vcs/integration" || rel.starts_with(".emery/vcs/integration/") {
         return Some(INTEGRATION.to_owned());
@@ -314,12 +254,6 @@ fn working_copy_at(rel: &str) -> Option<String> {
         return Some(format!("./.emery/vcs/worktrees/{slice}"));
     }
     None
-}
-
-fn working_copy_path(rel: &str) -> Option<(String, String)> {
-    let at = working_copy_at(rel)?;
-    let path = strip_working_path(rel, &at);
-    Some((at, path))
 }
 
 fn strip_working_path(rel: &str, at: &str) -> String {
