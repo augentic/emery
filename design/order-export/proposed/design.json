@@ -1,0 +1,12 @@
+{
+  "emery": 11,
+  "decisions": [
+    {
+      "id": "ADR-001",
+      "title": "JSON order export response",
+      "requirements": ["REQ-002"],
+      "context": "Clients consume the orders included in a single export.",
+      "decision": "Return a JSON object with an orders array and an integer orderCount alongside it. Set orderCount to the number of entries in that array."
+    }
+  ]
+}
