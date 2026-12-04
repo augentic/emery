@@ -31,10 +31,12 @@ pub use self::amendment::{
 pub use self::design::{Block, Design, Role, Section, SectionKind, TYPE, citations};
 use self::diff::BRIEF;
 pub use self::diff::{Changed, DesignDiff, Diff, Entry, PartEntry, PlanDiff, Retired, SpecDiff};
-pub use self::id::{BadId, PartId, ReqId, SliceId, leads, stem, substem};
+pub use self::id::{AdrId, BadId, PartId, ReqId, SliceId, leads, stem, substem};
 pub use self::plan::{DEPENDS_ON, Part, Plan, REQUIREMENTS, TYPES, USES, Waves, ranks};
-pub use self::spec::{Cited, ID, Loser, Requirement, Scenario, Spec, Status};
-use self::spec::{HEADING, MESSAGE, NOTE, ROUTE, SOURCES, STATUS};
+pub use self::spec::{
+    Cited, HEADING, ID, Loser, MESSAGE, ROUTE, Requirement, Scenario, Spec, Status,
+};
+use self::spec::{NOTE, SOURCES, STATUS};
 
 // The revision grammar written and accepted by this engine.
 //
@@ -206,7 +208,9 @@ pub fn write_list<T: Display>(f: &mut Formatter<'_>, key: &str, items: &[T]) -> 
     f.write_str("]")
 }
 
-fn write<T: Display>(
+// A `# title` document: the preamble paragraphs, then each block, with one
+// trailing newline.
+pub fn write<T: Display>(
     f: &mut Formatter<'_>, title: &str, preamble: &[String], blocks: &[T],
 ) -> fmt::Result {
     write!(f, "# {title}")?;

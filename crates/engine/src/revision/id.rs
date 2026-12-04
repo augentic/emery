@@ -1,10 +1,10 @@
 //! Defines the identifiers a revision's records carry.
 //!
-//! [`ReqId`] numbers requirements, [`PartId`] plan parts, and [`SliceId`]
-//! build slices. Each is assigned from one in the order the engine fixes,
-//! rendered behind its own prefix, and stored as that rendering. A
-//! requirement's subject is a dotted claim id, and its stem is the first
-//! segment.
+//! [`ReqId`] numbers requirements, [`PartId`] plan parts, [`SliceId`]
+//! build slices, and [`AdrId`] design decisions. Each is assigned from one
+//! in the order the engine fixes, rendered behind its own prefix, and stored
+//! as that rendering. A requirement's subject is a dotted claim id, and its
+//! stem is the first segment.
 
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
@@ -168,6 +168,12 @@ numbered! {
     /// # Ok::<(), emery_engine::build::BadId>(())
     /// ```
     SliceId, "SLICE-"
+}
+
+// A design decision identifier rendered as `ADR-NNN`, under the grammar 11
+// pair alone.
+numbered! {
+    AdrId, "ADR-"
 }
 
 // The ids in order above the highest id `used` holds, or from `FIRST` when

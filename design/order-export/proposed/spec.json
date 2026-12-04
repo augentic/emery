@@ -5,20 +5,33 @@
       "id": "REQ-002",
       "subject": "orders.export-json",
       "statement": "An authorized operator can download their visible orders as JSON and see how many were included.",
-      "trigger": { "http": { "method": "GET", "path": "/orders/export/json" } },
+      "trigger": {
+        "http": {
+          "method": "GET",
+          "path": "/orders/export/json"
+        }
+      },
       "scenarios": [
         {
-          "given": ["an operator has export permission"],
+          "given": [
+            "an operator has export permission"
+          ],
           "when": "the operator downloads the JSON export",
           "then": "they receive their visible orders as JSON"
         },
         {
-          "given": ["an operator has export permission", "two orders are visible to them"],
+          "given": [
+            "an operator has export permission",
+            "two orders are visible to them"
+          ],
           "when": "the operator downloads the JSON export",
           "then": "it contains those two orders and reports a count of 2"
         },
         {
-          "given": ["an operator has export permission", "no orders are visible to them"],
+          "given": [
+            "an operator has export permission",
+            "no orders are visible to them"
+          ],
           "when": "the operator downloads the JSON export",
           "then": "it contains no orders and reports a count of 0"
         }
@@ -30,7 +43,9 @@
       "statement": "Only an operator with export permission may download an order export.",
       "scenarios": [
         {
-          "given": ["an operator does not have export permission"],
+          "given": [
+            "an operator does not have export permission"
+          ],
           "when": "the operator requests an order export",
           "then": "the request is denied without disclosing any orders"
         }

@@ -1,0 +1,54 @@
+//! Defines the grammar 11 design: the decisions the code must respect.
+//!
+//! A [`Design`] holds architecture decision records, each a [`Decision`]
+//! with a stable id, a title, the requirements it governs, its context, and
+//! the choice a source made. It holds no rationale, alternatives, or survey
+//! of the code.
+
+use std::fmt::{self, Display, Formatter};
+
+use serde::{Deserialize, Serialize};
+
+use super::{Refusal, filled};
+use crate::revision::{self, AdrId, REQUIREMENTS, ReqId};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Design {
+    pub emery: u32,
+    pub decisions: Vec<Decision>,
+}
+
+impl Display for Design {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        revision::write(f, "Design", &[], &self.decisions)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Decision {
+    pub id: AdrId,
+    pub title: String,
+    // The requirements the decision governs; none for a cross-cutting one.
+    pub requirements: Vec<ReqId>,
+    pub context: String,
+    #[expect(clippy::struct_field_names, reason = "an ADR's own section name and JSON key")]
+    pub decision: String,
+}
+
+impl Decision {
+    pub fn validate(&self) -> Result<(), Refusal> {
+        filled(&self.title, self.id, "title")?;
+        filled(&self.context, self.id, "context")?;
+        filled(&self.decision, self.id, "decision")
+    }
+}
+
+impl Display for Decision {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "## {}: {}\n\n", self.id, self.title)?;
+        revision::write_list(f, REQUIREMENTS, &self.requirements)?;
+        write!(f, "\n\n### Context\n\n{}\n\n### Decision\n\n{}", self.context, self.decision)
+    }
+}

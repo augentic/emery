@@ -5,10 +5,17 @@
       "id": "REQ-001",
       "subject": "orders.export-csv",
       "statement": "An authorized operator can download their visible orders as CSV.",
-      "trigger": { "http": { "method": "GET", "path": "/orders/export/csv" } },
+      "trigger": {
+        "http": {
+          "method": "GET",
+          "path": "/orders/export/csv"
+        }
+      },
       "scenarios": [
         {
-          "given": ["an operator has export permission"],
+          "given": [
+            "an operator has export permission"
+          ],
           "when": "the operator downloads the CSV export",
           "then": "they receive their visible orders as CSV"
         }
@@ -18,10 +25,17 @@
       "id": "REQ-002",
       "subject": "orders.export-json",
       "statement": "An authorized operator can download their visible orders as JSON.",
-      "trigger": { "http": { "method": "GET", "path": "/orders/export/json" } },
+      "trigger": {
+        "http": {
+          "method": "GET",
+          "path": "/orders/export/json"
+        }
+      },
       "scenarios": [
         {
-          "given": ["an operator has export permission"],
+          "given": [
+            "an operator has export permission"
+          ],
           "when": "the operator downloads the JSON export",
           "then": "they receive their visible orders as JSON"
         }
@@ -33,7 +47,9 @@
       "statement": "Only an operator with export permission may download an order export.",
       "scenarios": [
         {
-          "given": ["an operator does not have export permission"],
+          "given": [
+            "an operator does not have export permission"
+          ],
           "when": "the operator requests an order export",
           "then": "the request is denied without disclosing any orders"
         }
