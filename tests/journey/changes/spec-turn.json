@@ -1,11 +1,11 @@
 {
-  "preamble": ["An operator exports their visible orders."],
   "requirements": [
     {
       "subject": "orders.export-json",
       "scenarios": [
-        {"name": "Two visible orders", "given": ["an operator has export permission", "two orders are visible to them"], "when": "the operator downloads the JSON export", "then": "it contains those two orders and reports a count of 2"},
-        {"name": "No visible orders", "given": ["an operator has export permission", "no orders are visible to them"], "when": "the operator downloads the JSON export", "then": "it contains no orders and reports a count of 0"}
+        {"given": ["an operator has export permission"], "when": "the operator downloads the JSON export", "then": "they receive their visible orders as JSON"},
+        {"given": ["an operator has export permission", "two orders are visible to them"], "when": "the operator downloads the JSON export", "then": "it contains those two orders and reports a count of 2"},
+        {"given": ["an operator has export permission", "no orders are visible to them"], "when": "the operator downloads the JSON export", "then": "it contains no orders and reports a count of 0"}
       ]
     }
   ]

@@ -44,8 +44,8 @@ fn permission(spec: &[u8]) -> &str {
 }
 
 impl Repo {
-    // In today's show envelope, requirement changes carry statements. Design
-    // edits are classified separately and their text lives in the amended design.
+    // Today's show envelope classifies requirements by statement; #421 owns
+    // classifying ADRs. The complete proposed pair must already be exact.
     pub fn review(&self, output: &str) {
         let doc = &json(output.as_bytes())["document"];
         assert_eq!(doc["base"]["commit"], self.seed, "review of the seed commit");
@@ -71,23 +71,11 @@ impl Repo {
                 "{id} after"
             );
         }
+        assert_eq!(doc["spec"], proposed, "the complete proposed specification");
         assert_eq!(
-            doc["sections"],
-            json!({"preamble": false, "added": [], "changed": ["apis"], "removed": []}),
-            "only the existing API decision is revised"
-        );
-        let decision = &json(FIRST_DESIGN.as_bytes());
-        let expected =
-            &by_id(&decision["decisions"], "ADR-001").expect("wire decision")["decision"];
-        let apis = doc["design"]["sections"]
-            .as_array()
-            .expect("design sections")
-            .iter()
-            .find(|s| s["kind"] == "apis")
-            .expect("amended API section");
-        assert!(
-            apis["blocks"].as_array().expect("API blocks").iter().any(|b| b["text"] == *expected),
-            "review must show the revised response format: {apis}"
+            doc["design"],
+            json(FIRST_DESIGN.as_bytes()),
+            "the complete proposed design: ADR-001 revised, nothing added"
         );
     }
 

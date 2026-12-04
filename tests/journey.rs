@@ -102,7 +102,7 @@ impl Journey {
         clippy::print_stderr,
         reason = "the acceptance target prints the last phase and invocation reached"
     )]
-    async fn invoke(&self, step: &str, argv: &[&str], model: &ScriptedModel, exit: i32) -> Run {
+    async fn attempt(&self, step: &str, argv: &[&str], model: &ScriptedModel) -> Run {
         eprintln!("{step}: emery {}", argv.join(" "));
         self.repo.unchanged_checkout();
         let run = real::emery(
@@ -112,13 +112,38 @@ impl Journey {
         )
         .await;
         self.repo.unchanged_checkout();
+        run
+    }
+
+    async fn invoke(&self, step: &str, argv: &[&str], model: &ScriptedModel, exit: i32) -> Run {
+        let run = self.attempt(step, argv, model).await;
+        assert_eq!(run.status.code(), exit, "{step}: emery {argv:?}\n{}", outcome(&run));
+        model.assert_exhausted();
+        run
+    }
+
+    // Check the sources read and the base proposed against before the exit
+    // status. Today's `specify` drafts whole documents and refuses answers
+    // that amend, so this order reports the missing base, not a script overrun.
+    async fn propose(
+        &self, step: &str, argv: &[&str], model: &ScriptedModel, sources: &[(String, SourceInput)],
+        base: &str,
+    ) -> Run {
+        let before = self.repo.refs();
+        let run = self.attempt(step, argv, model).await;
+        assert_eq!(self.repo.refs(), before, "{step}: specify does not publish");
         assert_eq!(
-            run.status.code(),
-            exit,
-            "{step}: emery {argv:?}\nstdout: {}\nstderr: {}",
-            run.stdout,
-            run.stderr
+            self.sources(),
+            sources,
+            "{step}: each configured adapter receives the operator's selected input\n{}",
+            outcome(&run)
         );
+        assert!(
+            self.repo.shows_commit(&run.stdout, base),
+            "{step}: specify must propose against {base}, not stage a fresh specification.\n{}",
+            outcome(&run)
+        );
+        assert_eq!(run.status.code(), 0, "{step}: emery {argv:?}\n{}", outcome(&run));
         model.assert_exhausted();
         run
     }
@@ -134,37 +159,29 @@ impl Journey {
             include_str!("journey/changes/spec-turn.json"),
             DESIGN_DRAFT,
         ]);
+        let sources = [
+            (
+                "acme:design-note".into(),
+                SourceInput::workspace("design-note", "./.scratch/changes/note.md"),
+            ),
+            (
+                "acme:intent".into(),
+                SourceInput::value(
+                    "intent",
+                    "Retire CSV order export. Keep JSON export and its authorization. Show how \
+                     many orders were exported.",
+                ),
+            ),
+        ];
         let run = self
-            .invoke(
+            .propose(
                 "A1 propose",
                 &["specify", "--config", ".scratch/changes/first.toml"],
                 &model,
-                0,
+                &sources,
+                &self.repo.seed,
             )
             .await;
-        assert_eq!(self.repo.refs(), before, "specify does not publish");
-        assert_eq!(
-            self.sources(),
-            [
-                (
-                    "acme:design-note".into(),
-                    SourceInput::workspace("design-note", "./.scratch/changes/note.md")
-                ),
-                (
-                    "acme:intent".into(),
-                    SourceInput::value(
-                        "intent",
-                        "Retire CSV order export. Keep JSON export and its authorization. Show how many orders were exported."
-                    )
-                ),
-            ],
-            "each configured adapter receives the operator's selected input"
-        );
-        assert!(
-            self.repo.shows_commit(&run.stdout, &self.repo.seed),
-            "A1: specify must identify the current base commit, not stage a fresh specification.\nstdout: {}",
-            run.stdout
-        );
         for id in ["REQ-001", "REQ-002", "ADR-001"] {
             assert!(run.stdout.contains(id), "A1: missing {id} in summary: {}", run.stdout);
         }
@@ -181,7 +198,6 @@ impl Journey {
     }
 
     async fn rename_proposal(&self, first: &str) {
-        let before = self.repo.refs();
         self.stage(&CombinedScript {
             source: serde_json::from_value(json!({"evidence": {"intent": {"claims": [
                 {"kind":"decision", "decision": RENAME}
@@ -190,19 +206,12 @@ impl Journey {
             ..CombinedScript::default()
         });
         let model = ScriptedModel::answering([DESIGN_DRAFT.replace(FIRST, SECOND)]);
-        let run =
-            self.invoke("C1 inline rename", &["specify", "--intent", RENAME], &model, 0).await;
-        assert!(
-            self.repo.shows_commit(&run.stdout, first) && run.stdout.contains("ADR-001"),
-            "C1: amendment is against the first result: {}",
-            run.stdout
-        );
-        assert_eq!(self.repo.refs(), before);
-        assert_eq!(
-            self.sources(),
-            [("acme:intent".into(), SourceInput::value("intent", RENAME))],
-            "the inline adapter receives the rename, not a replay of the first proposal"
-        );
+        // only the inline intent: the first proposal's sources are not replayed
+        let sources = [("acme:intent".into(), SourceInput::value("intent", RENAME))];
+        let run = self
+            .propose("C1 inline rename", &["specify", "--intent", RENAME], &model, &sources, first)
+            .await;
+        assert!(run.stdout.contains("ADR-001"), "C1: missing ADR-001 in summary: {}", run.stdout);
     }
 
     async fn build(&self, step: &str, handler_field: &str, test_field: &str) -> Run {
@@ -228,6 +237,10 @@ impl Journey {
         );
         run
     }
+}
+
+fn outcome(run: &Run) -> String {
+    format!("exit: {:?}\nstdout: {}\nstderr: {}", run.status.code(), run.stdout, run.stderr)
 }
 
 #[tokio::test]
