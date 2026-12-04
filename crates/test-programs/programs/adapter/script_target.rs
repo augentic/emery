@@ -2,7 +2,10 @@
 
 #![cfg(target_arch = "wasm32")]
 
+use std::path::Path;
+
 use emery_adapter::target::{MergeRule, Outcome, Task};
+use emery_adapter::{beneath, standing, write_whole};
 use emery_sdk::target::export::{self, Guest};
 use test_programs::script::{CombinedScript, ScriptCall};
 use test_programs::script_io::{
@@ -77,15 +80,23 @@ async fn dispatch(
         }
     };
 
-    combined
-        .target
-        .run_at(&task, attempt)
-        .map(|outcome| match outcome {
-            Outcome::Initialised => export::Outcome::Initialised,
-            Outcome::Built(report) => export::Outcome::Built(report.into()),
-            Outcome::Verified(verdict) => export::Outcome::Verified(verdict.into()),
-        })
-        .map_err(Into::into)
+    Ok(match combined.target.run_at(&task, attempt)? {
+        Outcome::Initialised => export::Outcome::Initialised,
+        Outcome::Built(mut report) => {
+            if !combined.target.writes.is_empty() {
+                let root = Path::new(&workspace);
+                report.written.clear();
+                for (path, contents) in combined.target.writes {
+                    let file = beneath(&path).expect("a writable fixture path");
+                    let found = standing(root, &file).expect("no symbolic links");
+                    write_whole(root, &file, found, contents.as_bytes()).expect("scripted write");
+                    report.written.push(file);
+                }
+            }
+            export::Outcome::Built(report.into())
+        }
+        Outcome::Verified(verdict) => export::Outcome::Verified(verdict.into()),
+    })
 }
 
 emery_sdk::target::export::export!(Adapter with_types_in emery_sdk::target::export);

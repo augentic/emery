@@ -100,6 +100,9 @@ pub struct SourceScriptState {
 /// Target adapter script the host stages before a run.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct TargetScriptState {
+    /// Files a successful build dispatch writes inside its lent workspace.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub writes: BTreeMap<String, String>,
     /// Build outcomes keyed by slice id.
     #[serde(default)]
     pub reports: BTreeMap<String, ReportScript>,

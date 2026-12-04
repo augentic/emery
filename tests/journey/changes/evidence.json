@@ -1,0 +1,15 @@
+{
+  "evidence": {
+    "intent": {
+      "claims": [
+        {"kind": "retire", "id": "orders.export-csv", "statement": "Retire CSV order export."},
+        {"kind": "requirement", "id": "orders.export-json", "statement": "An authorized operator can download their visible orders as JSON and see how many were included."}
+      ]
+    },
+    "design-note": {
+      "claims": [
+        {"kind": "decision", "path": "note.md#L1", "decision": "Return the count as an integer named orderCount alongside orders."}
+      ]
+    }
+  }
+}

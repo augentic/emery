@@ -269,7 +269,6 @@ impl Provider {
                 .blobstore(self.storage.blobstore());
             captured.run(backends, link_stores).await.expect("emery runs")
         };
-        self.files.record_accesses();
         self.ingest_calls();
         self.ingest_target_script();
         response_of(run)
@@ -367,6 +366,7 @@ impl Provider {
 
     fn host_target_state(&self) -> TargetScriptState {
         TargetScriptState {
+            writes: BTreeMap::new(),
             reports: self
                 .target
                 .reports

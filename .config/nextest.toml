@@ -1,0 +1,3 @@
+[profile.default]
+# RFC 0001's opt-in acceptance target; #425 makes it a required check.
+default-filter = "not binary(=journey)"

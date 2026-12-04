@@ -20,3 +20,15 @@ Exit status 1 means differences were found. Read the two JSON diffs together: re
 **What `build` would do:** check that the proposal's base commit is still current; remove CSV from the handler, implement the count, and retain shared authorization. Verify an authorized caller cannot export CSV, JSON counts the orders actually returned (including zero), and a denied caller gets no orders. On success, the updated code, tests and proposed document pair become current in one commit. On failure the current pair stays put.
 
 This is a hand-written illustration of [RFC 0001](../0001-amendment-first-builds.md), not a capture from the released CLI. The directory names show the two locations; in a real run Emery binds staging to the target and exact base commit. Run `node --test design/order-export/current/exports.test.mjs` (Node 22+) to check the **baseline**, including that CSV still works and JSON has no count.
+
+## Run the two-amendment acceptance journey
+
+From the Emery repository root, with the project's Rust toolchain and `wasm32-wasip3` target installed, Git and Node 22+ on `PATH`:
+
+```sh
+cargo test --locked --test journey -- --nocapture
+```
+
+The [driver](../../tests/journey.rs) seeds a disposable Git repository from `current/` and serves its handler on loopback. It runs the real Emery command guest under `omnia_test::host` with local scripted adapters and model answers: no operator repository, remote registry or model credentials. `proposed/` is read only by the assertions.
+
+The command exits nonzero at the first unmet expectation. Later steps have **not been reached**; a red run is not a pass. See [the journey notes](../../tests/journey/README.md) for the phases. The default nextest profile excludes only this test binary until [#425](https://github.com/augentic/emery/issues/425) makes it a required check.

@@ -1,0 +1,7 @@
+[[source]]
+adapter = "acme:intent@0.1.0"
+description = "Retire CSV order export. Keep JSON export and its authorization. Show how many orders were exported."
+
+[[source]]
+adapter = "acme:design-note@0.1.0"
+path = "note.md"

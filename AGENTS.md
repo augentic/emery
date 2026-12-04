@@ -45,7 +45,7 @@ When authoritative inputs are incomplete, preserve the gap as `[unknown]` rather
 | `src/` | `lib.rs` is the `wasm32-wasip3` engine guest (`command::export!(emery_cli::router)`; empty natively). `main.rs` is the one runtime binary (`omnia::runtime!`) and its compiled-in policy: the mount `.`, keyvalue `buckets` on the storage filesystem, the package store `~/.emery/adapters`, guest and `plugins.grants`, `env.inherit` for `EMERY_*` and model variables, the registry route `emery = "augentic.io"`, and the model backend (Cursor, or `omnia-genai` under the never-released `genai` feature) |
 | `build.rs` | Builds the `wasm32-wasip3` engine guest, the scripted adapters under `crates/test-programs`, and the two mocks under `examples/`. A check-only invocation (clippy, rust-analyzer, or `EMERY_SKIP_GUEST` set) builds nothing |
 | `examples/` | The mock source and target adapters and the `emery.toml` the live journey runs |
-| `tests/` | Root scenario suites over `tests/support/`'s `Provider` façade (`omnia_test::host::Deployment`, scripted adapters, `ScriptedModel`, `VcsScript`), `runtime.rs` under the real runtime, and fixtures under `tests/{specify,build,amend}/` |
+| `tests/` | Root scenario suites over `tests/support/`'s `Provider` façade (`omnia_test::host::Deployment`, scripted adapters, `ScriptedModel`, `VcsScript`), `runtime.rs` under the real runtime, the opt-in RFC 0001 `journey.rs`, and fixtures under `tests/{specify,build,amend}/` |
 | `wit/` | The WIT package |
 | `docs/` | The Diataxis documentation book (mdBook, deployed to emery.augentic.io): `glossary.md`, `tutorials/`, `how-to/`, `explanation/`, and `reference/` with `reference/config.md`, one page per verb under `reference/cli/`, and `cli-output-shapes.md` for the JSON envelopes and recovery codes. `release.md` is the release runbook |
 | `plugins/emery/` | The Cursor plugin: `skills/{specify,amend,apply,build}/SKILL.md` and `rules/emery.mdc`, which `tests/plugin.rs` holds to the clap surface. Its `plugin.json` version moves with the root `.cursor-plugin/marketplace.json`, a minor bump for a new skill and a patch bump when only skill wording changes |
@@ -96,7 +96,7 @@ Comments follow the conventions `std`, `serde`, and `tokio` converge on: docs st
 
 ## Commands
 
-All from the repository root through `make` ([`Makefile`](Makefile) → mise). The tasks come from [`augentic/toolkit`](https://github.com/augentic/toolkit), pinned in [`mise.toml`](mise.toml) to the tag `.github/workflows/` uses; bump both together.
+Run the standard checks from the repository root through `make` ([`Makefile`](Makefile) → mise). The tasks come from [`augentic/toolkit`](https://github.com/augentic/toolkit), pinned in [`mise.toml`](mise.toml) to the tag `.github/workflows/` uses; bump both together.
 
 ```bash
 make ci # exactly the CI jobs — run before handing over
@@ -108,5 +108,7 @@ make vet-regen # regenerate cargo-vet inputs, then vet
 make cov # coverage summary
 make sweep # drop target/ artifacts untouched for a week
 ```
+
+Run the opt-in [RFC 0001 acceptance journey](design/order-export/README.md) with `cargo test --locked --test journey -- --nocapture`. It fails at the first unmet expectation; #425 makes it a required check.
 
 If `make ci` cannot run, say exactly why and which checks ran instead. `mdbook build docs` builds the CLI reference and checks its links. The live journey over the mock adapters is in [`docs/tutorials/`](docs/tutorials/) (indexed in [examples/README.md](examples/README.md)); update it when a verb's output or seal changes. Preview the skills with `cursor-agent --plugin-dir plugins/emery` over a `cargo install --path . --locked` binary.

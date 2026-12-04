@@ -1,0 +1,5 @@
+{
+  "decisions": [
+    {"id": "ADR-001", "decision": "Return a JSON object with an orders array and an integer orderCount alongside it. Set orderCount to the number of entries in that array."}
+  ]
+}
