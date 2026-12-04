@@ -1518,6 +1518,7 @@ async fn build_candidate_staged() {
                     "m:SLICE-001",
                     &message(&id, AUTHENTICATION, "REQ-001, REQ-002", "REQ-001, REQ-002", HEAD, 1),
                 ),
+                entry("sealed", &format!("Revision {id}\n\nRevision: {id}")),
             ]),
         );
     }
@@ -1565,6 +1566,7 @@ async fn build_amendment_staged() {
                     "m:SLICE-001",
                     &message(&id, AUTHENTICATION, "REQ-001, REQ-002", "REQ-001, REQ-002", HEAD, 1),
                 ),
+                entry("sealed", &format!("Revision {id}\n\nRevision: {id}")),
             ]),
         );
     }

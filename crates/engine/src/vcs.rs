@@ -12,7 +12,7 @@ use std::fmt;
 pub use emery_adapter::SPECIFICATION;
 use emery_adapter::target::{MergeRule, MergeStrategy};
 use emery_adapter::{SKIP_DIRS, is_kebab};
-use omnia_sdk::vcs::{self, Change, Rule, Strategy, Unmerged, Workspace};
+use omnia_sdk::vcs::{self, Change, LogEntry, Rule, Strategy, Unmerged, Workspace};
 use omnia_sdk::{Error, ErrorKind, bad_gateway, bad_request, server_error};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -36,6 +36,10 @@ pub const ORIGIN: &str = "origin";
 
 /// The commit a build into a cloned repository starts from: the origin's default branch, as the last fetch left it.
 pub const DEFAULT_BRANCH: &str = "origin/HEAD";
+
+// The commits beneath a repository's head a build's resume reads before it
+// gives up on finding the seal of the revision it builds.
+const MAX_BENEATH: usize = 4096;
 
 /// The message of the one commit the engine creates a target repository with.
 pub const INITIALISE: &str = "Initialise";
@@ -229,6 +233,24 @@ impl fmt::Display for Message {
             wave = self.wave,
         )
     }
+}
+
+// Adds to `merged` the requirements `revision`'s slices merged along
+// `entries`, newest first, up to the commit that sealed `revision`; whether
+// that seal was among them.
+fn gather(entries: &[LogEntry], revision: &str, merged: &mut BTreeSet<ReqId>) -> bool {
+    for entry in entries {
+        if RevisionMessage::parse(&entry.message).is_some_and(|sealed| sealed.revision == revision)
+        {
+            return true;
+        }
+        if let Some(message) = Message::parse(&entry.message)
+            && message.revision == revision
+        {
+            merged.extend(message.requirements);
+        }
+    }
+    false
 }
 
 /// The message a revision is sealed under in the repository its specification lives in.
@@ -769,32 +791,62 @@ impl BuildRepo {
         }
     }
 
-    /// The requirements of `revision` merged on the first-parent chain from `tip` back to `base`.
+    /// The requirements of `revision` merged on the first-parent chain from `tip` back to the commit that sealed it.
     ///
-    /// The requirements are read from the [`Message`]s a build sealed along
-    /// the chain; a commit a build did not write, or one of another revision,
-    /// is passed over, so a chain naming none builds every slice from `tip`.
+    /// The chain above `head`, the commit the repository stands at, is read
+    /// at once. Where the seal is not on it, as when the checkout stands at
+    /// `tip` or between the seal and `tip`, the chain is read on beneath
+    /// `head` a commit at a time, down to the seal or the repository's first
+    /// commit. The requirements are read from the [`Message`]s a build
+    /// sealed along the chain; a commit a build did not write, or one of
+    /// another revision, is passed over, so a chain naming none builds every
+    /// slice from `tip`.
     ///
     /// # Errors
     ///
     /// Returns [`omnia_sdk::ErrorKind::NotFound`] with code `revision-not-found` when the
-    /// repository holds no `tip` or no `base`, and [`omnia_sdk::ErrorKind::ServerError`]
+    /// repository holds no `tip` or no `head`, and [`omnia_sdk::ErrorKind::ServerError`]
     /// when the capability fails otherwise.
     pub async fn merged_over(
-        &self, tip: &str, base: &str, revision: &str,
+        &self, tip: &str, head: &str, revision: &str,
     ) -> Result<BTreeSet<ReqId>, Error> {
-        let entries = self
-            .open()
-            .await?
-            .log_all(tip, Some(base))
-            .await
-            .map_err(|error| self.subject().refusal(error))?;
-        let merged: BTreeSet<ReqId> = entries
-            .iter()
-            .filter_map(|entry| Message::parse(&entry.message))
-            .filter(|message| message.revision == revision)
-            .flat_map(|message| message.requirements)
-            .collect();
+        let workspace = self.open().await?;
+        let mut merged = BTreeSet::new();
+
+        // the chain above the head, in one read
+        let mut sealed = if tip == head {
+            false
+        } else {
+            let entries = workspace
+                .log_all(tip, Some(head))
+                .await
+                .map_err(|error| self.subject().refusal(error))?;
+            gather(&entries, revision, &mut merged)
+        };
+
+        // the chain at and beneath the head, down to the seal or the root
+        let mut at = head.to_owned();
+        for _ in 0..MAX_BENEATH {
+            if sealed {
+                break;
+            }
+            let Some(parent) = workspace
+                .resolve(format!("{at}~1"))
+                .await
+                .map_err(|error| self.subject().refusal(error))?
+            else {
+                break;
+            };
+            let entries = workspace
+                .log_all(&at, Some(&parent))
+                .await
+                .map_err(|error| self.subject().refusal(error))?;
+            if entries.is_empty() {
+                break;
+            }
+            sealed = gather(&entries, revision, &mut merged);
+            at = parent;
+        }
         if merged.is_empty() {
             tracing::info!(
                 tip,

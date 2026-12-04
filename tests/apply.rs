@@ -221,12 +221,14 @@ async fn proposal_stale() {
 // A seal interrupted after its commit and before its branch moved leaves
 // the created repository holding the candidate with no branch: `apply`
 // again finds the revision at the head, seals nothing more, and moves the
-// branch to the commit holding it.
+// branch to the commit holding it, but only for the target the candidate
+// was drafted for while it was new.
 #[tokio::test]
 async fn seal_interrupted() {
     let provider = Provider::idle();
     let config = created(&provider);
     let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
+    bind(&provider.storage, "builder", None, None).await;
     provider.vcs.labels.script(TARGET_REPO, Err(Error::Access("index.lock held".to_owned())));
 
     let resp = cli(&provider, &["emery", "--format", "json", "apply", "--config", &config]).await;
@@ -234,8 +236,23 @@ async fn seal_interrupted() {
     assert_eq!(resp.exit, 4, "{}", String::from_utf8_lossy(&resp.stderr));
     assert_eq!(staged(&provider.storage).await, candidate, "the candidate stands staged");
 
-    // the head now holds what the interrupted seal committed
+    // the head now holds what the interrupted seal committed; a candidate
+    // drafted for another target is no resumed seal of this one
     seed(&provider.files, SPEC, DESIGN, PLAN);
+    bind(&provider.storage, "shop", None, None).await;
+    let moves = || provider.vcs.calls().iter().filter(|call| call.starts_with("label ")).count();
+    let before = moves();
+    let envelope =
+        fail(&provider, &["emery", "apply", "--config", &config], 1, "proposal-stale").await;
+    assert!(
+        envelope["message"].as_str().is_some_and(|message| message.contains("target `shop`")),
+        "{envelope}"
+    );
+    assert_eq!(moves(), before, "no branch moves");
+    assert_eq!(staged(&provider.storage).await, candidate, "the candidate stays staged");
+
+    // drafted for this target while it was new, the seal resumes
+    bind(&provider.storage, "builder", None, None).await;
     provider.vcs.commits.script(REVISION, Ok(None));
     let resp = cli_ok(&provider, &["emery", "apply", "--config", &config]).await;
     assert_eq!(

@@ -202,7 +202,7 @@ Emery stores no separate build database. Instead, it resumes interrupted builds 
 
 ### Resuming by committed requirements on the result branch
 
-When `emery build` starts and the result branch `emery/<target>` exists, Emery walks its first-parent chain from the tip back to the base commit, reading the `Requirements:` and `Revision:` trailers on every slice commit for the current revision. A commit no build wrote, or one of another revision, is passed over. Every requirement ID already committed on the branch is added to the `merged` set; slices whose requirements are all in `merged` are recorded in `resumed` and skipped. Before the branch exists, nothing is merged and every slice builds.
+When `emery build` starts and the result branch `emery/<target>` exists, Emery walks its first-parent chain from the tip back to the commit that sealed the current revision, wherever the checkout stands on it, reading the `Requirements:` and `Revision:` trailers on every slice commit for the current revision. A commit no build wrote, or one of another revision, is passed over. Every requirement ID already committed on the branch is added to the `merged` set; slices whose requirements are all in `merged` are recorded in `resumed` and skipped. Before the branch exists, nothing is merged and every slice builds.
 
 ### Resuming staged slices from `.emery/vcs/integration`
 

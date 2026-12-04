@@ -365,10 +365,6 @@ criteria = "safe-to-deploy"
 version = "0.1.7"
 criteria = "safe-to-deploy"
 
-[[exemptions.gimli]]
-version = "0.33.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.h2]]
 version = "0.4.20"
 criteria = "safe-to-deploy"

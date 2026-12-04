@@ -134,11 +134,30 @@ impl Binding {
     // drafted for as it stood then, so an item is never sealed over a
     // target that moved, or onto another target.
     fn holds(&self, current: &Current, kind: StagedKind, id: &str) -> Result<(), Error> {
-        let now = Self::of(current);
-        if *self == now {
+        if *self == Self::of(current) {
             return Ok(());
         }
-        Err(Error::bad_request(
+        Err(self.stale(current, kind, id))
+    }
+
+    // `proposal-stale` unless `current` reads the target as a seal of this
+    // item interrupted before its branch moved leaves it: the same target
+    // and result branch, at the commit it was drafted at or, where it was
+    // new then, at the commit that seal made.
+    fn resumes(&self, current: &Current, kind: StagedKind, id: &str) -> Result<(), Error> {
+        let now = Self::of(current);
+        let resumed = self.target == now.target
+            && self.result == now.result
+            && (self.commit.is_none() || self.commit == now.commit);
+        if resumed {
+            return Ok(());
+        }
+        Err(self.stale(current, kind, id))
+    }
+
+    fn stale(&self, current: &Current, kind: StagedKind, id: &str) -> Error {
+        let now = Self::of(current);
+        Error::bad_request(
             "proposal-stale",
             format!(
                 "{} `{id}` was drafted for {}, and the target now stands as {}",
@@ -146,7 +165,7 @@ impl Binding {
                 self.standing(),
                 now.standing()
             ),
-        ))
+        )
     }
 
     fn standing(&self) -> String {
@@ -323,11 +342,15 @@ impl Sealing {
     // was drafted for another target or the target has moved since, and
     // where the target is not new. A target already holding the candidate
     // at the commit read, as a seal interrupted before the branch moved
-    // leaves it, seals nothing and the branch moves there.
+    // leaves it, seals nothing and the branch moves there, still only onto
+    // the target the candidate was drafted for.
     pub fn candidate(staged: Staged, current: &Current) -> Result<Self, Error> {
         if let Base::Legacy(legacy) = &current.base
             && legacy.id == staged.id
         {
+            if let Some(binding) = &staged.binding {
+                binding.resumes(current, StagedKind::Revision, &staged.id)?;
+            }
             return Ok(Self {
                 revision: staged.revision,
                 parent: None,

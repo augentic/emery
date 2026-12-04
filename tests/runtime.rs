@@ -1437,6 +1437,33 @@ async fn build_resumed() {
     assert_eq!(roots.git.branches(project), [label, "main".to_owned()]);
 }
 
+// A checkout standing at the result branch's tip, as one that took the
+// build leaves it, holds no commit the branch lacks: the next run reads the
+// slices on the chain beneath the head down to the revision's seal and
+// resumes them, initialising and building nothing.
+#[tokio::test]
+async fn build_resumed_at_tip() {
+    let (roots, backends, revision, _) = built().await;
+    let repo = roots.repo();
+    let tip = roots.git.result(&repo);
+    roots.git.run(&repo, &["checkout", "--quiet", BRANCH]);
+
+    let model = ScriptedModel::default();
+    let run = emery(roots.deployment(&["build"]), &backends, &model).await;
+
+    assert_ok(&run);
+    model.assert_exhausted();
+    assert_eq!(
+        run.stdout,
+        format!(
+            "built revision {revision}\n  plan: 1 part in 1 wave; budget 2 (adapter): 1 slice in \
+             1 wave, widest 1\n  base {tip}\n  repository ./{TARGET_REPO}\n  resumed: \
+             SLICE-001\n  result branch {BRANCH} at {tip}\n"
+        )
+    );
+    assert_eq!(roots.git.result(&repo), tip, "the branch stands");
+}
+
 fn slice_message(
     (slice, part, name): (&str, &str, &str), revision: &str, budget: usize, requirements: &[&str],
     base: &str, wave: usize,
