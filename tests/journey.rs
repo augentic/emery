@@ -11,6 +11,7 @@ mod real;
 
 use std::fs;
 
+use emery_adapter::source::SourceInput;
 use emery_adapter::target::Verdict;
 use omnia_test::host::{Run, Scratch, ScriptedModel, scratch};
 use serde_json::json;
@@ -25,6 +26,7 @@ use crate::real::Bundle;
 const RENAME: &str = "Rename the integer JSON export count from orderCount to exportedCount. Revise ADR-001; do not change the behaviour.";
 const FIRST: &str = "orderCount";
 const SECOND: &str = "exportedCount";
+const DESIGN_DRAFT: &str = include_str!("journey/changes/design-turn.json");
 const BAD_RENAME: &str = "JSON still returns orderCount instead of exportedCount";
 const HANDLER: &str = include_str!("journey/build/exports.mjs");
 const TESTS: &str = include_str!("journey/build/exports.test.mjs");
@@ -83,6 +85,19 @@ impl Journey {
             .collect()
     }
 
+    fn sources(&self) -> Vec<(String, SourceInput)> {
+        let mut sources = self
+            .calls()
+            .into_iter()
+            .map(|call| match call {
+                ScriptCall::SourceExtract { id, input } => (id, input),
+                other => panic!("unexpected dispatch: {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        sources.sort_by(|a, b| a.0.cmp(&b.0));
+        sources
+    }
+
     #[expect(
         clippy::print_stderr,
         reason = "the acceptance target prints the last phase and invocation reached"
@@ -117,7 +132,7 @@ impl Journey {
         });
         let model = ScriptedModel::answering([
             include_str!("journey/changes/spec-turn.json"),
-            include_str!("journey/changes/design-turn.json"),
+            DESIGN_DRAFT,
         ]);
         let run = self
             .invoke(
@@ -128,18 +143,25 @@ impl Journey {
             )
             .await;
         assert_eq!(self.repo.refs(), before, "specify does not publish");
-        let mut sources: Vec<_> = self
-            .calls()
-            .into_iter()
-            .map(|call| match call {
-                ScriptCall::SourceExtract { input, .. } => input.name,
-                other => panic!("unexpected dispatch: {other:?}"),
-            })
-            .collect();
-        sources.sort();
-        assert_eq!(sources, ["design-note", "intent"]);
+        assert_eq!(
+            self.sources(),
+            [
+                (
+                    "acme:design-note".into(),
+                    SourceInput::workspace("design-note", "./.scratch/changes/note.md")
+                ),
+                (
+                    "acme:intent".into(),
+                    SourceInput::value(
+                        "intent",
+                        "Retire CSV order export. Keep JSON export and its authorization. Show how many orders were exported."
+                    )
+                ),
+            ],
+            "each configured adapter receives the operator's selected input"
+        );
         assert!(
-            run.stdout.contains(&self.repo.seed[..8]),
+            self.repo.shows_commit(&run.stdout, &self.repo.seed),
             "A1: specify must identify the current base commit, not stage a fresh specification.\nstdout: {}",
             run.stdout
         );
@@ -149,7 +171,7 @@ impl Journey {
         let review = self
             .invoke(
                 "A2 review",
-                &["show", "amendment", "--format", "json"],
+                &["--format", "json", "show", "amendment"],
                 &ScriptedModel::default(),
                 0,
             )
@@ -167,20 +189,19 @@ impl Journey {
             .expect("inline evidence"),
             ..CombinedScript::default()
         });
-        let model = ScriptedModel::answering([
-            r#"{"decisions":[{"id":"ADR-001","decision":"Return a JSON object with an orders array and an integer exportedCount alongside it. Set exportedCount to the number of entries in that array."}]}"#,
-        ]);
+        let model = ScriptedModel::answering([DESIGN_DRAFT.replace(FIRST, SECOND)]);
         let run =
             self.invoke("C1 inline rename", &["specify", "--intent", RENAME], &model, 0).await;
         assert!(
-            run.stdout.contains(&first[..8]) && run.stdout.contains("ADR-001"),
+            self.repo.shows_commit(&run.stdout, first) && run.stdout.contains("ADR-001"),
             "C1: amendment is against the first result: {}",
             run.stdout
         );
         assert_eq!(self.repo.refs(), before);
-        assert!(
-            matches!(self.calls().as_slice(), [ScriptCall::SourceExtract { .. }]),
-            "inline intent is the only source"
+        assert_eq!(
+            self.sources(),
+            [("acme:intent".into(), SourceInput::value("intent", RENAME))],
+            "the inline adapter receives the rename, not a replay of the first proposal"
         );
     }
 
@@ -209,18 +230,6 @@ impl Journey {
     }
 }
 
-// Check the CLI's directions against Git, not Git against the CLI's directions.
-fn receipt(run: &Run, name: &str, base: &str, tip: &str) {
-    let branch = name.strip_prefix("refs/heads/").expect("a local result branch");
-    assert!(run.stdout.contains(branch), "missing {branch}: {}", run.stdout);
-    let inspect = format!("diff {base} {tip}");
-    assert!(
-        run.stdout.lines().any(|line| line.contains("git ") && line.contains(&inspect)),
-        "expected an inspection command from the actual base to the published commit: {}",
-        run.stdout
-    );
-}
-
 #[tokio::test]
 async fn order_export() {
     let journey = Journey::new().await;
@@ -232,7 +241,7 @@ async fn order_export() {
     journey.first_proposal().await;
     let run = journey.build("A3 first build", FIRST, FIRST).await;
     let (name, first) = repo.published(&baseline, &repo.seed, None);
-    receipt(&run, &name, &repo.seed, &first);
+    repo.receipt(&run.stdout, &name, &repo.seed, &first);
     repo.result(&repo.seed, &first, FIRST, false);
 
     let published = repo.refs();
@@ -247,7 +256,7 @@ async fn order_export() {
     let design = journey
         .invoke(
             "C2 current design",
-            &["show", "design", "--format", "json"],
+            &["--format", "json", "show", "design"],
             &ScriptedModel::default(),
             0,
         )
@@ -261,7 +270,7 @@ async fn order_export() {
 
     let run = journey.build("C3 retry same proposal", SECOND, SECOND).await;
     let (_, second) = repo.published(&published, &first, Some(&name));
-    receipt(&run, &name, &first, &second);
+    repo.receipt(&run.stdout, &name, &first, &second);
     repo.result(&first, &second, SECOND, true);
 
     let completed = repo.refs();

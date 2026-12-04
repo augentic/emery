@@ -45,11 +45,8 @@ impl Git {
         let wrapper = root.path().join("git");
         fs::write(
             &wrapper,
-            format!(
-                "#!/bin/sh\nunset $(git rev-parse --local-env-vars)\n\
-                 export GIT_CONFIG_GLOBAL='{}' GIT_CONFIG_NOSYSTEM=1\nexec git \"$@\"\n",
-                root.path().join("gitconfig").display()
-            ),
+            "#!/bin/sh\nunset $(git rev-parse --local-env-vars)\n\
+             export GIT_CONFIG_GLOBAL=\"${0%/*}/gitconfig\" GIT_CONFIG_NOSYSTEM=1\nexec git \"$@\"\n",
         )
         .expect("writing the git wrapper");
         fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))

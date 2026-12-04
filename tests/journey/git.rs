@@ -88,6 +88,48 @@ impl Repo {
         output.stdout
     }
 
+    fn names_commit(&self, word: &str, commit: &str) -> bool {
+        if word.len() < 4 || !commit.starts_with(word) {
+            return false;
+        }
+        let resolved = self.git.output(self.project.path(), &["rev-parse", "--verify", word]);
+        resolved.status.success() && String::from_utf8_lossy(&resolved.stdout).trim() == commit
+    }
+
+    pub fn shows_commit(&self, stdout: &str, commit: &str) -> bool {
+        stdout
+            .split_whitespace()
+            .any(|w| self.names_commit(w.trim_matches(['`', '(', ')', ':', ',', '.']), commit))
+    }
+
+    // The checkout is the target (`.`). Validate the printed operands,
+    // never execute a command supplied by the guest.
+    pub fn receipt(&self, stdout: &str, name: &str, base: &str, tip: &str) {
+        let branch = name.strip_prefix("refs/heads/").expect("a local result branch");
+        assert!(
+            stdout
+                .split_whitespace()
+                .map(|w| w.trim_matches('`'))
+                .any(|w| w == branch || w == name),
+            "missing the published ref {name}: {stdout}"
+        );
+        for line in stdout.lines() {
+            let words: Vec<_> = line
+                .split_whitespace()
+                .map(|w| w.trim_matches('`'))
+                .skip_while(|w| *w != "git")
+                .collect();
+            if let ["git", "diff", from, to] | ["git", "-C", "." | "./", "diff", from, to] =
+                words.as_slice()
+                && self.names_commit(from, base)
+                && self.names_commit(to, tip)
+            {
+                return;
+            }
+        }
+        panic!("missing a git diff of {base} to {tip} in the target repository: {stdout}");
+    }
+
     pub fn published(
         &self, before: &Refs, base: &str, established: Option<&str>,
     ) -> (String, String) {
