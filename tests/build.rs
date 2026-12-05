@@ -27,6 +27,9 @@ const BUILDER_ID: &str = "acme:builder";
 // The config building `BUILDER` into the project checkout, `repository = "."`;
 // a run naming it on the command line creates a repository of its own instead.
 const PROJECT_CONFIG: &str = "tests/build/project.toml";
+// A target naming no repository, so the engine creates its own: absent, a
+// new target, until the first seal.
+const CREATED_CONFIG: &str = "tests/build/created.toml";
 
 // The commit the project checkout sits on, where a scenario tells it from the head.
 const BASE: &str = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d";
@@ -2281,36 +2284,53 @@ async fn malformed_reference() {
 }
 
 // The revision is read from the repository before the adapter loads, so a
-// repository holding none refuses typed and nothing is asked of the loader:
-// the head's tree is read in a working copy cut for it and removed, and
-// nothing else is touched.
+// repository holding none refuses typed and nothing is asked of the loader.
+// A checkout of code with no `spec/` is no new target, refused
+// `target-unmanaged` as `specify` refuses it, with the head's tree read in a
+// working copy cut for it and removed and nothing else touched; a new
+// target is `spec-not-generated`.
 #[tokio::test]
 async fn build_no_revision() {
     let provider = Provider::idle();
 
     let envelope =
-        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 2, "spec-not-generated")
+        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "target-unmanaged")
             .await;
     assert_message(
         &envelope,
         &format!(
-            "no specification revision is current for target `builder`: commit `{HEAD}`, `HEAD` \
-             of `.` (result branch `{BRANCH}` absent), holds no `spec/`"
+            "commit `{HEAD}`, `HEAD` of `.` (result branch `{BRANCH}` absent), holds code and no \
+             `spec/` pair"
         ),
     );
     assert!(
-        envelope["hint"].as_str().is_some_and(|hint| hint.contains("emery specify")),
-        "the hint names the way out: {envelope}"
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("name a new target")),
+        "the hint names the way out, never `emery specify`: {envelope}"
     );
     assert!(provider.target.calls().is_empty(), "no slice is dispatched");
     provider
         .vcs
         .assert_subsequence(&project(HEAD)[..3], "the head's tree is read and nothing else");
 
-    // a candidate staged and not sealed is no revision: the refusal names it
+    // a new target holds none; a candidate staged and not sealed is no
+    // revision, and the refusal names it
+    let envelope =
+        fail(&provider, &["emery", "build", "--config", CREATED_CONFIG], 2, "spec-not-generated")
+            .await;
+    assert_message(
+        &envelope,
+        &format!(
+            "no specification revision is current for target `builder`: `{TARGET_REPO}` has no \
+             commit"
+        ),
+    );
+    assert!(
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("emery specify")),
+        "the hint names the way out: {envelope}"
+    );
     let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
     let envelope =
-        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 2, "spec-not-generated")
+        fail(&provider, &["emery", "build", "--config", CREATED_CONFIG], 2, "spec-not-generated")
             .await;
     assert_message(&envelope, &format!("candidate `{candidate}` is staged and not sealed"));
     assert!(

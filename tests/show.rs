@@ -18,6 +18,8 @@ use support::{cli_ok, fail};
 const SOURCE: &str = "acme:source@1.0.0";
 // The target every revision verb reads through, into the project checkout.
 const PROJECT_CONFIG: &str = "tests/build/project.toml";
+// A target naming no repository: absent, a new target, until the first seal.
+const CREATED_CONFIG: &str = "tests/build/created.toml";
 
 const AMENDMENT: &[u8] = include_bytes!("specify/6-amendment.json");
 const AMENDMENT_RENDERED: &str = include_str!("specify/6-amendment.md");
@@ -221,7 +223,7 @@ async fn amendment_pending() {
 
     let envelope = fail(
         &provider,
-        &["emery", "show", "spec", "--config", PROJECT_CONFIG],
+        &["emery", "show", "spec", "--config", CREATED_CONFIG],
         2,
         "spec-not-generated",
     )

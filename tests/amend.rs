@@ -21,6 +21,8 @@ use verbs::verbs;
 
 // The target every scenario reads the current revision through: the project checkout.
 const PROJECT_CONFIG: &str = "tests/build/project.toml";
+// A target naming no repository: absent, a new target, until the first seal.
+const CREATED_CONFIG: &str = "tests/build/created.toml";
 // The change sources, documentation adapters the scripted loader lands at any version.
 const DOCS: &str = "acme:docs@1.0.0";
 const WIKI: &str = "acme:wiki@1.0.0";
@@ -2950,9 +2952,10 @@ async fn corrupt_baseline() {
     assert!(provider.source.calls().is_empty(), "no source is extracted");
 }
 
-// An amendment is prepared against a sealed revision: with none it is
-// `spec-not-generated`, hinted to seal one, and a staged candidate is named
-// as what to seal.
+// An amendment is prepared against a sealed revision: a new target holds
+// none, `spec-not-generated`, hinted to seal one, and a staged candidate is
+// named as what to seal; a checkout of code with no `spec/` is
+// `target-unmanaged`, as `specify` refuses it.
 #[tokio::test]
 async fn amend_no_revision() {
     let provider = Provider::idle();
@@ -2960,6 +2963,19 @@ async fn amend_no_revision() {
     let envelope = fail(
         &provider,
         &["emery", "amend", DOCS, "--config", PROJECT_CONFIG],
+        1,
+        "target-unmanaged",
+    )
+    .await;
+    assert!(
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("name a new target")),
+        "{envelope}"
+    );
+    assert!(provider.source.calls().is_empty(), "no source is extracted over unmanaged code");
+
+    let envelope = fail(
+        &provider,
+        &["emery", "amend", DOCS, "--config", CREATED_CONFIG],
         2,
         "spec-not-generated",
     )
@@ -2975,7 +2991,7 @@ async fn amend_no_revision() {
     let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
     let envelope = fail(
         &provider,
-        &["emery", "amend", DOCS, "--config", PROJECT_CONFIG],
+        &["emery", "amend", DOCS, "--config", CREATED_CONFIG],
         2,
         "spec-not-generated",
     )

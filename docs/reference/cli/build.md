@@ -152,7 +152,8 @@ Whenever a slice build, merge, or wave verification fails, Emery integrates all 
 | Error code | Exit | Cause | Recovery |
 | --- | --- | --- | --- |
 | `build-target-required` | `1` | No target adapter passed and no `[target]` table found in `emery.toml`. | Pass `<adapter>` or configure `[target]` in `emery.toml`. |
-| `spec-not-generated` | `2` | The target holds no revision: its repository is absent or has no commit, or the commit holds no `spec/`. | Run `emery apply` to seal a staged candidate. |
+| `spec-not-generated` | `2` | The target is new: its repository is absent or has no commit. | Run `emery apply` to seal a staged candidate. |
+| `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
 | `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |
 | `proposal-stale` | `1` | Another run moved the result branch after this run read it, so the verified wave was not published; its slices stay committed in `.emery/vcs/integration`. | Re-run `emery build`, which reads the branch where it now stands. |
 | `base-not-sealed` | `1` | Under `repository = "."`, the project working tree has uncommitted changes outside `.emery/`, or has no commits. | Commit or stash pending changes (and add `.emery/` to `.gitignore`), then re-run `emery build`. |

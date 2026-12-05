@@ -407,9 +407,10 @@ impl Sealing {
         if let Some(binding) = &binding {
             binding.holds(current, StagedKind::Amendment, &id)?;
         }
-        let at_base = current
-            .legacy()?
-            .is_some_and(|legacy| (&legacy.id, &legacy.commit) == (&base.revision, &base.commit));
+        let at_base = matches!(
+            &current.base,
+            Base::Legacy(legacy) if (&legacy.id, &legacy.commit) == (&base.revision, &base.commit)
+        );
         if !at_base {
             let now = match &current.base {
                 Base::Legacy(legacy) => {

@@ -73,7 +73,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `proposal-stale` | `1` | `apply`, `specify --apply`, `amend --apply`, `build` | The staged item was drafted for another target, or the target's commit or result branch moved since it was staged, or the amendment's base is no longer current at its commit; the item stays staged. Or another run moved the result branch after this run read it, so a seal or a verified wave does not move it. |
 | `checkout-ahead` | `1` | `specify`, `amend`, `apply`, `build` | The repository's head (`HEAD`, or `origin/HEAD` for a clone) holds commits the result branch `emery/<target>` lacks, the tip among its ancestors. The message names both refs and both commits. |
 | `checkout-diverged` | `1` | `specify`, `amend`, `apply`, `build` | The repository's head and the result branch each hold commits the other lacks. The message names both refs and both commits. |
-| `target-unmanaged` | `1` | `specify`, `apply` | The commit the target resolves to holds no `spec/`, so the target is neither new nor holds a pair. |
+| `target-unmanaged` | `1` | `specify`, `apply`, `amend`, `build`, `show` | The commit the target resolves to holds code and no `spec/`, so the target is neither new nor holds a specification. |
 | `spec-legacy` | `1` | `specify`, `apply` | The commit holds grammar 10 documents, which are never adopted as a grammar 11 pair, however they were sealed or built. |
 | `spec-incomplete` | `1` | All verbs reading the target | `spec/` holds one document of the grammar 11 pair without its companion. |
 | `spec-malformed` | `1` | All verbs reading the target | A pair document does not read, or a record or link breaks the pair's rules. |
@@ -88,7 +88,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `verify-failed` | `1` | `build` | Wave verification (`Task::Verify`) returned `passed: false`. |
 | `secret-detected` | `1` | `apply`, `build` | Secret gate caught a credential filename or token pattern in pending changes. |
 | `spec-rewritten` | `1` | `build` | A build or verification step modified files under root-level `spec/`. |
-| `spec-not-generated` | `2` | `amend`, `build`, `show` | The target holds no specification: its repository is absent or has no commit, or the commit it resolves to holds no `spec/`. |
+| `spec-not-generated` | `2` | `amend`, `build`, `show` | The target is new: its repository is absent or has no commit. |
 | `nothing-staged` | `2` | `apply`, `show --staged`, `show amendment` | No candidate or amendment is currently staged in `.emery/storage/`. |
 | `revision-not-found` | `2` | `specify`, `amend`, `apply`, `build`, `show` | Remote Git repository URL or `revision` ref could not be found. |
 

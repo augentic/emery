@@ -181,7 +181,8 @@ impl ShowInput {
                 Base::Pair(pair) => {
                     Read::Pair(current.commit.clone().unwrap_or_default(), pair.clone())
                 }
-                Base::New | Base::Unmanaged => return Err(store::not_generated(&current).await),
+                Base::Unmanaged => return Err(current.unmanaged()),
+                Base::New => return Err(store::not_generated(&current).await),
             }
         };
         tracing::debug!(staged = self.staged, artifact = self.artifact.as_ref(), "documents read");

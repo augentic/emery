@@ -12,6 +12,8 @@ use support::{cli_ok, fail};
 
 // The target naming the project checkout as the repository the revision lives in.
 const PROJECT_CONFIG: &str = "tests/build/project.toml";
+// A target naming no repository: absent, a new target, until the first seal.
+const CREATED_CONFIG: &str = "tests/build/created.toml";
 use verbs::verbs;
 
 // A usage error exits `USAGE_EXIT`, so exit 2 always means a `NotFound` envelope.
@@ -150,32 +152,36 @@ async fn verbosity_flags() {
     assert_eq!(help.lines().next(), short.lines().next(), "{help}");
 }
 
-// A repository holding no revision refuses every reader of the current
-// revision typed, under the target naming the repository.
+// A target holding no revision refuses every reader of the current
+// revision typed, under the target naming the repository: a new one
+// `spec-not-generated`, a checkout of code with no `spec/` `target-unmanaged`.
 #[tokio::test]
 async fn no_revision() {
     let provider = Provider::idle();
 
-    let response = cli(&provider, &["emery", "show", "spec", "--config", PROJECT_CONFIG]).await;
+    let response = cli(&provider, &["emery", "show", "spec", "--config", CREATED_CONFIG]).await;
     assert_eq!(response.exit, 2);
     let stderr = String::from_utf8_lossy(&response.stderr);
     assert!(stderr.contains("spec-not-generated"), "{stderr}");
-
-    fail(
-        &provider,
-        &["emery", "show", "design", "--config", PROJECT_CONFIG],
-        2,
-        "spec-not-generated",
-    )
-    .await;
-    fail(
-        &provider,
-        &["emery", "show", "plan", "--config", PROJECT_CONFIG],
-        2,
-        "spec-not-generated",
-    )
-    .await;
+    for artifact in ["design", "plan"] {
+        fail(
+            &provider,
+            &["emery", "show", artifact, "--config", CREATED_CONFIG],
+            2,
+            "spec-not-generated",
+        )
+        .await;
+    }
     fail(&provider, &["emery", "build", "acme:builder@1.0.0"], 2, "spec-not-generated").await;
+    for artifact in ["spec", "design", "plan"] {
+        fail(
+            &provider,
+            &["emery", "show", artifact, "--config", PROJECT_CONFIG],
+            1,
+            "target-unmanaged",
+        )
+        .await;
+    }
 
     // nothing staged is the other slot's refusal, for either kind
     fail(&provider, &["emery", "show", "spec", "--staged"], 2, "nothing-staged").await;

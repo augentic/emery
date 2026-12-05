@@ -160,14 +160,7 @@ impl Current {
         match &self.base {
             Base::New => Ok(None),
             Base::Pair(pair) => Ok(Some(pair)),
-            Base::Unmanaged => Err(Error::bad_request(
-                "target-unmanaged",
-                format!(
-                    "{} holds code and no `{SPECIFICATION}/` pair, so the target is not new and \
-                     has no specification to start from",
-                    self.located()
-                ),
-            )),
+            Base::Unmanaged => Err(self.unmanaged()),
             Base::Legacy(legacy) => Err(Error::bad_request(
                 "spec-legacy",
                 format!(
@@ -191,23 +184,35 @@ impl Current {
         }
     }
 
-    // The grammar 10 revision the target holds, `None` where it holds none
-    // yet; refuses a grammar 11 pair, which these verbs cannot change.
+    // The grammar 10 revision the target holds, `None` for a new target;
+    // refuses `target-unmanaged` for code with no pair, which no verb has a
+    // specification of, and a grammar 11 pair, which these verbs cannot
+    // change.
     pub fn legacy(&self) -> Result<Option<&Legacy>, Error> {
         match &self.base {
-            Base::New | Base::Unmanaged => Ok(None),
+            Base::New => Ok(None),
+            Base::Unmanaged => Err(self.unmanaged()),
             Base::Legacy(legacy) => Ok(Some(legacy)),
             Base::Pair(_) => Err(self.pair_unread()),
         }
     }
 
-    // Why no revision is current, for `spec-not-generated`.
+    // Why no revision is current for a new target, for `spec-not-generated`.
     pub fn absence(&self) -> String {
-        match (&self.commit, &self.result) {
-            (None, _) => format!("`{}` has no commit", self.repository),
-            (Some(_), Some(_)) => format!("{} holds no revision", self.located()),
-            (Some(_), None) => format!("{} holds no `{SPECIFICATION}/`", self.located()),
-        }
+        format!("`{}` has no commit", self.repository)
+    }
+
+    // `target-unmanaged`: code with no pair, so the target is not new and
+    // there is no specification to read or start from.
+    pub fn unmanaged(&self) -> Error {
+        Error::bad_request(
+            "target-unmanaged",
+            format!(
+                "{} holds code and no `{SPECIFICATION}/` pair, so the target is not new and has \
+                 no specification to start from",
+                self.located()
+            ),
+        )
     }
 
     fn pair_unread(&self) -> Error {
