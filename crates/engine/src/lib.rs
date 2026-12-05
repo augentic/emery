@@ -17,11 +17,8 @@ pub mod apply;
 mod authority;
 mod brief;
 pub mod build;
+mod current;
 pub mod files;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no verb reads the grammar 11 pair until #419; its tests do")
-)]
 mod pair;
 mod revision;
 mod secrets;
@@ -38,7 +35,7 @@ pub use authority::Rank;
 pub use files::{Entry, EntryKind};
 pub use omnia_sdk::ErrorKind;
 use omnia_sdk::{Error, bad_request};
-pub use store::{REVISION_KEY, STAGED_CONTAINER, STAGED_KEY, target_required};
+pub use store::{STAGED_CONTAINER, STAGED_KEY, target_required};
 
 // How many times a question to the model, a slice's build, or a wave's
 // verification is put when it fails upstream or runs out of the backend's

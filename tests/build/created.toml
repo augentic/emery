@@ -1,0 +1,4 @@
+# The target a bootstrap seals into: no repository, so the engine creates
+# one under the target's name, `builder`, on the first seal.
+[target]
+adapter = "acme:builder@2.1.0"

@@ -4,11 +4,12 @@
 
 mod support;
 
+use emery_engine::vcs::REVISION;
 use emery_engine::{STAGED_CONTAINER, STAGED_KEY};
 use omnia_sdk::command::USAGE_EXIT;
 use serde_json::{Value, json};
 use support::provider::{Provider, cli};
-use support::store::{seed, stage, stage_amendment, stage_fresh};
+use support::store::{seed, stage, stage_amendment};
 use support::vcs::HEAD;
 use support::{cli_ok, fail};
 
@@ -17,6 +18,8 @@ use support::{cli_ok, fail};
 const SOURCE: &str = "acme:source@1.0.0";
 // The target every revision verb reads through, into the project checkout.
 const PROJECT_CONFIG: &str = "tests/build/project.toml";
+// A target naming no repository: absent, a new target, until the first seal.
+const CREATED_CONFIG: &str = "tests/build/created.toml";
 
 const AMENDMENT: &[u8] = include_bytes!("specify/6-amendment.json");
 const AMENDMENT_RENDERED: &str = include_str!("specify/6-amendment.md");
@@ -24,6 +27,128 @@ const AMENDMENT_RENDERED: &str = include_str!("specify/6-amendment.md");
 const SPEC: &[u8] = include_bytes!("build/spec.json");
 const DESIGN: &[u8] = include_bytes!("build/design.json");
 const PLAN: &[u8] = include_bytes!("build/plan.json");
+// The grammar 11 pair the RFC 0001 journey seeds its target with.
+const PAIR_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
+const PAIR_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/design.json");
+
+// The files a target's `spec/` holds, by name.
+type Files<'a> = &'a [(&'a str, &'a [u8])];
+
+// A target whose head holds `files` under `spec/` and no result branch.
+fn holding(files: Files) -> Provider {
+    let provider = Provider::idle();
+    for (name, body) in files {
+        provider.files.holds_bytes(REVISION, &format!("spec/{name}"), body);
+    }
+    provider
+}
+
+// A grammar 11 pair at the commit a target resolves to is shown as it
+// stands: `show spec` and `show design` render each document under front
+// matter naming the grammar and the commit, the envelope carrying the typed
+// document, while the plan and the schedule, which a pair has none of, are
+// refused. `specify` passes the adoption gate and is refused before any
+// source is extracted, since drafting over a pair is not open yet.
+#[tokio::test]
+async fn pair_target() {
+    let provider = holding(&[("spec.json", PAIR_SPEC), ("design.json", PAIR_DESIGN)]);
+
+    let resp = cli_ok(&provider, &["emery", "show", "spec", "--config", PROJECT_CONFIG]).await;
+    let shown = String::from_utf8_lossy(&resp.stdout);
+    assert!(
+        shown.starts_with(&format!("---\nemery: 11\ncommit: {HEAD}\n---\n\n# Specification\n")),
+        "{shown}"
+    );
+    assert!(shown.contains("orders.export-csv"), "{shown}");
+    let resp = cli_ok(
+        &provider,
+        &["emery", "--format", "json", "show", "design", "--config", PROJECT_CONFIG],
+    )
+    .await;
+    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
+    let document: Value = serde_json::from_slice(PAIR_DESIGN).expect("the design is JSON");
+    assert_eq!(envelope["revision"], HEAD, "{envelope}");
+    assert_eq!(envelope["document"], document, "{envelope}");
+    assert!(
+        envelope["body"].as_str().is_some_and(|body| body.contains("# Design\n")),
+        "{envelope}"
+    );
+
+    for artifact in ["plan", "schedule"] {
+        let envelope = fail(
+            &provider,
+            &["emery", "show", artifact, "--config", PROJECT_CONFIG],
+            1,
+            "bad_request",
+        )
+        .await;
+        assert!(
+            envelope["message"].as_str().is_some_and(|message| message.contains(&format!(
+                "holds a grammar 11 specification pair, which has no {artifact}"
+            ))),
+            "{envelope}"
+        );
+    }
+    let envelope = fail(
+        &provider,
+        &["emery", "specify", SOURCE, "--config", PROJECT_CONFIG],
+        1,
+        "bad_request",
+    )
+    .await;
+    assert!(
+        envelope["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("holds a grammar 11 specification pair")),
+        "{envelope}"
+    );
+    assert!(provider.source.calls().is_empty(), "no source is extracted over a pair");
+    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "nothing is staged");
+    assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
+}
+
+// What a target's `spec/` holds beside or in place of a valid pair is
+// refused, by `show` and by `specify` before any source is extracted, under
+// the code that names the recovery: one document alone is incomplete, a
+// record breaking the pair's rules malformed, a document under another
+// grammar unsupported, and a grammar 10 file left beside the pair
+// ambiguous. No hint says to regenerate or start over.
+#[tokio::test]
+async fn pair_refused() {
+    let malformed = br#"{"emery": 11, "requirements": [{"id": "REQ-001"}]}"#;
+    let other = br#"{"emery": 12, "decisions": []}"#;
+    let cases: [(Files, &str, &str); 4] = [
+        (&[("spec.json", PAIR_SPEC)], "spec-incomplete", "`design.json`"),
+        (
+            &[("spec.json", malformed), ("design.json", PAIR_DESIGN)],
+            "spec-malformed",
+            "`spec.json`",
+        ),
+        (&[("spec.json", PAIR_SPEC), ("design.json", other)], "spec-unsupported", "12"),
+        (
+            &[("spec.json", PAIR_SPEC), ("design.json", PAIR_DESIGN), ("plan.json", PLAN)],
+            "spec-ambiguous",
+            "holds `plan.json` beside the grammar 11 pair",
+        ),
+    ];
+    for (files, code, named) in cases {
+        let provider = holding(files);
+        for argv in [
+            vec!["emery", "show", "spec", "--config", PROJECT_CONFIG],
+            vec!["emery", "specify", SOURCE, "--config", PROJECT_CONFIG],
+        ] {
+            let envelope = fail(&provider, &argv, 1, code).await;
+            let message = envelope["message"].as_str().expect("a message");
+            assert!(message.starts_with(&format!("`spec/` at commit `{HEAD}`")), "{envelope}");
+            assert!(message.contains(named), "{code}: {envelope}");
+            let hint = envelope["hint"].as_str().expect("a hint");
+            for never in ["--fresh", "regenerate", "delete"] {
+                assert!(!hint.contains(never), "{code}: {envelope}");
+            }
+        }
+        assert!(provider.source.calls().is_empty(), "{code}: no source is extracted");
+    }
+}
 
 // A staged amendment renders as `amendment.md`: the front matter names its
 // id, the counts lead, and each class with entries follows in the fixed
@@ -98,7 +223,7 @@ async fn amendment_pending() {
 
     let envelope = fail(
         &provider,
-        &["emery", "show", "spec", "--config", PROJECT_CONFIG],
+        &["emery", "show", "spec", "--config", CREATED_CONFIG],
         2,
         "spec-not-generated",
     )
@@ -121,12 +246,12 @@ async fn amendment_pending() {
     provider.model.assert_exhausted();
 }
 
-// A `spec/` at a head no label names whose documents read as no revision —
-// a hand merge of two branches that each sealed one — is refused rather than
-// served: `show` fails `spec-mismatch` naming the commit and what failed to
-// read, hinted to keep one side's three files whole, and `apply` over a
-// fresh candidate is refused the same before anything is written, since the
-// tree is the operator's to restore first.
+// A grammar 10 `spec/` whose specification a hand merge of two branches
+// that each sealed one left conflicted reads as no revision, and is refused
+// rather than served: `show` fails `spec-mismatch` naming the commit and
+// what failed to read, hinted to restore the whole directory, and
+// `apply` over a candidate is refused the same before anything is written,
+// since the tree is the operator's to restore first.
 #[tokio::test]
 async fn show_hand_merged() {
     let hand_merged = b"<<<<<<< a\n{\"emery\": 8}\n=======\n{\"emery\": 8}\n>>>>>>> b\n";
@@ -146,11 +271,11 @@ async fn show_hand_merged() {
     assert!(
         envelope["hint"]
             .as_str()
-            .is_some_and(|hint| hint.contains("git checkout <branch> -- spec/")),
+            .is_some_and(|hint| hint.contains("git restore --source=<good-commit>")),
         "{envelope}"
     );
 
-    stage_fresh(&provider.storage, SPEC, DESIGN, PLAN).await;
+    stage(&provider.storage, SPEC, DESIGN, PLAN).await;
     fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "spec-mismatch").await;
     assert!(provider.files.writes().is_empty(), "nothing is written");
     assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
@@ -161,7 +286,7 @@ async fn show_hand_merged() {
 // read as no one revision's: the plan places a requirement the
 // specification does not state and leaves one it states unplaced. It is
 // refused the same way, the description naming the breaks, so the hint
-// says to keep one side whole.
+// says to restore a known-good revision.
 #[tokio::test]
 async fn show_hand_mixed() {
     let mut plan: Value = serde_json::from_slice(PLAN).expect("the plan fixture");
@@ -187,11 +312,11 @@ async fn show_hand_mixed() {
     assert!(
         envelope["hint"]
             .as_str()
-            .is_some_and(|hint| hint.contains("git checkout <branch> -- spec/")),
+            .is_some_and(|hint| hint.contains("git restore --source=<good-commit>")),
         "{envelope}"
     );
 
-    stage_fresh(&provider.storage, SPEC, DESIGN, PLAN).await;
+    stage(&provider.storage, SPEC, DESIGN, PLAN).await;
     fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "spec-mismatch").await;
     assert!(provider.files.writes().is_empty(), "nothing is written");
     assert!(provider.vcs.messages().is_empty(), "nothing is sealed");

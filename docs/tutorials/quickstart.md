@@ -64,9 +64,6 @@ emery=$PWD/target/release/emery
 
 project=$(mktemp -d)
 cd "$project"
-
-# Ignore Emery's local staging and worktree directory
-printf '.emery/\n' > .gitignore
 ```
 
 Create a single Markdown documentation file at `docs/greeting.md` (or copy [`examples/docs`](../../examples/docs/greeting.md) and [`examples/emery.toml`](../../examples/emery.toml) directly from the repository with `cp -R examples/docs examples/emery.toml "$project"` before `cd "$project"`):
@@ -88,7 +85,7 @@ EOF
 
 ## 2. Configure `emery.toml`
 
-Create an `emery.toml` file in the root of your scratch project. This file tells Emery which source adapters to read from and which target adapter and repository to seal and build into:
+Create an `emery.toml` file in the root of your scratch project. This file tells Emery which source adapters to read from and which target to seal and build into:
 
 ```bash
 cat > emery.toml <<'EOF'
@@ -98,23 +95,17 @@ adapter = "example:source@0.1.0"
 path = "docs/"
 
 [target]
+name = "greeting"
 adapter = "example:target@0.1.0"
-repository = "."
 EOF
 ```
 
 Here:
 
 - `[[source]]` names the source `"docs"` and points `example:source@0.1.0` at `docs/`.
-- `[target]` selects `example:target@0.1.0` and sets `repository = "."`, meaning revisions and builds will be committed onto a branch inside this project's own Git repository.
+- `[target]` names the target `greeting` and selects `example:target@0.1.0`. It names no `repository`, so Emery creates one of its own at `.emery/vcs/repos/greeting` on the first seal. The target is **new**: `emery specify` drafts only into a target whose repository is absent or has no commit.
 
-Commit the initial project files so the repository has a clean `HEAD` commit:
-
-```bash
-git init --quiet
-git add --all
-git commit --quiet --message "greeting docs"
-```
+The project directory itself needs no Git repository.
 
 ---
 
@@ -155,21 +146,22 @@ Once you are satisfied with the staged candidate, seal it into the target reposi
 ```
 
 ```text
-sealed revision <revision-id> as emery/<revision-id> at <commit-sha>
+sealed revision <revision-id> on emery/greeting at <commit-sha>
+  repository ./.emery/vcs/repos/greeting
 ```
 
 What just happened:
 
-1. Emery committed `spec/spec.json`, `spec/design.json`, and `spec/plan.json` onto a local Git branch named `emery/<revision-id>`.
-2. Emery cleared the local staging area in `.emery/storage/`.
-3. Your checked-out working tree (`main`) was not modified.
+1. Emery created the repository `.emery/vcs/repos/greeting` and committed `spec/spec.json`, `spec/design.json`, and `spec/plan.json` as its root commit.
+2. Emery pointed the target's **result branch**, `emery/greeting`, at that commit. The branch is named for the target, not the revision, and is the one thing that says what is current.
+3. Emery cleared the local staging area in `.emery/storage/`.
 
-Now bare `emery show` reads directly from the sealed revision in Git:
+Now bare `emery show` reads directly from the tip of the result branch:
 
 ```bash
 "$emery" show spec
 "$emery" show schedule
-git show --stat emery/<revision-id>
+git -C .emery/vcs/repos/greeting show --stat emery/greeting
 ```
 
 ---
@@ -189,37 +181,41 @@ built revision <revision-id>
   initialised <init-sha>, 1 file
   wave 1: 1 slice verified at <head-sha>
     SLICE-001 greeting: covered 1/1, written 2 files, merged <head-sha>
-  labelled emery/<revision-id> at <head-sha>
+  result branch emery/greeting at <head-sha>
 ```
 
 During the build:
 
 1. **Initialization (`Task::Init`):** The target adapter scaffolded `build/README.md` in an integration worktree (`.emery/vcs/integration`), and Emery committed it as `Initialise`.
 2. **Slice build (`Task::Build`):** Emery created an isolated temporary Git worktree at `.emery/vcs/worktrees/SLICE-001`, where the adapter built `build/greeting/index.md` and `build/greeting/REQ-001.md` and merged them into the integration worktree.
-3. **Verification (`Task::Verify`):** The adapter verified the integrated tree and advanced the local branch `emery/<revision-id>` to the verified commit.
+3. **Verification (`Task::Verify`):** The adapter verified the integrated tree and advanced the result branch `emery/greeting` to the verified commit.
 
-If you run `"$emery" build` a second time right away, Emery sees that `SLICE-001` is already merged on `emery/<revision-id>` and finishes immediately without repeating any work.
+If you run `"$emery" build` a second time right away, Emery sees that `SLICE-001` is already merged on `emery/greeting` and finishes immediately without repeating any work.
 
 ---
 
-## 6. Merge the verified build onto your branch
+## 6. Take the verified build
 
-Because `emery build` commits onto `emery/<revision-id>` without touching your checked-out working tree, you can inspect the commits before merging them onto your current branch:
+`emery build` commits onto `emery/greeting` without touching any working tree, so you inspect the commits first and then take them where you want them:
 
 ```bash
-# Inspect the commits created by apply and build
-git log --oneline --first-parent HEAD..emery/<revision-id>
-git diff --stat HEAD emery/<revision-id>
+repo=.emery/vcs/repos/greeting
 
-# Fast-forward your branch to include spec/ and build/
-git merge --ff-only emery/<revision-id>
-ls spec/ build/greeting/
+# Inspect the commits created by apply and build
+git -C "$repo" log --oneline --first-parent emery/greeting
+git -C "$repo" show --stat emery/greeting
+
+# Take spec/ and build/ into a checkout of your own
+git clone --quiet --branch emery/greeting "$repo" greeting
+ls greeting/spec/ greeting/build/greeting/
 ```
+
+Leave `.emery/vcs/repos/greeting` in place: it holds the result branch, and deleting it discards the revision and the build. Deleting `.emery/storage/` changes nothing about what is current.
 
 ---
 
 ## Next steps
 
 - **Keep this scratch project open** and continue directly to the next tutorial: [Evolving a specification with `emery amend`](amending-a-spec.md).
-- Read [Revision lifecycle](../explanation/revision-lifecycle.md) to learn how `.emery/storage/` and `emery/<id>` branches interact.
+- Read [Revision lifecycle](../explanation/revision-lifecycle.md) to learn how `.emery/storage/` and the result branch interact.
 - Explore [Configure local, inline, and remote Git sources](../how-to/configure-sources.md) to connect real TypeScript, Python, or Markdown sources.

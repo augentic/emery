@@ -183,13 +183,6 @@ impl Files {
         std::fs::read(path).unwrap_or_else(|err| panic!("{name} sealed: {err}"))
     }
 
-    pub fn carry(&self, to: &Self) -> String {
-        let spec = self.written("spec");
-        let design = self.written("design");
-        let plan = self.written("plan");
-        to.seed(&spec, &design, &plan)
-    }
-
     fn resolve(&self, at: &str, path: &str) -> PathBuf {
         let root = self.project.as_ref().expect("project bound");
         let at = at.strip_prefix("./").unwrap_or(at);

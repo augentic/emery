@@ -21,7 +21,7 @@ This page explains how Emery partitions a specification into logical build parts
   - [5. Wave verification and labelling (`Task::Verify`)](#5-wave-verification-and-labelling-taskverify)
 - [Merge rules and AI conflict resolution](#merge-rules-and-ai-conflict-resolution)
 - [Resuming interrupted builds](#resuming-interrupted-builds)
-  - [Resuming by committed requirements on `emery/<id>`](#resuming-by-committed-requirements-on-emeryid)
+  - [Resuming by committed requirements on the result branch](#resuming-by-committed-requirements-on-the-result-branch)
   - [Resuming staged slices from `.emery/vcs/integration`](#resuming-staged-slices-from-emeryvcsintegration)
   - [Changing `--budget` mid-build](#changing---budget-mid-build)
 - [See also](#see-also)
@@ -121,7 +121,7 @@ flowchart TD
   ScheduleCut --> WaveLoop["Select next wave of ready slices (Schedule::ready)"]
   WaveLoop --> BuildSlices["Task::Build per slice in parallel worktrees\n(.emery/vcs/worktrees/SLICE-NNN)"]
   BuildSlices --> Integrate["Commit & merge slices in ID order\ninto .emery/vcs/integration"]
-  Integrate --> Verify["Task::Verify on integrated worktree\nAdvance branch emery/<id>"]
+  Integrate --> Verify["Task::Verify on integrated worktree\nAdvance branch emery/target"]
   Verify --> MoreWaves{"More unbuilt slices?"}
   MoreWaves -- "Yes" --> WaveLoop
   MoreWaves -- "No" --> Done["Remove integration worktree & report"]
@@ -129,7 +129,7 @@ flowchart TD
 
 ### 1. Base settlement, budget resolution, and resume check
 
-Emery resolves the target repository (`.`, `.emery/vcs/repos/<name>` clone, or managed repository), reads the sealed revision, loads the target adapter, resolves `(budget, budget_source)`, and inspects the local branch `emery/<id>` and `.emery/vcs/integration` to collect the set of `Requirements:` already merged or staged for this revision.
+Emery resolves the target repository (`.`, `.emery/vcs/repos/<name>` clone, or managed repository), reads the sealed revision, loads the target adapter, resolves `(budget, budget_source)`, and inspects the result branch `emery/<target>` and `.emery/vcs/integration` to collect the set of `Requirements:` already merged or staged for this revision.
 
 ### 2. Layout initialization (`Task::Init`)
 
@@ -171,7 +171,7 @@ Once a wave's slices are merged into `.emery/vcs/integration`, Emery invokes the
 - The adapter runs workspace-wide checks (such as `cargo clippy`, `cargo test`, `cargo build --target wasm32-wasip3`, or `npm test`) and its own AST structural checks.
 - If a check fails, the verification turn can repair the integrated tree using `write_files` and `edit_files` and re-run the checks before returning its `Verdict`.
 - If verification passes and left changes in the worktree (such as lockfile updates or cross-slice repairs), Emery runs the security gates and commits them as `Wave <k> verified`. If any modified file falls outside the adapter's `ours` merge rules, the wave is flagged as `repaired`.
-- Finally, Emery advances the local branch **`emery/<revision>`** to the verified head commit. The `emery/<revision>` label therefore always points to a verified tree.
+- Finally, Emery advances the result branch **`emery/<target>`** to the verified head commit. The result branch therefore always points to a sealed or verified tree.
 
 ---
 
@@ -198,11 +198,13 @@ If a path is not covered by a merge rule and conflicts during integration, Emery
 
 ## Resuming interrupted builds
 
-Emery stores no separate build database. Instead, it resumes interrupted builds directly from the Git history on `emery/<id>` and the integration worktree at `.emery/vcs/integration` by tracking which **`Requirements:`** have already been merged.
+Emery stores no separate build database. Instead, it resumes interrupted builds directly from the Git history on the result branch and the integration worktree at `.emery/vcs/integration` by tracking which **`Requirements:`** have already been merged.
 
-### Resuming by committed requirements on `emery/<id>`
+### Resuming by committed requirements on the result branch
 
-When `emery build` starts, it checks whether the local branch `emery/<id>` exists and descends from the repository's base commit. If it does, Emery walks the commit log from `emery/<id>` back to the base commit, reading the `Requirements:` and `Revision:` trailers on every slice commit for the current revision. Every requirement ID already committed on `emery/<id>` is added to the `merged` set; slices whose requirements are all in `merged` are recorded in `resumed` and skipped.
+Emery starts at the tip of the local `emery/<target>` branch, or at the repository's selected head if the branch does not exist. It follows each parent of an operator's merge, stopping each line at a revision seal or the root. A slice merge records its own `Requirements:`; only slices for the current `Revision:` count. A slice whose requirements are all present is reported as `resumed` and is not built again.
+
+A fresh clone can therefore resume a result already merged into its default branch. If all slices are present, Emery creates the missing local result branch at the selected commit without running the adapter's build or verify tasks. It does not select a remote-tracking result branch on your behalf.
 
 ### Resuming staged slices from `.emery/vcs/integration`
 
@@ -211,7 +213,7 @@ Suppose Wave 1 has three slices (`SLICE-001`, `SLICE-002`, `SLICE-003`): `SLICE-
 When you re-run `emery build`:
 
 1. Emery inspects `.emery/vcs/integration` before recreating it.
-2. Seeing that the integration worktree's `HEAD` descends from `emery/<id>` through valid slice merge commits for the current revision, Emery records `SLICE-001` and `SLICE-002` as **staged** (reported in `resumed` and printed as `staged by an earlier run, not built again`).
+2. Seeing that the integration worktree's `HEAD` descends from the result branch's tip through valid slice merge commits for the current revision, Emery records `SLICE-001` and `SLICE-002` as **staged** (reported in `resumed` and printed as `staged by an earlier run, not built again`).
 3. Emery resets the integration worktree cleanly to that merged commit (discarding any uncommitted leftovers from the failed verification), builds only the remaining slice (`SLICE-003`), merges it, and runs `Task::Verify` for the wave.
 
 ### Changing `--budget` mid-build
@@ -222,13 +224,13 @@ Because resume tracks committed `Requirements:` rather than fixed slice IDs, you
 - When you re-run at a **different budget** mid-part, `Schedule::new` keeps the part's already-committed requirements together as one resumed slice (`SLICE-NNN`) and packs only the part's remaining unbuilt requirements into fresh slices under the new budget. No requirement is ever built twice.
 
 > [!NOTE]
-> Resume applies only within the **same revision**. When you seal an amendment with `emery apply`, the amended specification has a new revision ID (`emery/<new-id>`), so the next `emery build` builds the slices of the new revision over the existing repository tree.
+> Resume applies only within the **same revision**. Sealing an amendment gives the specification a new revision ID but keeps the branch name `emery/<target>`. The next build builds the new revision over the existing tree.
 
 ---
 
 ## See also
 
-- [Revision lifecycle](revision-lifecycle.md) — how revisions are staged, sealed, and labelled in Git.
+- [Revision lifecycle](revision-lifecycle.md) — how revisions are staged, sealed, and resolved through the result branch.
 - [Security, sandboxing, and gates](security-and-sandbox.md) — how build workers, file writes, and commits are sandboxed and checked.
 - [`emery build` CLI reference](../reference/cli/build.md) — flags (`--budget`, `--jobs`), JSON output fields, and error codes for `emery build`.
 - [`emery show` CLI reference](../reference/cli/show.md) — previewing the build schedule with `emery show schedule [--budget <N>]`.

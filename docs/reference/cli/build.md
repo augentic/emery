@@ -1,6 +1,6 @@
 # `emery build`
 
-This page is the CLI reference for `emery build`, which executes the sealed build plan in dependency waves through a target adapter, merging and verifying each wave onto branch `emery/<id>`. It is for developers and operators building and verifying code from a sealed revision.
+This page is the CLI reference for `emery build`, which executes the sealed build plan in dependency waves through a target adapter, merging and verifying each wave onto the target's result branch `emery/<target>`. It is for developers and operators building and verifying code from a sealed revision.
 
 ## Contents
 
@@ -40,21 +40,23 @@ emery build --budget 8               # cut parts into slices of at most 8 requir
 
 Before loading the target adapter, `emery build` resolves the target repository from `[target]` in [`emery.toml`](../config.md) (or `--repository`) and reads the sealed revision:
 
-- **`repository = "."` (project repository):** Builds from your project repository's `HEAD`. The directory must be a Git repository (`repository-required`) with at least one commit and **no uncommitted changes outside `.emery/` and `.git/`** (`base-not-sealed`, listing any dirty paths). Add `.emery/` to your `.gitignore` so local staging state does not clutter `git status`.
+- **`repository = "."` (project repository):** The directory must be a Git repository (`repository-required`) with **no uncommitted changes outside `.emery/` and `.git/`** (`base-not-sealed`, listing any dirty paths). An existing result branch remains current even on an unborn checkout. Add `.emery/` to your `.gitignore` so local staging state does not clutter `git status`.
 - **`repository = "<url>"` (remote clone):** Clones `<url>` into `.emery/vcs/repos/<name>` on first use and fetches `origin/HEAD` on subsequent runs.
 - **Omitted (engine-managed repository):** Uses the repository created by `emery apply` at `.emery/vcs/repos/<name>`. `emery build` never creates a repository itself (`spec-not-generated` if none exists).
+
+In each mode the revision built is what is current for the target: the tip of its result branch `emery/<target>` where the branch exists, else the commit the repository stands at. A checkout holding commits the branch lacks is refused before anything loads (`checkout-ahead`, `checkout-diverged`). A grammar 11 pair is refused too, since no build reads one yet.
 
 If a candidate or amendment is currently staged in `.emery/storage/` and differs from the sealed revision being built, `emery build` proceeds with the sealed revision and reports the unsealed item in `candidate` (and prints a reminder line in text mode).
 
 ### Waves, worktrees, and resume behaviour
 
-1. **Resume check:** Emery inspects the local branch `emery/<revision>` (where it descends from the repository base) and `.emery/vcs/integration`. Any slice already merged on `emery/<revision>` is skipped (`resumed`). Any slice merged into `.emery/vcs/integration` during an earlier run that stopped before wave verification is also skipped (`resumed`, printed as `staged by an earlier run, not built again`) and verified in its wave.
+1. **Resume check:** Emery reads the current commit's history, including results brought in by either side of a merge, even before the local result branch exists. Slices whose requirements were already merged for this revision are reported as `resumed`. Slices staged in `.emery/vcs/integration` by an interrupted build are not rebuilt either, but still need wave verification.
 2. **Initialization (`Task::Init`):** If no slices of this revision have been merged yet, the target adapter scaffolds any missing project layout files in `.emery/vcs/integration` without a model turn, and Emery commits them as `Initialise`.
 3. **Parallel slice builds (`Task::Build`):** Ready slices (whose dependency parts and earlier intra-part slices are all merged) build concurrently up to `--jobs <N>` (and within the backend's `CURSOR_MAX_AGENTS`, default `8`), each in an isolated temporary Git worktree at `.emery/vcs/worktrees/<slice-id>`. Transient model failures (`bad_gateway` or time-budget exhaustion) are retried once in a fresh worktree.
 4. **Deterministic integration:** Completed slices in a wave are committed and merged into `.emery/vcs/integration` in ascending slice ID order (`SLICE-001`, `SLICE-002`, ...) using the adapter's merge rules (`union`, `ours`, `theirs`), falling back to a single AI merge turn (`MergeBrief`) when a text file conflicts outside the rules.
-5. **Wave verification (`Task::Verify`) and labelling:** After a wave's slices merge, the target adapter runs workspace checks and repairs on `.emery/vcs/integration`. Once verification passes, any changes are committed as `Wave <k> verified` and the local branch **`emery/<revision>`** advances to the verified head.
+5. **Wave verification (`Task::Verify`):** After a wave's slices merge, the target adapter runs workspace checks and repairs on `.emery/vcs/integration`. Once verification passes, any changes are committed as `Wave <k> verified` and the result branch **`emery/<target>`** advances to the verified head.
 
-Your checked-out working tree is never modified during `emery build`. After the build finishes, inspect `emery/<revision>` with `git log --first-parent emery/<revision>` or merge it onto your branch with `git merge --ff-only emery/<revision>`.
+Your checked-out working tree is never modified during `emery build`. After the build finishes, inspect the result branch with `git log --first-parent emery/<target>` or merge it onto your branch with `git merge --ff-only emery/<target>`.
 
 For a deep architectural explanation of wave scheduling, merge resolution, and resume mechanics, see [Wave-based builds and verification](../../explanation/wave-builds.md).
 
@@ -112,13 +114,13 @@ When `--format json` is passed, `emery build` writes a single JSON object to `st
 | `base` | `string` | Always | Base Git commit SHA the build started from. |
 | `repository` | `string` | Always | Target repository path (`"."` or `"./.emery/vcs/repos/<name>"`). |
 | `initialised` | `{ commit, paths }` | When `Task::Init` created an `Initialise` commit this run | Commit SHA and sorted relative file paths scaffolded during initialization. |
-| `resumed` | `string[]` | When slices were skipped | Slice IDs skipped because they were already merged on `emery/<revision>` or staged in `.emery/vcs/integration`. |
+| `resumed` | `string[]` | When slices were skipped | Slice IDs skipped because they were already merged on the result branch or staged in `.emery/vcs/integration`. |
 | `slices` | `object[]` | Always | Built slices in merge order: `{ id, part, name, index, count, wave, covered, uncovered, written, resolved, commit }`. |
 | `verified` | `object[]` | When at least one wave was verified this run | Verified waves: `{ wave, slices, head }`. |
 | `sealed` | `object[]` | When wave verification committed changes | Verification commits: `{ wave, commit, paths }`. |
 | `repaired` | `number[]` | When verification modified files outside `ours` merge rules | 1-based wave numbers where verification repaired code beyond `ours`-ruled lockfiles. |
 | `head` | `string` | Always | Final verified Git commit SHA. |
-| `label` | `string` | Always | Local Git branch updated to `head` (`emery/<revision>`). |
+| `branch` | `string` | Always | The target's result branch, `emery/<target>`, at `head`. |
 
 ---
 
@@ -138,7 +140,7 @@ built revision 9f8e7d6c…
     SLICE-002 orders (1/2): covered 8/8, written 2 files, merged 7a8b9c0d…
   wave 3: 1 slice verified at 9c0d1e2f, repaired
     SLICE-003 orders (2/2): covered 5/6 (uncovered REQ-014), written 3 files, merged 9c0d1e2f…, resolved (src/lib.rs)
-  labelled emery/9f8e7d6c… at 9c0d1e2f…
+  result branch emery/shop at 9c0d1e2f…
 ```
 
 ---
@@ -150,16 +152,19 @@ Whenever a slice build, merge, or wave verification fails, Emery integrates all 
 | Error code | Exit | Cause | Recovery |
 | --- | --- | --- | --- |
 | `build-target-required` | `1` | No target adapter passed and no `[target]` table found in `emery.toml`. | Pass `<adapter>` or configure `[target]` in `emery.toml`. |
-| `spec-not-generated` | `2` | No revision is sealed in the target repository, or `emery/<revision>` is behind `HEAD`. | Run `emery apply` to seal a staged candidate, or merge/rebase `emery/<revision>` onto `HEAD`. |
-| `base-not-sealed` | `1` | Under `repository = "."`, the project working tree has uncommitted changes outside `.emery/`, or has no commits. | Commit or stash pending changes (and add `.emery/` to `.gitignore`), then re-run `emery build`. |
+| `spec-not-generated` | `2` | The target repository is absent or has no commit. | For a new specification, omit `repository` from `[target]`, then seal the staged candidate with `emery apply`. |
+| `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
+| `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |
+| `proposal-stale` | `1` | Another run moved the result branch after this run read it, so the verified wave was not published; its slices stay committed in `.emery/vcs/integration`. | Re-run `emery build`, which reads the branch where it now stands. |
+| `base-not-sealed` | `1` | Under `repository = "."`, the project working tree has uncommitted changes outside `.emery/`. | Commit or stash pending changes (and add `.emery/` to `.gitignore`), then re-run `emery build`. |
 | `repository-required` | `1` | Under `repository = "."`, the project directory is not a Git repository. | Initialize Git (`git init`) and commit, or remove `repository = "."`. |
-| `spec-mismatch` | `1` | Root-level `spec/` was modified or contains non-revision files. | Restore `git checkout emery/<revision> -- spec/`. |
-| `spec-outdated` | `1` | The sealed revision uses an older `emery` grammar stamp. | Regenerate with `emery specify` and `emery apply`. |
+| `spec-mismatch` / other `spec-*` | `1` | `spec/` is inconsistent, malformed, unsupported, or ambiguous. | Fix what the message names on a branch you own, then select that commit. |
+| `bad_request` (no recovery code) | `1` | The selected commit holds a grammar 11 pair. | `show spec` and `show design` can read it; building requires a grammar 10 revision. |
 | `merge-unresolved` | `1` | Two slices in a wave conflicted on a deleted/non-text file, or AI merge resolution could not resolve the conflict. | Inspect `.emery/vcs/worktrees/<slice>` and `.emery/vcs/integration`, then re-run `emery build` (which rebuilds over the already-merged slices) or add a merge rule to the adapter. |
 | `verify-failed` | `1` | `Task::Verify` reported failing checks after repair attempts. | Inspect `.emery/vcs/integration`; re-run `emery build` to re-verify without rebuilding the wave's slices, or remove `.emery/vcs/integration` (`git worktree remove --force`) to rebuild the wave from scratch. |
 | `secret-detected` | `1` | A slice build, merge resolution, initialization, or wave verification wrote a credential file or token. | Inspect the named path in the worktree, remove the secret source, and re-run `emery build`. |
 | `spec-rewritten` | `1` | A shell command or adapter modified files under root-level `spec/`. | Fix the command or adapter layout and re-run `emery build`. |
-| `bad_gateway` | `4` | The model backend failed twice on one turn, or the remote Git repository failed. | Re-run `emery build`; completed waves on `emery/<revision>` and merged slices in `.emery/vcs/integration` will resume automatically. |
+| `bad_gateway` | `4` | The model backend failed twice on one turn, or the remote Git repository failed. | Re-run `emery build`; completed waves on the result branch and merged slices in `.emery/vcs/integration` will resume automatically. |
 
 ---
 

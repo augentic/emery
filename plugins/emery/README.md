@@ -10,8 +10,8 @@ Every skill is an invoke-and-relay wrapper: it checks for missing arguments, inv
 | --- | --- | --- |
 | [specify](skills/specify/SKILL.md) | `/emery:specify` | Extract claims from sources, synthesize `spec`, `design`, and `plan`, stage them as a revision candidate, and preview them with `emery show --staged` (`emery specify`) |
 | [amend](skills/amend/SKILL.md) | `/emery:amend` | Match updated sources against the current revision, stage an amendment, report change counts, and offer `emery show amendment` (`emery amend`) |
-| [apply](skills/apply/SKILL.md) | `/emery:apply` | Seal the staged candidate or amendment into the target repository under `spec/` on branch `emery/<id>` (`emery apply`) |
-| [build](skills/build/SKILL.md) | `/emery:build` | Build and verify every slice of the current plan in waves on branch `emery/<id>` (`emery build`) |
+| [apply](skills/apply/SKILL.md) | `/emery:apply` | Seal the staged candidate or amendment into the target repository under `spec/` on the target's result branch `emery/<name>` (`emery apply`) |
+| [build](skills/build/SKILL.md) | `/emery:build` | Build and verify every slice of the current plan in waves onto the target's result branch `emery/<name>` (`emery build`) |
 
 ## Previewing a skill locally
 

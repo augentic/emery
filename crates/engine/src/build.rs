@@ -1,11 +1,12 @@
-//! Builds the current plan through a target adapter into a labelled commit.
+//! Builds the current plan through a target adapter onto the target's result branch.
 //!
-//! [`build`] reads the revision from the target repository, has the adapter
+//! [`build`] reads the revision current for the target, has the adapter
 //! initialise the tree when no slice of it is merged yet, builds ready
 //! slices in waves across isolated working copies, merges their commits under
 //! the adapter's rules (resolving conflicts with the model), verifies each
-//! wave, and labels the verified head `emery/<revision>`. Interrupted runs
-//! resume from the existing label and integration working copy.
+//! wave, and moves the result branch `emery/<target>` to the verified head.
+//! Interrupted runs resume from the result branch and the integration
+//! working copy.
 
 mod merge;
 mod schedule;
@@ -28,6 +29,7 @@ use self::merge::UnresolvedMerge;
 pub(crate) use self::schedule::Schedule;
 pub use self::schedule::{BudgetSource, DEFAULT_BUDGET, ScheduledSlice};
 use crate::adapter::{self, AdapterRef, Loaded};
+use crate::current::Current;
 use crate::files::{self, EntryKind};
 pub use crate::revision::{BadId, PartId, ReqId, SliceId, Waves};
 use crate::revision::{Design, Part, Spec};
@@ -37,12 +39,13 @@ use crate::{RETRIES, describe, is_retryable, secrets, store, vcs};
 
 /// Builds every slice of the current plan through the target adapter `input` names.
 ///
-/// The revision is read from the repository the target names, where
-/// [`apply`](crate::apply::apply) sealed it under its label; the base is
-/// that repository's head. The slices the label `emery/<revision>` already
-/// holds are not built again, and neither are those the integration working
-/// copy holds merged over the labelled head from a run that ended before
-/// their wave was verified: they are verified in their wave instead. A
+/// The revision is what is current for the target, read as
+/// [`apply`](crate::apply::apply) reads it: the tip of the result branch
+/// `emery/<target>` where it exists, else the commit the repository stands
+/// at. The slices already merged into that commit for the current revision
+/// are not built again, and neither are those the integration working copy
+/// holds merged over the branch's tip from a run that ended before their
+/// wave was verified: they are verified in their wave instead. A
 /// build in which no slice stands merged yet first has the adapter
 /// initialise the tree — scaffold the layout's initial files it lacks, with
 /// no model turn — and seals what it scaffolded as the `Initialise` commit
@@ -56,31 +59,33 @@ use crate::{RETRIES, describe, is_retryable, secrets, store, vcs};
 /// copy changed sealed as its commit and merged in id order into the
 /// integration working copy under the adapter's merge rules, a path the
 /// rules leave conflicted resolved with the model and merged in its place,
-/// and the wave verified by the adapter and labelled, what its checks
-/// changed sealed first. A build that fails upstream or runs out of the
-/// backend's time is put once more in a fresh copy, a conflict's resolution
-/// or a verification once more over the same one. The first failure ends
-/// the run once the slices built beside it are merged, and what was merged
-/// before it stays committed in the integration working copy, the verified
-/// waves labelled, for the next run to resume from.
+/// and the wave verified by the adapter, what its checks changed sealed
+/// first, and the result branch moved to it. A build that fails upstream or
+/// runs out of the backend's time is put once more in a fresh copy, a
+/// conflict's resolution or a verification once more over the same one. The
+/// first failure ends the run once the slices built beside it are merged,
+/// and what was merged before it stays committed in the integration working
+/// copy, the verified waves on the result branch, for the next run to
+/// resume from.
 ///
 /// # Errors
 ///
 /// - Returns [`omnia_sdk::ErrorKind::NotFound`]:
-///   - with code `spec-not-generated`, when the repository holds no sealed
-///     revision, naming a label that fell behind the head and a staged
-///     candidate where either stands;
+///   - with code `spec-not-generated`, when the target holds no sealed
+///     revision, naming a staged candidate where one stands;
 ///   - with code `revision-not-found`, when the repository the target names
 ///     does not exist or has no default branch, or what the run already
 ///     holds under the target's name was cloned or created under another
 ///     origin.
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when the run is refused:
 ///   - when the target's name is not kebab-case;
-///   - with code `spec-outdated`, when the stored revision uses another
-///     grammar;
-///   - with code `spec-mismatch`, when `spec/` in the repository is not the
-///     three documents of a revision, or does not match the revision its
-///     label names;
+///   - with code `checkout-ahead` or `checkout-diverged`, when the
+///     repository's head holds commits the result branch lacks;
+///   - with code `spec-mismatch`, when `spec/` holds grammar 10 documents
+///     other than the three of one revision;
+///   - the other refusals of what the target holds that
+///     [`specify`](crate::specify::specify) names, and a grammar 11 pair,
+///     which a build does not read yet;
 ///   - an adapter [`specify`](crate::specify::specify) would refuse: one that
 ///     is not a target adapter ([`Axis::Target`](crate::Axis)), an
 ///     incompatible one (code `unsupported-version`), a release the store
@@ -91,7 +96,7 @@ use crate::{RETRIES, describe, is_retryable, secrets, store, vcs};
 ///     checkout as its repository ([`vcs::PROJECT`]) and the project is no
 ///     repository;
 ///   - with code `base-not-sealed`, when the project checkout holds pending
-///     changes outside `.emery/`, listed, or no commit;
+///     changes outside `.emery/`, listed;
 ///   - with code `verify-failed`, when the adapter does not verify a wave,
 ///     each failing check listed;
 ///   - with code `spec-rewritten`, when a path the initialisation, a
@@ -127,16 +132,17 @@ use crate::{RETRIES, describe, is_retryable, secrets, store, vcs};
 /// A failure at a slice keeps the adapter's class and code; its description
 /// names the slice, its wave, and the slices merged before it, those built
 /// beside it in its wave included. A failure at a wave's verification names
-/// the wave, the slices merged in it, and where the label stands.
+/// the wave, the slices merged in it, and where the result branch stands.
 pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     // the repository the build lands in, which holds the revision it builds
     let repo = BuildRepo::settle(&input.name, input.repository.as_deref())?;
-    let mut standing = store::current(&repo).await?;
-    let Some(current) = standing.current.take() else {
-        return Err(store::not_generated(&standing).await);
+    let located = Current::resolve(&repo, &input.name).await?;
+    located.modifiable()?;
+    let Some(current) = located.legacy()? else {
+        return Err(store::not_generated(&located).await);
     };
-    let revision_id = current.id;
-    let revision = current.revision?;
+    let revision_id = current.id.clone();
+    let revision = &current.revision;
     let candidate = store::staged_record()
         .await?
         .filter(|(id, _)| *id != revision_id)
@@ -147,14 +153,14 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         metadata,
     } = adapter::load_target(&input.adapter, input.digest.as_deref()).await?;
 
-    // the base, and what the label already holds over it
-    let head = standing.head.as_deref().unwrap_or(&current.commit);
+    // the checkout base, and what is already merged into the selected commit
+    let head = located.head.as_deref().unwrap_or(&current.commit);
     let base = repo.base(head).await?;
-    let label = store::label(&revision_id);
-    let labelled = repo.merged_under(&label, &base, &revision_id).await?;
+    let branch = located.branch.clone();
+    let merged = repo.merged_over(&current.commit, &revision_id).await?;
     let (budget, budget_source) =
         BudgetSource::resolve(input.budget, input.budget_source, metadata.budget);
-    let mut progress = Progress::start(&base, labelled);
+    let mut progress = Progress::start(&current.commit, located.result.clone(), merged);
     let Integration {
         copy: integration,
         head,
@@ -188,7 +194,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         adapter: &adapter,
         reference: &input.adapter,
         revision: &revision_id,
-        label: &label,
+        branch: &branch,
         spec: &revision.spec,
         design: &revision.design,
         rendered: revision.design.to_string(),
@@ -201,6 +207,9 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     };
 
     run.waves(&mut progress).await?;
+    if progress.result.is_none() && !progress.resumed.is_empty() {
+        repo.move_branch(&branch, &progress.head, None).await?;
+    }
     integration.remove().await?;
 
     Ok(BuildOutput {
@@ -220,7 +229,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         sealed: progress.sealed,
         repaired: progress.repaired,
         head: progress.head,
-        label,
+        branch,
     })
 }
 
@@ -301,33 +310,33 @@ pub struct BuildOutput {
     pub waves: Waves<SliceId>,
     /// The commit the build started from.
     pub base: String,
-    /// The repository the label stands in, as a path beneath the project
-    /// root: `.` for the project's own, or [`vcs::target_path`] of the
-    /// target's name for the one it names or the engine created.
+    /// The repository the result branch stands in, as a path beneath the
+    /// project root: `.` for the project's own, or [`vcs::target_path`] of
+    /// the target's name for the one it names or the engine created.
     pub repository: String,
     /// The `Initialise` commit this run sealed over the base with the
     /// layout the adapter scaffolded, when it scaffolded any.
     ///
-    /// `None` for a build resumed from a slice the label's chain names or
-    /// one staged in the integration copy, and for a tree the
+    /// `None` for a build resumed from a slice the result branch's chain
+    /// names or one staged in the integration copy, and for a tree the
     /// initialisation added nothing to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initialised: Option<Initialised>,
     /// The slices not built again, in id order.
     ///
-    /// Those the label already held, and those the integration working
-    /// copy held merged over the labelled head from a run that ended before
+    /// Those the result branch already held, and those the integration
+    /// working copy held merged over its tip from a run that ended before
     /// their wave was verified, which this run verified in their wave; each
     /// [`Verified`] names the latter among its slices.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub resumed: Vec<SliceId>,
     /// Every slice this run built, in build order, as its build reported it.
     pub slices: Vec<BuiltSlice>,
-    /// Each wave this run verified and labelled, in wave order.
+    /// Each wave this run verified and moved the result branch to, in wave order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub verified: Vec<Verified>,
     /// What each wave's verification left in the integrated tree, sealed as
-    /// `Wave <k> verified` before the head was labelled, in wave order.
+    /// `Wave <k> verified` before the result branch moved, in wave order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sealed: Vec<Seal>,
     /// The waves whose verification repaired the integrated tree, from one:
@@ -335,10 +344,10 @@ pub struct BuildOutput {
     /// cover, so not a lockfile the checks regenerated.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub repaired: Vec<usize>,
-    /// The integrated commit the label points at.
+    /// The integrated commit the result branch points at.
     pub head: String,
-    /// The label set on the head, `emery/<revision>`.
-    pub label: String,
+    /// The target's result branch, `emery/<target>`.
+    pub branch: String,
 }
 
 /// What stands in the staging slot beside the revision a build read.
@@ -394,7 +403,7 @@ pub struct BuiltSlice {
     pub commit: Option<String>,
 }
 
-/// One wave verified and labelled, with the slices it merged.
+/// One wave verified onto the result branch, with the slices it merged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Verified {
@@ -405,7 +414,7 @@ pub struct Verified {
     /// which [`BuildOutput::resumed`] lists and [`BuildOutput::slices`]
     /// does not.
     pub slices: Vec<SliceId>,
-    /// The integrated head the wave was verified and labelled at.
+    /// The integrated head the wave was verified at, which the result branch moved to.
     pub head: String,
 }
 
@@ -426,7 +435,7 @@ struct Run<'a> {
     adapter: &'a str,
     reference: &'a AdapterRef,
     revision: &'a str,
-    label: &'a str,
+    branch: &'a str,
     spec: &'a Spec,
     design: &'a Design,
     // the design as every slice carries it
@@ -528,7 +537,7 @@ impl<'a> Run<'a> {
             return Ok(());
         }
 
-        // the integrated tree, verified by the adapter and labelled
+        // the integrated tree, verified by the adapter, and the result branch moved
         merged.sort_unstable();
         if let Err(error) = self.verify(progress, wave, &merged).await {
             return Err(self.at_wave(&error, progress, wave, &merged));
@@ -717,7 +726,8 @@ impl<'a> Run<'a> {
     }
 
     // Has the adapter verify the integrated tree, seals what its checks and
-    // repairs left behind, and labels the head the wave reached.
+    // repairs left behind, and moves the result branch to the head the wave
+    // reached.
     async fn verify(
         &self, progress: &mut Progress, wave: usize, merged: &[SliceId],
     ) -> Result<(), Error> {
@@ -792,28 +802,28 @@ impl<'a> Run<'a> {
         }
 
         let head = self.integration.head().await?;
-        self.repo.label(self.label, &head).await?;
+        self.repo.move_branch(self.branch, &head, progress.result.as_deref()).await?;
         tracing::info!(merged = merged.len(), %head, "wave verified");
         progress.verified.push(Verified {
             wave,
             slices: merged.to_vec(),
             head: head.clone(),
         });
-        progress.labelled = Some(head.clone());
+        progress.result = Some(head.clone());
         progress.head = head;
         Ok(())
     }
 
     // A wave's failure keeps its class and code; the description gains the
-    // wave, the slices merged in it, and where the label stands.
+    // wave, the slices merged in it, and where the result branch stands.
     fn at_wave(
         &self, error: &Error, progress: &Progress, wave: usize, merged: &[SliceId],
     ) -> Error {
         let ids: Vec<String> = merged.iter().map(ToString::to_string).collect();
         let merged = committed_clause(&ids, "in it");
-        let standing = progress.labelled.as_deref().map_or_else(
-            || format!("`{}` is not set", self.label),
-            |head| format!("`{}` stays at `{head}`", self.label),
+        let standing = progress.result.as_deref().map_or_else(
+            || format!("`{}` is not set", self.branch),
+            |head| format!("`{}` stays at `{head}`", self.branch),
         );
         describe(error, |description| {
             format!("wave {wave} failed{merged}; {standing}: {description}")
@@ -861,7 +871,7 @@ async fn initialise(adapter: &str, at: &str) -> Result<Vec<Change>, Error> {
 // Holds what `wrote` left pending at `at` to the two gates every seal of a
 // build passes: no path under `spec/`, since the sealed specification is the
 // store's alone to write and a commit carrying one would rewrite the revision
-// its label names, then the secret gate. The specification guard reads
+// the result branch holds, then the secret gate. The specification guard reads
 // nothing, so it runs first and a refusal reads no file.
 fn gated(at: &str, wrote: &str, pending: &[Change]) -> Result<(), Error> {
     let rewritten: Vec<String> = pending
@@ -896,8 +906,9 @@ const IGNORE: (&str, &[u8]) = (".gitignore", b".emery/\n");
 struct Progress {
     // the integrated head the next wave builds over
     head: String,
-    // where the label stands; `None` until a wave of a fresh build verifies
-    labelled: Option<String>,
+    // where the result branch stands; `None` until a wave of a first build
+    // verifies
+    result: Option<String>,
     merged: BTreeSet<ReqId>,
     // merged over the head by an earlier run and never verified: each is
     // this run's in the wave it is ready in, with no build
@@ -910,17 +921,11 @@ struct Progress {
 }
 
 impl Progress {
-    // `labelled` is the head the label stands at and the requirements its chain names;
-    // `None` starts a fresh build from the base.
-    fn start(base: &str, labelled: Option<(String, BTreeSet<ReqId>)>) -> Self {
-        let (head, labelled, merged) = match labelled {
-            Some((head, merged)) => (head.clone(), Some(head), merged),
-            None => (base.to_owned(), None, BTreeSet::new()),
-        };
+    fn start(head: &str, result: Option<String>, merged: BTreeSet<ReqId>) -> Self {
         Self {
             resumed: Vec::new(),
-            head,
-            labelled,
+            head: head.to_owned(),
+            result,
             merged,
             staged: Vec::new(),
             built: Vec::new(),
@@ -931,8 +936,8 @@ impl Progress {
     }
 
     // `head` is where the integration copy was cut, `staged` the slices
-    // an earlier run merged over the labelled head beneath it, and `resumed`
-    // every slice already built on the label or staged in the copy.
+    // an earlier run merged over the branch's tip beneath it, and `resumed`
+    // every slice already built on the branch or staged in the copy.
     fn stage(&mut self, head: String, staged: Vec<StagedSlice>, resumed: Vec<SliceId>) {
         self.resumed = resumed;
         if staged.is_empty() {
@@ -942,7 +947,7 @@ impl Progress {
         self.staged = staged;
     }
 
-    // A build no slice of the revision stands merged in, by the label's
+    // A build no slice of the revision stands merged in, by the branch's
     // chain or staged in the copy, is initialised with the adapter's layout,
     // what it scaffolded sealed in the integration copy as the commit the
     // slices build over; a repository the engine created is given a

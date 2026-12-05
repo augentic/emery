@@ -179,37 +179,39 @@ const SPECIFY_DESC: &str = "Stage spec.md, design.md, and plan.md from source ad
     stages the drafted revision as the one candidate, replacing any staged before it, for \
     `emery show <artifact> --staged` to review and `emery apply` to seal; `--apply` seals \
     it in the same run. The `[target]` table of the config, named or discovered, says \
-    which repository the specification lives in: the diff reported is against the \
-    revision it holds, which a seal displaces, and `--apply` needs one. A revision that \
-    amends an earlier one, as `emery apply` seals an amendment, is a lineage a specify \
-    would start over, so the run is refused `lineage-exists` before any adapter loads \
-    unless `--fresh` says so: the candidate is then staged fresh and sealed with no parent \
-    over the repository's head, every earlier label left standing.";
+    which repository the specification lives in, and `--apply` needs one. A draft from \
+    the sources alone needs a new target with no `repository` key: Emery makes the first \
+    commit only in its own repository. What is current is resolved before any adapter loads, \
+    as the tip of its result branch `emery/<target>` where it exists, else the commit the \
+    repository stands at, and a target that is not new is refused there: code with no \
+    `spec/` pair (`target-unmanaged`), grammar 10 documents (`spec-legacy`), an \
+    incomplete, unsupported, malformed, or ambiguous `spec/`, or an existing pair. The \
+    candidate is bound to the target as it stood, and `emery apply` seals it only while \
+    the target still stands so.";
 
 const APPLY_DESC: &str = "Seal the staged candidate or amendment as the current revision.\n\n\
     The candidate `emery specify` staged, or the amendment `emery amend` staged, is sealed \
     in the repository the `[target]` table of `--config [<path>]` (default: `emery.toml`) \
     names — a URL, cloned under `.emery/vcs/repos/<name>`; `.`, the project checkout; or, \
     with none, a repository created once at `.emery/vcs/repos/<name>` and kept — as one \
-    commit over the head, holding `spec/spec.json`, `spec/design.json`, and \
-    `spec/plan.json`, labelled `emery/<revision>`; `--repository` takes the place of the \
-    table's. An amendment seals its three documents over the commit its base was read at, \
-    the commit naming the base as the parent and carrying what changed, and only while \
-    that base is still the current revision there; otherwise the verb fails with \
-    `amendment-stale` and the amendment stays staged for `emery amend` to prepare again. \
-    Over a revision sealed from an amendment, a candidate seals only when `emery specify \
-    --fresh` staged it, with no parent and over the head, every earlier label left \
-    standing; otherwise the verb fails with `lineage-exists` and the candidate stays staged. \
-    The checkout is never touched: merge or rebase the label to carry the specification on \
-    the branch. `emery show` and `emery build` read the sealed revision from then on, and \
-    the staging slot is cleared. With nothing staged the verb fails with `nothing-staged`.";
+    commit holding `spec/spec.json`, `spec/design.json`, and `spec/plan.json`, and the \
+    target's result branch `emery/<name>` is moved to it; `--repository` takes the place \
+    of the table's. A candidate bootstraps a new target, with no parent. An amendment \
+    seals its three documents over the commit its base was read at, the commit naming the \
+    base as the parent and carrying what changed. Either seals only while the target \
+    stands as it did when the item was staged; otherwise the verb fails with \
+    `proposal-stale` and the item stays staged. A checkout holding commits the result \
+    branch lacks is refused (`checkout-ahead`, `checkout-diverged`). The checkout is never \
+    touched. `emery show` and `emery build` read the sealed revision from the result \
+    branch from then on, and the staging slot is cleared. With nothing staged the verb \
+    fails with `nothing-staged`.";
 
 const AMEND_DESC: &str = "Stage an amendment against the current revision.\n\n\
     Name one or more adapters, use `--description <adapter>=<text>` for inline input, or \
     use `--config [<path>]` for the `[[source]]` tables of a change file, read and layered \
-    as `emery specify` reads them. The current revision is read from the repository the \
-    `[target]` table of that file names, or of the project-root `emery.toml` when the file \
-    names none, and its requirements stand as the baseline the change is matched against: \
+    as `emery specify` reads them. The current revision is read from the result branch \
+    `emery/<name>` of the repository the `[target]` table of that file names, or of the \
+    project-root `emery.toml` when the file names none, and its requirements stand as the baseline the change is matched against: \
     a claim restating or revising one keeps the requirement's id, a claim no requirement \
     covers is added under a new id, and a requirement no claim touches stands unchanged. \
     No source may be named `baseline`. A change that leaves every requirement as it \
@@ -224,18 +226,18 @@ const BUILD_DESC: &str = "Build the current plan through a target adapter.\n\n\
     A command-line adapter layers over the config, taking the place of its `adapter` \
     under its `name` and dropping its `digest`; `--repository` takes the place of its \
     `repository`.\n\n\
-    The build lands as commits in one repository, never in the checkout, the one \
-    `--repository` or the `[target] repository` names, which also holds the revision it \
-    builds, sealed by `emery apply` under `emery/<revision>`: a URL, cloned under \
+    The build lands as commits on the target's result branch `emery/<name>` in one \
+    repository, never in the checkout, the one `--repository` or the `[target] \
+    repository` names, which also holds the revision it builds, sealed there by `emery \
+    apply`: a URL, cloned under \
     `.emery/vcs/repos/<name>` and built from its default branch; `.`, the project \
     checkout, from its head, which must hold no pending change outside `.emery/`; or, \
     with none named, the repository `emery apply` created at `.emery/vcs/repos/<name>`. \
     `<name>` is the `[target] name`, the adapter's package name when the config gives \
     none. A build in which no slice is merged yet first has the adapter initialise the \
     tree — scaffold the files of its layout the tree lacks, with no model turn — and \
-    seals them as the `Initialise` commit every slice builds over. A label \
-    `emery/<revision>` the repository already holds, descending from the head, is \
-    resumed: the slices it records are not built again, and neither are the slices \
+    seals them as the `Initialise` commit every slice builds over. Slices of this revision \
+    already merged into the selected commit are not built again, and neither are the slices \
     `.emery/vcs/integration` holds merged over it from a run that ended before their wave \
     was verified, which are verified instead. The rest go \
     in waves: every slice whose dependencies are merged is built at once, up to `--jobs` \
@@ -243,19 +245,23 @@ const BUILD_DESC: &str = "Build the current plan through a target adapter.\n\n\
     the wave's head; what each changed is sealed as one commit and merged in id order into \
     `.emery/vcs/integration` under the adapter's merge rules, a path the rules leave \
     conflicted resolved with the model and merged in its place. The adapter then verifies \
-    the integrated tree, repairing what its checks find, and the wave is labelled; the \
-    label stands in the repository for the operator to read or push. A build that fails \
+    the integrated tree, repairing what its checks find, and the result branch moves to \
+    it; the branch stands in the repository for the operator to read or push. A checkout \
+    holding commits the result branch lacks is refused before any slice is built \
+    (`checkout-ahead`, `checkout-diverged`). A build that fails \
     upstream or runs out of the model's time is put once more in a fresh copy, a \
     verification once more over the same one. A conflict the model cannot resolve ends the \
     run (`merge-unresolved`), as a wave the adapter does not verify does (`verify-failed`), \
-    the label where the last verified wave left it and the integration working copy left \
+    the result branch where the last verified wave left it and the integration working copy left \
     for the next run to resume from. The adapter is an exact package reference, \
     `namespace:name@version`, read from the store `~/.emery/adapters` and fetched through \
     the `emery` namespace's registry when the store lacks it, as for `specify`.";
 
 const SHOW_DESC: &str = "Print an artifact from the current revision.\n\n\
-    The revision is read from the repository the `[target]` table of `--config [<path>]` \
-    (default: `emery.toml`) names, where `emery apply` sealed it. `schedule` cuts the \
+    The revision is read from the result branch `emery/<name>` of the repository the \
+    `[target]` table of `--config [<path>]` (default: `emery.toml`) names, where `emery \
+    apply` sealed it, or, before the branch exists, from the commit the repository stands \
+    at. A grammar 11 pair there is read by `spec` and `design`. `schedule` cuts the \
     sealed plan into build slices under `--budget`, the `[target] budget`, or the target \
     adapter's default, with no model turn. `--staged` prints `spec`, `design`, or `plan` \
     from the candidate `emery specify` staged and `emery apply` has not sealed, and \
@@ -302,9 +308,6 @@ struct SpecifyArgs {
     /// Seal the staged candidate as the current revision in the same run, as `emery apply` would.
     #[arg(long)]
     apply: bool,
-    /// Start the history over: stage the candidate as a fresh revision, sealed with no parent over the repository's head where the current revision amends an earlier one.
-    #[arg(long)]
-    fresh: bool,
 }
 
 impl TryFrom<SpecifyArgs> for SpecifyInput {
@@ -320,7 +323,6 @@ impl TryFrom<SpecifyArgs> for SpecifyInput {
         Ok(Self {
             sources,
             apply: args.apply,
-            fresh: args.fresh,
             target,
         })
     }
@@ -482,7 +484,12 @@ enum Invoked {
 }
 
 impl Invoked {
+    const NEW_TARGET_HINT: &str = "for a new specification, omit `repository` from `[target]` so Emery can create the target repository";
+
     fn hint(self, error: &Error) -> Option<&'static str> {
+        if let Some(hint) = self.adoption_hint(error.code()) {
+            return Some(hint);
+        }
         let hint = match error.code() {
             "bad_gateway" | "unavailable" | "bad_request" | "exhausted"
                 if self == Self::Build && !is_adapter_error(error) && is_retryable(error) =>
@@ -503,22 +510,22 @@ impl Invoked {
             }
             "build-target-required" => self.target_hint(),
             "spec-not-generated" => self.not_generated_hint(error.description()),
-            "spec-mismatch" if error.description().contains("edited or merged by hand") => {
-                "keep one side's `spec/` whole (`git checkout <branch> -- spec/`) and re-run `emery amend`"
-            }
             "spec-mismatch" => {
-                "restore `spec/` (`git checkout emery/<revision> -- spec/`) or move the directory aside"
+                "on a branch you own, restore the whole directory from a known-good revision (`git restore --source=<good-commit> --staged --worktree -- spec/`), commit the repair, and select that commit"
             }
             "nothing-staged" if error.description().contains("amendment") => {
                 "run `emery amend <adapter>...` to stage an amendment first"
             }
             "nothing-staged" => "run `emery specify <adapter>...` to stage a candidate first",
-            "amendment-stale" => "re-run `emery amend <adapter>...` and then `emery apply`",
-            "lineage-exists" if self == Self::Specify => {
-                "run `emery amend <adapter>...`, or `emery specify --fresh <adapter>...` to start over"
+            "proposal-stale" if error.description().contains("though this run read it") => {
+                "another run moved the target after this one read it; re-run the command, which \
+                 reads the target where it now stands"
             }
-            "lineage-exists" => {
-                "run `emery specify --fresh <adapter>...` then `emery apply`, or use `emery amend <adapter>...`"
+            "proposal-stale" if error.description().starts_with("amendment") => {
+                "re-run `emery amend <adapter>...` against the current revision, then `emery apply`"
+            }
+            "proposal-stale" => {
+                "re-run `emery specify` for a new target, or `emery amend <adapter>...` against the current revision"
             }
             "amendment-pending" if self == Self::Specify => {
                 "seal the amendment with `emery apply`, or inspect it with `emery show amendment`"
@@ -531,17 +538,21 @@ impl Invoked {
                 "compare the claim's id against `emery show spec` and remove or reword the withdrawal"
             }
             "spec-outdated" => "re-run `emery specify <adapter>...` to regenerate the revision",
+            "repository-required" if matches!(self, Self::Specify | Self::Apply) => {
+                Self::NEW_TARGET_HINT
+            }
             "repository-required" => {
                 "run `git init` and commit, set `[target] repository` to a URL, or drop the key"
             }
-            "base-not-sealed" => {
-                "commit or stash pending changes, and add `.emery/` to `.gitignore`"
+            "base-not-sealed" => Self::unsealed_hint(error.description()),
+            "revision-not-found" if error.description().ends_with("has no `origin/HEAD`") => {
+                "check that the remote has a default branch with a commit; for a new specification omit `repository` from `[target]`"
             }
             "revision-not-found" => {
                 "check `repository` and `revision` in `emery.toml`, or remove `.emery/vcs/repos/<name>` if the URL changed"
             }
             "verify-failed" => {
-                "inspect `.emery/vcs/integration` and re-run `emery build`, or run `git bisect` on `emery/<revision>`"
+                "inspect `.emery/vcs/integration` and re-run `emery build`, or run `git bisect` on `emery/<target>`"
             }
             "merge-unresolved" => {
                 "re-run `emery build` to retry the slice, or add a merge rule in the target adapter"
@@ -575,14 +586,22 @@ impl Invoked {
         Some(hint)
     }
 
-    // The description says where the revision stands: a label behind its head,
-    // a staged candidate or amendment, or nothing sealed; `amend` is told the
-    // way back to a sealed revision ends in re-running it.
+    fn unsealed_hint(description: &str) -> &'static str {
+        if description.starts_with("the project repository has no commit") {
+            Self::NEW_TARGET_HINT
+        } else {
+            "commit or stash pending changes, and add `.emery/` to `.gitignore`"
+        }
+    }
+
+    // The description says where the revision stands: a staged candidate or
+    // amendment, or nothing sealed; `amend` is told the way back to a sealed
+    // revision ends in re-running it.
     fn not_generated_hint(self, description: &str) -> &'static str {
+        if description.contains(": `.` has no commit") {
+            return Self::NEW_TARGET_HINT;
+        }
         match self {
-            _ if description.contains("does not stand over its head") => {
-                "merge or rebase `emery/<revision>` onto `HEAD`, or run `emery specify --apply`"
-            }
             Self::Amend if description.contains("candidate `") => {
                 "run `emery apply` to seal the staged candidate, then `emery amend`"
             }
@@ -612,6 +631,40 @@ impl Invoked {
                 "add a `[target]` table to `emery.toml`, or pass `--config <path>`"
             }
         }
+    }
+
+    fn adoption_hint(self, code: &str) -> Option<&'static str> {
+        let hint = match code {
+            "checkout-ahead" => {
+                "in the named repository, review `git diff <result> <commit> -- spec/` using the two reported commits, verify <commit> read-only in a clean copy, then `git update-ref refs/heads/emery/<target> <commit> <result>` and re-run"
+            }
+            "checkout-diverged" => {
+                "in the named repository, integrate `emery/<target>` and the reported checkout commit on a branch you own, verify the merge read-only in a clean copy, then `git update-ref refs/heads/emery/<target> <merge-commit> <result>` and re-run"
+            }
+            "target-unmanaged" => {
+                "if the local result branch is missing and the remote has a verified result, run `git branch emery/<target> origin/emery/<target>` in the target repository; for a new specification name a new target with no `repository` key"
+            }
+            "spec-legacy" if self == Self::Apply => {
+                "apply the staged candidate to a new target with no `repository` key; to change this existing revision, run `emery amend <adapter>... --config` once the candidate is sealed"
+            }
+            "spec-legacy" => {
+                "run `emery amend <adapter>... --config` to change the existing revision, or name a new target with no `repository` key"
+            }
+            "spec-incomplete" => {
+                "commit the missing companion document beside it on a branch you own, then re-run"
+            }
+            "spec-malformed" => {
+                "correct the named record of `spec/` on a branch you own, then re-run; `emery show` output is never a source"
+            }
+            "spec-unsupported" => {
+                "update emery if the stamp is newer than it reads; otherwise bring both documents to one grammar on a branch you own"
+            }
+            "spec-ambiguous" => {
+                "remove what the description names from `spec/` on a branch you own, verify that commit, then re-run"
+            }
+            _ => return None,
+        };
+        Some(hint)
     }
 }
 

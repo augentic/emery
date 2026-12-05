@@ -27,7 +27,7 @@ emery specify --config
 # 2. Review the staged specification (or design / plan) as Markdown
 emery show spec --staged
 
-# 3. Seal the staged candidate to the target Git repository under spec/ on branch emery/<id>
+# 3. Seal the staged candidate to the target Git repository under spec/ on branch emery/<target>
 emery apply
 
 # 4. Build the sealed plan wave by wave through the target adapter
@@ -41,10 +41,10 @@ emery amend --description emery:intent@0.39.0="Add order cancellation" --config
 
 | Command | Purpose |
 | --- | --- |
-| `emery specify <adapter>...` | Extracts typed claims from source adapters, reconciles requirements by authority rank, synthesises the specification, design, and build plan, and stages the candidate revision. Pass `--apply` to seal in the same run, or `--fresh` to start a new revision history. |
+| `emery specify <adapter>...` | Extracts typed claims from source adapters, reconciles requirements by authority rank, synthesises the specification, design, and build plan, and stages the candidate revision. Pass `--apply` to seal in the same run. For a new target, omit `[target] repository` so Emery can make the first commit in its own repository. |
 | `emery amend <adapter>...` | Matches change sources against the existing requirements in the current revision and stages an incremental `Amendment` (classifying each requirement as `added`, `changed`, `retired`, `conflict`, or `unchanged`). Pass `--apply` to seal in the same run. |
-| `emery apply` | Commits ("seals") the currently staged candidate or amendment to the target Git repository under `spec/` on branch `emery/<id>`, then clears the staging area. |
-| `emery build [<adapter>]` | Cuts the sealed plan's parts into budget-sized slices (`--budget`), builds them in dependency waves inside isolated Git worktrees, verifies each integrated wave, and advances the `emery/<id>` branch. |
+| `emery apply` | Commits ("seals") the currently staged candidate or amendment to the target Git repository under `spec/` on the target's result branch `emery/<target>`, then clears the staging area. |
+| `emery build [<adapter>]` | Cuts the sealed plan's parts into budget-sized slices (`--budget`), builds them in dependency waves inside isolated Git worktrees, verifies each integrated wave, and advances the result branch `emery/<target>`. |
 | `emery show <spec\|design\|plan\|schedule\|amendment>` | Renders an artifact from the current revision, the staged candidate (`--staged`), the build schedule (`schedule`), or the staged amendment (`amendment`) as Markdown or JSON (`--format json`). |
 | `emery completions <shell>` | Prints shell auto-completion scripts for `bash`, `elvish`, `fish`, `powershell`, or `zsh`. |
 
@@ -52,8 +52,8 @@ In Cursor, the [`plugins/emery`](plugins/emery/README.md) plugin wraps the core 
 
 - `/emery:specify` runs `emery specify`, renders the staged candidate, and offers to seal it.
 - `/emery:amend` runs `emery amend`, reports the change counts, and offers `emery show amendment` and `emery apply`.
-- `/emery:apply` seals the staged candidate or amendment and reports the commit, branch label, and parent revision.
-- `/emery:build` runs `emery build` and reports the resulting `emery/<id>` branch.
+- `/emery:apply` seals the staged candidate or amendment and reports the commit, result branch, and parent revision.
+- `/emery:build` runs `emery build` and reports the result branch `emery/<target>` it moved.
 
 ## Installation
 

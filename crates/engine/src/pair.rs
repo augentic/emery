@@ -7,8 +7,9 @@
 //! - Reading accepts only a complete, valid grammar 11 pair; anything else is
 //!   a [`Refusal`], never an empty pair.
 //! - Markdown is a `Display` projection and is never parsed back.
-//! - No verb reads the pair yet: the default CLI still reads and writes the
-//!   grammar 10 [`Revision`](crate::revision::Revision).
+//! - `show spec` and `show design` read the pair a target holds; no verb
+//!   writes one yet, so the default CLI still drafts the grammar 10
+//!   [`Revision`](crate::revision::Revision).
 
 mod design;
 mod spec;
@@ -32,7 +33,7 @@ use crate::revision::{AdrId, ReqId};
 pub const EMERY: u32 = 11;
 
 // The grammar of today's three-document revision, refused as legacy rather
-// than as unknown: #418 decides how such a target is adopted.
+// than as unknown: such a target is never adopted as a pair directly.
 const LEGACY: u32 = 10;
 
 // The specification and design committed together beside the code.
@@ -71,6 +72,10 @@ impl Pair {
 
     // The two documents as canonical JSON, pretty-printed in declaration
     // order with one trailing newline: the bytes stored and committed.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no verb writes the pair until #420; its tests do")
+    )]
     pub fn documents(&self) -> Result<[(Companion, String); 2], Error> {
         Ok([
             (Companion::Spec, canonical(&self.spec, Companion::Spec)?),
@@ -184,6 +189,25 @@ impl Display for Refusal {
             Self::BadTrigger { requirement, reason } => {
                 write!(f, "`{requirement}` has a trigger that {reason}")
             }
+        }
+    }
+}
+
+impl Refusal {
+    // The recovery code a refusal reaches the operator under: one per kind
+    // of target the adoption policy names.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::MissingCompanion(_) => "spec-incomplete",
+            Self::MixedGrammar { .. } | Self::UnknownGrammar(_) => "spec-unsupported",
+            Self::Legacy => "spec-legacy",
+            Self::Malformed { .. }
+            | Self::EmptyText { .. }
+            | Self::DuplicateRequirement(_)
+            | Self::DuplicateDecision(_)
+            | Self::UnknownRequirement { .. }
+            | Self::NoScenario(_)
+            | Self::BadTrigger { .. } => "spec-malformed",
         }
     }
 }

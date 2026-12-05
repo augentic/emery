@@ -8,9 +8,9 @@ This glossary defines the core concepts and terminology used across the `emery` 
   - [Revision](#revision)
   - [Staging slot (Candidate and Amendment)](#staging-slot-candidate-and-amendment)
   - [Sealing](#sealing)
-  - [Label](#label)
-  - [Lineage](#lineage)
-  - [Standing](#standing)
+  - [Result branch](#result-branch)
+  - [Current](#current)
+  - [New target](#new-target)
   - [Baseline](#baseline)
 - [Requirements and planning](#requirements-and-planning)
   - [Stem and floor](#stem-and-floor)
@@ -51,23 +51,19 @@ To prevent accidental data loss, `emery specify` will not overwrite a staged ame
 
 ### Sealing
 
-The act of committing the currently staged candidate or amendment to the target Git repository via [`emery apply`](reference/cli/apply.md) (or `--apply` on `specify` and `amend`). Sealing writes `spec/spec.json`, `spec/design.json`, and `spec/plan.json` in a single Git commit (`Revision <id>`), creates or advances the Git branch `emery/<id>`, updates the cached revision pointer in `.emery/storage`, and clears the staging area.
+The act of committing the currently staged candidate or amendment to the target Git repository via [`emery apply`](reference/cli/apply.md) (or `--apply` on `specify` and `amend`). Sealing writes `spec/spec.json`, `spec/design.json`, and `spec/plan.json` in a single Git commit (`Revision <id>`), moves the target's result branch `emery/<target>` onto it, and clears the staging area. A staged item seals only while the target stands as it did when the item was staged (`proposal-stale` otherwise).
 
-### Label
+### Result branch
 
-The local Git branch `emery/<id>` in the target repository, where `<id>` is the full 64-character revision digest. When a revision is first sealed, `emery/<id>` points to the `Revision <id>` commit. When [`emery build`](reference/cli/build.md) runs, it advances `emery/<id>` as each wave of slices is merged and verified.
+The one local Git branch `emery/<target>` in a target's repository, named for the target rather than for any revision. [`emery apply`](reference/cli/apply.md) moves it onto each seal, and [`emery build`](reference/cli/build.md) moves it onto each verified wave. Emery never pushes it, and never reads a remote's branch of the same name.
 
-### Lineage
+### Current
 
-The chain of revisions formed when an amended revision records the digest of the previous revision in its `parent` field. Once the current revision in a repository has a `parent` (meaning at least one amendment or second revision has been sealed), bare `emery specify` refuses to overwrite the history (`lineage-exists`). You must either evolve the specification with [`emery amend`](reference/cli/amend.md) or pass `emery specify --fresh` to intentionally start a new, parentless history over `HEAD`.
+What a verb reads for a target: the tip of its result branch where the branch exists, else the commit its repository stands at. A checkout holding commits the tip lacks is refused (`checkout-ahead`, `checkout-diverged`) until the operator moves the branch onto a commit they have verified. Nothing in `.emery/storage`, no trailer, and no earlier seal decides it.
 
-### Standing
+### New target
 
-The resolved state of the target Git repository when Emery inspects it before a command runs. It records:
-
-- The repository's current `HEAD` commit.
-- The active sealed revision (resolved from the cached `emery/<id>` branch if it descends from `HEAD`, or directly from `spec/` on `HEAD` after a branch merge).
-- Whether the cached `emery/<id>` branch has fallen behind `HEAD`.
+A target Emery can bootstrap: `repository` is omitted from `[target]` and its managed repository is absent or has no commit. [`emery specify`](reference/cli/specify.md) cannot bootstrap an empty project checkout or an empty remote. A sealed revision changes through [`emery amend`](reference/cli/amend.md).
 
 ### Baseline
 
@@ -140,7 +136,7 @@ A bounded extraction unit chosen by a source adapter's survey pass before queryi
 
 ### Target repository
 
-The Git repository where [`emery apply`](reference/cli/apply.md) seals specifications under `spec/` and where [`emery build`](reference/cli/build.md) commits generated code on branch `emery/<id>`. Configured via `[target] repository` in `emery.toml` (or `--repository` on the CLI):
+The Git repository where [`emery apply`](reference/cli/apply.md) seals specifications under `spec/` and where [`emery build`](reference/cli/build.md) commits generated code, both on the result branch `emery/<target>`. Configured via `[target] repository` in `emery.toml` (or `--repository` on the CLI):
 
 | `[target] repository` setting | Where revisions and builds land |
 | --- | --- |

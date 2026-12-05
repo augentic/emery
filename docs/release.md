@@ -66,7 +66,7 @@ Every release follows one of three ordering shapes so adapters are never publish
 
 | Shape | Trigger | Order |
 | ----- | ------- | ----- |
-| **WIT-breaking** | `package emery:adapter@…` version changes | 1) Cut engine release branch and publish `emery:adapter` WIT<br>2) Publish engine release<br>3) Bump WIT and engine pins in `emery-adapters` and publish adapter train<br>4) Note `emery specify --fresh` in release notes if schema version `EMERY` changed |
+| **WIT-breaking** | `package emery:adapter@…` version changes | 1) Cut engine release branch and publish `emery:adapter` WIT<br>2) Publish engine release<br>3) Bump WIT and engine pins in `emery-adapters` and publish adapter train<br>4) Note in release notes that a target sealed under an older `EMERY` grammar is refused by `emery specify` and needs a new `[target] name` if schema version `EMERY` changed |
 | **Host-only** | CLI, lifecycle, or engine guest changes; WIT unchanged | Cut and publish engine release; adapters remain unchanged unless their minimum `emery-version` rises |
 | **Adapter-only** | Adapter prompts, surveys, or target checks change; WIT unchanged | Cut and publish in `emery-adapters`; engine remains unchanged |
 

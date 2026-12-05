@@ -32,11 +32,13 @@ pub(crate) use self::spec::SpecBrief;
 use crate::adapter::{self, AdapterRef, Loaded};
 pub use crate::apply::ApplyOutput;
 use crate::brief::Brief;
+use crate::current::Current;
 use crate::revision::Revision;
 pub use crate::revision::{
     BadId, Changed, DesignDiff, Diff, Entry, PartEntry, PartId, PlanDiff, ReqId, Retired, Role,
     SectionKind, SpecDiff, Waves,
 };
+use crate::store::Binding;
 use crate::vcs::{SourceClone, TargetRef, WorkingCopy};
 use crate::{Rank, apply, preopen_path, store, vcs};
 
@@ -52,22 +54,34 @@ use crate::{Rank, apply, preopen_path, store, vcs};
 /// The drafted revision is staged as the candidate `emery apply` seals,
 /// replacing any revision staged before it; a staged amendment is never
 /// replaced, and the run is refused before any adapter loads while one
-/// stands. Where [`SpecifyInput::target`] names the
-/// repository the specification lives in, the current revision is read
-/// from it before any adapter loads, to report the diff against it, and a
-/// current revision that amends an earlier one refuses the run there unless
-/// [`SpecifyInput::fresh`] says the candidate starts the history over; a run
-/// naming no target reads no repository and reports no diff. Under
-/// [`SpecifyInput::apply`] the candidate is staged first and sealed in the
-/// same run over what was read, so a seal that fails leaves it staged.
+/// stands. Where [`SpecifyInput::target`] names the repository the
+/// specification lives in, what is current for the target is resolved
+/// before any adapter loads: the tip of its result branch,
+/// `emery/<target>`, where it exists, else the commit the repository stands
+/// at. A draft from the sources alone bootstraps a new target only, one
+/// whose engine-managed repository is absent or has no commit, and the candidate is bound
+/// to it as it stood; any other target is refused there. A run naming no
+/// target reads no repository. Under [`SpecifyInput::apply`] the candidate
+/// is staged first and sealed in the same run, only while the target still
+/// stands as it was read, so a seal that fails leaves it staged.
 ///
 /// # Errors
 ///
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when the run is refused:
 ///   - an empty source list, with code `specify-source-required`;
 ///   - an amendment standing staged, with code `amendment-pending`;
-///   - a current revision that amends an earlier one, without
-///     [`SpecifyInput::fresh`], with code `lineage-exists`;
+///   - a project checkout with no commit to seal over, with code `base-not-sealed`;
+///   - the repository's head holding commits the result branch lacks, with
+///     code `checkout-ahead`, or neither holding the other, with code
+///     `checkout-diverged`;
+///   - a target that is not new: code with no `spec/` pair, with code
+///     `target-unmanaged`; grammar 10 documents, with code `spec-legacy`;
+///     one document of the pair alone, with code `spec-incomplete`; a pair
+///     under another grammar or two, with code `spec-unsupported`; a pair
+///     that does not read or whose records or links break its rules, with
+///     code `spec-malformed`; anything beside the pair under `spec/`, with
+///     code `spec-ambiguous`; and a valid grammar 11 pair, which a draft
+///     from the sources alone would replace;
 ///   - [`SpecifyInput::apply`] with no target, with code
 ///     `build-target-required`;
 ///   - a target whose name is not kebab-case;
@@ -100,22 +114,20 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
     let bound = Bound::all(input.sources)?;
     store::no_amendment().await?;
 
-    // the repository the specification lives in, read before any load so
-    // the diff and the seal land over what it holds
-    let repo = match &input.target {
-        Some(target) => Some(target.repo()?),
+    // what is current for the target, read before any load so a target the
+    // draft may not bootstrap is refused unspent, and the candidate is bound
+    // to what was read
+    let located = match &input.target {
+        Some(target) => {
+            let repo = target.repo()?;
+            let current = Current::resolve(&repo, &target.name).await?;
+            current.modifiable()?;
+            current.bootstrap(&repo)?;
+            Some((repo, current))
+        }
         None if input.apply => return Err(store::target_required("`emery specify --apply`")),
         None => None,
     };
-    let standing = match &repo {
-        Some(repo) => Some(store::current(repo).await?),
-        None => None,
-    };
-    if !input.fresh
-        && let Some(standing) = &standing
-    {
-        standing.no_lineage()?;
-    }
 
     let Extracted {
         extracts,
@@ -136,29 +148,22 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
     let spec = SpecBrief::assemble(drafts);
     let waves = plan.waves();
 
-    // the candidate staged for review, with the diff against the revision a
-    // seal would displace; sealed in the same run when asked
+    // the candidate staged for review, bound to the target it was drafted
+    // for; sealed in the same run when asked
     let candidate = Revision { spec, design, plan };
-    let diff = standing.as_ref().and_then(|standing| standing.diff(&candidate));
-    let revision = store::stage(&candidate, input.fresh).await?;
-    tracing::info!(
-        candidate = %revision,
-        parts = candidate.plan.parts.len(),
-        fresh = input.fresh,
-        "staged"
-    );
-    let applied = match (input.apply, repo, standing) {
-        (true, Some(repo), Some(standing)) => Some(apply::seal(&repo, standing).await?),
+    let binding = located.as_ref().map(|(_, current)| Binding::of(current));
+    let revision = store::stage(&candidate, binding).await?;
+    tracing::info!(candidate = %revision, parts = candidate.plan.parts.len(), "staged");
+    let applied = match (input.apply, located) {
+        (true, Some((repo, current))) => Some(apply::seal(&repo, &current.target).await?),
         _ => None,
     };
 
     Ok(SpecifyOutput {
         revision,
         waves,
-        diff,
         repositories,
         staged: applied.is_none(),
-        fresh: input.fresh,
         applied,
     })
 }
@@ -174,17 +179,9 @@ pub struct SpecifyInput {
     /// same run, as [`apply`](crate::apply::apply) would.
     #[serde(default)]
     pub apply: bool,
-    /// Whether the candidate starts the history over.
-    ///
-    /// Where the current revision amends an earlier one, a run without it
-    /// is refused `lineage-exists`; with it the candidate is staged fresh,
-    /// and its seal records no parent and lands over the repository's head,
-    /// every earlier label left standing.
-    #[serde(default)]
-    pub fresh: bool,
     /// The target whose repository the specification lives in.
     ///
-    /// Read for the diff where given, and required under
+    /// Held to a new target where given, and required under
     /// [`apply`](Self::apply).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<TargetRef>,
@@ -325,12 +322,6 @@ pub struct SpecifyOutput {
     pub revision: String,
     /// The candidate plan's parts grouped into the sets ready to build at once.
     pub waves: Waves,
-    /// Changes from the current revision, which sealing the candidate would displace.
-    ///
-    /// Absent when the run names no target, and when the target's
-    /// repository holds no revision.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub diff: Option<Diff>,
     /// The sources read from a repository, in declaration order, each at the
     /// commit its revision resolved to.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -338,8 +329,6 @@ pub struct SpecifyOutput {
     /// Whether the candidate stands staged for `emery apply`: `false` once
     /// the run sealed it under [`SpecifyInput::apply`].
     pub staged: bool,
-    /// Whether the candidate was staged fresh, under [`SpecifyInput::fresh`].
-    pub fresh: bool,
     /// What the run sealed under [`SpecifyInput::apply`]; absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub applied: Option<ApplyOutput>,

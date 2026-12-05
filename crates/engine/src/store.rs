@@ -1,32 +1,28 @@
-//! Persists revisions: the staged candidate in the engine's storage, the current revision in the target repository.
+//! Persists revisions: the staged item in the engine's storage, the current revision on the target's result branch.
 //!
 //! A candidate stands in the engine's own storage: `stage` writes a revision
 //! for review and `stage_amendment` an amendment, `staged` and
-//! `staged_amendment` read each back, and `clear` removes whichever stands.
+//! `staged_amendment` read each back, and a seal clears the item it consumed.
 //! The slot holds one at a time: a revision never stages over an amendment,
 //! which awaits its own seal or another `amend`, and an amendment never
-//! stages over a revision candidate, which awaits `apply`. The current
-//! revision lives in the repository the target names, under `spec/` at the
-//! commit labelled `emery/<id>`: `current` reads it from the label the
-//! `current-revision` pointer names, or from the head's tree, and `commit`
-//! seals a `Sealing` there — a candidate revision over the current one, a
-//! fresh candidate starting the history over, or an amendment's three
-//! documents over the base it was prepared against — labels it, and points
-//! the pointer at it. Content is checked against its identifier when read,
-//! so a document rewritten beneath the engine is refused rather than served.
+//! stages over a revision candidate, which awaits `apply`. Each staged item
+//! is bound to the target it was drafted for, as [`Current`] read it then.
+//! `commit` seals a `Sealing` on the target's result branch — a candidate
+//! bootstrapping a new target, or an amendment's three documents over the
+//! base it was prepared against — once the binding still holds. Content is
+//! checked against its identifier when read, so a document rewritten beneath
+//! the engine is refused rather than served.
 
 use anyhow::Context;
 use omnia_sdk::blobstore::{self, Container};
 use omnia_sdk::keyvalue::types::{Precondition, Revision as StoreRevision};
-use omnia_sdk::{Error, ErrorKind, keyvalue, server_error};
+use omnia_sdk::{Error, keyvalue, server_error};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use crate::revision::{
-    Amendment, AmendmentBase, Design, Diff, Document as _, Documents, Plan, Revision, Spec,
-};
+use crate::current::{Base, Current};
+use crate::revision::{Amendment, Design, Diff, Document as _, Documents, Plan, Revision, Spec};
 use crate::vcs::{BuildRepo, REVISION, RevisionMessage, SPECIFICATION, Summary, WorkingCopy};
-use crate::{EntryKind, files, secrets};
+use crate::{files, secrets};
 
 // What the default key-value bucket last held at a key, for a conditional write.
 struct KeyEntry {
@@ -42,9 +38,9 @@ impl KeyEntry {
         }
     }
 
-    async fn read(key: &str, unreadable: &str) -> Self {
+    async fn staged() -> Self {
         let entry = match keyvalue::default().await {
-            Ok(bucket) => bucket.get(key.to_owned()).await.map_err(Error::from),
+            Ok(bucket) => bucket.get(STAGED_KEY.to_owned()).await.map_err(Error::from),
             Err(error) => Err(error),
         };
         match entry {
@@ -54,18 +50,10 @@ impl KeyEntry {
             },
             Ok(None) => Self::empty(),
             Err(error) => {
-                tracing::warn!(%error, "{unreadable}");
+                tracing::warn!(%error, "the staged record is unreadable");
                 Self::empty()
             }
         }
-    }
-
-    async fn staged() -> Self {
-        Self::read(STAGED_KEY, "the staged record is unreadable").await
-    }
-
-    async fn revision() -> Self {
-        Self::read(REVISION_KEY, "the current revision id is unreadable").await
     }
 
     fn bytes(&self) -> Option<&[u8]> {
@@ -77,16 +65,6 @@ impl KeyEntry {
             .as_ref()
             .map_or(Precondition::Absent, |revision| Precondition::Matches(revision.clone()))
     }
-
-    async fn swap(&self, key: &str, value: &[u8], what: &str) -> Result<(), Error> {
-        let bucket = keyvalue::default().await?;
-        bucket
-            .compare_and_swap(key, self.revision.clone(), value, None)
-            .await
-            .with_context(|| what.to_owned())?
-            .map_err(|_conflict| server_error!("{what}: another writer changed the entry first"))?;
-        Ok(())
-    }
 }
 
 async fn open_staged() -> Result<Container, Error> {
@@ -96,12 +74,6 @@ async fn open_staged() -> Result<Container, Error> {
         blobstore::create(STAGED_CONTAINER).await
     }
 }
-
-/// The state-store key containing the current revision identifier.
-///
-/// A cache of the label the repository holds: the repository is the truth,
-/// and a pointer the repository does not bear out is passed over.
-pub const REVISION_KEY: &str = "current-revision";
 
 /// The state-store key containing the staged candidate record.
 pub const STAGED_KEY: &str = "staged";
@@ -137,45 +109,98 @@ impl StagedKind {
     }
 }
 
+// The target a staged item was drafted for, as `Current` read it then: the
+// commit read, and where the result branch stood, `None` before it existed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Binding {
+    target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result: Option<String>,
+}
+
+impl Binding {
+    pub fn of(current: &Current) -> Self {
+        Self {
+            target: current.target.clone(),
+            commit: current.commit.clone(),
+            result: current.result.clone(),
+        }
+    }
+
+    // `proposal-stale` unless `current` reads the target the item was
+    // drafted for as it stood then, so an item is never sealed over a
+    // target that moved, or onto another target.
+    fn holds(&self, current: &Current, kind: StagedKind, id: &str) -> Result<(), Error> {
+        if *self == Self::of(current) {
+            return Ok(());
+        }
+        Err(self.stale(current, kind, id))
+    }
+
+    // Whether the item was drafted for the target `current` reads.
+    fn names(&self, current: &Current) -> bool {
+        self.target == current.target
+    }
+
+    // Whether the item was drafted for the target `current` reads while it
+    // was new, with no commit and no result branch.
+    fn new_for(&self, current: &Current) -> bool {
+        self.names(current) && self.commit.is_none() && self.result.is_none()
+    }
+
+    fn stale(&self, current: &Current, kind: StagedKind, id: &str) -> Error {
+        let now = Self::of(current);
+        Error::bad_request(
+            "proposal-stale",
+            format!(
+                "{} `{id}` was drafted for {}, and the target now stands as {}",
+                kind.noun(),
+                self.standing(),
+                now.standing()
+            ),
+        )
+    }
+
+    fn standing(&self) -> String {
+        let commit = self
+            .commit
+            .as_deref()
+            .map_or_else(|| "with no commit".to_owned(), |commit| format!("at commit `{commit}`"));
+        let result = self
+            .result
+            .as_deref()
+            .map_or_else(|| "no result branch".to_owned(), |tip| format!("result `{tip}`"));
+        format!("target `{}` {commit}, {result}", self.target)
+    }
+}
+
 // The staged record at `STAGED_KEY`.
 #[derive(Serialize, Deserialize)]
 struct Slot {
     id: String,
     kind: StagedKind,
+    // `None` for a candidate a run naming no target staged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    base: Option<AmendmentBase>,
-    // A revision candidate staged to start the history over: sealed with no
-    // parent over the head where the current revision amends an earlier one.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    fresh: bool,
+    binding: Option<Binding>,
 }
 
 impl Slot {
-    const fn revision(id: String, fresh: bool) -> Self {
-        Self {
-            id,
-            kind: StagedKind::Revision,
-            base: None,
-            fresh,
-        }
-    }
-
-    const fn amendment(id: String, base: AmendmentBase) -> Self {
-        Self {
-            id,
-            kind: StagedKind::Amendment,
-            base: Some(base),
-            fresh: false,
-        }
-    }
-
     // Fails closed on bytes that decode as no record.
     async fn read() -> Result<Option<Self>, Error> {
+        Ok(Self::versioned().await?.map(|(slot, _)| slot))
+    }
+
+    async fn versioned() -> Result<Option<(Self, StoreRevision)>, Error> {
         let bucket = keyvalue::default().await?;
-        let Some(raw) = bucket.read(STAGED_KEY).await.context("getting the staged record")? else {
+        let Some(entry) =
+            bucket.get(STAGED_KEY.to_owned()).await.context("getting the staged record")?
+        else {
             return Ok(None);
         };
-        Self::decode(&raw).map(Some)
+        Ok(Some((Self::decode(&entry.value)?, entry.revision)))
     }
 
     fn decode(raw: &[u8]) -> Result<Self, Error> {
@@ -218,15 +243,52 @@ impl Slot {
         Ok(())
     }
 
-    async fn item(self) -> Result<StagedItem, Error> {
+    async fn sealing(&self, current: &Current, repo: &BuildRepo) -> Result<Sealing, Error> {
         match self.kind {
             StagedKind::Revision => {
-                Staged::read(self.id, self.fresh).await.map(StagedItem::Revision)
+                let staged = Staged::read(self.id.clone(), self.binding.clone()).await?;
+                Sealing::candidate(staged, current, repo).await
             }
             StagedKind::Amendment => {
-                StagedAmendment::read(self.id).await.map(StagedItem::Amendment)
+                let staged = StagedAmendment::read(self.id.clone(), self.binding.clone()).await?;
+                Sealing::amendment(staged, current)
             }
         }
+    }
+
+    // Claim an untargeted draft only after its destination passed validation,
+    // but before writing Git. A retry can then distinguish its own seal from
+    // an unrelated repository holding an identical revision.
+    async fn bind(
+        &mut self, current: &Current, version: StoreRevision,
+    ) -> Result<StoreRevision, Error> {
+        if self.binding.is_some() {
+            return Ok(version);
+        }
+        self.binding = Some(Binding::of(current));
+        keyvalue::default()
+            .await?
+            .set_json_if(STAGED_KEY, self, None, Precondition::Matches(version))
+            .await
+            .context("binding the staged item")?
+            .map_err(|_conflict| {
+                server_error!(
+                    "the staged item changed before it could be bound; nothing was sealed"
+                )
+            })
+    }
+
+    async fn clear(&self, version: StoreRevision) -> Result<(), Error> {
+        let bucket = keyvalue::default().await?;
+        if bucket
+            .delete(STAGED_KEY.to_owned(), Some(version))
+            .await
+            .context("clearing the sealed item")?
+            .is_ok()
+        {
+            prune(&self.id, self.kind).await;
+        }
+        Ok(())
     }
 }
 
@@ -245,21 +307,25 @@ fn key(id: &str, name: &str) -> String {
     format!("{id}/{name}.json")
 }
 
-// The revision candidate `stage` left for `apply`, read back whole, and
-// whether it was staged to start the history over.
+// The revision candidate `stage` left for `apply`, read back whole, with
+// the target it was drafted for.
 pub struct Staged {
     pub id: String,
     pub revision: Revision,
-    pub fresh: bool,
+    binding: Option<Binding>,
 }
 
 impl Staged {
-    async fn read(id: String, fresh: bool) -> Result<Self, Error> {
+    async fn read(id: String, binding: Option<Binding>) -> Result<Self, Error> {
         let spec = document(&id, Spec::NAME).await?;
         let design = document(&id, Design::NAME).await?;
         let plan = document(&id, Plan::NAME).await?;
         let revision = Revision::read(&id, &spec, &design, &plan)?;
-        Ok(Self { id, revision, fresh })
+        Ok(Self {
+            id,
+            revision,
+            binding,
+        })
     }
 }
 
@@ -273,30 +339,30 @@ async fn document(id: &str, name: &str) -> Result<Vec<u8>, Error> {
     Ok(bytes.to_vec())
 }
 
-// The amendment `stage_amendment` left for review, read back whole.
+// The amendment `stage_amendment` left for review, read back whole, with
+// the target it was prepared for.
 pub struct StagedAmendment {
     pub id: String,
     pub amendment: Amendment,
+    binding: Option<Binding>,
 }
 
 impl StagedAmendment {
-    async fn read(id: String) -> Result<Self, Error> {
+    async fn read(id: String, binding: Option<Binding>) -> Result<Self, Error> {
         let body = document(&id, Amendment::NAME).await?;
         let amendment = Amendment::read(&id, &body)?;
-        Ok(Self { id, amendment })
+        Ok(Self {
+            id,
+            amendment,
+            binding,
+        })
     }
-}
-
-// Whatever stands in the slot, read back whole.
-pub enum StagedItem {
-    Revision(Staged),
-    Amendment(StagedAmendment),
 }
 
 // What a seal writes: the three documents as a revision, the revision it
 // records as its parent, the commit it lands over, and, for an amendment,
 // what it changed against that parent.
-pub struct Sealing {
+struct Sealing {
     revision: Revision,
     parent: Option<String>,
     over: Option<String>,
@@ -304,330 +370,170 @@ pub struct Sealing {
 }
 
 impl Sealing {
-    // A candidate revision over what `standing` read: the current revision
-    // its parent and the commit holding it, else the head, the one it lands
-    // over. `lineage-exists` where the current revision amends an earlier
-    // one, since a candidate drafted from the sources alone would start
-    // that history over; `fresh` is the seal that does so deliberately.
-    pub fn candidate(revision: Revision, standing: &Standing) -> Result<Self, Error> {
-        standing.no_lineage()?;
+    // A candidate bootstrapping the target `current` reads as new, sealed
+    // with no parent as the result branch's first commit. Refused where it
+    // was drafted for another target or the target has moved since, and
+    // where the target is not new. A target already holding the candidate
+    // seals nothing more, only for the target it was drafted for:
+    // - at the tip of the result branch, the branch stays where it stands;
+    // - at the head with no result branch, only where the head is a seal of
+    //   it interrupted before the branch moved, and the branch moves there.
+    //   That is a root commit of the created repository: only a seal
+    //   commits in that checkout, and only over no commit, so no other head
+    //   holding the same documents is adopted.
+    async fn candidate(staged: Staged, current: &Current, repo: &BuildRepo) -> Result<Self, Error> {
+        if let Some(binding) = &staged.binding
+            && binding.new_for(current)
+            && repo.is_created()
+            && let Base::Legacy(legacy) = &current.base
+            && legacy.id == staged.id
+            && (current.result.is_some() || repo.is_root(&legacy.commit).await?)
+        {
+            return Ok(Self {
+                revision: staged.revision,
+                parent: None,
+                over: Some(legacy.commit.clone()),
+                summary: None,
+            });
+        }
+        if let Some(binding) = &staged.binding {
+            binding.holds(current, StagedKind::Revision, &staged.id)?;
+        }
+        current.bootstrap(repo)?;
         Ok(Self {
-            revision,
-            parent: standing.current.as_ref().map(|current| current.id.clone()),
-            over: standing.over().map(str::to_owned),
+            revision: staged.revision,
+            parent: None,
+            over: current.commit.clone(),
             summary: None,
         })
-    }
-
-    // A candidate revision starting the history over: no parent, cut over
-    // the repository's head whatever revision it holds, so every earlier
-    // label stands and the new one descends from the head alone.
-    pub fn fresh(revision: Revision, standing: &Standing) -> Self {
-        Self {
-            revision,
-            parent: None,
-            over: standing.head.clone(),
-            summary: None,
-        }
     }
 
     // An amendment's three documents over the base it was prepared
     // against, that base its parent and the commit it was read at the one it
     // lands over, the counts by class and the parts changed its summary.
-    // `amendment-stale` unless `standing` reads that base as the current
-    // revision, at that commit, so a revision sealed since is never
-    // displaced by a change prepared against the one before it.
-    pub fn amendment(amendment: Amendment, standing: &Standing) -> Result<Self, Error> {
-        if !standing.is_at(&amendment.base) {
-            return Err(stale(&amendment.base, standing));
-        }
+    // `proposal-stale` unless `current` reads the target as the amendment
+    // was prepared against, that base current at that commit, so a
+    // revision sealed since is never displaced by a change prepared against
+    // the one before it. A result branch whose tip already holds the
+    // amended revision, as a seal interrupted after its branch moved leaves
+    // it, seals nothing more and stays where it stands. A head holding it
+    // with no result branch is no seal of this amendment's, which commits
+    // in a working copy of its own.
+    fn amendment(staged: StagedAmendment, current: &Current) -> Result<Self, Error> {
+        let StagedAmendment {
+            id,
+            amendment,
+            binding,
+        } = staged;
         let summary = Summary::of(&amendment);
+        let revision = Revision {
+            spec: amendment.spec,
+            design: amendment.design,
+            plan: amendment.plan,
+        };
+        let base = amendment.base;
+        if let Base::Legacy(legacy) = &current.base
+            && legacy.id == revision.documents()?.0
+            && current.result.is_some()
+            && binding.as_ref().is_some_and(|binding| {
+                binding.names(current) && binding.commit.as_ref() == Some(&base.commit)
+            })
+        {
+            return Ok(Self {
+                revision,
+                parent: Some(base.revision),
+                over: Some(legacy.commit.clone()),
+                summary: Some(summary),
+            });
+        }
+        if let Some(binding) = &binding {
+            binding.holds(current, StagedKind::Amendment, &id)?;
+        }
+        let at_base = matches!(
+            &current.base,
+            Base::Legacy(legacy) if (&legacy.id, &legacy.commit) == (&base.revision, &base.commit)
+        );
+        if !at_base {
+            let now = match &current.base {
+                Base::Legacy(legacy) => {
+                    format!("holds revision `{}` at commit `{}`", legacy.id, legacy.commit)
+                }
+                Base::New | Base::Unmanaged | Base::Pair(_) => "holds no revision".to_owned(),
+            };
+            return Err(Error::bad_request(
+                "proposal-stale",
+                format!(
+                    "amendment `{id}` was prepared against revision `{}` at commit `{}`, and the \
+                     target now {now}",
+                    base.revision, base.commit
+                ),
+            ));
+        }
         Ok(Self {
-            revision: Revision {
-                spec: amendment.spec,
-                design: amendment.design,
-                plan: amendment.plan,
-            },
-            parent: Some(amendment.base.revision),
-            over: Some(amendment.base.commit),
+            revision,
+            parent: Some(base.revision),
+            over: Some(base.commit),
             summary: Some(summary),
         })
     }
 }
 
-// The `amendment-stale` refusal of a seal of an amendment prepared against
-// `base` where `standing` reads another revision, or none, as current.
-fn stale(base: &AmendmentBase, standing: &Standing) -> Error {
-    let now = standing.current.as_ref().map_or_else(
-        || "holds no revision".to_owned(),
-        |current| format!("holds revision `{}` at commit `{}`", current.id, current.commit),
-    );
-    Error::bad_request(
-        "amendment-stale",
-        format!(
-            "the amendment was prepared against revision `{}` at commit `{}`, and the repository \
-             now {now}",
-            base.revision, base.commit
-        ),
-    )
-}
-
-// The revision a repository holds, and the commit it was read from. The
-// documents may not read as a revision this engine knows, an outdated
-// grammar: the id and the commit still stand, so a seal lands over them,
-// while a verb that needs the revision raises the refusal. The parent is
-// read off the specification's own top-level key, so a lineage is seen
-// under an outdated grammar too.
-pub struct Current {
-    pub id: String,
-    pub revision: Result<Revision, Error>,
-    pub commit: String,
-    pub parent: Option<String>,
-}
-
-impl Current {
-    // The revision the tree at `commit` holds under `spec/`, with its id;
-    // `None` when the tree holds no `spec/`. Held to `expect`, the id the
-    // label names, where there is one.
-    async fn read_at(
-        repo: &BuildRepo, commit: &str, expect: Option<&str>,
-    ) -> Result<Option<Self>, Error> {
-        let copy = WorkingCopy::cut(&repo.path(), REVISION, commit).await?;
-        let current = Self::read_tree(copy.path(), commit, expect);
-        copy.remove().await?;
-        current
-    }
-
-    // Held to `expect` where a label named the commit; at a head no label
-    // names, three documents that read as no revision of any grammar, or
-    // that read as no one revision's (`Revision::findings`), were edited or
-    // merged by hand, since a seal writes them whole, and are
-    // `spec-mismatch` rather than a revision to seal over. Documents that
-    // read as one revision are that revision whatever label the repository
-    // holds for them, since a clone reads no remote's label and an operator
-    // may delete a merged one.
-    fn read_tree(at: &str, commit: &str, expect: Option<&str>) -> Result<Option<Self>, Error> {
-        match Occupancy::of(at)? {
-            Occupancy::Absent => {
-                return expect.map_or(Ok(None), |id| {
-                    Err(mismatch(format!(
-                        "commit `{commit}`, labelled `{}`, holds no `{SPECIFICATION}/`",
-                        label(id)
-                    )))
-                });
-            }
-            Occupancy::Held => {}
-            Occupancy::Other(what) => {
-                return Err(mismatch(format!(
-                    "`{SPECIFICATION}/` at commit `{commit}` holds {what}, where the three \
-                     documents of a revision should stand"
-                )));
-            }
-        }
-        let spec = files::read(at, &path(Spec::NAME))?;
-        let design = files::read(at, &path(Design::NAME))?;
-        let plan = files::read(at, &path(Plan::NAME))?;
-        let id = Revision::identify(&spec, &design, &plan);
-        if let Some(expected) = expect.filter(|expected| *expected != id) {
-            return Err(mismatch(format!(
-                "`{SPECIFICATION}/` at commit `{commit}`, labelled `{}`, does not match revision \
-                 `{expected}`; the documents there are `emery show` output, never sources",
-                label(expected)
-            )));
-        }
-        let revision = match Revision::read(&id, &spec, &design, &plan) {
-            Err(error) if expect.is_none() && error.kind() != ErrorKind::BadRequest => {
-                return Err(hand_merged(commit, "no revision", error.description()));
-            }
-            Ok(revision) if expect.is_none() => {
-                let findings = revision.findings();
-                if !findings.is_empty() {
-                    return Err(hand_merged(commit, "no one revision's", &findings.join("; ")));
-                }
-                Ok(revision)
-            }
-            revision => revision,
-        };
-        let parent = revision
-            .as_ref()
-            .map_or_else(|_| spec_parent(&spec), |revision| revision.spec.parent.clone());
-        Ok(Some(Self {
-            id,
-            revision,
-            commit: commit.to_owned(),
-            parent,
-        }))
-    }
-}
-
-// What the tree at a commit holds at `spec/`.
-enum Occupancy {
-    Absent,
-    Held,
-    Other(String),
-}
-
-impl Occupancy {
-    const EXPECTED: [&str; 3] = ["design.json", "plan.json", "spec.json"];
-
-    // What stands at `spec/` beneath `at`: nothing, exactly the three
-    // documents as files, or something else, named.
-    fn of(at: &str) -> Result<Self, Error> {
-        let root = files::list(at, ".")?;
-        let Some(entry) = root.into_iter().find(|entry| entry.name == SPECIFICATION) else {
-            return Ok(Self::Absent);
-        };
-        match entry.kind {
-            EntryKind::Directory => {}
-            EntryKind::File => return Ok(Self::Other("a file".to_owned())),
-            EntryKind::Link => return Ok(Self::Other("a symbolic link".to_owned())),
-        }
-        let mut names: Vec<String> = files::list(at, SPECIFICATION)?
-            .into_iter()
-            .map(|entry| match entry.kind {
-                EntryKind::File => entry.name,
-                EntryKind::Directory => format!("{}/", entry.name),
-                EntryKind::Link => format!("{} (a symbolic link)", entry.name),
-            })
-            .collect();
-        names.sort_unstable();
-        if names.iter().map(String::as_str).eq(Self::EXPECTED) {
-            return Ok(Self::Held);
-        }
-        let listed = names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
-        Ok(Self::Other(if listed.is_empty() { "an empty directory".to_owned() } else { listed }))
-    }
-}
-
-// The refusal of a `spec/` at an unlabelled head whose documents were edited
-// or merged by hand; the CLI's hint matches on the `edited or merged by hand`
-// clause.
-fn hand_merged(commit: &str, what: &str, why: &str) -> Error {
-    mismatch(format!(
-        "`{SPECIFICATION}/` at commit `{commit}` holds documents that read as {what} ({why}), so \
-         they were edited or merged by hand; a seal writes them whole"
-    ))
-}
-
-// The top-level `parent` key of `spec`, for a specification under another
-// grammar that `Revision::read` did not deserialise.
-fn spec_parent(spec: &[u8]) -> Option<String> {
-    serde_json::from_slice::<Value>(spec).ok()?.get("parent")?.as_str().map(str::to_owned)
-}
-
-fn mismatch(description: String) -> Error {
-    Error::bad_request("spec-mismatch", description)
-}
-
-// The path a document lives at in the repository.
-fn path(name: &str) -> String {
-    format!("{SPECIFICATION}/{name}.json")
-}
-
-// Where a target repository stands for the revision: its head, the
-// revision it holds, and the label the pointer names when that label does
-// not stand over the head. Read once by `current`, and handed to `commit`
-// so the seal lands over what was read.
-pub struct Standing {
-    pub head: Option<String>,
-    pub current: Option<Current>,
-    pub behind: Option<String>,
-    // The pointer as read, for the compare-and-swap; absent when storage
-    // could not be read too, so the swap fails closed against a present key.
-    pointer: KeyEntry,
-}
-
-impl Standing {
-    // The current revision's diff against `incoming`, where the repository
-    // holds one this engine reads.
-    pub fn diff(&self, incoming: &Revision) -> Option<Diff> {
-        let current = self.current.as_ref()?;
-        let revision = current.revision.as_ref().ok()?;
-        Some(Diff::between(&current.id, revision, incoming))
-    }
-
-    // The commit a seal lands over: the current revision's, else the head.
-    pub fn over(&self) -> Option<&str> {
-        self.current.as_ref().map(|current| current.commit.as_str()).or(self.head.as_deref())
-    }
-
-    // `lineage-exists` where the current revision amends an earlier one, so
-    // a verb that would seal a revision drafted from the sources alone over
-    // it refuses rather than starting the history over unasked.
-    pub fn no_lineage(&self) -> Result<(), Error> {
-        match &self.current {
-            Some(Current {
-                id,
-                parent: Some(parent),
-                ..
-            }) => Err(lineage_exists(id, parent)),
-            Some(_) | None => Ok(()),
-        }
-    }
-
-    // Whether the current revision stands at `base`, the revision and
-    // commit an amendment was prepared against.
-    fn is_at(&self, base: &AmendmentBase) -> bool {
-        matches!(
-            &self.current,
-            Some(Current { id, commit, .. }) if *id == base.revision && *commit == base.commit
-        )
-    }
-}
-
-// The `lineage-exists` refusal of a verb that would seal a revision drafted
-// from the sources alone over revision `id`, which amends `parent`.
-fn lineage_exists(id: &str, parent: &str) -> Error {
-    Error::bad_request(
-        "lineage-exists",
-        format!(
-            "the current revision `{id}` amends `{parent}`, so the repository holds a lineage \
-             that a revision drafted from the sources alone would start over"
-        ),
-    )
-}
-
 // What `commit` sealed: the revision's id, the id it displaced, the commit
-// and label it stands at, and the diff against the displaced revision.
+// and result branch it stands on, and the diff against the displaced
+// revision.
 pub struct Sealed {
+    pub kind: StagedKind,
+    pub amendment: Option<String>,
     pub id: String,
     pub parent: Option<String>,
     pub commit: String,
-    pub label: String,
+    pub branch: String,
     pub diff: Option<Diff>,
 }
 
-// Stages `revision` as the candidate for `emery apply`, replacing any
-// revision staged before it: every document written under the candidate's
-// id, the staged record swapped by compare-and-swap with whether the
-// candidate is `fresh`, and the candidate it displaced pruned. A staged
+// Stages `revision` as the candidate for `emery apply`, bound to the target
+// it was drafted for, replacing any revision staged before it: every
+// document written under the candidate's id, the staged record swapped by
+// compare-and-swap, and the candidate it displaced pruned. A staged
 // amendment is never displaced: it is `amendment-pending`, read before any
 // document is written.
-pub async fn stage(revision: &Revision, fresh: bool) -> Result<String, Error> {
+pub async fn stage(revision: &Revision, binding: Option<Binding>) -> Result<String, Error> {
     let entry = KeyEntry::staged().await;
     Slot::no_amendment(&entry)?;
 
     let (id, documents) = revision.documents()?;
     let bodies = documents.each_ref().map(|(name, body)| (*name, body.as_str()));
     put(&id, &bodies).await?;
-    Slot::revision(id.clone(), fresh).swap(&entry).await?;
+    Slot {
+        id: id.clone(),
+        kind: StagedKind::Revision,
+        binding,
+    }
+    .swap(&entry)
+    .await?;
     Ok(id)
 }
 
-// Stages `amendment` for review, replacing any amendment staged before it:
-// the document written under the amendment's id, the staged record swapped
-// by compare-and-swap with the base it was prepared against, and the
+// Stages `amendment` for review, bound to the target it was prepared for,
+// replacing any amendment staged before it: the document written under the
+// amendment's id, the staged record swapped by compare-and-swap, and the
 // amendment it displaced pruned. A staged revision candidate is never
 // displaced: it is `amendment-pending`, read before any document is
 // written.
-pub async fn stage_amendment(amendment: &Amendment) -> Result<String, Error> {
+pub async fn stage_amendment(amendment: &Amendment, binding: Binding) -> Result<String, Error> {
     let entry = KeyEntry::staged().await;
     Slot::no_candidate(&entry)?;
 
     let body = amendment.to_json()?;
     let id = Amendment::identify(body.as_bytes());
     put(&id, &[(Amendment::NAME, body.as_str())]).await?;
-    Slot::amendment(id.clone(), amendment.base.clone()).swap(&entry).await?;
+    Slot {
+        id: id.clone(),
+        kind: StagedKind::Amendment,
+        binding: Some(binding),
+    }
+    .swap(&entry)
+    .await?;
     Ok(id)
 }
 
@@ -648,27 +554,16 @@ pub async fn staged_record() -> Result<Option<(String, StagedKind)>, Error> {
     Ok(Slot::read().await?.map(|slot| (slot.id, slot.kind)))
 }
 
-// Whatever stands in the slot, whole, or `None` when nothing is staged:
-// fails closed on an item that no longer matches its id, and
-// `spec-outdated` on one under another grammar.
-pub async fn staged_item() -> Result<Option<StagedItem>, Error> {
-    match Slot::read().await? {
-        Some(slot) => slot.item().await.map(Some),
-        None => Ok(None),
-    }
-}
-
 // The staged revision candidate whole, or `None` when nothing is staged:
 // `amendment-pending` when an amendment stands in the slot instead, read
-// no further, and what `staged_item` fails with otherwise.
+// no further.
 pub async fn staged() -> Result<Option<Staged>, Error> {
     match Slot::read().await? {
         Some(Slot {
             id,
             kind: StagedKind::Revision,
-            fresh,
-            ..
-        }) => Staged::read(id, fresh).await.map(Some),
+            binding,
+        }) => Staged::read(id, binding).await.map(Some),
         Some(Slot {
             id,
             kind: StagedKind::Amendment,
@@ -679,15 +574,14 @@ pub async fn staged() -> Result<Option<Staged>, Error> {
 }
 
 // The staged amendment whole, or `None` when nothing is staged or a
-// revision candidate stands in the slot, read no further, and what
-// `staged_item` fails with otherwise.
+// revision candidate stands in the slot, read no further.
 pub async fn staged_amendment() -> Result<Option<StagedAmendment>, Error> {
     match Slot::read().await? {
         Some(Slot {
             id,
             kind: StagedKind::Amendment,
-            ..
-        }) => StagedAmendment::read(id).await.map(Some),
+            binding,
+        }) => StagedAmendment::read(id, binding).await.map(Some),
         Some(Slot {
             kind: StagedKind::Revision,
             ..
@@ -711,85 +605,22 @@ pub async fn no_candidate() -> Result<(), Error> {
     Slot::no_candidate(&KeyEntry::staged().await)
 }
 
-// Removes the staged candidate, documents and record, whatever its kind;
-// nothing staged is nothing to remove.
-pub async fn clear() -> Result<(), Error> {
-    let Some(Slot { id, kind, .. }) = Slot::read().await? else {
-        return Ok(());
-    };
-    let bucket = keyvalue::default().await?;
-    bucket.remove(STAGED_KEY).await.context("clearing the staged candidate")?;
-    prune(&id, kind).await;
-    Ok(())
-}
-
-// Where `repo` stands for the revision, the repository brought to where it
-// can be read: the revision at the label the pointer names, where that
-// label stands over the head; else the one the head's tree holds, whatever
-// the pointer names, so two checkouts whose pointers name two labels a
-// merge left behind the head read the one revision the head holds; else
-// none. Fails `spec-mismatch` on a tree whose `spec/` is not the three
-// documents, does not match the id its label names, or at an unlabelled
-// head holds documents that read as no revision or as no one revision's,
-// and `spec-outdated` on one under another grammar.
-pub async fn current(repo: &BuildRepo) -> Result<Standing, Error> {
-    let pointer = KeyEntry::revision().await;
-    let Some(head) = repo.head().await? else {
-        return Ok(Standing {
-            head: None,
-            current: None,
-            behind: None,
-            pointer,
-        });
-    };
-
-    // the label the pointer names, where it stands over the head
-    let mut behind = None;
-    let named = pointer.bytes().and_then(|raw| str::from_utf8(raw).ok());
-    if let Some(id) = named {
-        let label = label(id);
-        match repo.labelled(&label).await? {
-            Some(commit) if repo.descends(&head, &commit).await? => {
-                let current = Current::read_at(repo, &commit, Some(id)).await?;
-                return Ok(Standing {
-                    head: Some(head),
-                    current,
-                    behind: None,
-                    pointer,
-                });
-            }
-            Some(commit) => {
-                tracing::warn!(label, head, commit, "the label does not stand over the head");
-                behind = Some(label);
-            }
-            None => tracing::warn!(label, "the pointer names a label the repository lacks"),
-        }
-    }
-
-    // the head's tree
-    let current = Current::read_at(repo, &head, None).await?;
-    Ok(Standing {
-        head: Some(head),
-        current,
-        behind,
-        pointer,
-    })
-}
-
-// Seals `sealing` in `repo` as the current revision, over what `standing`
-// read: the three documents written under `spec/` in a working copy cut at
-// the commit the sealing lands over, else, for a repository the engine
-// creates, in the repository created now as its root commit; what they
+// Seals the staged item in `repo` over what `current` read: the three documents
+// written under `spec/` in a working copy cut at the commit the sealing
+// lands over, else, for a repository the engine creates, in the repository
+// created now as its root commit, only while it still has none; what they
 // changed held to the secret gate and sealed under a `RevisionMessage`
-// carrying the sealing's parent and summary; the commit labelled
-// `emery/<id>`; the pointer swapped by compare-and-swap; the staged item
-// cleared; the copy removed. A revision the repository already holds seals
-// nothing and stands labelled as it was.
-pub async fn commit(
-    repo: &BuildRepo, sealing: Sealing, standing: Standing,
-) -> Result<Sealed, Error> {
+// carrying the sealing's parent and summary; the result branch moved to the
+// commit; the staged item cleared; the copy removed.
+pub async fn commit(repo: &BuildRepo, current: &Current) -> Result<Sealed, Error> {
+    let (mut slot, version) = Slot::versioned().await?.ok_or_else(nothing_staged)?;
+    let sealing = slot.sealing(current, repo).await?;
+    let version = slot.bind(current, version).await?;
     let (id, documents) = sealing.revision.documents()?;
-    let diff = standing.diff(&sealing.revision);
+    let diff = match &current.base {
+        Base::Legacy(legacy) => Some(legacy.diff(&sealing.revision)),
+        Base::New | Base::Unmanaged | Base::Pair(_) => None,
+    };
     let message = RevisionMessage {
         revision: id,
         parent: sealing.parent,
@@ -798,39 +629,42 @@ pub async fn commit(
     };
 
     // the tree the seal lands over
-    let (copy, cut) = match message.base.as_deref() {
-        Some(at) => (WorkingCopy::cut(&repo.path(), REVISION, at).await?, true),
-        None if repo.is_created() => {
-            repo.init().await?;
-            (WorkingCopy::checkout(&repo.path()), false)
-        }
-        None => {
-            return Err(match repo {
-                BuildRepo::Project => Error::bad_request(
-                    "base-not-sealed",
-                    "the project repository has no commit to hold the specification",
+    let (copy, cut) = if let Some(at) = message.base.as_deref() {
+        (WorkingCopy::cut(&repo.path(), REVISION, at).await?, true)
+    } else {
+        repo.require_root_seal()?;
+        repo.init().await?;
+
+        // HACK: the capability cannot commit only while a repository has
+        // no commit, so the head is read again just before the root seal
+        // lands in the checkout
+        if let Some(head) = repo.head().await? {
+            return Err(Error::bad_request(
+                "proposal-stale",
+                format!(
+                    "`{}` stands at commit `{head}`, though this run read it with no commit; \
+                     nothing was sealed",
+                    repo.path()
                 ),
-                BuildRepo::Target { .. } => {
-                    server_error!("{} answered no commit to seal over", repo.path())
-                }
-            });
+            ));
         }
+        (WorkingCopy::checkout(&repo.path()), false)
     };
 
-    let sealed = seal_copy(repo, &documents, &message, &copy).await;
+    let sealed = seal_copy(&documents, &message, &copy).await;
     if cut {
         copy.remove().await?;
     }
     let commit = sealed?;
 
-    // the pointer, then the candidate the seal consumed
-    standing
-        .pointer
-        .swap(REVISION_KEY, message.revision.as_bytes(), "swapping the revision id")
-        .await?;
-    clear().await?;
+    // the result branch, from where this run read it, then the item the
+    // seal consumed
+    repo.move_branch(&current.branch, &commit, current.result.as_deref()).await?;
+    slot.clear(version).await?;
     Ok(Sealed {
-        label: label(&message.revision),
+        kind: slot.kind,
+        amendment: (slot.kind == StagedKind::Amendment).then_some(slot.id),
+        branch: current.branch.clone(),
         id: message.revision,
         parent: message.parent,
         commit,
@@ -838,22 +672,15 @@ pub async fn commit(
     })
 }
 
-// Writes `documents` into `copy`, seals them under `message`, and labels
-// the commit; answers the commit `copy` was cut at when nothing changed.
+// Writes `documents` into `copy` and seals them under `message`; answers
+// the commit `copy` was cut at when nothing changed.
 async fn seal_copy(
-    repo: &BuildRepo, documents: &Documents, message: &RevisionMessage, copy: &WorkingCopy,
+    documents: &Documents, message: &RevisionMessage, copy: &WorkingCopy,
 ) -> Result<String, Error> {
     let at = copy.path();
     let over = message.base.as_deref();
-    if let Occupancy::Other(what) = Occupancy::of(at)? {
-        return Err(mismatch(format!(
-            "`{SPECIFICATION}/` at {} holds {what}, so the directory is the operator's and the \
-             specification cannot live there",
-            over.map_or_else(|| "the root".to_owned(), |over| format!("commit `{over}`"))
-        )));
-    }
     for (name, body) in documents {
-        files::write(at, &path(name), body.as_bytes())?;
+        files::write(at, &format!("{SPECIFICATION}/{name}.json"), body.as_bytes())?;
     }
 
     // what changed, held to the secret gate and sealed
@@ -862,35 +689,29 @@ async fn seal_copy(
     if !leaks.is_empty() {
         return Err(secrets::refusal("the seal", &leaks));
     }
-    let commit = match (copy.commit(&message.to_string()).await?, over) {
-        (Some(commit), _) => commit,
+    match (copy.commit(&message.to_string()).await?, over) {
+        (Some(commit), _) => Ok(commit),
         (None, Some(over)) => {
             tracing::info!(
                 revision = %message.revision,
                 commit = over,
                 "the repository already holds the revision"
             );
-            over.to_owned()
+            Ok(over.to_owned())
         }
-        (None, None) => {
-            return Err(server_error!("sealing the specification made no root commit"));
-        }
-    };
-    repo.label(&label(&message.revision), &commit).await?;
-    Ok(commit)
+        (None, None) => Err(server_error!("sealing the specification made no root commit")),
+    }
 }
 
 // The `spec-not-generated` refusal of a verb that reads the current
-// revision, naming the label the pointer names where it fell behind the
-// head, and the staged candidate where one stands and is not sealed.
-pub async fn not_generated(standing: &Standing) -> Error {
-    let mut clauses = vec!["no specification revision is sealed in the repository".to_owned()];
-    if standing.head.is_none() {
-        clauses[0].push_str(", which has no commit");
-    }
-    if let Some(label) = &standing.behind {
-        clauses.push(format!("label `{label}` does not stand over its head"));
-    }
+// revision, saying why `current` holds none and naming the staged item
+// where one stands and is not sealed.
+pub async fn not_generated(current: &Current) -> Error {
+    let mut clauses = vec![format!(
+        "no specification revision is current for target `{}`: {}",
+        current.target,
+        current.absence()
+    )];
     match Slot::read().await {
         Ok(Some(Slot { id, kind, .. })) => {
             clauses.push(format!("{} `{id}` is staged and not sealed", kind.noun()));
@@ -940,9 +761,4 @@ pub fn candidate_pending(id: &str) -> Error {
         "amendment-pending",
         format!("candidate `{id}` is staged and not sealed, where the amendment would go"),
     )
-}
-
-// The label a revision stands under in its repository.
-pub fn label(id: &str) -> String {
-    format!("emery/{id}")
 }

@@ -3,35 +3,37 @@
 //! [`apply`] reads what stands in the staging slot — the candidate
 //! [`specify`](crate::specify::specify) staged, or the amendment
 //! [`amend`](crate::amend::amend) staged — seals its three documents under
-//! `spec/` in the repository the target names as one commit labelled
-//! `emery/<id>`, and clears the slot, so `show` and `build` read it from
-//! then on.
+//! `spec/` in the repository the target names as one commit on the target's
+//! result branch, `emery/<target>`, and clears the slot, so `show` and
+//! `build` read it from then on.
 
 use omnia_sdk::Error;
 use serde::{Deserialize, Serialize};
 
+use crate::current::Current;
 use crate::revision::Diff;
+use crate::store;
 pub use crate::store::StagedKind;
-use crate::store::{self, Sealing, StagedItem, Standing};
 use crate::vcs::{BuildRepo, TargetRef};
 
 /// Seals the staged candidate or amendment as the current revision in the target's repository.
 ///
-/// A candidate's three documents are written under
-/// [`crate::vcs::SPECIFICATION`] in a working copy cut at the commit the current
-/// revision stands at, else at the repository's head, sealed as one commit
-/// whose message is a [`crate::vcs::RevisionMessage`] naming the displaced
-/// revision as parent, and labelled `emery/<id>`; where the current revision
-/// amends an earlier one, only a candidate `specify` staged fresh seals,
-/// with no parent and over the repository's head, every earlier label left
-/// standing. An amendment's three documents are sealed the same way over
-/// the commit its base was read at, the base its parent and what it changed
-/// the message's [`Summary`](crate::vcs::Summary), and only while that base
-/// is still the current revision at that commit; the base's label stands. A
-/// repository the engine creates ([`BuildRepo::Target`] with no URL) is
-/// created on the first seal, which is its root commit. A revision the
-/// repository already holds seals nothing and stands as it was. The checkout
-/// the repository's head is on is never touched.
+/// What is current is read as [`specify`](crate::specify::specify) reads
+/// it: the tip of the target's result branch, `emery/<target>`, where it
+/// exists, else the commit the repository stands at. A candidate bootstraps
+/// a new target: its three documents are written under
+/// [`crate::vcs::SPECIFICATION`] and sealed as one commit with no parent,
+/// whose message is a [`crate::vcs::RevisionMessage`]. An amendment's three
+/// documents are sealed over the commit its base was read at, the base its
+/// parent and what it changed the message's
+/// [`Summary`](crate::vcs::Summary). Either seals only while the target
+/// stands as it did when the item was staged. The result branch then points
+/// at the seal. What is current is read at the seal itself, so a target
+/// that moved after the item was staged, or while it was drafted, is
+/// `proposal-stale`. A repository the engine creates ([`BuildRepo::Target`]
+/// with no URL) is created on the first seal, which is its root commit. A
+/// result branch whose tip already holds the revision seals nothing and
+/// stays where it stands. The checkout is never touched.
 ///
 /// # Errors
 ///
@@ -42,19 +44,19 @@ use crate::vcs::{BuildRepo, TargetRef};
 ///     already holds under the target's name was cloned or created under
 ///     another origin.
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`]:
-///   - with code `lineage-exists`, when the staged candidate was not staged
-///     fresh and the current revision amends an earlier one; the candidate
-///     stays staged;
-///   - with code `amendment-stale`, when the staged amendment was prepared
-///     against a revision, or a commit, other than the one the repository
-///     now holds as current; the amendment stays staged;
+///   - with code `proposal-stale`, when the item was staged for another
+///     target, or the target has moved since, or the amendment's base is
+///     no longer current at its commit, or another run moved the result
+///     branch or gave the created repository a commit during the seal; the
+///     item stays staged;
+///   - with code `checkout-ahead` or `checkout-diverged`, when the
+///     repository's head holds commits the result branch lacks;
+///   - the refusals of what the target holds that
+///     [`specify`](crate::specify::specify) names, a candidate sealed over
+///     a target that is not new among them;
 ///   - when the target's name is not kebab-case;
-///   - with code `spec-outdated`, when the candidate or the revision the
-///     repository holds uses a different grammar;
-///   - with code `spec-mismatch`, when `spec/` in the repository is not the
-///     three documents of a revision, does not match the revision its
-///     label names, or, at a head no label names, holds documents that
-///     read as no revision, edited or merged by hand;
+///   - with code `spec-outdated`, when the candidate uses a different
+///     grammar;
 ///   - with code `repository-required`, when the target names the project
 ///     checkout ([`crate::vcs::PROJECT`]) and the project is no repository;
 ///   - with code `base-not-sealed`, when the project repository has no
@@ -65,36 +67,24 @@ use crate::vcs::{BuildRepo, TargetRef};
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage or version control fails,
 ///   or the candidate no longer matches its identifier.
 pub async fn apply(input: ApplyInput) -> Result<ApplyOutput, Error> {
-    let repo = input.target.repo()?;
-    let standing = store::current(&repo).await?;
-    seal(&repo, standing).await
+    seal(&input.target.repo()?, &input.target.name).await
 }
 
-// Seals whatever is staged over what `standing` read of `repo`; the one
-// sealing step `apply`, `specify --apply`, and `amend --apply` share.
-pub(crate) async fn seal(repo: &BuildRepo, standing: Standing) -> Result<ApplyOutput, Error> {
-    let (kind, amendment, sealing) =
-        match store::staged_item().await?.ok_or_else(store::nothing_staged)? {
-            StagedItem::Revision(staged) if staged.fresh => {
-                (StagedKind::Revision, None, Sealing::fresh(staged.revision, &standing))
-            }
-            StagedItem::Revision(staged) => {
-                (StagedKind::Revision, None, Sealing::candidate(staged.revision, &standing)?)
-            }
-            StagedItem::Amendment(staged) => (
-                StagedKind::Amendment,
-                Some(staged.id),
-                Sealing::amendment(staged.amendment, &standing)?,
-            ),
-        };
-    let sealed = store::commit(repo, sealing, standing).await?;
+// Seals whatever is staged over what is current for `target` in `repo`; the
+// one sealing step `apply`, `specify --apply`, and `amend --apply` share.
+// What is current is read here, never taken from a run's earlier read, so
+// a target that moved while an item was drafted is held against its binding.
+pub(crate) async fn seal(repo: &BuildRepo, target: &str) -> Result<ApplyOutput, Error> {
+    let current = Current::resolve(repo, target).await?;
+    current.modifiable()?;
+    let sealed = store::commit(repo, &current).await?;
     tracing::info!(
         revision = %sealed.id,
         parent = sealed.parent.as_deref().unwrap_or("none"),
         commit = %sealed.commit,
-        label = %sealed.label,
-        %kind,
-        amendment = amendment.as_deref().unwrap_or("none"),
+        branch = %sealed.branch,
+        kind = %sealed.kind,
+        amendment = sealed.amendment.as_deref().unwrap_or("none"),
         "sealed"
     );
 
@@ -102,10 +92,10 @@ pub(crate) async fn seal(repo: &BuildRepo, standing: Standing) -> Result<ApplyOu
         revision: sealed.id,
         parent: sealed.parent,
         commit: sealed.commit,
-        label: sealed.label,
+        branch: sealed.branch,
         repository: repo.path(),
-        kind,
-        amendment,
+        kind: sealed.kind,
+        amendment: sealed.amendment,
         diff: sealed.diff,
     })
 }
@@ -131,8 +121,8 @@ pub struct ApplyOutput {
     pub parent: Option<String>,
     /// The commit the revision stands at in the repository.
     pub commit: String,
-    /// The label set on that commit, `emery/<revision>`.
-    pub label: String,
+    /// The target's result branch, `emery/<target>`, which now points at that commit.
+    pub branch: String,
     /// The repository the revision was sealed in, as a path beneath the
     /// project root: `.` for the project's own, or [`crate::vcs::target_path`] of
     /// the target's name.

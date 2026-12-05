@@ -9,7 +9,7 @@ mod verbs;
 use emery_adapter::source::ClaimKind;
 use emery_engine::amend::PartClass;
 use emery_engine::vcs::{PartSummary, REVISION, RevisionMessage, Summary};
-use emery_engine::{REVISION_KEY, STAGED_CONTAINER, STAGED_KEY};
+use emery_engine::{STAGED_CONTAINER, STAGED_KEY};
 use omnia_test::SeenFormat;
 use omnia_wasi_vcs::Error;
 use serde_json::Value;
@@ -21,6 +21,8 @@ use verbs::verbs;
 
 // The target every scenario reads the current revision through: the project checkout.
 const PROJECT_CONFIG: &str = "tests/build/project.toml";
+// A target naming no repository: absent, a new target, until the first seal.
+const CREATED_CONFIG: &str = "tests/build/created.toml";
 // The change sources, documentation adapters the scripted loader lands at any version.
 const DOCS: &str = "acme:docs@1.0.0";
 const WIKI: &str = "acme:wiki@1.0.0";
@@ -2377,15 +2379,14 @@ async fn retire_contested_apply() {
         cli_ok(&provider, &["emery", "amend", DOCS, WIKI, "--apply", "--config", PROJECT_CONFIG])
             .await;
 
-    let pointer = provider.storage.state(REVISION_KEY).await.expect("the pointer moves");
-    let sealed = String::from_utf8_lossy(&pointer).into_owned();
+    let sealed = RevisionMessage::parse(&provider.vcs.messages()[0]).expect("a seal").revision;
     let stdout = String::from_utf8_lossy(&resp.stdout);
     assert!(stdout.starts_with("staged amendment "), "{stdout}");
     assert!(
         stdout.ends_with(&format!(
             "\n  base {revision} at {}\n  0 added, 0 changed, 0 retired, 1 conflict, 3 \
              unchanged\n  conflicts: orders.cancel\n  stems: orders\n  sealed revision {sealed} \
-             as emery/{sealed} at Revision\n    amends {revision}\n",
+             on emery/builder at Revision\n    amends {revision}\n",
             &HEAD[..8]
         )),
         "{stdout}"
@@ -2720,7 +2721,7 @@ async fn amend_apply() {
     assert_eq!(envelope["applied"]["parent"], revision, "{envelope}");
     assert_eq!(envelope["applied"]["kind"], "amendment", "{envelope}");
     assert_eq!(envelope["applied"]["amendment"], amendment, "{envelope}");
-    assert_eq!(envelope["applied"]["label"], format!("emery/{sealed}"), "{envelope}");
+    assert_eq!(envelope["applied"]["branch"], "emery/builder", "{envelope}");
     assert_eq!(envelope["applied"]["commit"], "Revision-commit", "{envelope}");
     assert_eq!(envelope["applied"]["diff"]["from"], revision, "{envelope}");
 
@@ -2730,8 +2731,6 @@ async fn amend_apply() {
     let spec: Value =
         serde_json::from_slice(&written(&provider.files, "spec")).expect("the sealed spec is JSON");
     assert_eq!(spec, expected["spec"]);
-    let pointer = provider.storage.state(REVISION_KEY).await.expect("the pointer moves");
-    assert_eq!(String::from_utf8_lossy(&pointer), sealed);
     assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the slot is cleared");
     assert!(provider.storage.snapshot().await.objects.is_empty(), "the amendment is pruned");
     let message = RevisionMessage::parse(&provider.vcs.messages()[0]).expect("a revision message");
@@ -2754,7 +2753,7 @@ async fn amend_apply() {
         }
     );
     assert!(
-        provider.vcs.calls().contains(&format!("label . emery/{sealed} Revision-commit")),
+        provider.vcs.calls().contains(&"label . emery/builder Revision-commit".to_owned()),
         "{:?}",
         provider.vcs.calls()
     );
@@ -2774,7 +2773,7 @@ async fn amend_apply() {
         format!(
             "staged amendment {amendment}\n  base {revision} at {}\n  1 added, 1 changed, 0 \
              retired, 1 conflict, 2 unchanged\n  conflicts: auth.login\n  stems: auth, orders, \
-             session\n  parts: orders (brief kept)\n  sealed revision {sealed} as emery/{sealed} \
+             session\n  parts: orders (brief kept)\n  sealed revision {sealed} on emery/builder \
              at Revision\n    amends {revision}\n",
             &HEAD[..8]
         )
@@ -2811,7 +2810,6 @@ async fn apply_dirty_checkout() {
     );
     let (id, amendment) = staged_amendment(&provider).await;
     assert_eq!(amendment["base"]["revision"], revision, "the amendment stands staged");
-    assert!(provider.storage.state(REVISION_KEY).await.is_none(), "the pointer does not move");
     assert!(
         !provider.vcs.calls().iter().any(|call| call.starts_with("label ")),
         "nothing is labelled"
@@ -2863,7 +2861,6 @@ async fn amend_apply_no_change() {
         )
     );
     assert!(provider.storage.state(STAGED_KEY).await.is_none(), "nothing is staged");
-    assert!(provider.storage.state(REVISION_KEY).await.is_none(), "nothing is sealed");
     provider.vcs.assert_subsequence(&read_calls(), "read the revision, nothing written");
     assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
 
@@ -2955,9 +2952,10 @@ async fn corrupt_baseline() {
     assert!(provider.source.calls().is_empty(), "no source is extracted");
 }
 
-// An amendment is prepared against a sealed revision: with none it is
-// `spec-not-generated`, hinted to seal one, and a staged candidate is named
-// as what to seal.
+// An amendment is prepared against a sealed revision: a new target holds
+// none, `spec-not-generated`, hinted to seal one, and a staged candidate is
+// named as what to seal; a checkout of code with no `spec/` is
+// `target-unmanaged`, as `specify` refuses it.
 #[tokio::test]
 async fn amend_no_revision() {
     let provider = Provider::idle();
@@ -2965,6 +2963,19 @@ async fn amend_no_revision() {
     let envelope = fail(
         &provider,
         &["emery", "amend", DOCS, "--config", PROJECT_CONFIG],
+        1,
+        "target-unmanaged",
+    )
+    .await;
+    assert!(
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("name a new target")),
+        "{envelope}"
+    );
+    assert!(provider.source.calls().is_empty(), "no source is extracted over unmanaged code");
+
+    let envelope = fail(
+        &provider,
+        &["emery", "amend", DOCS, "--config", CREATED_CONFIG],
         2,
         "spec-not-generated",
     )
@@ -2980,7 +2991,7 @@ async fn amend_no_revision() {
     let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
     let envelope = fail(
         &provider,
-        &["emery", "amend", DOCS, "--config", PROJECT_CONFIG],
+        &["emery", "amend", DOCS, "--config", CREATED_CONFIG],
         2,
         "spec-not-generated",
     )
@@ -3022,8 +3033,8 @@ async fn amend_hand_merged() {
     );
     assert!(message.contains("edited or merged by hand"), "{envelope}");
     let hint = envelope["hint"].as_str().expect("a hint");
-    assert!(hint.contains("git checkout <branch> -- spec/"), "{envelope}");
-    assert!(hint.contains("emery amend"), "{envelope}");
+    assert!(hint.contains("git restore --source=<good-commit>"), "{envelope}");
+    assert!(hint.contains("select that commit"), "{envelope}");
     assert!(provider.source.calls().is_empty(), "no source is extracted over a hand-merged tree");
     provider.vcs.assert_subsequence(&read_calls(), "read, and nothing written");
 }

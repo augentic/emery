@@ -39,7 +39,7 @@ Before loading any adapters, `emery amend` validates five preconditions:
 
 1. **Valid source names:** No change source may use the reserved name `baseline` (which Emery uses internally for the current revision's existing requirements).
 2. **Target configured:** A `[target]` table must be present in the change file or project-root `emery.toml` (`build-target-required` if missing; passing CLI sources without `--config` reads no file and therefore fails).
-3. **Current revision exists:** The target repository must hold a readable sealed revision (`spec-not-generated`, `spec-mismatch`, or `spec-outdated` otherwise).
+3. **Current revision exists:** The result branch tip (or the repository's head if no branch exists) must hold a readable grammar 10 revision. A valid grammar 11 pair is read-only and is refused with `bad_request`, not a `spec-*` recovery code. The checkout may hold no commit the branch lacks (`checkout-ahead`, `checkout-diverged`).
 4. **No staged candidate:** No unsealed `specify` candidate may be currently staged in `.emery/storage/` (`amendment-pending` if one is staged; re-running `emery amend` replaces a previously staged *amendment*, never a candidate).
 
 ### Requirement change classes
@@ -124,7 +124,7 @@ staged amendment e5378831…
   nothing sealed; `emery show amendment` reviews it
 ```
 
-When `--apply` is passed, the final line is replaced by `  sealed revision <id> as emery/<id> at <commit8>` followed by `    amends <parent>`.
+When `--apply` is passed, the final line is replaced by `  sealed revision <id> on emery/<target> at <commit8>` followed by `    amends <parent>`.
 
 ---
 
@@ -136,10 +136,12 @@ When `--apply` is passed, the final line is replaced by `  sealed revision <id> 
 | `build-target-required` | `1` | CLI sources were passed without `--config`, or neither the change file nor `emery.toml` has a `[target]` table. | Pass `--config` or add `[target]` to `emery.toml`. |
 | `amendment-pending` | `1` | An unsealed `specify` candidate is currently staged in `.emery/storage/`. | Seal it with `emery apply` or inspect it with `emery show spec --staged` first. |
 | `retire-unmatched` | `1` | A `retire` claim did not match any existing requirement in the current revision. | Compare the claim's ID in the error message against `emery show spec` and update or remove the withdrawal. |
-| `spec-not-generated` | `2` | No sealed revision exists in the target repository, or the cached `emery/<id>` branch is behind `HEAD`. | Seal an initial revision with `emery specify --apply`, or merge/rebase `emery/<id>` onto `HEAD`. |
-| `spec-mismatch` | `1` | `spec/` in the target repository contains non-revision files or hand-edited/conflicted JSON. | Restore `git checkout emery/<revision> -- spec/` or keep one branch's `spec/` whole after a merge. |
-| `spec-outdated` | `1` | The current revision uses an older `emery` schema version. | Regenerate with `emery specify --fresh`. |
-| `amendment-stale` | `1` | Under `--apply`, the target repository's current revision or commit moved while `amend` was running. | Re-run `emery amend` and `emery apply`. |
+| `spec-not-generated` | `2` | The target repository is absent or has no commit. | For a new specification, omit `repository` from `[target]` before sealing the initial revision. |
+| `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
+| `spec-mismatch` / other `spec-*` | `1` | `spec/` at the target's commit is inconsistent, malformed, unsupported, or ambiguous. | Fix what the message names on a branch you own, then select that commit. |
+| `bad_request` (no recovery code) | `1` | The selected commit holds a grammar 11 pair. | `show spec` and `show design` can read it; amending requires a grammar 10 revision. |
+| `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |
+| `proposal-stale` | `1` | Under `--apply`, the target moved while `amend` was running. | Re-run `emery amend` and `emery apply`. |
 
 ---
 
@@ -160,4 +162,4 @@ When `--apply` is passed, the final line is replaced by `  sealed revision <id> 
 - [`emery show`](show.md) — inspect the staged amendment with `emery show amendment`.
 - [`emery apply`](apply.md) — seal the staged amendment as the next revision in Git.
 - [Configuration (`emery.toml`)](../config.md) — full `[[source]]` and `scope` reference.
-- [Revision lifecycle](../../explanation/revision-lifecycle.md) — how candidates, amendments, and lineages interact.
+- [Revision lifecycle](../../explanation/revision-lifecycle.md) — how candidates, amendments, and the result branch interact.
