@@ -9,15 +9,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
+use emery_adapter::Trigger;
 use omnia_sdk::Error;
 use serde::{Deserialize, Serialize};
 use strum::AsRefStr;
 
 use crate::adapter::{self, AdapterRef};
 use crate::revision::{
-    Part, PartId, Plan, ReqId, Requirement, Revision, SliceId, Spec, Waves, ranks,
+    self, Part, PartId, Plan, ReqId, Requirement, Revision, SliceId, Spec, Waves, ranks,
 };
-use crate::specify::Floors;
 use crate::vcs::StagedSlice;
 
 /// The fallback requirement budget when neither `--budget`, `[target] budget`, nor the adapter's metadata sets one.
@@ -122,7 +122,7 @@ impl<'a> Schedule<'a> {
         plan: &'a Plan, spec: &'a Spec, budget: NonZeroUsize, merged: &BTreeSet<ReqId>,
         staged: &[StagedSlice],
     ) -> Self {
-        let floors = Floors::from_spec(spec);
+        let floors = Triggers::of(spec);
         let cap = budget.get();
         let done: BTreeSet<ReqId> = merged
             .iter()
@@ -282,7 +282,7 @@ struct Group {
 // already-built requirements stand as one resumed slice and the remaining
 // requirements are packed fresh.
 fn cut_part(
-    part: &Part, spec: &Spec, floors: &Floors<'_>, cap: usize, done: &BTreeSet<ReqId>,
+    part: &Part, spec: &Spec, floors: &Triggers<'_>, cap: usize, done: &BTreeSet<ReqId>,
     staged: &[StagedSlice],
 ) -> Vec<Cut> {
     let mut full = pack_requirements(&part.requirements, spec, floors, cap);
@@ -315,7 +315,7 @@ fn cut_part(
 }
 
 fn pack_requirements(
-    requirements: &[ReqId], spec: &Spec, floors: &Floors<'_>, cap: usize,
+    requirements: &[ReqId], spec: &Spec, floors: &Triggers<'_>, cap: usize,
 ) -> Vec<Cut> {
     if requirements.is_empty() {
         return Vec::new();
@@ -383,4 +383,36 @@ fn pack_requirements(
         cut.requirements.sort_unstable();
     }
     cuts
+}
+
+// The requirements each trigger reaches, in first-occurrence order. A trigger
+// reaching more than one non-`start` stem is a relative route registered per
+// stem, so each stem holds its own handler.
+struct Triggers<'a>(Vec<(&'a Trigger, Vec<ReqId>)>);
+
+impl<'a> Triggers<'a> {
+    fn of(spec: &'a Spec) -> Self {
+        let requirements = &spec.requirements;
+        let mut triggers: Vec<(&'a Trigger, Option<&'a str>, Vec<ReqId>)> = Vec::new();
+        for requirement in requirements {
+            let Some(trigger) = requirement.trigger.as_ref() else { continue };
+            let mut domains = requirements
+                .iter()
+                .filter(|other| other.trigger.as_ref() == Some(trigger))
+                .map(|other| revision::stem(&other.subject))
+                .filter(|&stem| stem != "start");
+            let single = domains.next().is_none_or(|first| domains.all(|stem| stem == first));
+            let scope = (!single).then(|| revision::stem(&requirement.subject));
+            match triggers.iter_mut().find(|(known, held, _)| *known == trigger && *held == scope) {
+                Some((_, _, ids)) => ids.push(requirement.id),
+                None => triggers.push((trigger, scope, vec![requirement.id])),
+            }
+        }
+        Self(triggers.into_iter().map(|(trigger, _, ids)| (trigger, ids)).collect())
+    }
+
+    // Whether `a` and `b` are reached through one trigger handler.
+    fn shares_trigger(&self, a: ReqId, b: ReqId) -> bool {
+        self.0.iter().any(|(_, reached)| reached.contains(&a) && reached.contains(&b))
+    }
 }

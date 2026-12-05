@@ -17,7 +17,7 @@ use omnia_sdk::{Error, bad_request};
 
 use crate::files::{self, Entry, EntryKind};
 use crate::pair::{Pair, Refusal};
-use crate::revision::{Diff, Revision};
+use crate::revision::Revision;
 use crate::vcs::{BuildRepo, REVISION, SPECIFICATION, WorkingCopy};
 
 // The two documents of a pair, the only entries a pair's `spec/` holds.
@@ -60,13 +60,6 @@ pub struct Legacy {
     pub id: String,
     pub commit: String,
     pub revision: Revision,
-}
-
-impl Legacy {
-    // Its diff against `incoming`, the revision a seal would put in its place.
-    pub fn diff(&self, incoming: &Revision) -> Diff {
-        Diff::between(&self.id, &self.revision, incoming)
-    }
 }
 
 // Where the repository's head stands against the result branch.
@@ -170,20 +163,10 @@ impl Current {
         }
     }
 
-    // Holds the target to one a run drafting from its sources alone may
-    // start: a new one. Refuses what `pair` refuses, and an existing pair,
-    // which a draft from the sources alone would replace.
-    pub fn bootstrap(&self, repo: &BuildRepo) -> Result<(), Error> {
-        match self.pair()? {
-            None => repo.require_root_seal(),
-            Some(_) => Err(self.pair_unread()),
-        }
-    }
-
     // The grammar 10 revision the target holds, `None` for a new target;
     // refuses `target-unmanaged` for code with no pair, which no verb has a
-    // specification of, and a grammar 11 pair, which these verbs cannot
-    // change.
+    // specification of, and a grammar 11 pair, which `build` does not build
+    // yet.
     pub fn legacy(&self) -> Result<Option<&Legacy>, Error> {
         match &self.base {
             Base::New => Ok(None),
@@ -213,8 +196,8 @@ impl Current {
 
     fn pair_unread(&self) -> Error {
         bad_request!(
-            "{} holds a grammar 11 specification pair, which only `emery show spec` and `emery \
-             show design` read so far; nothing was changed",
+            "{} holds a grammar 11 specification pair, which `emery build` does not build yet; \
+             nothing was changed",
             self.located()
         )
     }

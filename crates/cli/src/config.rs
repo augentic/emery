@@ -21,10 +21,9 @@ pub const CONFIG_FILE: &str = "emery.toml";
 // The file's `[[source]]` tables are the base and the argv sources layer
 // over them: an argv source takes the place of the file source of its
 // name, whole, and is appended otherwise, in argv order. A run naming
-// sources and no file reads no file; one naming neither discovers the
-// project-root file. The `[target]` table of the file read is the run's
-// target, the repository the specification lives in, so a run naming its
-// sources on the command line knows it only under `--config`.
+// sources and no file takes no sources from the project-root file; one
+// naming neither discovers its sources there. The target is resolved as
+// for proposal review.
 pub struct SourceCarriers {
     pub adapters: Vec<String>,
     pub descriptions: Vec<String>,
@@ -41,9 +40,10 @@ impl SourceCarriers {
         let argv = !adapters.is_empty() || !descriptions.is_empty();
 
         // the file, named or discovered, and the sources and target it states
-        let file =
-            if config.is_none() && argv { None } else { ConfigFile::load(config.as_deref())? };
-        let (path, mut sources, target) = match file {
+        let (path, mut sources, target) = match ConfigFile::for_proposal(config.as_deref())? {
+            Some(file) if config.is_none() && argv => {
+                (None, Vec::new(), file.target.map(TargetEntry::into_ref))
+            }
             Some(file) => {
                 let (path, sources, target) = file.into_parts()?;
                 (Some(path), sources, target)
@@ -75,21 +75,9 @@ impl SourceCarriers {
         tracing::debug!(
             carrier = %carrier_label(path.as_deref()),
             sources = sources.len(),
+            target = target.as_ref().map_or("none", |target| target.name.as_str()),
             "sources decoded"
         );
-        Ok((sources, target))
-    }
-
-    // Resolves `amend` sources and its target: the change file's `[target]`
-    // table when present, falling back to the project-root `emery.toml`.
-    pub fn resolve_amend(self) -> Result<(Vec<SourceConfig>, Option<TargetRef>), Error> {
-        let has_config = self.config.is_some();
-        let (sources, configured) = self.resolve()?;
-        let target = match configured {
-            Some(target) => Some(target),
-            None if has_config => target(None, None)?,
-            None => None,
-        };
         Ok((sources, target))
     }
 }
@@ -120,44 +108,22 @@ fn carrier_label(path: Option<&Path>) -> impl fmt::Display {
     })
 }
 
-// The target whose repository the specification lives in, as `apply`, `show`,
-// and `amend` read it.
-//
-// Reads the `[target]` table of `config`, or of the discovered project-root
-// file when `config` names none; `repository` takes the place of its
-// `repository`. Answers `None` when no file states a target, so the verb
-// decides whether it needs one.
-pub fn target(
-    config: Option<&Path>, repository: Option<String>,
-) -> Result<Option<TargetRef>, Error> {
-    let Some(file) = ConfigFile::load(config)? else {
-        return Ok(None);
-    };
-    let Some(mut entry) = file.target else {
-        return Ok(None);
-    };
-    if repository.is_some() {
-        entry.repository = repository;
-    }
-    Ok(Some(entry.into_ref()))
-}
-
 // Resolves `ShowInput` from the `[target]` table of `config` (or the
-// discovered project-root file) and `--budget`: the staged candidate and
-// the amendment read no file, while a current-revision artifact carries the
-// target's repository, adapter, digest, and budget.
+// discovered project-root file) and `--budget`: the target's repository,
+// adapter, digest, and budget. With no table the input names no target,
+// which `show` refuses.
 pub fn show(
-    artifact: Artifact, staged: bool, config: Option<&Path>, flag_budget: Option<NonZeroUsize>,
+    artifact: Artifact, config: Option<&Path>, flag_budget: Option<NonZeroUsize>,
 ) -> Result<ShowInput, Error> {
-    if !staged
-        && !matches!(artifact, Artifact::Amendment)
-        && let Some(entry) = ConfigFile::load(config)?.and_then(|file| file.target)
-    {
+    let file = match artifact {
+        Artifact::Amendment => ConfigFile::for_proposal(config)?,
+        _ => ConfigFile::load(config)?,
+    };
+    if let Some(entry) = file.and_then(|file| file.target) {
         return Ok(entry.into_show(artifact, flag_budget));
     }
     let (budget, budget_source) = resolve_budget(flag_budget, None);
     Ok(ShowInput {
-        staged,
         budget,
         budget_source,
         ..ShowInput::new(artifact, None)
@@ -234,6 +200,19 @@ struct ConfigFile {
 }
 
 impl ConfigFile {
+    // Staging and review select the same slot. A change file inherits only
+    // the project's target, and only when it does not name its own.
+    fn for_proposal(config: Option<&Path>) -> Result<Option<Self>, Error> {
+        let mut file = Self::load(config)?;
+        if let Some(change) = &mut file
+            && change.target.is_none()
+            && change.path != Path::new(CONFIG_FILE)
+        {
+            change.target = Self::load(None)?.and_then(|project| project.target);
+        }
+        Ok(file)
+    }
+
     fn load(config: Option<&Path>) -> Result<Option<Self>, Error> {
         let path = match config {
             Some(path) => Some(config_path(path)?),

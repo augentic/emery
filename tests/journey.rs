@@ -123,8 +123,8 @@ impl Journey {
     }
 
     // Check the sources read and the base proposed against before the exit
-    // status. Today's `specify` drafts whole documents and refuses answers
-    // that amend, so this order reports the missing base, not a script overrun.
+    // status, so a run that proposes against the wrong base reports it, not
+    // a script overrun.
     async fn propose(
         &self, step: &str, argv: &[&str], model: &ScriptedModel, sources: &[(String, SourceInput)],
         base: &str,

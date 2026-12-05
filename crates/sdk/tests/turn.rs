@@ -4,7 +4,7 @@
 
 mod support;
 
-use emery_sdk::{Backing, Evidence, Lexicon, words};
+use emery_sdk::{Backing, Claim, Evidence, Lexicon, words};
 use omnia_sdk::ErrorKind;
 use omnia_test::SeenFormat;
 use omnia_test::host::{ScriptedModel, scratch};
@@ -602,6 +602,46 @@ async fn retire_findings() {
     }
     assert!(!correction.contains("claim 0:"), "{correction}");
     assert_eq!(exchanges[1].outcome, Ok(String::new()), "the corrected answer is accepted");
+    model.assert_exhausted();
+}
+
+// A `retire` naming a design decision withdraws that decision, so its
+// statement may name what the decision chose; the id still leads with the
+// seam's stem, and one withdrawing a behaviour is still held to its role.
+// The first claim is the one the engine matches in `tests/specify.rs`.
+#[tokio::test]
+async fn decision_withdrawn() {
+    let model = ScriptedModel::answering([
+        r#"{"claims":[
+            {"kind":"retire","id":"orders.export-response","statement":"Withdraw ADR-001, the JSON order export response decision."},
+            {"kind":"retire","id":"orders.notify-store","statement":"Withdraw ADR-002, which kept the notifications in Kafka."},
+            {"kind":"retire","id":"exports.response","statement":"Withdraw ADR-003."},
+            {"kind":"retire","id":"orders.notify","statement":"Retire the Kafka notification; keep the delivery decision ADR-002."}
+        ]}"#,
+        r#"{"claims":[
+            {"kind":"retire","id":"orders.export-response","statement":"Withdraw ADR-001, the JSON order export response decision."},
+            {"kind":"retire","id":"orders.notify-store","statement":"Withdraw ADR-002, which kept the notifications in Kafka."}
+        ]}"#,
+    ]);
+    let seam = stemmed("Mine.", ["orders"]);
+
+    let accepted = ask(model.clone(), value("brief", "Ship it."), seam).await.evidence();
+
+    let withdrawn: Vec<Vec<String>> =
+        accepted.claims.iter().map(Claim::withdrawn_decisions).collect();
+    assert_eq!(withdrawn, [vec!["ADR-001".to_owned()], vec!["ADR-002".to_owned()]]);
+    let exchanges = model.exchanges();
+    let correction = exchanges[0].outcome.as_ref().expect_err("two claims are refused");
+    for finding in [
+        "- claim 2: id `exports.response` leads with `exports`, not a stem of this seam",
+        "- claim 3: `statement` names the technology `kafka`;",
+    ] {
+        assert!(correction.contains(finding), "{finding}: {correction}");
+    }
+    assert!(
+        !correction.contains("claim 1:"),
+        "a decision's withdrawal names its choice: {correction}"
+    );
     model.assert_exhausted();
 }
 

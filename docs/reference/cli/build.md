@@ -42,11 +42,11 @@ Before loading the target adapter, `emery build` resolves the target repository 
 
 - **`repository = "."` (project repository):** The directory must be a Git repository (`repository-required`) with **no uncommitted changes outside `.emery/` and `.git/`** (`base-not-sealed`, listing any dirty paths). An existing result branch remains current even on an unborn checkout. Add `.emery/` to your `.gitignore` so local staging state does not clutter `git status`.
 - **`repository = "<url>"` (remote clone):** Clones `<url>` into `.emery/vcs/repos/<name>` on first use and fetches `origin/HEAD` on subsequent runs.
-- **Omitted (engine-managed repository):** Uses the repository created by `emery apply` at `.emery/vcs/repos/<name>`. `emery build` never creates a repository itself (`spec-not-generated` if none exists).
+- **Omitted (engine-managed repository):** Uses the repository Emery keeps at `.emery/vcs/repos/<name>`. `emery build` never creates a repository itself (`spec-not-generated` if none exists).
 
 In each mode the revision built is what is current for the target: the tip of its result branch `emery/<target>` where the branch exists, else the commit the repository stands at. A checkout holding commits the branch lacks is refused before anything loads (`checkout-ahead`, `checkout-diverged`). A grammar 11 pair is refused too, since no build reads one yet.
 
-If a candidate or amendment is currently staged in `.emery/storage/` and differs from the sealed revision being built, `emery build` proceeds with the sealed revision and reports the unsealed item in `candidate` (and prints a reminder line in text mode).
+If [`emery specify`](specify.md) has staged a proposal for the target, `emery build` never reads it: it builds what is current and reports the proposal in `candidate`, with a reminder line in text mode.
 
 ### Waves, worktrees, and resume behaviour
 
@@ -110,7 +110,7 @@ When `--format json` is passed, `emery build` writes a single JSON object to `st
 | `parts` | `string[][]` | Always | Part IDs (`PART-NNN`) grouped into dependency waves. |
 | `schedule` | `object[]` | Always | Scheduled slices in schedule order: `{ id, part, name, index, count, requirements, types, over-budget }`. |
 | `waves` | `string[][]` | Always | Slice IDs (`SLICE-NNN`) grouped into dependency waves. |
-| `candidate` | `{ id, kind }` | When an unsealed candidate or amendment is staged | Identifies the staged item (`kind` is `"revision"` or `"amendment"`) that was not built. |
+| `candidate` | `{ id }` | When a proposal is staged for the target | Identifies the proposal, which was not built. |
 | `base` | `string` | Always | Base Git commit SHA the build started from. |
 | `repository` | `string` | Always | Target repository path (`"."` or `"./.emery/vcs/repos/<name>"`). |
 | `initialised` | `{ commit, paths }` | When `Task::Init` created an `Initialise` commit this run | Commit SHA and sorted relative file paths scaffolded during initialization. |
@@ -152,7 +152,7 @@ Whenever a slice build, merge, or wave verification fails, Emery integrates all 
 | Error code | Exit | Cause | Recovery |
 | --- | --- | --- | --- |
 | `build-target-required` | `1` | No target adapter passed and no `[target]` table found in `emery.toml`. | Pass `<adapter>` or configure `[target]` in `emery.toml`. |
-| `spec-not-generated` | `2` | The target repository is absent or has no commit. | For a new specification, omit `repository` from `[target]`, then seal the staged candidate with `emery apply`. |
+| `spec-not-generated` | `2` | The target repository is absent or has no commit; the message names a proposal staged for the target. | Review a staged proposal with `emery show amendment`; a build reads grammar 10 revisions only. |
 | `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
 | `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |
 | `proposal-stale` | `1` | Another run moved the result branch after this run read it, so the verified wave was not published; its slices stay committed in `.emery/vcs/integration`. | Re-run `emery build`, which reads the branch where it now stands. |
@@ -173,4 +173,4 @@ Whenever a slice build, merge, or wave verification fails, Emery integrates all 
 - [Wave-based builds and verification](../../explanation/wave-builds.md) — how slicing, parallel worktrees, merge resolution, and resume work.
 - [Security, sandboxing, and gates](../../explanation/security-and-sandbox.md) — worker grants, kernel sandboxing, `spec-rewritten`, and `secret-detected`.
 - [Configuration (`emery.toml`)](../config.md#the-target-table) — `[target]` configuration reference.
-- [`emery apply`](apply.md) — seal a revision before building.
+- [`emery specify`](specify.md) — propose a target's next specification and design.

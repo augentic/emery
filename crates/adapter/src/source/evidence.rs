@@ -21,6 +21,20 @@ use crate::{BadMessage, BadPath, BadRoute, BadTrigger, Trigger, beneath, is_keba
 /// claim gate enforces it again in code.
 pub const CLAIM_ID_REGEX: &str = "^[a-z0-9]+(-[a-z0-9]+)*(\\.[a-z0-9]+(-[a-z0-9]+)*)*$";
 
+fn record_id(word: &str) -> bool {
+    word.strip_prefix("ADR-")
+        .or_else(|| word.strip_prefix("REQ-"))
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Object {
+    Unknown,
+    Direct,
+    Described,
+    Reference,
+}
+
 /// A parsed `path` anchor: the file a claim cites and the lines within it.
 ///
 /// The grammar is `<path>`, `<path>#L<n>`, or `<path>#L<start>-L<end>`,
@@ -451,6 +465,103 @@ impl Claim {
     #[must_use]
     pub fn decision(&self) -> Option<&str> {
         self.extra(Self::DECISION)
+    }
+
+    /// Returns the design decisions a `retire` withdraws, each once in the order its statement names them.
+    ///
+    /// Only a decision that is the object of the withdrawal counts. Mentioning
+    /// a standing decision beside a behavioural withdrawal does not withdraw it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use emery_adapter::source::{Claim, ClaimKind};
+    ///
+    /// let claim = Claim::new(ClaimKind::Retire)
+    ///     .with_id("orders.export-response")
+    ///     .with_extra("statement", "Withdraw ADR-001, the JSON order export response decision.");
+    /// assert_eq!(claim.withdrawn_decisions(), ["ADR-001"]);
+    /// ```
+    #[must_use]
+    pub fn withdrawn_decisions(&self) -> Vec<String> {
+        self.withdrawn_records()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|id| id.starts_with("ADR-"))
+            .collect()
+    }
+
+    /// Returns the record IDs explicitly targeted by a withdrawal, excluding references in its explanation.
+    ///
+    /// # Errors
+    ///
+    /// Returns the ambiguous reference if it is unclear whether a named record is withdrawn.
+    pub fn withdrawn_records(&self) -> Result<Vec<String>, String> {
+        if self.kind != ClaimKind::Retire {
+            return Ok(Vec::new());
+        }
+        let statement = self.statement();
+        let mut named = Vec::new();
+        let mut directive = false;
+        let mut incidental = None;
+        for clause in statement.split([';', ',', '.', '!', '?']) {
+            let words = clause
+                .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '\'' | '’')))
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>();
+            let mut object = Object::Unknown;
+            for (i, &word) in words.iter().enumerate() {
+                match word.to_ascii_lowercase().as_str() {
+                    "retire" | "withdraw" | "remove" | "deprecate" | "drop" => {
+                        let previous = i.checked_sub(1).map(|j| words[j].to_ascii_lowercase());
+                        object = match previous.as_deref() {
+                            None | Some("and" | "or" | "also" | "please") => {
+                                directive = true;
+                                Object::Direct
+                            }
+                            Some("not" | "never" | "don't" | "don’t") => Object::Reference,
+                            _ => Object::Unknown,
+                        };
+                    }
+                    "retain" | "keep" | "preserve" | "except" | "per" | "under" | "see" | "by"
+                    | "not" | "without" | "in" | "to" => {
+                        object = Object::Reference;
+                    }
+                    "decision" | "decisions" | "requirement" | "requirements"
+                        if object == Object::Described =>
+                    {
+                        object = Object::Direct;
+                    }
+                    "the" | "decision" | "decisions" | "requirement" | "requirements" | "and"
+                    | "or" => {}
+                    _ if record_id(word) && object == Object::Reference => incidental = Some(word),
+                    _ if record_id(word) => {
+                        let passive = words.get(i + 1..i + 3).is_some_and(|pair| {
+                            matches!(pair[0].to_ascii_lowercase().as_str(), "is" | "was")
+                                && matches!(
+                                    pair[1].to_ascii_lowercase().as_str(),
+                                    "retired" | "withdrawn" | "removed" | "deprecated" | "dropped"
+                                )
+                        });
+                        if object != Object::Direct && !passive {
+                            return Err(word.to_owned());
+                        }
+                        if !named.iter().any(|id| id == word) {
+                            named.push(word.to_owned());
+                        }
+                    }
+                    _ if object == Object::Direct => object = Object::Described,
+                    _ => {}
+                }
+            }
+        }
+        if named.is_empty()
+            && !directive
+            && let Some(reference) = incidental
+        {
+            return Err(reference.to_owned());
+        }
+        Ok(named)
     }
 
     fn findings(&self, index: usize) -> Vec<String> {

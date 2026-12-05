@@ -7,9 +7,8 @@
 //! - Reading accepts only a complete, valid grammar 11 pair; anything else is
 //!   a [`Refusal`], never an empty pair.
 //! - Markdown is a `Display` projection and is never parsed back.
-//! - `show spec` and `show design` read the pair a target holds; no verb
-//!   writes one yet, so the default CLI still drafts the grammar 10
-//!   [`Revision`](crate::revision::Revision).
+//! - `specify` stages the proposed pair; `show spec` and `show design` read
+//!   the pair a target holds.
 
 mod design;
 mod spec;
@@ -25,8 +24,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-pub use self::design::Design;
-pub use self::spec::Spec;
+pub use self::design::{Decision, Design};
+pub use self::spec::{Requirement, Scenario, Spec};
 use crate::revision::{AdrId, ReqId};
 
 // The grammar the pair is written and read under.
@@ -44,6 +43,35 @@ pub struct Pair {
 }
 
 impl Pair {
+    // The pair a new target starts from: no requirement and no decision.
+    pub const fn empty() -> Self {
+        Self {
+            spec: Spec {
+                emery: EMERY,
+                requirements: Vec::new(),
+            },
+            design: Design {
+                emery: EMERY,
+                decisions: Vec::new(),
+            },
+        }
+    }
+
+    // The pair of `spec` and `design`, held to the rules a read holds a
+    // pair to: one stamp, unique ids, filled records, and links that name
+    // stated requirements.
+    pub fn new(spec: Spec, design: Design) -> Result<Self, Refusal> {
+        let pair = Self { spec, design };
+        if pair.spec.emery != EMERY || pair.design.emery != EMERY {
+            return Err(Refusal::MixedGrammar {
+                spec: pair.spec.emery.to_string(),
+                design: pair.design.emery.to_string(),
+            });
+        }
+        pair.validate()?;
+        Ok(pair)
+    }
+
     // Reads the pair from each document's bytes, `None` where the document
     // is absent. Neither present is no pair; one alone is a missing
     // companion. Checks run in order: presence, JSON, the grammar stamps,
@@ -72,10 +100,6 @@ impl Pair {
 
     // The two documents as canonical JSON, pretty-printed in declaration
     // order with one trailing newline: the bytes stored and committed.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no verb writes the pair until #420; its tests do")
-    )]
     pub fn documents(&self) -> Result<[(Companion, String); 2], Error> {
         Ok([
             (Companion::Spec, canonical(&self.spec, Companion::Spec)?),

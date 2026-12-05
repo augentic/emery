@@ -13,7 +13,7 @@ use omnia_test::SeenFormat;
 use omnia_wasi_vcs::{Change, ChangeKind, Entry, Error, Merged, Rule, Strategy};
 use serde_json::{Value, json};
 use support::provider::{Provider, Rendezvous, builder_digest, cli};
-use support::store::{seed, stage, stage_amendment};
+use support::store::{seed, stage};
 use support::vcs::{HEAD, entry};
 use support::{cli_ok, fail};
 
@@ -52,8 +52,9 @@ const SPEC: &[u8] = include_bytes!("build/spec.json");
 const DESIGN: &[u8] = include_bytes!("build/design.json");
 const PLAN: &[u8] = include_bytes!("build/plan.json");
 const WIDE_PLAN: &[u8] = include_bytes!("build/wide-plan.json");
-// An amendment as `emery amend` stages one, read by a build for its kind alone.
-const AMENDMENT: &[u8] = include_bytes!("specify/6-amendment.json");
+// A grammar 11 pair as `specify` proposes one, which a build never reads.
+const PROPOSED_SPEC: &[u8] = include_bytes!("../design/order-export/proposed/spec.json");
+const PROPOSED_DESIGN: &[u8] = include_bytes!("../design/order-export/proposed/design.json");
 const SPEC_001: &str = include_str!("build/spec-001.md");
 const SPEC_002: &str = include_str!("build/spec-002.md");
 const DESIGN_MD: &str = include_str!("build/design.md");
@@ -131,7 +132,7 @@ fn script_heads(provider: &Provider, repo: &str, head: &str) {
     }
 }
 
-// Scripts `repo` as the repository `apply` created for the named target adapter.
+// Scripts `repo` as the repository the engine created for the named target adapter.
 fn init_target_repo(provider: &Provider, repo: &str) {
     provider.vcs.mark_ready(repo);
     script_heads(provider, repo, BASE);
@@ -1573,65 +1574,15 @@ async fn build_resumed_complete() {
     provider.vcs.assert_exhausted();
 }
 
-// A build reads the current revision and never the candidate `specify`
-// staged beside it: the candidate's plan is not built, the output names it
-// as staged and not sealed, and both slots stand as they were.
+// A build reads the current revision and never the proposal `specify`
+// staged for the target: the proposal is not built, the output names it,
+// and the slot stands as it was.
 #[tokio::test]
-async fn build_candidate_staged() {
+async fn build_proposal_staged() {
     let (provider, id) = planned();
-    let candidate = stage(&provider.storage, SPEC, DESIGN, WIDE_PLAN).await;
-    assert_ne!(candidate, id);
+    let proposal =
+        stage(&provider.storage, "builder", Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     // two runs, text then JSON, each resumed complete
-    for _ in 0..2 {
-        provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
-        provider.vcs.history(
-            ".",
-            LABELLED,
-            HEAD,
-            &[
-                entry("m:SLICE-002", &message(&id, ORDERS, "REQ-003, REQ-004", "REQ-003", HEAD, 2)),
-                entry(
-                    "m:SLICE-001",
-                    &message(&id, AUTHENTICATION, "REQ-001, REQ-002", "REQ-001, REQ-002", HEAD, 1),
-                ),
-                entry("sealed", &format!("Revision {id}\n\nRevision: {id}")),
-            ],
-        );
-    }
-    let before = provider.storage.snapshot().await;
-
-    let resp = cli_ok(&provider, &["emery", "build", "--config", PROJECT_CONFIG]).await;
-
-    let stdout = String::from_utf8_lossy(&resp.stdout);
-    assert_eq!(
-        stdout,
-        format!(
-            "built revision {id}\n  plan: 2 parts in 2 waves; budget 12 (adapter): 2 slices in 2 \
-             waves, widest 1\n  candidate {candidate} is staged and not sealed; `emery apply` \
-             seals it\n  base {HEAD}\n  resumed: SLICE-001, SLICE-002\n  result branch {BRANCH} at \
-             {LABELLED}\n"
-        ),
-        "the two-slice revision is built, not the three-slice candidate"
-    );
-    assert_eq!(provider.storage.snapshot().await, before, "a build writes nothing to either slot");
-
-    let resp =
-        cli_ok(&provider, &["emery", "--format", "json", "build", "--config", PROJECT_CONFIG])
-            .await;
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(envelope["revision"], id, "{envelope}");
-    assert_eq!(envelope["candidate"], json!({"id": candidate, "kind": "revision"}), "{envelope}");
-    assert!(provider.target.calls().is_empty(), "nothing to build");
-    provider.vcs.assert_exhausted();
-}
-
-// A staged amendment is no candidate `emery apply` seals: a build over one
-// names it as an amendment, for `emery show amendment` to review, and the
-// envelope carries its kind.
-#[tokio::test]
-async fn build_amendment_staged() {
-    let (provider, id) = planned();
-    let amendment = stage_amendment(&provider.storage, AMENDMENT).await;
     for _ in 0..2 {
         provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
         provider.vcs.history(
@@ -1656,18 +1607,19 @@ async fn build_amendment_staged() {
         String::from_utf8_lossy(&resp.stdout),
         format!(
             "built revision {id}\n  plan: 2 parts in 2 waves; budget 12 (adapter): 2 slices in 2 \
-             waves, widest 1\n  amendment {amendment} is staged; `emery show amendment` reviews \
-             it\n  base {HEAD}\n  resumed: SLICE-001, SLICE-002\n  result branch {BRANCH} at \
-             {LABELLED}\n"
-        )
+             waves, widest 1\n  proposal {proposal} is staged and not built; `emery show \
+             amendment` reviews it\n  base {HEAD}\n  resumed: SLICE-001, SLICE-002\n  result \
+             branch {BRANCH} at {LABELLED}\n"
+        ),
     );
-    assert_eq!(provider.storage.snapshot().await, before, "a build writes nothing to either slot");
+    assert_eq!(provider.storage.snapshot().await, before, "a build writes nothing to the slot");
 
     let resp =
         cli_ok(&provider, &["emery", "--format", "json", "build", "--config", PROJECT_CONFIG])
             .await;
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(envelope["candidate"], json!({"id": amendment, "kind": "amendment"}), "{envelope}");
+    assert_eq!(envelope["revision"], id, "{envelope}");
+    assert_eq!(envelope["candidate"], json!({"id": proposal}), "{envelope}");
     assert!(provider.target.calls().is_empty(), "nothing to build");
     provider.vcs.assert_exhausted();
 }
@@ -2136,7 +2088,7 @@ async fn build_named() {
         provider.vcs.calls().contains(&format!("label ./.emery/vcs/repos/shop emery/shop {HEAD}"))
     );
 
-    // the repository `apply` created is read under the same name, never created here
+    // the repository the engine created is read under the same name, never created here
     let config = provider.write_project(
         "tests/build/a26-named-local.toml",
         format!("[target]\nname = \"shop\"\nadapter = \"{BUILDER}\"\n"),
@@ -2394,8 +2346,8 @@ async fn build_no_revision() {
         .vcs
         .assert_subsequence(&project(HEAD)[..3], "the head's tree is read and nothing else");
 
-    // a new target holds none; a candidate staged and not sealed is no
-    // revision, and the refusal names it
+    // a new target holds none; a proposal staged for it is no revision, and
+    // the refusal names it
     let envelope =
         fail(&provider, &["emery", "build", "--config", CREATED_CONFIG], 2, "spec-not-generated")
             .await;
@@ -2410,18 +2362,19 @@ async fn build_no_revision() {
         envelope["hint"].as_str().is_some_and(|hint| hint.contains("emery specify")),
         "the hint names the way out: {envelope}"
     );
-    let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
+    let proposal =
+        stage(&provider.storage, "builder", None, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     let envelope =
         fail(&provider, &["emery", "build", "--config", CREATED_CONFIG], 2, "spec-not-generated")
             .await;
-    assert_message(&envelope, &format!("candidate `{candidate}` is staged and not sealed"));
+    assert_message(&envelope, &format!("proposal `{proposal}` is staged and not built"));
     assert!(
-        envelope["hint"].as_str().is_some_and(|hint| hint.contains("emery apply")),
-        "the hint names the seal: {envelope}"
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("emery show amendment")),
+        "the hint names the review: {envelope}"
     );
     assert!(provider.target.calls().is_empty(), "no slice is dispatched");
 
-    // a repository `apply` has not created yet holds none either, and the
+    // a repository the engine has not created yet holds none either, and the
     // build creates nothing
     for _ in 0..8 {
         provider.vcs.heads.script(TARGET_REPO, Err(Error::NotARepository));
@@ -2616,7 +2569,7 @@ async fn build_not_repository() {
 }
 
 // A build naming no repository, as one naming its adapter on the command
-// line does, builds into the one `apply` created under the target's name
+// line does, builds into the one the engine created under the target's name
 // and sealed the revision in: read from its head, the project directory
 // never read, nothing created. The adapter initialises the tree over that
 // commit, given a `.gitignore` of the engine's own directory where the

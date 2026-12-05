@@ -1,66 +1,84 @@
-# Retire requirements explicitly or by scope
+# Retire requirements and decisions explicitly or by scope
 
-This guide shows the two ways to remove obsolete requirements from a sealed specification during `emery amend`: explicitly via a prose source (`intent` or `documentation`) or automatically by whole-source scope (`scope = "whole"`) on a code adapter.
+This guide shows how to remove an obsolete requirement or design decision from a target's specification with `emery specify`: explicitly through a source that states the withdrawal, or by whole-source scope (`scope = "whole"`) on a behaviour adapter.
 
 ## Contents
 
 - [Choose the right retirement method](#choose-the-right-retirement-method)
-- [Method 1: Retire explicitly with an `intent` or `documentation` source](#method-1-retire-explicitly-with-an-intent-or-documentation-source)
+- [Method 1: Retire a requirement explicitly](#method-1-retire-a-requirement-explicitly)
   - [Fix `retire-unmatched` errors](#fix-retire-unmatched-errors)
-- [Method 2: Retire automatically with `scope = "whole"` on code sources](#method-2-retire-automatically-with-scope--whole-on-code-sources)
+- [Method 2: Withdraw a design decision](#method-2-withdraw-a-design-decision)
+- [Method 3: Retire automatically with `scope = "whole"` on code sources](#method-3-retire-automatically-with-scope--whole-on-code-sources)
   - [Important rule: stem coverage in `scope = "whole"`](#important-rule-stem-coverage-in-scope--whole)
-- [What happens to the design and build plan when requirements retire](#what-happens-to-the-design-and-build-plan-when-requirements-retire)
+- [What happens to the design when requirements retire](#what-happens-to-the-design-when-requirements-retire)
 - [See also](#see-also)
 
 ---
 
 ## Choose the right retirement method
 
-During [`emery amend`](../reference/cli/amend.md), omitting a requirement from a default (`scope = "delta"`) source does **not** delete it—untouched requirements stay `unchanged`. To withdraw an existing requirement, use one of two mechanisms:
+Against an existing pair, a requirement a source does not mention stays as it is, byte for byte. To withdraw one, use one of these:
 
 | Method | Best when | Adapter types |
 | --- | --- | --- |
-| **Explicit withdrawal (`retire` claim)** | You are amending via `--description`, an `emery:intent` prompt, or an RFC/changelog document that states a feature is being removed. | Prose adapters (`emery:intent`, `emery:documentation`) |
-| **Whole-source silence (`scope = "whole"`)** | You removed a handler or behaviour from your TypeScript/Python codebase and want the specification synced to what the codebase still implements under that stem. | Behaviour adapters (`emery:typescript`, `emery:python`) |
+| **Explicit withdrawal (`retire` claim)** | An `--description`, an `emery:intent` prompt, or an RFC or changelog states that a behaviour is removed. | Prose adapters (`emery:intent`, `emery:documentation`) |
+| **Decision withdrawal** | A source withdraws a design decision, naming it by ID, while the behaviour it governed stands. | Prose adapters |
+| **Whole-source silence (`scope = "whole"`)** | You removed a handler or behaviour from your codebase and want the specification to follow what the code still implements under that stem. | Behaviour adapters (`emery:typescript`, `emery:python`) |
 
 ---
 
-## Method 1: Retire explicitly with an `intent` or `documentation` source
+## Method 1: Retire a requirement explicitly
 
-Prose adapters (`emery:intent` and `emery:documentation`) emit a `retire` claim whenever a passage explicitly withdraws a behaviour.
+Prose adapters emit a `retire` claim whenever a passage explicitly withdraws a behaviour. Check the requirement in `emery show spec` first (for example, `orders.export-csv` under `REQ-001`), then put the withdrawal in a change file that names only the source:
 
-First, check the existing requirement's subject ID in `emery show spec` (for example, `orders.export-csv` under `REQ-004`). Then pass an inline description or Markdown document stating that the behaviour is withdrawn:
-
-```bash
-emery amend --config \
-  --description "emery:intent@0.39.0=Retire orders.export-csv: CSV order export is removed."
+```toml
+# changes/retire-csv.toml
+[[source]]
+name = "intent"
+adapter = "emery:intent@0.39.0"
+description = "Retire CSV order export."
 ```
 
-Review the staged amendment:
-
 ```bash
+emery specify --config changes/retire-csv.toml
 emery show amendment
 ```
 
-Under `## Retired`, you will see `REQ-004: orders.export-csv [retired]` with its withdrawn statement. Seal it with `emery apply`.
+The change file inherits the project's `[target]`. The proposal leaves `REQ-001` out, and every other requirement stands as it was. The JSON of `emery show amendment` cites the `retire` claim under `REQ-001`.
 
 > [!NOTE]
-> If a prose passage withdraws a behaviour *and* replaces it with a new behaviour under the same subject (or if one source emits both a `retire` claim and a `requirement` claim with the same ID), Emery treats it as a restatement (`changed`), never a self-conflict.
+> If one source withdraws a behaviour *and* restates it under the same claim ID, Emery reads the restatement and passes the withdrawal over, never a self-conflict.
 
 ### Fix `retire-unmatched` errors
 
-If a `retire` claim does not match any existing requirement in the current revision, `emery amend` fails with `retire-unmatched` (exit `1`):
+If a `retire` claim matches no requirement of the current specification, the run fails with `retire-unmatched` (exit `1`) and stages nothing:
 
 ```text
-error retire-unmatched: retire claim `orders.csv` from `intent` matched no requirement in the current specification
-  hint: compare the claim's id against `emery show spec` and remove or reword the withdrawal
+error retire-unmatched: retire `orders.csv` from `intent` withdraws a behaviour no requirement of the current specification states
+  hint: compare the claim against `emery show spec` and `emery show design`, then remove or reword the withdrawal
 ```
 
-Run `emery show spec` to check the exact `<stem>.<behaviour>` subject ID of the requirement you want to withdraw, and name that subject in your prompt or document.
+Run `emery show spec` to check the requirement you meant, and name that behaviour in your prompt or document. If two standing requirements share the subject the withdrawal names, the run is refused with `proposal-unresolved`, listing both IDs, rather than choosing one.
 
 ---
 
-## Method 2: Retire automatically with `scope = "whole"` on code sources
+## Method 2: Withdraw a design decision
+
+A `retire` claim whose statement names one decision by ID withdraws that decision and leaves the behaviour standing:
+
+```toml
+# changes/withdraw-adr.toml
+[[source]]
+name = "intent"
+adapter = "emery:intent@0.39.0"
+description = "Withdraw ADR-001, the JSON order export response decision."
+```
+
+The claim's ID is the source's own (for example, `orders.export-response`), never the decision's. The statement may name the technology the decision chose. A withdrawal naming a decision the design does not hold is `retire-unmatched`; one naming two decisions is `proposal-unresolved`.
+
+---
+
+## Method 3: Retire automatically with `scope = "whole"` on code sources
 
 When extracting from a codebase with `emery:typescript` or `emery:python`, deleted code leaves no trace for the adapter to emit a `retire` claim from. Instead, set `scope = "whole"` on that `[[source]]` entry in `emery.toml`:
 
@@ -76,37 +94,31 @@ adapter = "emery:omnia@0.39.0"
 repository = "."
 ```
 
-When you run `emery amend`:
+When you run `emery specify`:
 
 1. `orders-service` extracts all current `requirement` claims from `src/`.
 2. Emery collects every stem (`<stem>.*`) covered by at least one `requirement` claim emitted by `orders-service` (for example, `orders`).
-3. Any existing requirement in the current revision under `orders.*` that remains `unchanged` (matched by no change claim from any source) is automatically retired with the note:
-   ``Note: retired by scope: `orders-service` was read whole and states nothing under `orders`.``
+3. Any existing requirement under `orders.*` that no claim of any source touched is retired, cited by `orders-service`.
 
 ### Important rule: stem coverage in `scope = "whole"`
 
 `scope = "whole"` only retires untouched requirements under stems where that behaviour source emitted **at least one** `requirement` claim during the run.
 
-- This protects requirements belonging to *other* stems (such as `billing.*` or `audit.*` owned by other sources) from being accidentally wiped out when `orders-service` is read whole.
-- Consequently, if you delete an **entire stem** from your codebase so the adapter emits zero `requirement` claims under that stem, `scope = "whole"` will not retire that stem's requirements. Use Method 1 (`--description` with `emery:intent`) to explicitly retire the removed stem.
+- This protects requirements belonging to *other* stems (such as `billing.*` or `audit.*` owned by other sources) from being wiped out when `orders-service` is read whole.
+- Consequently, if you delete an **entire stem** from your codebase so the adapter emits no `requirement` claim under it, `scope = "whole"` will not retire that stem's requirements. Use Method 1 to retire them explicitly.
 
-*(Setting `scope = "whole"` on a prose source like `emery:documentation` or `emery:intent` has no effect—prose sources only retire requirements through explicit `retire` claims.)*
+*(Setting `scope = "whole"` on a prose source like `emery:documentation` or `emery:intent` has no effect: prose sources only retire through explicit `retire` claims.)*
 
 ---
 
-## What happens to the design and build plan when requirements retire
+## What happens to the design when requirements retire
 
-When `emery amend` retires a requirement:
-
-- **Specification (`spec.json`):** The requirement is removed completely. Remaining requirements keep their existing `REQ-NNN` IDs without renumbering.
-- **Build plan (`plan.json`):** The retired `REQ-NNN` is removed from its part.
-  - If the part still holds other requirements, it stays in the plan (marked `(brief kept)` unless a slicing turn also ran).
-  - If the part has no requirements left, the part is removed from `plan.json`, any parts that depended on it are re-wired to its dependencies, and any domain data types owned by that emptied part are removed from `design.json`.
-- **Design (`design.json`):** If any paragraph in `design.json` cited the retired `REQ-NNN`, Emery opens a `design-draft` (`DesignAmend`) turn to update or remove the outdated design prose.
+- **Specification (`spec.json`):** The requirement is left out. Remaining requirements keep their `REQ-NNN` IDs without renumbering, and the retired ID is never given to another requirement.
+- **Design (`design.json`):** A decision's link to the retired requirement is dropped. A decision whose last governed requirement retires is retired with it, unless a `decision` claim of the same run sets its links again.
 
 ---
 
 ## See also
 
-- [`emery amend` CLI reference](../reference/cli/amend.md) — change classes, `scope = "whole"`, and limits.
-- [Evolving a specification with `emery amend`](../tutorials/amending-a-spec.md) — step-by-step amendment tutorial.
+- [`emery specify` CLI reference](../reference/cli/specify.md) — what a proposal changes and keeps, and when nothing is proposed.
+- [Glossary: retire claim](../glossary.md#retire-claim-and-whole-scope-retirement) — the retirement rules in brief.

@@ -11,8 +11,6 @@ This page defines the canonical JSON output schemas, exit codes, recovery error 
 - [Text-mode style](#text-mode-style)
 - [Command output schemas](#command-output-schemas)
   - [`emery specify`](#emery-specify)
-  - [`emery amend`](#emery-amend)
-  - [`emery apply`](#emery-apply)
   - [`emery build`](#emery-build)
   - [`emery show <spec|design|plan|schedule|amendment>`](#emery-show-specdesignplanscheduleamendment)
   - [`emery completions <shell>`](#emery-completions-shell)
@@ -65,32 +63,31 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 
 | `error` discriminant | Exit | Raised by | When it occurs |
 | --- | --- | --- | --- |
-| `specify-source-required` | `1` | `specify`, `amend` | No sources passed on the CLI and no `emery.toml` found. |
-| `build-target-required` | `1` | `specify --apply`, `amend`, `apply`, `build`, `show` | No `[target]` table available for a command that reads or seals the target repository. |
-| `adapter-reference` | `1` | `specify`, `amend`, `build` | Adapter string is not an exact `namespace:name@version` package reference. |
-| `unsupported-version` | `1` | `specify`, `amend`, `build` | Adapter component requires a newer `emery-version` than this binary supports. |
-| `amendment-pending` | `1` | `specify`, `amend`, `show --staged` | An unsealed amendment blocks `specify` / `show --staged`, or an unsealed candidate blocks `amend`. |
-| `proposal-stale` | `1` | `apply`, `specify --apply`, `amend --apply`, `build` | The staged item was drafted for another target, or the target's commit or result branch moved since it was staged, or the amendment's base is no longer current at its commit; the item stays staged. Or another run moved the result branch, or gave the repository the engine creates a commit, after this run read it, so a seal or a verified wave does not land. |
-| `checkout-ahead` | `1` | `specify`, `amend`, `apply`, `build` | The repository's head (`HEAD`, or `origin/HEAD` for a clone) holds commits the result branch `emery/<target>` lacks, the tip among its ancestors. The message names both refs and both commits. |
-| `checkout-diverged` | `1` | `specify`, `amend`, `apply`, `build` | The repository's head and the result branch each hold commits the other lacks. The message names both refs and both commits. |
-| `target-unmanaged` | `1` | `specify`, `apply`, `amend`, `build`, `show` | The commit the target resolves to holds code and no `spec/`, so the target is neither new nor holds a specification. |
-| `spec-legacy` | `1` | `specify`, `apply` | The commit holds grammar 10 documents, which are never adopted as a grammar 11 pair, however they were sealed or built. |
+| `specify-source-required` | `1` | `specify` | No sources passed on the CLI and no `emery.toml` found. |
+| `build-target-required` | `1` | `specify`, `build`, `show` | No `[target]` table in the file read or the project-root `emery.toml`, or no target adapter for `build`. |
+| `adapter-reference` | `1` | `specify`, `build` | Adapter string is not an exact `namespace:name@version` package reference. |
+| `unsupported-version` | `1` | `specify`, `build` | Adapter component requires a newer `emery-version` than this binary supports. |
+| `proposal-unresolved` | `1` | `specify` | The sources leave the proposal unresolved: sources tied at the top rank disagree, a claim could revise or withdraw two standing records, or a scenario states no outcome a source evidences. The message names every item; nothing is staged. |
+| `proposal-stale` | `1` | `build` | Another run moved the result branch after this run read it, so a verified wave does not land. |
+| `checkout-ahead` | `1` | `specify`, `build` | The repository's head (`HEAD`, or `origin/HEAD` for a clone) holds commits the result branch `emery/<target>` lacks, the tip among its ancestors. The message names both refs and both commits. |
+| `checkout-diverged` | `1` | `specify`, `build` | The repository's head and the result branch each hold commits the other lacks. The message names both refs and both commits. |
+| `target-unmanaged` | `1` | `specify`, `build`, `show` | The commit the target resolves to holds code and no `spec/`, so the target is neither new nor holds a specification. |
+| `spec-legacy` | `1` | `specify` | The commit holds grammar 10 documents, which are never amended in place or adopted as a grammar 11 pair, however they were sealed or built. |
 | `spec-incomplete` | `1` | All verbs reading the target | `spec/` holds one document of the grammar 11 pair without its companion. |
 | `spec-malformed` | `1` | All verbs reading the target | A pair document does not read, or a record or link breaks the pair's rules. |
 | `spec-unsupported` | `1` | All verbs reading the target | A pair document carries a grammar this binary does not read, or the two carry different grammars. |
 | `spec-ambiguous` | `1` | All verbs reading the target | `spec/` holds something beside the pair (a grammar 10 file left over, any other file), holds files and no pair, or `spec` or a document is not a regular file. |
-| `retire-unmatched` | `1` | `amend` | A `retire` claim failed to match any existing requirement in the current revision. |
-| `spec-outdated` | `1` | `apply`, `show --staged` | The staged item uses another `emery` grammar stamp than this binary supports. |
+| `retire-unmatched` | `1` | `specify` | A `retire` claim matches no standing requirement, or names a decision the current design does not hold. |
 | `spec-mismatch` | `1` | All verbs reading the target | Grammar 10 documents at the target's commit read as no one revision: tampered JSON, or hand-merged conflict state. |
-| `repository-required` | `1` | `specify`, `amend`, `apply`, `build`, `show` | `[target] repository = "."` is set, but the project directory is not a Git repository. |
-| `base-not-sealed` | `1` | `specify`, `apply`, `build` | `specify` or `apply` needs a root commit in the project checkout (`repository = "."`), which Emery never creates; or `build` found uncommitted changes outside `.emery/`. |
+| `repository-required` | `1` | `specify`, `build`, `show` | `[target] repository = "."` is set, but the project directory is not a Git repository. |
+| `base-not-sealed` | `1` | `specify`, `build` | `specify` found a project checkout (`repository = "."`) with no commit, which Emery never creates; or `build` found uncommitted changes outside `.emery/`. |
 | `merge-unresolved` | `1` | `build` | Slice merge conflicted on a deleted/non-text path or AI merge resolution exhausted its rounds. |
 | `verify-failed` | `1` | `build` | Wave verification (`Task::Verify`) returned `passed: false`. |
-| `secret-detected` | `1` | `apply`, `build` | Secret gate caught a credential filename or token pattern in pending changes. |
+| `secret-detected` | `1` | `build` | Secret gate caught a credential filename or token pattern in pending changes. |
 | `spec-rewritten` | `1` | `build` | A build or verification step modified files under root-level `spec/`. |
-| `spec-not-generated` | `2` | `amend`, `build`, `show` | The target is new: its repository is absent or has no commit. |
-| `nothing-staged` | `2` | `apply`, `show --staged`, `show amendment` | No candidate or amendment is currently staged in `.emery/storage/`. |
-| `revision-not-found` | `2` | `specify`, `amend`, `apply`, `build`, `show` | Remote Git repository URL or `revision` ref could not be found. |
+| `spec-not-generated` | `2` | `build`, `show` | The target is new: its repository is absent or has no commit. The message names a proposal staged for it. |
+| `nothing-staged` | `2` | `show amendment` | No proposal is staged for the target. |
+| `revision-not-found` | `2` | `specify`, `build`, `show` | Remote Git repository URL or `revision` ref could not be found. |
 
 ---
 
@@ -127,8 +124,8 @@ error[specify-source-required]: no sources
 
 All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 
-- **Result line first (lowercase, verb-first, no trailing period):** `staged candidate 9f8e7d6c…`, `sealed revision 9f8e7d6c… on emery/shop at 4e5f6a7b`.
-- **Two-space indented detail lines:** `  plan: 3 parts in 2 waves, widest 2`.
+- **Result line first (lowercase, no trailing period):** `proposal 2c9f41d0… staged for target shop`, `built revision 9f8e7d6c…`.
+- **Two-space indented detail lines:** `  base 9f8e7d6c on emery/shop`.
 - **Explicit empty states:** Every empty state prints a lowercase line rather than silence.
 - **Exception (`emery show`):** `emery show` outputs the raw Markdown projection alone with no status header so `emery show spec > spec.md` writes a clean Markdown file.
 
@@ -140,9 +137,11 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 
 ```json
 {
-  "revision": "9f8e7d6c…",
-  "waves": [["PART-001", "PART-003"], ["PART-002"]],
-  "staged": true,
+  "target": "shop",
+  "branch": "emery/shop",
+  "base": "9f8e7d6c…",
+  "result": "9f8e7d6c…",
+  "proposal": "2c9f41d0…",
   "repositories": [
     { "source": "upstream-api", "repository": "https://github.com/acme/api.git", "revision": "v2.3.0", "commit": "4e5f6a7b…" }
   ]
@@ -151,87 +150,12 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 
 | Field | Type | Presence | Description |
 | --- | --- | --- | --- |
-| `revision` | `string` | Always | Content-addressed SHA-256 ID of the three candidate documents. |
-| `waves` | `string[][]` | Always | Dependency waves of `PART-NNN` IDs in build order. |
-| `staged` | `boolean` | Always | `true` when staged in `.emery/storage/`; `false` when `--apply` sealed it. |
+| `target` | `string` | Always | The target the proposal is for. |
+| `branch` | `string` | Always | The target's result branch, `emery/<target>`. |
+| `base` | `string` | Optional | The commit the proposal was drafted over. Omitted for a new target with no commit. |
+| `result` | `string` | Optional | Where the result branch stood. Omitted before the branch exists. |
+| `proposal` | `string` | Optional | The staged proposal's ID: a SHA-256 over the target, the base commit, and both documents. Omitted when the sources change nothing and nothing is staged. |
 | `repositories` | `object[]` | Optional | Remote Git sources read (`{ source, repository, revision, commit }`). Omitted when empty. |
-| `applied` | `ApplyOutput` | Optional | Present only when `--apply` sealed the candidate (see [`emery apply`](#emery-apply)). |
-
----
-
-### `emery amend`
-
-```json
-{
-  "amendment": "e5378831…",
-  "staged": true,
-  "base": { "revision": "9f8e7d6c…", "commit": "4e5f6a7b…" },
-  "tally": { "added": 1, "changed": 1, "retired": 1, "conflict": 0, "unchanged": 4, "by-scope": 1 },
-  "stems": ["access", "orders", "session"],
-  "sections": { "preamble": false, "added": ["apis"], "removed": [], "changed": ["overview"] },
-  "parts": [
-    { "id": "PART-002", "name": "orders", "class": "changed", "brief": "kept" },
-    { "id": "PART-004", "name": "access", "class": "added", "brief": "redrafted" }
-  ]
-}
-```
-
-| Field | Type | Presence | Description |
-| --- | --- | --- | --- |
-| `amendment` | `string` | Optional | Content-addressed SHA-256 ID of the staged `Amendment` (omitted when the change is a no-op). |
-| `staged` | `boolean` | Always | `true` when the amendment stands staged; `false` when nothing changed or `--apply` sealed it. |
-| `base` | `{ revision, commit }` | Always | Revision ID and Git commit SHA the amendment was prepared against. |
-| `tally` | `object` | Always | `{ added, changed, retired, conflict, unchanged, by-scope }` counts. |
-| `conflicts` | `string[]` | Optional | Subject IDs of requirements in `conflict`, in `ReqId` order (omitted when empty). |
-| `stems` | `string[]` | Optional | Sorted unique stems touched by non-`unchanged` requirements (omitted when empty). |
-| `sections` | `DesignDiff` | Optional | `{ preamble, added, removed, changed }` over design section kinds (omitted when design is unchanged). |
-| `parts` | `PartChange[]` | Optional | `{ id, name, class, brief }` for each `added`, `changed`, or `removed` part, where `brief` is `"redrafted"` or `"kept"` (omitted when empty). |
-| `repositories` | `object[]` | Optional | Remote Git sources read (`{ source, repository, revision, commit }`). Omitted when empty. |
-| `applied` | `ApplyOutput` | Optional | Present only when `--apply` sealed the amendment (see [`emery apply`](#emery-apply)). |
-
----
-
-### `emery apply`
-
-```json
-{
-  "revision": "9f8e7d6c…",
-  "parent": "1a2b3c4d…",
-  "commit": "4e5f6a7b…",
-  "branch": "emery/shop",
-  "repository": "./.emery/vcs/repos/shop",
-  "kind": "amendment",
-  "amendment": "e5378831…",
-  "diff": {
-    "from": "1a2b3c4d…",
-    "spec": {
-      "preamble": false,
-      "added": [],
-      "removed": [],
-      "retired": [{ "id": "REQ-004", "subject": "orders.export", "statement": "…" }],
-      "changed": [{ "id": "REQ-002", "subject": "session.timeout", "fields": ["body", "scenarios"] }]
-    },
-    "design": { "preamble": false, "added": [], "removed": [], "changed": [] },
-    "plan": {
-      "preamble": false,
-      "added": [],
-      "removed": [],
-      "changed": [{ "id": "PART-002", "name": "orders", "fields": ["requirements"] }]
-    }
-  }
-}
-```
-
-| Field | Type | Presence | Description |
-| --- | --- | --- | --- |
-| `revision` | `string` | Always | SHA-256 ID of the sealed revision. |
-| `parent` | `string` | Optional | SHA-256 ID of the revision an amendment amends (omitted for a candidate, which bootstraps a new target). |
-| `commit` | `string` | Always | Commit SHA of the `Revision <id>` commit. |
-| `branch` | `string` | Always | The target's result branch, `emery/<target>`, now pointing at `commit`. |
-| `repository` | `string` | Always | Target repository path (`"."` or `"./.emery/vcs/repos/<name>"`). |
-| `kind` | `"revision"` \| `"amendment"` | Always | Which staged item kind was sealed. |
-| `amendment` | `string` | Optional | SHA-256 ID of the sealed amendment (present only when `kind == "amendment"`). |
-| `diff` | `Diff` | Optional | Diff against the revision an amendment amends (omitted for a candidate): `{ from, spec, design, plan }`. `spec` is `{ preamble, added, removed, retired, changed }`, requirements matched by `id` alone, `retired` holding withdrawn `{ id, subject, statement }` entries. `design` is `{ preamble, added, removed, changed }` over kebab-case section kinds; `plan` the same over parts (`{ id, name }`, with `fields` on `changed` entries). |
 
 ---
 
@@ -324,7 +248,7 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | `parts` | `string[][]` | Always | Dependency waves of `PART-NNN` IDs from the sealed plan. |
 | `schedule` | `ScheduledSlice[]` | Always | Slices in schedule order (`{ id, part, name, index, count, requirements, types, over-budget }`; `types` omitted when empty). |
 | `waves` | `string[][]` | Always | Dependency waves of `SLICE-NNN` IDs. |
-| `candidate` | `{ id, kind }` | Optional | Unsealed candidate (`"revision"`) or amendment (`"amendment"`) standing in `.emery/storage/` that was ignored by the build. |
+| `candidate` | `{ id }` | Optional | The proposal staged for the target, which the build did not read. |
 | `base` | `string` | Always | Base commit SHA the build started from. |
 | `repository` | `string` | Always | Target repository path (`"."` or `"./.emery/vcs/repos/<name>"`). |
 | `initialised` | `{ commit, paths }` | Optional | `Initialise` commit SHA and sorted relative file paths scaffolded during `Task::Init` on this run. |
@@ -376,9 +300,9 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `revision` | `string` | SHA-256 ID of the revision, staged candidate (`--staged`), or staged amendment (`amendment`); for the `spec` or `design` of a grammar 11 pair, the commit the pair was read at. |
+| `revision` | `string` | SHA-256 ID of a grammar 10 revision; for the `spec` or `design` of a grammar 11 pair, the commit the pair was read at; for `amendment`, the proposal's ID. |
 | `body` | `string` | Rendered Markdown projection (identical to `text` mode output). |
-| `document` | `Spec` \| `Design` \| `Plan` \| `Schedule` \| `Amendment` | Stored or projected JSON document structure, detailed in the tables below; for a grammar 11 pair, the pair's `spec.json` or `design.json` as committed. |
+| `document` | `Spec` \| `Design` \| `Plan` \| `Schedule` \| proposal | Stored or projected JSON document structure, detailed in the tables below; for a grammar 11 pair, the pair's `spec.json` or `design.json` as committed. |
 
 #### `document` schema by artifact
 
@@ -388,7 +312,7 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | `design` | `emery` (`u32`), `parent` (`string \| null`), `preamble` (`string[]`), `sections` (`Section[]`) | Each `Section` has `kind` (`"overview"` \| `"domain-model"` \| `"apis"` \| `"technical-logic"` \| `"ui-layout"` \| `"observability"`) and `blocks` (`{ "text": "<paragraph>" }` or `{ "type": { "key", "signature", "role": "data" \| "mechanism" } }`). |
 | `plan` | `emery` (`u32`), `parent` (`string \| null`), `preamble` (`string[]`), `parts` (`Part[]`) | Each `Part` has `id` (`PART-NNN`), `name`, `requirements` (`REQ-NNN[]`), `types` (`string[]` of owned `data` type keys), `uses` (`string[]` of `data` type keys used without owning), `depends-on` (`PART-NNN[]`, engine-derived), and `brief` (`string[]`). |
 | `schedule` | `budget` (`usize`), `source` (`"flag"` \| `"config"` \| `"adapter"` \| `"default"`), `slices` (`ScheduledSlice[]`), `waves` (`SLICE-NNN[][]`), `over-budget` (`SLICE-NNN[]`) | Each `ScheduledSlice` has `id` (`SLICE-NNN`), `part` (`PART-NNN`), `name`, `index` (`u32`), `count` (`u32`), `requirements` (`REQ-NNN[]`), `types` (`string[]`, omitted when empty), and `over-budget` (`bool`). |
-| `amendment` | `emery` (`u32`), `base` (`{ revision, commit }`), `changes` (`Change[]`), `spec` (`Spec`), `design` (`Design`), `plan` (`Plan`), `sections` (`DesignDiff`), `parts` (`PartChange[]`) | Each `Change` has `id` (`REQ-NNN`), `subject`, `class` (`"added"` \| `"changed"` \| `"retired"` \| `"conflict"` \| `"unchanged"`), `before` (`string \| null`), `after` (`string \| null`), `sources` (`{ source, claim, path }[]`), and `scope` (`string \| null`, populated when retired via `scope = "whole"`). |
+| `amendment` | `target` (`string`), `base` (`{ commit, result }`, each `string \| null`), `spec` (grammar 11 `Spec`), `design` (grammar 11 `Design`), `citations` (`{ <record id>: { source, claim, path }[] }`) | The `spec` is `{ emery: 11, requirements }`, each requirement `{ id, subject, statement, trigger?, scenarios: { given, when, then }[] }`; the `design` is `{ emery: 11, decisions }`, each decision `{ id, title, requirements, context, decision }`. A citation explains a record the proposal adds, changes, or retires. |
 
 ---
 

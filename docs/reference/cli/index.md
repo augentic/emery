@@ -28,11 +28,9 @@ Every `emery` subcommand accepts these global options:
 
 | Command | Summary |
 | --- | --- |
-| [`emery specify`](specify.md) | Extract claims from sources, synthesize `spec`, `design`, and `plan`, and stage a candidate revision for a new target (`--apply` seals it). |
-| [`emery amend`](amend.md) | Match change sources against the existing requirements in the current revision and stage an incremental `Amendment` (`--apply` seals it). |
-| [`emery apply`](apply.md) | Seal the currently staged candidate or amendment into the target Git repository under `spec/` on its result branch `emery/<target>`. |
+| [`emery specify`](specify.md) | Propose a target's next `spec.json` and `design.json` from its sources, changing only what they support, and stage the proposal for the target. |
 | [`emery build`](build.md) | Build the sealed plan in dependency waves through a target adapter, merging and verifying each wave onto the result branch `emery/<target>`. |
-| [`emery show`](show.md) | Render `spec`, `design`, `plan`, `schedule`, or `amendment` from the current revision or staging area as Markdown or JSON. |
+| [`emery show`](show.md) | Render `spec`, `design`, `plan`, or `schedule` from what is current for a target, or the proposal staged for it as `amendment`, as Markdown or JSON. |
 | `emery completions <shell>` | Print a shell-completion script (`bash`, `zsh`, `fish`, `elvish`, `powershell`) to `stdout`. |
 
 ## CLI conventions
@@ -40,4 +38,4 @@ Every `emery` subcommand accepts these global options:
 - **Streams:** Semantic command output (text or JSON) is written to `stdout`. Error envelopes and live tracing logs are written to `stderr`.
 - **Adapter references:** Every adapter is named by an exact package reference `namespace:name@version`, loaded from `~/.emery/adapters` and fetched automatically for the `emery` namespace on first use (see [Adapters](../adapters.md)).
 - **Configuration:** Project sources and target settings live in [`emery.toml`](../config.md).
-- **State integrity:** Never edit `.emery/storage/` or the root-level `spec/` directory in your target repository by hand. Always use `emery specify`, `emery amend`, and `emery apply` (see [Revision lifecycle](../../explanation/revision-lifecycle.md)).
+- **State integrity:** Never edit `.emery/storage/` or the root-level `spec/` directory in your target repository by hand. Always use `emery specify` (see [Revision lifecycle](../../explanation/revision-lifecycle.md)).

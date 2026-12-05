@@ -4,7 +4,7 @@
 [License: MIT OR Apache-2.0](#license)
 [Docs](https://emery.augentic.io/)
 
-Emery reconciles intent, documentation, and existing code into reviewable specifications, architectural designs, and dependency-ordered build plans. This page introduces the `emery` command-line interface (CLI) for developers and operators, with a five-command quickstart and links to the full documentation.
+Emery reconciles intent, documentation, and existing code into reviewable specifications and design decisions, and builds them. This page introduces the `emery` command-line interface (CLI) for developers and operators, with a five-command quickstart and links to the full documentation.
 
 ## Contents
 
@@ -18,41 +18,37 @@ Emery reconciles intent, documentation, and existing code into reviewable specif
 
 ## Quickstart in 5 commands
 
-Emery turns scattered project inputs into three Git-tracked JSON documents (`spec.json`, `design.json`, and `plan.json`) and builds them through WebAssembly (Wasm) adapters:
+Emery turns scattered project inputs into a Git-tracked specification and design (`spec.json` and `design.json`), proposed and reviewed one change at a time, and builds through WebAssembly (Wasm) adapters:
 
 ```bash
-# 1. Extract claims from configured sources and stage a candidate revision
+# 1. Propose the target's spec.json and design.json from its sources
 emery specify --config
 
-# 2. Review the staged specification (or design / plan) as Markdown
-emery show spec --staged
+# 2. Review the proposal
+emery show amendment
 
-# 3. Seal the staged candidate to the target Git repository under spec/ on branch emery/<target>
-emery apply
+# 3. Propose a change from a change file, which inherits the project's target
+emery specify --config changes/cancel-order.toml
 
-# 4. Build the sealed plan wave by wave through the target adapter
+# 4. Read what is current for the target
+emery show spec
+
+# 5. Build a grammar 10 revision's plan wave by wave through the target adapter
 emery build
-
-# 5. Stage an incremental change against the sealed revision (review with `emery show amendment`)
-emery amend --description emery:intent@0.39.0="Add order cancellation" --config
 ```
 
 ## CLI overview
 
 | Command | Purpose |
 | --- | --- |
-| `emery specify <adapter>...` | Extracts typed claims from source adapters, reconciles requirements by authority rank, synthesises the specification, design, and build plan, and stages the candidate revision. Pass `--apply` to seal in the same run. For a new target, omit `[target] repository` so Emery can make the first commit in its own repository. |
-| `emery amend <adapter>...` | Matches change sources against the existing requirements in the current revision and stages an incremental `Amendment` (classifying each requirement as `added`, `changed`, `retired`, `conflict`, or `unchanged`). Pass `--apply` to seal in the same run. |
-| `emery apply` | Commits ("seals") the currently staged candidate or amendment to the target Git repository under `spec/` on the target's result branch `emery/<target>`, then clears the staging area. |
-| `emery build [<adapter>]` | Cuts the sealed plan's parts into budget-sized slices (`--budget`), builds them in dependency waves inside isolated Git worktrees, verifies each integrated wave, and advances the result branch `emery/<target>`. |
-| `emery show <spec\|design\|plan\|schedule\|amendment>` | Renders an artifact from the current revision, the staged candidate (`--staged`), the build schedule (`schedule`), or the staged amendment (`amendment`) as Markdown or JSON (`--format json`). |
+| `emery specify <adapter>...` | Proposes a target's next `spec.json` and `design.json` from its sources: requirements and decisions matched by record and ranked by authority, only what the sources support changed, both documents staged for the target. The target comes from the file read or the project's `emery.toml`; a new target omits `[target] repository`. |
+| `emery build [<adapter>]` | Cuts a grammar 10 revision's plan parts into budget-sized slices (`--budget`), builds them in dependency waves inside isolated Git worktrees, verifies each integrated wave, and advances the result branch `emery/<target>`. |
+| `emery show <spec\|design\|plan\|schedule\|amendment>` | Renders what is current for the target, the build schedule (`schedule`), or the proposal staged for it (`amendment`) as Markdown or JSON (`--format json`). |
 | `emery completions <shell>` | Prints shell auto-completion scripts for `bash`, `elvish`, `fish`, `powershell`, or `zsh`. |
 
 In Cursor, the [`plugins/emery`](plugins/emery/README.md) plugin wraps the core workflow:
 
-- `/emery:specify` runs `emery specify`, renders the staged candidate, and offers to seal it.
-- `/emery:amend` runs `emery amend`, reports the change counts, and offers `emery show amendment` and `emery apply`.
-- `/emery:apply` seals the staged candidate or amendment and reports the commit, result branch, and parent revision.
+- `/emery:specify` runs `emery specify` and renders the proposal through `emery show amendment`.
 - `/emery:build` runs `emery build` and reports the result branch `emery/<target>` it moved.
 
 ## Installation

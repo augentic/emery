@@ -28,7 +28,5 @@ cp target/wasm32-wasip3/release/examples/target.wasm ~/.emery/adapters/example_t
 
 Step-by-step walkthroughs and explanations using these examples live in the documentation book ([`docs/`](../docs/index.md)):
 
-- **[Your first specification and build](../docs/tutorials/quickstart.md):** Install `cursor-sdk-bridge`, configure a scratch project with these mock adapters, and run `emery specify`, `emery show`, `emery apply`, and `emery build`.
-- **[Evolving a specification with `emery amend`](../docs/tutorials/amending-a-spec.md):** Amend requirements, layer inline `--description` sources with `--config`, resolve `[conflict]` requirements, and start a new specification under a new target.
-- **[Merge specifications across Git branches](../docs/how-to/merge-branches.md):** Resolve `spec/` conflicts when two branches or clones seal amendments independently.
+- **[Your first proposal](../docs/tutorials/quickstart.md):** Install `cursor-sdk-bridge`, configure a scratch project with these mock adapters, run `emery specify`, review the proposal with `emery show amendment`, and change it from a change file.
 - **[Author a custom source or target adapter](../docs/how-to/author-an-adapter.md):** How `source/lib.rs`, `target/lib.rs`, `PROSE`, and model-turn tools (`list_docs`, `read_doc`, `write_files`, `edit_files`) work.

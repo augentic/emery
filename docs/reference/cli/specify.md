@@ -1,14 +1,15 @@
 # `emery specify`
 
-This page is the CLI reference for `emery specify`, which extracts claims from configured source adapters, synthesizes a specification, design, and build plan from scratch, and stages them as a candidate revision. It is for developers and operators generating the first specification of a new target.
+This page is the CLI reference for `emery specify`, which proposes a target's next `spec.json` and `design.json` from configured source adapters and stages the proposal for review. It is for developers and operators starting a new target or changing an existing one.
 
 ## Contents
 
 - [Synopsis](#synopsis)
 - [Description](#description)
-  - [Every run starts from new](#every-run-starts-from-new)
-  - [A target is new or refused](#a-target-is-new-or-refused)
-  - [Where the revision lives](#where-the-revision-lives)
+  - [The target](#the-target)
+  - [What the target holds](#what-the-target-holds)
+  - [What changes and what is kept](#what-changes-and-what-is-kept)
+  - [When nothing is proposed](#when-nothing-is-proposed)
 - [The `emery.toml` config](#the-emerytoml-config)
 - [Options](#options)
 - [JSON output](#json-output)
@@ -25,58 +26,63 @@ emery specify <adapter>... [--description <adapter>=<text>]
 emery specify --config [<path>]
 emery specify <adapter>... --config  # CLI sources layered over emery.toml
 emery specify                        # discovers the project-root emery.toml
-emery specify --config --apply       # stage and seal in one run
 ```
 
 ---
 
 ## Description
 
-`emery specify` runs your configured source adapters concurrently, reconciles their claims by authority rank, synthesizes `spec.json`, `design.json`, and `plan.json`, and stages the three documents as a single content-addressed **candidate revision** in `.emery/storage/`.
+`emery specify` resolves what is current for the target, runs your configured source adapters concurrently, and matches their claims to the target's requirements and decisions by record, under [authority rank](../../explanation/synthesis-and-authority.md). It stages both proposed documents whole for that target in `.emery/storage/`, outside the target's repository, and commits nothing. Review the proposal with [`emery show amendment`](show.md).
 
 You can provide sources on the command line, in [`emery.toml`](../config.md), or both:
 
 - **Positional `<adapter>`:** Adds a workspace-backed source that reads files from your project directory (read-only). Its source name defaults to the adapter's package name (`typescript` for `emery:typescript@1.2.0`).
 - **`--description <adapter>=<text>` (`-d`):** Adds an inline text source passed directly to the adapter without lending any filesystem directory.
-- **`--config [<path>]` (`-c`):** Reads `[[source]]` and `[target]` entries from `<path>` (or `emery.toml` when `<path>` is omitted). If you also pass positional adapters or `--description` flags alongside `--config`, CLI sources replace matching `[[source]]` entries by name and append any new ones in CLI order (see [CLI flag layering rules](../config.md#cli-flag-layering-rules)).
-- **Automatic discovery:** Running `emery specify` with no sources and no `--config` discovers `emery.toml` in the project root. Passing sources on the command line without `--config` reads no configuration file.
+- **`--config [<path>]` (`-c`):** Reads `[[source]]` and `[target]` entries from `<path>` (or `emery.toml` when `<path>` is omitted). If you also pass positional adapters or `--description` flags, CLI sources replace matching `[[source]]` entries by name and append any new ones in CLI order (see [CLI flag layering rules](../config.md#cli-flag-layering-rules)).
+- **Automatic discovery:** Running `emery specify` with no sources and no `--config` discovers `emery.toml` in the project root.
 
-By default, `emery specify` only stages the candidate in `.emery/storage/`. Review it with [`emery show <spec|design|plan> --staged`](show.md) and commit it to your target repository with [`emery apply`](apply.md). Passing `--apply` stages and seals the candidate in a single run (if sealing fails, the candidate remains staged).
+### The target
 
-For the full synthesis pipeline, authority rank rules, and technology-neutral `Lexicon` gate, see [Synthesis, authority, and the technology boundary](../../explanation/synthesis-and-authority.md).
+Every run proposes for one target: the `[target]` table of the file the run reads, else of the project-root `emery.toml`. A change file that names only `[[source]]` tables therefore inherits the project's target, and the project's own sources are never read with it. A run that resolves no target is refused with `build-target-required` before any source is extracted.
 
-### Every run starts from new
+Each target has one staging slot. Invalid arguments or a target with no valid base leave its earlier proposal intact. Once those checks pass, the run clears only that target's slot, before reading ancestor commits or extracting sources. A failure after that point leaves no earlier proposal ready. If the slot cannot be read or cleared, the run stops before drafting anything.
 
-`emery specify` always synthesizes a brand-new revision from its sources alone:
+### What the target holds
 
-- Requirements are numbered `REQ-001` upward in source order, and parts are numbered `PART-001` upward.
-- Each document's `parent` field is `null`.
-- Nothing of a sealed revision is read into synthesis.
+Emery reads `spec/` at the tip of the target's result branch `emery/<target>` where the branch exists, else at the commit the repository stands at:
 
-To update an existing sealed revision while preserving `REQ-NNN` and `PART-NNN` identifiers, use [`emery amend`](amend.md) instead.
+| What the commit holds | Outcome |
+| --- | --- |
+| Nothing: a target with no `repository` key whose managed repository is absent or has no commit | A **new target**. Every requirement and decision is new. |
+| A grammar 11 pair | The pair is the base the proposal changes. |
+| Code and no `spec/` | Refused `target-unmanaged`. |
+| A grammar 10 revision | Refused `spec-legacy`: a grammar 10 revision is never amended in place. Name a new target. |
+| One pair document alone, a record breaking the pair's rules, another grammar, or something beside the pair | Refused `spec-incomplete`, `spec-malformed`, `spec-unsupported`, or `spec-ambiguous`. |
 
-### A target is new or refused
+The checkout is held to the branch too: a repository whose head holds commits the result branch lacks is refused `checkout-ahead`, or `checkout-diverged` where the branch holds commits the head lacks as well. Each refusal comes before any source is extracted, and none suggests regenerating, starting over, or deleting `spec/`.
 
-A run that names a `[target]` can draft its first specification only if Emery can seal it: omit `repository` and use a target whose managed repository is absent or has no commits. Emery never makes the project's first commit or seeds an empty remote. A URL must already have a default branch with a commit.
+### What changes and what is kept
 
-For a target with a commit, Emery reads `spec/` at the tip of its result branch `emery/<target>` where the branch exists, else at the commit the repository stands at:
+- A requirement or decision no claim touches is carried through byte for byte.
+- A claim that states a standing requirement keeps its ID; its statement, subject, and trigger are the claims', and its scenarios are drafted anew. A `criterion` alone redrafts the scenarios of the requirement it covers.
+- A claim that states no standing requirement is added under a new ID. New IDs are allocated per kind above the highest ID that kind held in `spec/` in the history reachable from the base, so a retired ID is never reused.
+- A `retire` claim withdraws the requirement it matches, or the decision its statement names (`Withdraw ADR-001, …`), which leaves the behaviour standing. A decision whose last requirement retires is retired with it.
+- Silence retires nothing, except under a behaviour source with `scope = "whole"`: an untouched requirement under a stem its requirement claims cover is retired (see [Retire requirements](../../how-to/retire-requirements.md)).
+- `decision` claims revise standing decisions under their IDs or state new ones.
 
-| What the commit holds | Refusal | The way on |
-| --- | --- | --- |
-| Code and no `spec/` | `target-unmanaged` | Name a new `[target]` with no `repository` key. Adopting existing code lands later. |
-| A sealed grammar 10 revision | `spec-legacy` | Change it with [`emery amend`](amend.md), or name a new `[target]`. No seal, build, or passing verification makes it a grammar 11 pair. |
-| A grammar 11 pair | uncoded `bad_request` | Drafting over a pair lands later; [`emery show spec`](show.md) and `emery show design` read it now. |
-| One pair document alone, a record breaking the pair's rules, another grammar, or something beside the pair | `spec-incomplete`, `spec-malformed`, `spec-unsupported`, `spec-ambiguous` | Fix what the message names on a branch you own, then select that commit. |
+Every source ranks above the current documents, whatever its configured rank.
 
-The checkout is held to the branch too: a repository whose head holds commits the result branch lacks is refused `checkout-ahead`, or `checkout-diverged` where the branch holds commits the head lacks as well. The refusal names both refs and both commits, and the hint names the conditional `git update-ref` that selects a commit you have verified. No refusal suggests regenerating, starting over, or deleting `spec/`.
+### When nothing is proposed
 
-The candidate is bound to the target as it read then. [`emery apply`](apply.md) seals it only while the target still stands so (`proposal-stale` otherwise).
+The run is refused and nothing is staged when the sources leave the proposal unresolved (`proposal-unresolved`). The message names every item at once:
 
-If an amendment is currently staged in `.emery/storage/`, `emery specify` refuses with `amendment-pending` (exit `1`) so you do not accidentally overwrite it. See [Revision lifecycle](../../explanation/revision-lifecycle.md#the-result-branch).
+- sources tied at the top rank that disagree, with their statements, sources, and ranks;
+- a claim that could revise or withdraw two standing records sharing a subject, with their IDs;
+- a scenario whose outcome no source evidences.
 
-### Where the revision lives
+Correct the named sources, or change a source's `rank`, and run `emery specify` again. A withdrawal that matches no standing requirement or decision is `retire-unmatched`.
 
-If you run `emery specify` with CLI sources only (and no `--config`), Emery knows no target repository: it reads no repository and stages the candidate unbound, and passing `--apply` fails with `build-target-required` (exit `1`).
+A run whose proposal equals the base stages nothing and says nothing is ready to build.
 
 This is the CLI command invoked by the [`/emery:specify`](../../../plugins/emery/skills/specify/SKILL.md) Cursor skill.
 
@@ -84,9 +90,7 @@ This is the CLI command invoked by the [`/emery:specify`](../../../plugins/emery
 
 ## The `emery.toml` config
 
-`emery specify` reads `[[source]]` entries (`name`, `adapter`, `path`, `description`, `repository`, `revision`, `digest`, `rank`, `scope`) and the `[target]` table (`name`, `adapter`, `digest`, `repository`) from `emery.toml`. Note that `scope` on a `[[source]]` entry is read only by `emery amend` and ignored by `emery specify`.
-
-For the complete schema, field tables, and examples, see [Configuration (`emery.toml`)](../config.md).
+`emery specify` reads `[[source]]` entries (`name`, `adapter`, `path`, `description`, `repository`, `revision`, `digest`, `rank`, `scope`) and the `[target]` table (`name`, `adapter`, `digest`, `repository`). For the complete schema, field tables, and examples, see [Configuration (`emery.toml`)](../config.md).
 
 ```toml
 [[source]]
@@ -98,14 +102,19 @@ name = "api-surface"
 adapter = "emery:typescript@1.2.0"
 path = "packages/api/src"
 
-[[source]]
-name = "intent"
-adapter = "emery:intent@1.0.0"
-description = "Ship a location-independent spec generator."
-
 [target]
 name = "shop"
 adapter = "emery:omnia@0.39.0"
+```
+
+A change file beside it needs no target of its own:
+
+```toml
+# changes/export.toml
+[[source]]
+name = "intent"
+adapter = "emery:intent@1.0.0"
+description = "Retire CSV order export."
 ```
 
 ---
@@ -117,35 +126,35 @@ adapter = "emery:omnia@0.39.0"
 | `<adapter>...` | — | Workspace-backed source adapter references (`namespace:name@version`). Alongside `--config`, replaces the `[[source]]` entry with the same package name or appends a new entry. |
 | `--description <adapter>=<text>` | `-d` | Inline text source (`<adapter>=<text>`). Repeatable. Layers over `--config` by package name just like positional adapters. |
 | `--config [<path>]` | `-c` | Path to configuration file (defaults to `emery.toml` when `<path>` is omitted). |
-| `--apply` | — | Seal the staged candidate as the current revision in the same run (requires a `[target]` table via `--config` or discovered `emery.toml`). |
 | `--format <text\|json>` | — | Output format (`text` or `json`; env `EMERY_FORMAT`). |
 
 ---
 
 ## JSON output
 
-When `--format json` is passed, `emery specify` writes a single JSON object to `stdout` (see [CLI output shapes](../cli-output-shapes.md#emery-specify) for a full example):
+When `--format json` is passed, `emery specify` writes a single JSON object to `stdout` (see [CLI output shapes](../cli-output-shapes.md#emery-specify)):
 
 | Field | Type | When present | Description |
 | --- | --- | --- | --- |
-| `revision` | `string` | Always | Content-addressed SHA-256 ID of the staged candidate revision. |
-| `waves` | `string[][]` | Always | Part IDs (`PART-NNN`) grouped into dependency waves in build order. |
-| `staged` | ` boolean` | Always | `true` when the candidate remains staged; `false` when `--apply` sealed it. |
+| `target` | `string` | Always | The target the proposal is for. |
+| `branch` | `string` | Always | The target's result branch, `emery/<target>`. |
+| `base` | `string` | When the target has a commit | The commit the proposal was drafted over. |
+| `result` | `string` | When the result branch exists | Where the result branch stood. |
+| `proposal` | `string` | When something is staged | The staged proposal's ID: a SHA-256 over the target, the base, and both documents. |
 | `repositories` | `object[]` | When at least one source uses `repository` | Resolved Git commits for remote sources (`{ source, repository, revision, commit }`). |
-| `applied` | `object` | When `--apply` succeeded | Full [`emery apply`](apply.md#json-output) output object for the sealed revision. |
 
 ---
 
 ## Text output
 
 ```text
-staged candidate 9f8e7d6c…
-  plan: 3 parts in 2 waves, widest 2
+proposal 2c9f41d0… staged for target shop
+  base 9f8e7d6c on emery/shop
   upstream-api read from https://github.com/acme/api.git at v2.3.0: 4e5f6a7b…
-  nothing sealed; `emery apply` seals it
+  `emery show amendment` reviews it
 ```
 
-- When `--apply` is passed, the final line is replaced by `  sealed revision <id> on emery/<target> at <commit8>`.
+A new target reads `  base: none, a new target`; a target with no result branch yet reads `  base <commit8> (emery/<target> not created yet)`. A run that changes nothing reads `nothing staged for target <target>: the sources change nothing` and ends `  nothing is ready to build`.
 
 ---
 
@@ -154,21 +163,21 @@ staged candidate 9f8e7d6c…
 | Error code | Exit | Cause | Recovery |
 | --- | --- | --- | --- |
 | `specify-source-required` | `1` | No sources passed on the CLI and no `emery.toml` found at the project root. | Pass `<adapter>...` or create `emery.toml`. |
+| `build-target-required` | `1` | No `[target]` table in the file the run read or the project-root `emery.toml`. | Add a `[target]` table to `emery.toml`, or pass `--config <path>` naming one. |
+| `proposal-unresolved` | `1` | The sources leave the proposal unresolved; each item is named. | Correct the named sources, or change a source's `rank` in `emery.toml`, then rerun with the same configuration. |
+| `retire-unmatched` | `1` | A `retire` withdraws a requirement or decision the target does not hold. | Compare the claim against `emery show spec` and `emery show design`, then reword or drop the withdrawal. |
 | `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
-| `spec-legacy` | `1` | The target holds a sealed grammar 10 revision. | Run `emery amend <adapter>...` to change it, or name a new `[target]`. |
+| `spec-legacy` | `1` | The target holds a grammar 10 revision. | Name a new `[target]` with no `repository` key. |
 | `spec-incomplete` / `spec-malformed` / `spec-unsupported` / `spec-ambiguous` | `1` | The target's `spec/` holds one pair document alone, a broken record, another grammar, or something beside the pair. | Fix what the message names on a branch you own, then select that commit. |
+| `spec-mismatch` | `1` | Grammar 10 documents at the target's commit were edited or merged by hand. | Restore one side's three files whole on a branch you own. |
 | `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |
-| `proposal-stale` | `1` | Under `--apply`, the target moved between the stage and the seal. | Re-run `emery specify` for a new target. |
-| `amendment-pending` | `1` | An unsealed amendment is currently staged in `.emery/storage/`. | Review it with `emery show amendment`, seal it with `emery apply`, or replace it with `emery amend`. |
-| `build-target-required` | `1` | `--apply` was passed without a `[target]` table (for example, CLI sources without `--config`). | Pass `--config` so Emery reads `[target]` from `emery.toml`. |
 | `adapter-reference` | `1` | An adapter argument is not an exact `namespace:name@version` reference. | Specify the full reference (for example, `emery:typescript@1.2.0`). |
 | `refused` | `1` | Adapter missing from `~/.emery/adapters` under an unrouted namespace, digest mismatch, or invalid Wasm component. | Populate the store with `wkg get <reference> -o ~/.emery/adapters/` or fix the `digest` pin (see [Adapters](../adapters.md)). |
 | `unsupported-version` | `1` | The adapter requires a newer `emery` binary version. | Upgrade `emery`. |
-| `spec-mismatch` | `1` | Grammar 10 documents at the target's commit were edited or merged by hand. | Keep one side's three files whole on a branch you own (see [`emery apply`](apply.md#spec-is-the-engines)). |
 | `repository-required` | `1` | `[target] repository = "."` is set, but the project directory is not a Git repository. | For a new specification, omit `repository` from `[target]`. |
-| `base-not-sealed` | `1` | `[target] repository = "."` has no commits. This applies with or without `--apply`. | Omit `repository` from `[target]` so Emery can create the target repository. |
+| `base-not-sealed` | `1` | `[target] repository = "."` has no commits. | Omit `repository` from `[target]` so Emery keeps a repository of its own. |
 | `revision-not-found` | `2` | A source `repository` / `revision` or target `repository` URL could not be found. | Verify the URL and branch/tag/commit in `emery.toml`. |
-| `server_error` | `3` | A source adapter emitted claims rejected by the SDK/engine claim gate, or a local I/O failure occurred. | Check `-v` logs for the claim gate findings. |
+| `server_error` | `3` | A source adapter emitted claims the claim gate rejected, a local I/O failure, or the target's staging slot could not be read or cleared. | Check `-v` logs; nothing was drafted. |
 | `bad_gateway` / `unavailable` | `4` | Upstream model backend error, Git remote failure, or adapter registry unreachable. | Check network connectivity and model credentials, then retry. |
 
 ---
@@ -176,7 +185,5 @@ staged candidate 9f8e7d6c…
 ## See also
 
 - [Configuration (`emery.toml`)](../config.md) — full `[[source]]` and `[target]` configuration reference.
-- [`emery show`](show.md) — review the staged candidate with `emery show <spec|design|plan> --staged`.
-- [`emery apply`](apply.md) — seal the staged candidate into the target Git repository.
-- [`emery amend`](amend.md) — stage an incremental amendment against a sealed revision.
+- [`emery show`](show.md) — review the proposal with `emery show amendment`.
 - [Synthesis, authority, and the technology boundary](../../explanation/synthesis-and-authority.md) — how extraction, grouping, authority ranks, and the `Lexicon` gate work.

@@ -15,7 +15,7 @@
         {
           "source": "source",
           "claim": "greeting.behaviour",
-          "path": null
+          "path": "docs/greeting.md#L3"
         }
       ],
       "body": [

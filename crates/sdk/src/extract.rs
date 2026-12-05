@@ -303,8 +303,8 @@ impl<'a> Plan<'a> {
     // The rules the claim gate cannot hold an answer to alone: a `path` within
     // the lend and the seam's files, with lines the file holds, an id under
     // the seam's stems and naming no technology, a `requirement`, `criterion`,
-    // or `retire` stated by role, and a `requirement` at one of the seam's
-    // anchors.
+    // or behaviour's `retire` stated by role, and a `requirement` at one of
+    // the seam's anchors.
     fn findings(&self, content: &SourceContent, evidence: &Evidence) -> Vec<String> {
         let mut findings = Vec::new();
         let mut lines: BTreeMap<String, Option<u64>> = BTreeMap::new();
@@ -408,6 +408,11 @@ impl<'a> Plan<'a> {
                     quoted(&named)
                 ));
             }
+        }
+        // a decision's withdrawal names what the decision chose, which is the
+        // design's to name
+        if !claim.withdrawn_decisions().is_empty() {
+            return findings;
         }
         for key in claim.kind.required_extras() {
             let Some(value) = claim.extras.get(*key) else { continue };

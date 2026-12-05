@@ -1,6 +1,6 @@
 # Configure local, inline, and remote Git sources
 
-This guide shows how to configure local workspace directories, inline text descriptions, and remote Git repositories as inputs for `emery specify` and `emery amend`, and how command-line flags combine with `emery.toml`.
+This guide shows how to configure local workspace directories, inline text descriptions, and remote Git repositories as inputs for `emery specify`, and how command-line flags combine with `emery.toml`.
 
 ## Contents
 
@@ -8,7 +8,7 @@ This guide shows how to configure local workspace directories, inline text descr
 - [Pass an inline text description (`description` / `--description`)](#pass-an-inline-text-description-description----description)
 - [Read a remote Git repository at a tag, branch, or commit](#read-a-remote-git-repository-at-a-tag-branch-or-commit)
 - [Combine CLI flags with `emery.toml` (`--config`)](#combine-cli-flags-with-emerytoml---config)
-- [Use a separate change file for `emery amend`](#use-a-separate-change-file-for-emery-amend)
+- [Use a separate change file](#use-a-separate-change-file)
 - [See also](#see-also)
 
 ---
@@ -105,9 +105,9 @@ When `--config` is present alongside CLI sources:
 
 ---
 
-## Use a separate change file for `emery amend`
+## Use a separate change file
 
-During [`emery amend`](../reference/cli/amend.md), you often want to run only the sources that changed rather than re-extracting every source in `emery.toml`. Create a dedicated TOML file (for example, `changes/cancel-order.toml`):
+To change a target, you often want to run only the sources that changed rather than re-extracting every source in `emery.toml`. Create a dedicated TOML file (for example, `changes/cancel-order.toml`):
 
 ```toml
 [[source]]
@@ -119,10 +119,10 @@ path = "docs/rfcs/014-cancel-order.md"
 Then run:
 
 ```bash
-emery amend --config changes/cancel-order.toml
+emery specify --config changes/cancel-order.toml
 ```
 
-Even though `changes/cancel-order.toml` omits a `[target]` table, `emery amend` automatically falls back to reading `[target]` from the project-root `emery.toml`.
+The change file omits a `[target]` table, so `emery specify` takes the target from the project-root `emery.toml`, without reading the project's own `[[source]]` tables. Requirements and decisions the change does not touch stay as the target holds them.
 
 ---
 
@@ -130,4 +130,4 @@ Even though `changes/cancel-order.toml` omits a `[target]` table, `emery amend` 
 
 - [Configuration (`emery.toml`)](../reference/config.md) — full schema for `[[source]]` and `[target]`.
 - [Set authority ranks and resolve source conflicts](resolve-conflicts.md) — control which source wins when sources disagree.
-- [Retire requirements explicitly or by scope](retire-requirements.md) — use `scope = "whole"` on behaviour sources during `emery amend`.
+- [Retire requirements and decisions](retire-requirements.md) — withdraw records explicitly, or use `scope = "whole"` on behaviour sources.

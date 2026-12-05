@@ -10,8 +10,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use emery_engine::amend::PartClass;
-use emery_engine::vcs::{Message, PartSummary, RevisionMessage, Summary};
+use emery_engine::vcs::Message;
 use omnia::{CompileOptions, Digest, ExitStatus};
 use omnia_test::host::{Deployment, Run, Scratch, ScriptedModel, scratch};
 use serde_json::Value;
@@ -36,8 +35,9 @@ const BRANCH: &str = "emery/target";
 const GREETING: &str = include_str!("../examples/docs/greeting.md");
 const EXTRACT_ANSWER: &str = r#"{"claims": [{"kind": "requirement", "id": "greeting.behaviour",
     "path": "docs/greeting.md#L3", "statement": "GET /greeting returns the static string 'hello'."}]}"#;
-const SPEC_ANSWER: &str = include_str!("specify/spec-draft.json");
-const DESIGN_ANSWER: &str = include_str!("specify/design-draft.json");
+const SCENARIOS: &str = r#"{"requirements": [{"subject": "greeting.behaviour", "scenarios": [
+    {"given": ["the greeting surface is bound"], "when": "`/greeting` is requested",
+     "then": "the response is `hello`"}]}]}"#;
 const WRITE_GREETING: &str =
     r##"{"files": [{"path": "build/greeting.md", "content": "# Greeting\n"}]}"##;
 const REPORT_ANSWER: &str = r#"{"covered": ["REQ-001"], "written": ["build/greeting.md"]}"#;
@@ -62,21 +62,14 @@ const EXTRACT_PAIR: &str = r#"{"claims": [
      "statement": "GET /farewell returns the static string 'bye'."}]}"#;
 const GROUPING_PAIR: &str =
     r#"{"groups": [{"claims": [0], "classes": [[0]]}, {"claims": [1], "classes": [[1]]}]}"#;
-const SPEC_PAIR: &str = r#"{"preamble": ["Two surfaces: a greeting and a farewell."],
-    "requirements": [
-    {"subject": "greeting.behaviour", "scenarios": [{"name": "Greeting requested",
-     "given": ["the greeting surface is bound"], "when": "`/greeting` is requested",
-     "then": "the response is `hello`"}]},
-    {"subject": "farewell.behaviour", "scenarios": [{"name": "Farewell requested",
-     "given": ["the farewell surface is bound"], "when": "`/farewell` is requested",
-     "then": "the response is `bye`"}]}]}"#;
-const SLICING_PAIR: &str = r#"{"preamble": [], "parts": [
-    {"name": "greeting", "requirements": ["REQ-001"]},
-    {"name": "farewell", "requirements": ["REQ-002"]}]}"#;
+const SCENARIOS_PAIR: &str = r#"{"requirements": [
+    {"subject": "greeting.behaviour", "scenarios": [{"given": ["the greeting surface is bound"],
+     "when": "`/greeting` is requested", "then": "the response is `hello`"}]},
+    {"subject": "farewell.behaviour", "scenarios": [{"given": ["the farewell surface is bound"],
+     "when": "`/farewell` is requested", "then": "the response is `bye`"}]}]}"#;
 // The farewell slice writes a file of its own beside the greeting's.
 const WRITE_FAREWELL: &str =
     r##"{"files": [{"path": "build/farewell.md", "content": "# Farewell\n"}]}"##;
-const REPORT_FAREWELL: &str = r#"{"covered": ["REQ-002"], "written": ["build/farewell.md"]}"#;
 // Both slices write `build/index.md`, each with its own line.
 const WRITE_INDEX_GREETING: &str =
     r##"{"files": [{"path": "build/index.md", "content": "# Index\n\n- greeting\n"}]}"##;
@@ -87,41 +80,10 @@ const REPORT_INDEX_FAREWELL: &str = r#"{"covered": ["REQ-002"], "written": ["bui
 const RESOLVED_INDEX: &str = "# Index\n\n- greeting\n- farewell\n";
 const MERGE_INDEX: &str = r##"{"files": [{"path": "build/index.md", "content": "# Index\n\n- greeting\n- farewell\n"}]}"##;
 
-// A two-part journey where `greeting` holds two sub-stems (`morning` with two
-// requirements and `evening` with one) and `farewell` holds one requirement:
-// at the mock target's budget of 2, `greeting` cuts into two serial slices
-// across two waves while `farewell` builds beside the first.
-const EXTRACT_SERIAL: &str = r#"{"claims": [
-    {"kind": "requirement", "id": "greeting.morning.behaviour", "path": "docs/greeting.md#L3",
-     "statement": "GET /greeting/morning returns the static string 'good morning'."},
-    {"kind": "requirement", "id": "greeting.morning.format", "path": "docs/greeting.md#L4",
-     "statement": "Morning greetings are plain text."},
-    {"kind": "requirement", "id": "greeting.evening.behaviour", "path": "docs/greeting.md#L5",
-     "statement": "GET /greeting/evening returns the static string 'good evening'."},
-    {"kind": "requirement", "id": "farewell.behaviour", "path": "docs/greeting.md#L7",
-     "statement": "GET /farewell returns the static string 'bye'."}]}"#;
-const GROUPING_SERIAL: &str = r#"{"groups": [
-    {"claims": [0], "classes": [[0]]},
-    {"claims": [1], "classes": [[1]]},
-    {"claims": [2], "classes": [[2]]},
-    {"claims": [3], "classes": [[3]]}]}"#;
-const SPEC_SERIAL: &str = r#"{"preamble": ["Morning and evening greetings, and a farewell."],
-    "requirements": [
-    {"subject": "greeting.morning.behaviour", "scenarios": [{"name": "Morning greeting",
-     "given": ["the greeting surface is bound"], "when": "`/greeting/morning` is requested",
-     "then": "the response is `good morning`"}]},
-    {"subject": "greeting.morning.format", "scenarios": [{"name": "Morning format",
-     "given": ["the greeting surface is bound"], "when": "`/greeting/morning` is requested",
-     "then": "the response is plain text"}]},
-    {"subject": "greeting.evening.behaviour", "scenarios": [{"name": "Evening greeting",
-     "given": ["the greeting surface is bound"], "when": "`/greeting/evening` is requested",
-     "then": "the response is `good evening`"}]},
-    {"subject": "farewell.behaviour", "scenarios": [{"name": "Farewell requested",
-     "given": ["the farewell surface is bound"], "when": "`/farewell` is requested",
-     "then": "the response is `bye`"}]}]}"#;
-const SLICING_SERIAL: &str = r#"{"preamble": [], "parts": [
-    {"name": "greeting", "requirements": ["REQ-001", "REQ-002", "REQ-003"]},
-    {"name": "farewell", "requirements": ["REQ-004"]}]}"#;
+// A two-part revision where `greeting` holds two sub-stems (`morning` with
+// two requirements and `evening` with one) and `farewell` holds one
+// requirement: at the mock target's budget of 2, `greeting` cuts into two
+// serial slices across two waves while `farewell` builds beside the first.
 const WRITE_GREETING_MORNING: &str =
     r##"{"files": [{"path": "build/greeting.md", "content": "# Greeting\n\n- morning\n"}]}"##;
 const WRITE_GREETING_EVENING: &str = r##"{"files": [{"path": "build/greeting.md", "content": "# Greeting\n\n- morning\n- evening\n"}]}"##;
@@ -133,45 +95,38 @@ const REPORT_FAREWELL_FOUR: &str = r#"{"covered": ["REQ-004"], "written": ["buil
 const REPORT_LEAK_EVENING: &str =
     r#"{"covered": ["REQ-003"], "written": ["build/greeting.md", "build/leak.pem"]}"#;
 
-// The amendment journey over the one-slice revision: one brief revising the
-// greeting, adding a farewell under a stem no slice holds, and prescribing
-// the store behind it, so the run puts every turn an amend can put — the
-// extract, the grouping, the spec draft beside the design turn the decision
-// informs, and the slicing turn the new stem opens — in that order.
-const DESCRIPTION_AMEND: &str = "acme:source@0.1.0=GET /greeting returns the static string \
-                                 'hello, world'. GET /farewell returns the static string 'bye'. \
-                                 Keep the farewell's phrasebook in PostgreSQL.";
-const EXTRACT_AMEND: &str = r#"{"claims": [
-    {"kind": "requirement", "id": "greeting.behaviour",
-     "statement": "GET /greeting returns the static string 'hello, world'."},
-    {"kind": "requirement", "id": "farewell.behaviour",
-     "statement": "GET /farewell returns the static string 'bye'."},
-    {"kind": "decision", "decision": "Keep the farewell's phrasebook in PostgreSQL."}]}"#;
-// Indices 0 and 1 are the brief's requirements, 2 the standing greeting,
-// pre-merged with the brief's by id and revised by it.
-const GROUPING_AMEND: &str = r#"{"groups": [
-    {"claims": [0, 2], "classes": [[0], [2]]},
-    {"claims": [1], "classes": [[1]]}]}"#;
-const SPEC_AMEND: &str = r#"{"preamble": [], "requirements": [
-    {"subject": "greeting.behaviour", "scenarios": [{"name": "Greeting requested",
-     "given": ["the greeting surface is bound"], "when": "`/greeting` is requested",
-     "then": "the response is `hello, world`"}]},
-    {"subject": "farewell.behaviour", "scenarios": [{"name": "Farewell requested",
-     "given": ["the farewell surface is bound"], "when": "`/farewell` is requested",
-     "then": "the response is `bye`"}]}]}"#;
-// The overview's one paragraph reworded over both requirements, and the
-// section the decision informs drafted where the base has none.
-const DESIGN_AMEND: &str = r#"{"sections": [
-    {"kind": "overview", "blocks": [{"text": "Two static endpoints: `GET /greeting` returning `'hello, world'` (`REQ-001`) and `GET /farewell` returning `'bye'` (`REQ-002`); no state or configuration is involved."}], "revised": [1]},
-    {"kind": "apis", "blocks": [{"text": "The farewell's phrasebook is kept in a relational store."}], "revised": []}]}"#;
-const SLICING_AMEND: &str = r#"{"parts": [
-    {"name": "farewell", "requirements": ["REQ-002"], "types": [], "uses": [],
-     "brief": ["Delivers the farewell beside the greeting."]}], "joins": [],
-    "briefs": [{"part": "PART-001", "brief": ["Delivers the revised greeting, `hello, world`."]}]}"#;
-// The greeting slice built again under the amended revision writes the
-// revised greeting, so its merge changes the tree this time.
-const WRITE_GREETING_AMEND: &str =
-    r##"{"files": [{"path": "build/greeting.md", "content": "# Greeting\n\nhello, world\n"}]}"##;
+// A proposal over a pair holding the greeting: one new requirement, under a
+// stem no standing requirement holds, so the grouping is put.
+const EXTRACT_WELCOME: &str = r#"{"claims": [{"kind": "requirement", "id": "welcome.behaviour",
+    "statement": "GET /welcome returns the static string 'welcome'."}]}"#;
+const GROUPING_WELCOME: &str =
+    r#"{"groups": [{"claims": [0], "classes": [[0]]}, {"claims": [1], "classes": [[1]]}]}"#;
+const SCENARIOS_WELCOME: &str = r#"{"requirements": [{"subject": "welcome.behaviour", "scenarios": [
+    {"when": "`/welcome` is requested", "then": "the response is `welcome`"}]}]}"#;
+const PAIR_DESIGN: &str = "{\n  \"emery\": 11,\n  \"decisions\": []\n}\n";
+
+// A grammar 11 specification holding a greeting-shaped requirement per
+// `(number, subject)`.
+fn pair_spec(requirements: &[(u32, &str)]) -> String {
+    let requirements: Vec<Value> = requirements
+        .iter()
+        .map(|(number, subject)| {
+            serde_json::json!({
+                "id": format!("REQ-{number:03}"),
+                "subject": subject,
+                "statement": format!("GET /{subject} returns a static string."),
+                "scenarios": [{"given": [], "when": "it is requested", "then": "it answers"}],
+            })
+        })
+        .collect();
+    let mut text = serde_json::to_string_pretty(&serde_json::json!({
+        "emery": 11,
+        "requirements": requirements,
+    }))
+    .expect("JSON");
+    text.push('\n');
+    text
+}
 
 impl Git {
     // Commits `path` alone under `message`, as an operator working on the
@@ -353,17 +308,26 @@ impl Roots {
         run
     }
 
-    // The `specify --apply` run over the mock source under `model`, the
-    // project's `emery.toml` read for the `[target]` the seal lands in.
-    async fn applied(&self, backends: &Bundle, model: &ScriptedModel) -> Run {
-        let run = self.run(&["specify", SOURCE, "--config", "--apply"], backends, model).await;
-        assert_ok(&run);
-        model.assert_exhausted();
-        run
+    // The created repository holding `fixture`'s grammar 10 revision, as a
+    // seal left it: its root commit under the revision's message, with the
+    // result branch on it. Returns the revision and that commit.
+    fn sealed(&self, fixture: &str) -> (String, String) {
+        let repo = self.repo();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/runtime").join(fixture);
+        let mut bodies = Vec::new();
+        for name in ["spec.json", "design.json", "plan.json"] {
+            let body = fs::read(fixtures.join(name)).expect("the sealed fixture");
+            let path = repo.join("spec").join(name);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("creating `spec/`");
+            fs::write(path, &body).expect("writing the document");
+            bodies.push(body);
+        }
+        let revision = revision_id(&bodies);
+        let commit = self.git.seal(&repo, &format!("Revision {revision}\n\nRevision: {revision}"));
+        self.git.run(&repo, &["branch", BRANCH, &commit]);
+        (revision, commit)
     }
 
-    // The engine over these roots, the `acme` namespace routed to the
-    // scratch registry.
     fn deployment(&self, args: &[&str]) -> Deployment {
         self.unrouted(args).registries(local_registry_toml(self.registry.path()))
     }
@@ -424,35 +388,33 @@ fn precompiled(roots: &Roots, wasm: &str) -> PathBuf {
     target
 }
 
-// The revision id a `specify`, `apply`, or `build` run reports on its first line.
+// The revision id a `build` run reports on its first line.
 fn revision_of(run: &Run) -> String {
-    let first = run.stdout.lines().next().unwrap_or_default();
-    first
-        .strip_prefix("staged candidate ")
-        .or_else(|| first.strip_prefix("sealed revision "))
-        .or_else(|| first.strip_prefix("built revision "))
+    run.stdout
+        .strip_prefix("built revision ")
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_else(|| panic!("no revision line: {}", run.stdout))
         .to_owned()
 }
 
-// The amendment id an `amend` run reports on its first line.
-fn amendment_of(run: &Run) -> String {
+// The proposal id a `specify` run reports on its first line.
+fn proposal_of(run: &Run) -> String {
     run.stdout
-        .strip_prefix("staged amendment ")
+        .strip_prefix("proposal ")
         .and_then(|rest| rest.split_whitespace().next())
-        .unwrap_or_else(|| panic!("no amendment line: {}", run.stdout))
+        .unwrap_or_else(|| panic!("no proposal line: {}", run.stdout))
         .to_owned()
 }
 
-// The revision id an `amend --apply` run reports on its indented seal line.
-fn sealed_of(run: &Run) -> String {
-    run.stdout
-        .lines()
-        .find_map(|line| line.trim_start().strip_prefix("sealed revision "))
-        .and_then(|rest| rest.split_whitespace().next())
-        .unwrap_or_else(|| panic!("no seal line: {}", run.stdout))
-        .to_owned()
+// The id of a grammar 10 revision of `bodies`, as the engine derives it.
+fn revision_id(bodies: &[Vec<u8>]) -> String {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    for body in bodies {
+        hasher.update((body.len() as u64).to_be_bytes());
+        hasher.update(body);
+    }
+    hex::encode(hasher.finalize())
 }
 
 fn assert_ok(run: &Run) {
@@ -485,43 +447,10 @@ fn assert_hint(envelope: &Value, fragment: &str) {
     assert!(hint.contains(fragment), "expected `{fragment}` in hint: {envelope}");
 }
 
-// The specify script: the mock source's one extract turn, then the engine's
-// spec and design drafts; one stem plans with no turn spent.
+// The specify script: the mock source's one extract turn, then the
+// scenario turn; one source of one stem is grouped with no turn spent.
 fn specifying() -> ScriptedModel {
-    ScriptedModel::answering([EXTRACT_ANSWER, SPEC_ANSWER, DESIGN_ANSWER])
-}
-
-// The two-stem specify script: the extract, the grouping the model judges
-// across two stems, the spec and design drafts, and the slicing.
-fn specifying_pair() -> ScriptedModel {
-    ScriptedModel::answering([EXTRACT_PAIR, GROUPING_PAIR, SPEC_PAIR, DESIGN_ANSWER, SLICING_PAIR])
-}
-
-// The two-part specify script whose `greeting` part holds three requirements
-// across two sub-stems, so the mock target's budget of 2 cuts it into two
-// serial slices.
-fn specifying_serial() -> ScriptedModel {
-    ScriptedModel::answering([
-        EXTRACT_SERIAL,
-        GROUPING_SERIAL,
-        SPEC_SERIAL,
-        DESIGN_ANSWER,
-        SLICING_SERIAL,
-    ])
-}
-
-// The amend script: the mock source's one extract turn over the brief, the
-// grouping against the standing greeting, the spec draft and the design
-// turn the decision informs, which the engine puts together and the host
-// answers in that order, then the slicing turn the new stem opens.
-fn amending() -> ScriptedModel {
-    ScriptedModel::answering([
-        EXTRACT_AMEND,
-        GROUPING_AMEND,
-        SPEC_AMEND,
-        DESIGN_AMEND,
-        SLICING_AMEND,
-    ])
+    ScriptedModel::answering([EXTRACT_ANSWER, SCENARIOS])
 }
 
 // The build script over the one-slice plan: the mock target's build turn,
@@ -542,17 +471,16 @@ fn shelled(copy: PathBuf, shell: impl Fn(&Path) + Send + Sync + 'static) -> Scri
     })
 }
 
-// The one-slice journey up to its build: both mocks stored, and the project
-// specified with its revision sealed as the root commit of the repository
-// the engine creates. Returns the roots, the backends, and that commit.
+// The one-slice journey up to its build: both mocks stored, and the
+// greeting revision sealed as the root commit of the repository the engine
+// keeps for the target. Returns the roots, the backends, and that commit.
 async fn specified() -> (Roots, Bundle, String) {
     let roots = Roots::new();
     roots.stored(SOURCE, MOCK_SOURCE);
     roots.stored(TARGET, MOCK_TARGET);
     let backends = roots.backends().await;
     roots.targeted();
-    roots.applied(&backends, &specifying()).await;
-    let base = roots.git.result(&roots.repo());
+    let (_, base) = roots.sealed("greeting");
     (roots, backends, base)
 }
 
@@ -581,80 +509,45 @@ async fn built() -> (Roots, Bundle, String, String) {
 // --- the store ---
 
 // A release the store holds is the adapter: nothing is fetched, the file is
-// read, and the run proceeds through every turn to a staged candidate, which
-// `show --staged` reads with no repository named and `apply` seals as the
-// root commit of the repository the engine creates for a new target, its
-// result branch pointed there, as the revision `show` reads.
+// read, and the run proceeds through every turn to a proposal staged for the
+// new target, which `show amendment` reads. Nothing is created or committed.
 #[tokio::test]
 async fn specify_stored() {
     let roots = Roots::new();
     roots.stored(SOURCE, MOCK_SOURCE);
+    roots.targeted();
     let backends = roots.backends().await;
     let model = specifying();
 
     let run = emery(roots.deployment(&["specify", SOURCE]), &backends, &model).await;
 
     assert_ok(&run);
-    assert!(run.stdout.starts_with("staged candidate "), "{}", run.stdout);
-    assert!(run.stdout.ends_with("nothing sealed; `emery apply` seals it\n"), "{}", run.stdout);
     model.assert_exhausted();
-    assert_eq!(roots.stored_files(), [stored_name(SOURCE)], "the store is read, never written");
-    let candidate = revision_of(&run);
-
-    // the candidate is what `show --staged` reads; nothing is sealed yet
-    let idle = ScriptedModel::default();
-    let shown = emery(roots.deployment(&["show", "spec", "--staged"]), &backends, &idle).await;
-    assert_ok(&shown);
-    assert!(shown.stdout.contains("### Requirement: greeting.behaviour"), "{}", shown.stdout);
-    roots.targeted();
-    let run =
-        emery(roots.deployment(&["--format", "json", "show", "spec"]), &backends, &idle).await;
-    let envelope = refused(&run, 2, "spec-not-generated");
-    assert_message(&envelope, &format!("candidate `{candidate}` is staged and not sealed"));
-
-    // apply seals it as the created repository's root commit
-    let run = emery(roots.deployment(&["apply"]), &backends, &idle).await;
-    assert_ok(&run);
-    let repo = roots.repo();
-    let sealed = roots.git.result(&repo);
+    let proposal = proposal_of(&run);
     assert_eq!(
         run.stdout,
         format!(
-            "sealed revision {candidate} on {BRANCH} at {}\n  repository ./{TARGET_REPO}\n",
-            &sealed[..8]
+            "proposal {proposal} staged for target target\n  base: none, a new target\n  `emery \
+             show amendment` reviews it\n"
         )
     );
-    assert_eq!(roots.git.subject(&repo, &sealed), format!("Revision {candidate}"));
-    assert_eq!(roots.git.run(&repo, &["rev-list", "--max-parents=0", BRANCH]), sealed);
-    assert_eq!(
-        roots.git.run(&repo, &["ls-tree", "-r", "--name-only", &sealed]),
-        "spec/design.json\nspec/plan.json\nspec/spec.json"
-    );
-    assert_eq!(roots.git.branches(&repo), [BRANCH.to_owned(), "main".to_owned()]);
-    assert!(
-        !roots.git.branches(&repo).iter().any(|branch| branch.contains(&candidate)),
-        "no branch is named for the revision"
-    );
-    assert!(roots.project.read("spec/spec.json").is_none(), "nothing lands in the project");
-    let shown = emery(roots.deployment(&["show", "spec"]), &backends, &idle).await;
+    assert_eq!(roots.stored_files(), [stored_name(SOURCE)], "the store is read, never written");
+    assert!(!roots.repo().exists(), "nothing is created");
+
+    let shown = roots.run_idle(&["show", "amendment"], &backends).await;
     assert_ok(&shown);
-    assert!(shown.stdout.contains("### Requirement: greeting.behaviour"), "{}", shown.stdout);
-    let run = emery(
-        roots.deployment(&["--format", "json", "show", "spec", "--staged"]),
-        &backends,
-        &idle,
-    )
-    .await;
-    refused(&run, 2, "nothing-staged");
+    assert!(shown.stdout.contains(&format!("proposal: {proposal}\n")), "{}", shown.stdout);
+    assert!(shown.stdout.contains("greeting.behaviour"), "{}", shown.stdout);
+    let run = roots.run_idle(&["--format", "json", "show", "spec"], &backends).await;
+    let envelope = refused(&run, 2, "spec-not-generated");
+    assert_message(&envelope, &format!("proposal `{proposal}` is staged and not built"));
 }
 
 // --- the specification in the repository ---
 
-// A candidate stands staged until `apply` seals it: a build reads the
-// sealed revision alone and is refused naming the candidate it did not
-// read, a second `specify` replaces the candidate, nothing is created
-// throughout, and the seal is one root commit under a message a later run
-// reads back as the revision's.
+// A proposal stands staged for its target: a build reads the repository
+// alone and is refused naming the proposal it did not read, a second
+// `specify` replaces the proposal, and nothing is created throughout.
 #[tokio::test]
 async fn specify_staged() {
     let roots = Roots::new();
@@ -666,151 +559,109 @@ async fn specify_staged() {
 
     let model = specifying();
     let run = roots.run(&["specify", SOURCE, "--config"], &backends, &model).await;
-
     assert_ok(&run);
     model.assert_exhausted();
-    let first = revision_of(&run);
-    assert!(run.stdout.ends_with("nothing sealed; `emery apply` seals it\n"), "{}", run.stdout);
-    assert!(!repo.exists(), "nothing is created until the seal");
+    let first = proposal_of(&run);
 
-    // a build reads the sealed revision alone, and names the candidate it did not read
+    // a build reads the repository alone, and names the proposal it did not read
     let run = roots.run_idle(&["--format", "json", "build"], &backends).await;
     let envelope = refused(&run, 2, "spec-not-generated");
     assert_message(
         &envelope,
         &format!(
             "no specification revision is current for target `target`: `./{TARGET_REPO}` has no \
-             commit; candidate `{first}` is staged and not sealed"
+             commit; proposal `{first}` is staged and not built"
         ),
     );
-    assert_hint(&envelope, "run `emery apply`");
+    assert_hint(&envelope, "emery show amendment");
 
-    // a second run replaces the candidate, which `show --staged` reads
-    let model = specifying_pair();
+    // a second run replaces the proposal
+    let model = ScriptedModel::answering([EXTRACT_PAIR, GROUPING_PAIR, SCENARIOS_PAIR]);
     let run = roots.run(&["specify", SOURCE, "--config"], &backends, &model).await;
     assert_ok(&run);
     model.assert_exhausted();
-    let second = revision_of(&run);
-    assert_ne!(second, first, "two parts draft another candidate");
-    let shown = roots.run_idle(&["show", "plan", "--staged"], &backends).await;
+    let second = proposal_of(&run);
+    assert_ne!(second, first, "two requirements propose another pair");
+    let shown = roots.run_idle(&["show", "amendment"], &backends).await;
     assert_ok(&shown);
-    assert!(shown.stdout.contains(&format!("revision: {second}\n")), "{}", shown.stdout);
-    assert!(shown.stdout.contains("## Part: farewell"), "{}", shown.stdout);
+    assert!(shown.stdout.contains(&format!("proposal: {second}\n")), "{}", shown.stdout);
+    assert!(shown.stdout.contains("farewell.behaviour"), "{}", shown.stdout);
     assert!(!repo.exists(), "still nothing is created");
-
-    // the seal is one root commit, the branch on it, under the revision's message
-    let run = roots.run_idle(&["apply"], &backends).await;
-    assert_ok(&run);
-    let sealed = roots.git.result(&repo);
-    let message = roots.git.message(&repo, &sealed);
-    assert_eq!(
-        RevisionMessage::parse(&message),
-        Some(RevisionMessage {
-            revision: second.clone(),
-            parent: None,
-            base: None,
-            summary: None,
-        }),
-        "{message}"
-    );
-    let shown = roots.run_idle(&["show", "plan"], &backends).await;
-    assert_ok(&shown);
-    assert!(shown.stdout.contains("## Part: farewell"), "{}", shown.stdout);
 }
 
-// The candidate a `specify` run naming its sources on the command line
-// stages, so bound to no target, by id.
-async fn unbound(roots: &Roots, backends: &Bundle) -> String {
-    let model = specifying();
-    let run = roots.run(&["specify", SOURCE], backends, &model).await;
-    assert_ok(&run);
-    model.assert_exhausted();
-    revision_of(&run)
-}
-
-// A seal that stopped before its branch moved leaves the created
-// repository's head at the candidate's root commit with no result branch:
-// `apply` of that candidate again seals nothing and points the branch
-// there. A head holding the same documents over a parent is no such seal,
-// and is refused as a target that is not new, no branch created.
+// A run that resolves no target is refused before anything loads or is
+// staged, and the hint names the table.
 #[tokio::test]
-async fn apply_resumed() {
-    let roots = Roots::new();
-    roots.stored(SOURCE, MOCK_SOURCE);
-    let backends = roots.backends().await;
-    let candidate = unbound(&roots, &backends).await;
-    roots.targeted();
-    let repo = roots.repo();
-    roots.git.run(roots.project.path(), &["init", "--quiet", TARGET_REPO]);
-    let lock = repo.join(format!(".git/refs/heads/{BRANCH}.lock"));
-    fs::create_dir_all(lock.parent().unwrap()).expect("creating the ref directory");
-    fs::write(&lock, "").expect("holding the result branch lock");
-    let interrupted = roots.run_idle(&["apply"], &backends).await;
-    assert_ne!(interrupted.status.code(), 0, "the result branch cannot be created");
-    let sealed = roots.git.head(&repo);
-    assert_eq!(roots.git.revision_at(&repo, &sealed), candidate);
-    assert_eq!(roots.git.branches(&repo), ["main"]);
-    fs::remove_file(lock).expect("releasing the result branch lock");
-
-    let run = roots.run_idle(&["apply"], &backends).await;
-
-    assert_ok(&run);
-    assert_eq!(roots.git.result(&repo), sealed, "the branch points at the root seal");
-    assert_eq!(roots.git.run(&repo, &["rev-list", "--count", "--all"]), "1", "nothing sealed");
-    assert_eq!(
-        run.stdout,
-        format!(
-            "sealed revision {candidate} on {BRANCH} at {}\n  repository ./{TARGET_REPO}\n  diff \
-             vs {candidate}: none (byte-stable)\n",
-            &sealed[..8]
-        )
-    );
-
-    // a newly drafted identical candidate does not own the completed seal
-    assert_eq!(unbound(&roots, &backends).await, candidate);
-    let run = roots.run_idle(&["--format", "json", "apply"], &backends).await;
-    refused(&run, 1, "spec-legacy");
-    assert_eq!(roots.git.result(&repo), sealed);
-
-    // the head holds the same documents over a parent, with no branch
-    let forged = roots.git.forged(&repo, Some(&sealed), "Copy the specification");
-    roots.git.run(&repo, &["reset", "--quiet", "--hard", &forged]);
-    roots.git.run(&repo, &["branch", "-D", BRANCH]);
-    let run = roots.run_idle(&["--format", "json", "apply"], &backends).await;
-
-    refused(&run, 1, "spec-legacy");
-    assert_eq!(roots.git.branches(&repo), ["main".to_owned()], "no branch is created");
-    let run = roots.run_idle(&["--format", "json", "show", "spec", "--staged"], &backends).await;
-    assert_ok(&run);
-}
-
-// `apply`, and `specify --apply`, need the repository the specification
-// lives in: with no `[target]` both are refused before anything loads or
-// is staged, and the hint names the table.
-#[tokio::test]
-async fn apply_target_required() {
+async fn specify_target_required() {
     let roots = Roots::new();
     roots.stored(SOURCE, MOCK_SOURCE);
     let backends = roots.backends().await;
 
-    let run = roots.run_idle(&["--format", "json", "apply"], &backends).await;
+    let run = roots.run_idle(&["--format", "json", "specify", SOURCE], &backends).await;
 
     let envelope = refused(&run, 1, "build-target-required");
     assert_message(
         &envelope,
-        "the specification has no repository to live in: `emery apply` needs a `[target]` table \
-         naming one",
+        "the specification has no repository to live in: `emery specify` needs a `[target]` \
+         table naming one",
     );
     assert_hint(&envelope, "add a `[target]` table");
+}
 
-    // a run naming its sources on the command line reads no file, so it knows
-    // no target, and the hint says to pass `--config`
-    let run = roots.run_idle(&["--format", "json", "specify", SOURCE, "--apply"], &backends).await;
-    let envelope = refused(&run, 1, "build-target-required");
-    assert_message(&envelope, "`emery specify --apply` needs a `[target]` table");
-    assert_hint(&envelope, "pass `--config`");
-    let run = roots.run_idle(&["--format", "json", "show", "spec", "--staged"], &backends).await;
-    refused(&run, 2, "nothing-staged");
+// A pair on the project checkout, read on first use, is proposed over with
+// what no claim touches carried through byte for byte. A new requirement
+// takes an id above every id the history reachable from the base held,
+// through every parent: here one a side line held and the merge dropped.
+// Nothing is committed, and the working copies the history was read in are
+// gone.
+#[tokio::test]
+async fn propose_over_pair() {
+    let roots = Roots::new();
+    roots.stored(SOURCE, MOCK_SOURCE);
+    let backends = roots.backends().await;
+    roots.checkout_targeted();
+    let project = roots.project.path();
+    roots.project.write(".gitignore", ".emery/\n");
+    roots.project.write("spec/spec.json", pair_spec(&[(1, "greeting.behaviour")]));
+    roots.project.write("spec/design.json", PAIR_DESIGN);
+    let root = roots.git.seal(project, "the pair");
+
+    // a side line that held REQ-005, merged with the main line's tree kept
+    roots.git.run(project, &["switch", "--quiet", "--create", "side"]);
+    roots.project.write(
+        "spec/spec.json",
+        pair_spec(&[(1, "greeting.behaviour"), (5, "farewell.behaviour")]),
+    );
+    roots.git.seal(project, "a farewell, later dropped");
+    roots.git.run(project, &["switch", "--quiet", "main"]);
+    roots.project.write("notes.md", "notes\n");
+    roots.git.seal(project, "notes");
+    roots.git.run(project, &["merge", "--quiet", "--strategy", "ours", "--no-edit", "side"]);
+    let head = roots.git.head(project);
+    assert_ne!(head, root);
+
+    let model = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
+    let run = roots.run(&["specify", SOURCE, "--config"], &backends, &model).await;
+
+    assert_ok(&run);
+    model.assert_exhausted();
+    assert!(
+        run.stdout.contains(&format!("\n  base {} ({BRANCH} not created yet)\n", &head[..8])),
+        "{}",
+        run.stdout
+    );
+    let shown = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
+    assert_ok(&shown);
+    let envelope: Value = serde_json::from_str(&shown.stdout).expect("one JSON envelope");
+    let document = &envelope["document"];
+    assert_eq!(document["base"]["commit"], head.as_str(), "{envelope}");
+    let base: Value = serde_json::from_str(&pair_spec(&[(1, "greeting.behaviour")])).expect("JSON");
+    assert_eq!(document["spec"]["requirements"][0], base["requirements"][0], "kept byte for byte");
+    assert_eq!(document["spec"]["requirements"][1]["id"], "REQ-006", "{envelope}");
+    assert_eq!(document["spec"]["requirements"][1]["subject"], "welcome.behaviour");
+    assert_eq!(roots.git.head(project), head, "nothing is committed");
+    assert_eq!(roots.git.branches(project), ["main", "side"], "no branch is created");
+    assert!(!project.join(".emery/vcs/history").exists(), "the history's copy is removed");
 }
 
 // Once the result branch exists its tip is current, wherever the checkout
@@ -927,9 +778,9 @@ async fn orphan_with_result() {
 
 // A target holding a grammar 10 revision is not new however much of its
 // history Emery wrote: its seal, a build's slice trailers, and a verify that
-// passed are no evidence of a grammar 11 pair, so a further `specify` is
-// refused `spec-legacy` before any adapter loads, naming the revision, and
-// the hint keeps the target amendable.
+// passed are no evidence of a grammar 11 pair, so a `specify` is refused
+// `spec-legacy` before any adapter loads, naming the revision, and the hint
+// names a new target.
 #[tokio::test]
 async fn specify_over_built() {
     let (roots, backends, first, sealed) = built().await;
@@ -941,350 +792,18 @@ async fn specify_over_built() {
         "the build sealed its slice under the revision's trailers"
     );
 
-    for argv in [
-        vec!["--format", "json", "specify", SOURCE, "--config"],
-        vec!["--format", "json", "specify", SOURCE, "--config", "--apply"],
-    ] {
-        let run = roots.run_idle(&argv, &backends).await;
-        let envelope = refused(&run, 1, "spec-legacy");
-        assert_message(
-            &envelope,
-            &format!(
-                "result branch `{BRANCH}` at `{built_head}` holds grammar 10 revision `{first}`"
-            ),
-        );
-        assert_hint(&envelope, "emery amend");
-        assert!(!envelope["hint"].as_str().unwrap_or("").contains("--fresh"), "{envelope}");
-    }
+    let run = roots.run_idle(&["--format", "json", "specify", SOURCE, "--config"], &backends).await;
+    let envelope = refused(&run, 1, "spec-legacy");
+    assert_message(
+        &envelope,
+        &format!("result branch `{BRANCH}` at `{built_head}` holds grammar 10 revision `{first}`"),
+    );
+    assert_hint(&envelope, "name a new target");
     assert_eq!(roots.git.result(&repo), built_head, "the branch stands");
     assert_eq!(roots.git.reflog(&repo), reflog, "`HEAD` never moves");
     assert_eq!(roots.git.head(&repo), sealed);
-    let run = roots.run_idle(&["--format", "json", "show", "spec", "--staged"], &backends).await;
+    let run = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
     refused(&run, 2, "nothing-staged");
-}
-
-// The staged block an amend over the built revision prints, up to the line
-// that says what became of the amendment.
-fn amend_block(amendment: &str, parent: &str, over: &str) -> String {
-    format!(
-        "staged amendment {amendment}\n  base {parent} at {}\n  1 added, 1 changed, 0 retired, 0 \
-         conflict, 0 unchanged\n  stems: farewell, greeting\n  design: overview, apis\n  parts: \
-         greeting, farewell (new)\n",
-        &over[..8]
-    )
-}
-
-// What `apply` prints sealing the amendment as `revision` over `parent`.
-fn amend_seal(indent: &str, revision: &str, parent: &str, commit: &str) -> String {
-    format!(
-        "{indent}sealed revision {revision} on {BRANCH} at {}\n{indent}  amends {parent}\n",
-        &commit[..8]
-    )
-}
-
-// Holds the repository to the amendment sealed as `revision` over the built
-// `parent`, whose build left the result branch at `over`: the branch is one
-// commit over `over`, its tree the three documents of the amended revision
-// over the code the parent's build sealed, its message the parent and the
-// summary trailers, the checkout at `base` untouched, and `show spec`
-// reading the amended specification under the parent.
-async fn assert_amended(
-    roots: &Roots, backends: &Bundle, base: &str, parent: &str, over: &str, revision: &str,
-) {
-    let repo = roots.repo();
-    let sealed = roots.git.result(&repo);
-    assert_eq!(
-        roots.git.run(&repo, &["rev-parse", &format!("{sealed}~1")]),
-        over,
-        "the amendment is sealed over the branch's built head"
-    );
-    assert_eq!(
-        roots.git.run(&repo, &["diff", "--name-only", over, &sealed]),
-        "spec/design.json\nspec/plan.json\nspec/spec.json",
-        "the three documents and nothing else"
-    );
-    assert_eq!(
-        roots.git.run(&repo, &["show", &format!("{sealed}:build/greeting.md")]),
-        "# Greeting",
-        "the tree holds the code the parent's build sealed"
-    );
-    let message = roots.git.message(&repo, &sealed);
-    assert_eq!(
-        RevisionMessage::parse(&message),
-        Some(RevisionMessage {
-            revision: revision.to_owned(),
-            parent: Some(parent.to_owned()),
-            base: Some(over.to_owned()),
-            summary: Some(Summary {
-                added: 1,
-                changed: 1,
-                retired: 0,
-                parts: vec![
-                    PartSummary {
-                        id: "PART-001".parse().expect("a part id"),
-                        name: "greeting".to_owned(),
-                        class: PartClass::Changed,
-                    },
-                    PartSummary {
-                        id: "PART-002".parse().expect("a part id"),
-                        name: "farewell".to_owned(),
-                        class: PartClass::Added,
-                    },
-                ],
-            }),
-        }),
-        "{message}"
-    );
-    let parent_trailer = format!("Parent: {parent}");
-    for trailer in [
-        parent_trailer.as_str(),
-        "Added: 1",
-        "Changed: 1",
-        "Retired: 0",
-        "Parts: PART-001 greeting changed, PART-002 farewell added",
-    ] {
-        assert!(message.contains(trailer), "`{trailer}` in: {message}");
-    }
-    assert_eq!(roots.git.branches(&repo), [BRANCH.to_owned(), "main".to_owned()]);
-    assert_eq!(roots.git.head(&repo), base, "the checkout is untouched");
-
-    // the amended specification is the current revision, under its parent;
-    // the Markdown projection carries no parent line
-    let shown = roots.run_idle(&["--format", "json", "show", "spec"], backends).await;
-    assert_ok(&shown);
-    let envelope: Value = serde_json::from_str(&shown.stdout).expect("the show envelope");
-    assert_eq!(envelope["revision"], revision);
-    assert_eq!(envelope["document"]["parent"], parent, "{envelope}");
-    assert_eq!(envelope["document"]["requirements"].as_array().map(Vec::len), Some(2));
-    let shown = roots.run_idle(&["show", "spec"], backends).await;
-    assert_ok(&shown);
-    assert!(shown.stdout.contains(&format!("revision: {revision}\n")), "{}", shown.stdout);
-    assert!(shown.stdout.contains("### Requirement: greeting.behaviour"), "{}", shown.stdout);
-    assert!(shown.stdout.contains("### Requirement: farewell.behaviour"), "{}", shown.stdout);
-    assert!(shown.stdout.contains("the response is `hello, world`"), "{}", shown.stdout);
-    let shown = roots.run_idle(&["show", "design"], backends).await;
-    assert_ok(&shown);
-    assert!(shown.stdout.contains("## APIs and integrations"), "{}", shown.stdout);
-    let shown = roots.run_idle(&["show", "plan"], backends).await;
-    assert_ok(&shown);
-    assert!(shown.stdout.contains("## Part: greeting\n\nID: PART-001\n"), "{}", shown.stdout);
-    assert!(shown.stdout.contains("## Part: farewell\n\nID: PART-002\n"), "{}", shown.stdout);
-    let shown = roots.run_idle(&["show", "schedule"], backends).await;
-    assert_ok(&shown);
-    assert!(
-        shown.stdout.contains(
-            "# Schedule\n\nBudget: 2 (adapter)\nWaves: [SLICE-001, SLICE-002]\n\n## Slice: \
-             greeting\n\nID: SLICE-001\nPart: PART-001 (1/1)\nWave: 1\nRequirements: [REQ-001]\n\n\
-             ## Slice: farewell\n\nID: SLICE-002\nPart: PART-002 (1/1)\nWave: 1\nRequirements: \
-             [REQ-002]\n"
-        ),
-        "{}",
-        shown.stdout
-    );
-    let run = roots.run_idle(&["--format", "json", "show", "amendment"], backends).await;
-    refused(&run, 2, "nothing-staged");
-}
-
-// Builds the amended `revision` over the parent's built tree: the layout is
-// held, so nothing is initialised and no slice is resumed, since the
-// parent's merges name another revision; both slices are built in one wave
-// over the `Revision` commit and merged, the greeting's merge changing the
-// file the parent's build sealed, and the branch moves to the verified wave
-// with the amended documents still in its tree.
-async fn assert_rebuilt(roots: &Roots, backends: &Bundle, base: &str, revision: &str) {
-    let repo = roots.repo();
-    let project = repo.as_path();
-    let label = BRANCH;
-    let sealed = roots.git.result(project);
-
-    // one build at a time, so the turns arrive in slice order
-    let model = ScriptedModel::answering([REPORT_ANSWER, REPORT_FAREWELL, VERDICT_ANSWER])
-        .calling(0, [("write_files", WRITE_GREETING_AMEND)])
-        .calling(1, [("write_files", WRITE_FAREWELL)]);
-    let run = roots.run(&["build", "--jobs", "1"], backends, &model).await;
-
-    assert_ok(&run);
-    model.assert_exhausted();
-    assert_eq!(revision_of(&run), revision);
-    assert!(
-        run.stdout.contains(
-            "\n  plan: 2 parts in 1 wave; budget 2 (adapter): 2 slices in 1 wave, widest 2\n"
-        ),
-        "{}",
-        run.stdout
-    );
-    assert!(run.stdout.contains(&format!("\n  base {base}\n")), "{}", run.stdout);
-    assert!(!run.stdout.contains("initialised"), "the layout is held: {}", run.stdout);
-    assert!(!run.stdout.contains("resumed:"), "the parent's slices are not this revision's");
-    assert!(!run.stdout.contains("candidate"), "nothing stands staged: {}", run.stdout);
-    assert!(run.stdout.contains("\n  wave 1: 2 slices verified at "), "{}", run.stdout);
-    let head = roots.git.result(project);
-    assert!(
-        run.stdout.ends_with(&format!("  result branch {label} at {head}\n")),
-        "{}",
-        run.stdout
-    );
-    assert_eq!(
-        roots
-            .git
-            .run(project, &["log", "--first-parent", "--format=%s", &format!("{sealed}..{label}")]),
-        "SLICE-002 farewell\nSLICE-001 greeting",
-        "one merge per slice over the amended revision"
-    );
-    let first_merge = roots.git.message(project, &format!("{label}~1"));
-    assert!(first_merge.contains("Slice: SLICE-001\nPart: PART-001\n"), "{first_merge}");
-    assert!(first_merge.contains("Budget: 2\nRequirements: REQ-001\n"), "{first_merge}");
-    let second_merge = roots.git.message(project, label);
-    assert!(second_merge.contains("Slice: SLICE-002\nPart: PART-002\n"), "{second_merge}");
-    assert!(second_merge.contains("Budget: 2\nRequirements: REQ-002\n"), "{second_merge}");
-    assert_eq!(
-        roots.git.run(project, &["show", &format!("{label}:build/greeting.md")]),
-        "# Greeting\n\nhello, world"
-    );
-    assert_eq!(
-        roots.git.run(project, &["show", &format!("{label}:build/farewell.md")]),
-        "# Farewell"
-    );
-    assert_eq!(
-        roots.git.run(project, &["diff", "--name-only", &sealed, label]),
-        "build/farewell.md\nbuild/greeting.md",
-        "the documents stand as the seal wrote them"
-    );
-    assert_eq!(
-        roots.git.run(project, &["ls-tree", "--name-only", &format!("{label}:spec")]),
-        "design.json\nplan.json\nspec.json"
-    );
-    assert_eq!(roots.git.head(project), base);
-    assert!(
-        !roots.project.path().join(".emery/vcs/integration").exists(),
-        "the working copy is removed"
-    );
-}
-
-// The amendment journey: over a built revision, `amend` extracts the brief
-// through the mock source, matches it against the standing greeting, drafts
-// the revised and added requirements, redrafts the design over the
-// decision, slices the new stem, and stages the amendment, which `show
-// amendment` renders; `apply` seals it as the next revision over the result
-// branch's built head, carrying the parent and the summary in its message;
-// `show spec` reads it under the parent; and the build that follows builds
-// every slice of it over the parent's code with the layout held.
-#[tokio::test]
-async fn amend_applied_built() {
-    let (roots, backends, parent, base) = built().await;
-    let repo = roots.repo();
-    let over = roots.git.result(&repo);
-
-    let model = amending();
-    let run = roots
-        .run(&["amend", "--description", DESCRIPTION_AMEND, "--config"], &backends, &model)
-        .await;
-
-    assert_ok(&run);
-    model.assert_exhausted();
-    assert_eq!(
-        model.lent(),
-        [const { None }; 5],
-        "the extract over an inline brief lends nothing, and the engine's four turns none"
-    );
-    let amendment = amendment_of(&run);
-    assert_eq!(
-        run.stdout,
-        format!(
-            "{}  nothing sealed; `emery show amendment` reviews it\n",
-            amend_block(&amendment, &parent, &over)
-        )
-    );
-    assert_eq!(roots.git.result(&repo), over, "nothing is sealed yet");
-
-    // the staged amendment is what `show amendment` renders, and what a
-    // specify must not displace
-    let shown = roots.run_idle(&["show", "amendment"], &backends).await;
-    assert_ok(&shown);
-    let base_line = format!("Base: {parent} at {over}\n");
-    for fragment in [
-        "# Amendment\n\n",
-        base_line.as_str(),
-        "1 added, 1 changed, 0 retired, 0 conflict, 0 unchanged",
-        "## Added\n\n### Requirement: farewell.behaviour\n\nID: REQ-002\n",
-        "## Changed\n\n### Requirement: greeting.behaviour\n\nID: REQ-001\n",
-        "Before: GET /greeting returns the static string 'hello'.\n\nAfter: GET /greeting \
-         returns the static string 'hello, world'.",
-        "## Design\n\nChanged: Overview; added: APIs and integrations.\n",
-        "## Plan\n\n### Part: greeting [changed]\n\nID: PART-001\n",
-        "Delivers the revised greeting, `hello, world`.\n\n### Part: farewell [added]\n\nID: \
-         PART-002\n",
-    ] {
-        assert!(shown.stdout.contains(fragment), "`{fragment}` in: {}", shown.stdout);
-    }
-    let run = roots.run_idle(&["--format", "json", "specify", SOURCE, "--config"], &backends).await;
-    let envelope = refused(&run, 1, "amendment-pending");
-    assert_message(&envelope, &format!("amendment `{amendment}` is staged"));
-    assert_hint(&envelope, "emery show amendment");
-
-    // apply seals it over the parent's built head as the next revision
-    let run = roots.run_idle(&["apply"], &backends).await;
-    assert_ok(&run);
-    let revision = revision_of(&run);
-    assert_ne!(revision, parent);
-    let sealed = roots.git.result(&repo);
-    assert_eq!(
-        run.stdout,
-        format!(
-            "{}  repository ./{TARGET_REPO}\n  diff vs {parent}: spec +1 -0 ~1, design +1 -0 \
-             ~1, plan +1 -0 ~1\n",
-            amend_seal("", &revision, &parent, &sealed)
-        )
-    );
-    assert_amended(&roots, &backends, &base, &parent, &over, &revision).await;
-    let run = roots.run_idle(&["--format", "json", "apply"], &backends).await;
-    refused(&run, 2, "nothing-staged");
-
-    assert_rebuilt(&roots, &backends, &base, &revision).await;
-}
-
-// `amend --apply` stages and seals in one run: the staged block is printed
-// over the seal lines with no `diff vs` line, the repository is as `apply`
-// leaves it, nothing stands staged after it, and the build that follows is
-// the same. The scripted suite proves `proposal-stale`; here the target
-// cannot move between the stage and the seal.
-#[tokio::test]
-async fn amend_apply_runtime() {
-    let (roots, backends, parent, base) = built().await;
-    let repo = roots.repo();
-    let over = roots.git.result(&repo);
-
-    let model = amending();
-    let run = roots
-        .run(
-            &["amend", "--description", DESCRIPTION_AMEND, "--config", "--apply"],
-            &backends,
-            &model,
-        )
-        .await;
-
-    assert_ok(&run);
-    model.assert_exhausted();
-    let revision = sealed_of(&run);
-    assert_ne!(revision, parent);
-    let sealed = roots.git.result(&repo);
-    let amendment = amendment_of(&run);
-    assert_eq!(
-        run.stdout,
-        format!(
-            "{}{}",
-            amend_block(&amendment, &parent, &over),
-            amend_seal("  ", &revision, &parent, &sealed)
-        )
-    );
-    assert_amended(&roots, &backends, &base, &parent, &over, &revision).await;
-
-    // nothing stands staged after the seal
-    let run = roots.run_idle(&["--format", "json", "apply"], &backends).await;
-    let envelope = refused(&run, 2, "nothing-staged");
-    assert_hint(&envelope, "run `emery specify <adapter>...` to stage a candidate");
-
-    assert_rebuilt(&roots, &backends, &base, &revision).await;
 }
 
 // A document edited by hand on the result branch reads as no revision: the
@@ -1317,9 +836,9 @@ async fn show_spec_mismatch() {
     assert!(shown.stdout.contains(&format!("revision: {revision}\n")), "{}", shown.stdout);
 }
 
-// An unborn project is not a destination for a root seal. Even a source
-// that cannot load must get the target refusal first. The suggested target
-// must accept the original unbound candidate without another drafting run.
+// An unborn project checkout is no target to propose for: `specify` is
+// refused `base-not-sealed` before any source loads, hinted to a new
+// target, and the checkout is left as it was.
 #[tokio::test]
 async fn checkout_unborn() {
     let roots = Roots::new();
@@ -1329,40 +848,21 @@ async fn checkout_unborn() {
     roots.project.write("notes.txt", "operator's work\n");
     roots.git.run(project, &["add", "notes.txt"]);
     let backends = roots.backends().await;
-    let hint = "omit `repository` from `[target]`";
 
     let run = roots.run_idle(&["--format", "json", "specify", SOURCE, "--config"], &backends).await;
-    assert_hint(&refused(&run, 1, "base-not-sealed"), hint);
-    let run = roots.run_idle(&["--format", "json", "show", "spec", "--staged"], &backends).await;
-    refused(&run, 2, "nothing-staged");
-
-    roots.stored(SOURCE, MOCK_SOURCE);
-    let candidate = unbound(&roots, &backends).await;
-    for args in [
-        &["--format", "json", "specify", SOURCE, "--config", "--apply"][..],
-        &["--format", "json", "apply"],
-    ] {
-        let run = roots.run_idle(args, &backends).await;
-        assert_hint(&refused(&run, 1, "base-not-sealed"), hint);
-    }
+    assert_hint(&refused(&run, 1, "base-not-sealed"), "omit `repository` from `[target]`");
     let run = roots.run_idle(&["--format", "json", "build"], &backends).await;
-    assert_hint(&refused(&run, 2, "spec-not-generated"), hint);
+    refused(&run, 2, "spec-not-generated");
 
-    roots.targeted();
-    let run = roots.run_idle(&["apply"], &backends).await;
-    assert_ok(&run);
-    let repo = roots.repo();
-    assert_eq!(roots.git.revision_at(&repo, &roots.git.result(&repo)), candidate);
     assert!(roots.git.branches(project).is_empty(), "the project still has no commit");
     assert_eq!(roots.git.run(project, &["diff", "--cached", "--name-only"]), "notes.txt");
     assert!(!project.join("spec").exists(), "nothing was written to the checkout");
 }
 
-// A project checkout holding code and no pair is no new target: `specify`
-// naming it is refused `target-unmanaged` before any adapter loads, and a
-// candidate staged without it is refused the same at `apply`, which seals
-// nothing. A `spec/` of the operator's own there is refused
-// `spec-ambiguous`, naming what it holds.
+// A project checkout holding code and no pair is no target to propose
+// for: `specify` naming it is refused `target-unmanaged` before any adapter
+// loads, and a `spec/` of the operator's own there is refused
+// `spec-ambiguous`, naming what it holds. Nothing is staged or committed.
 #[tokio::test]
 async fn checkout_unmanaged() {
     let roots = Roots::new();
@@ -1384,37 +884,23 @@ async fn checkout_unmanaged() {
     assert_hint(&envelope, "name a new target");
     assert_hint(&envelope, "git branch emery/<target> origin/emery/<target>");
 
-    let model = specifying();
-    let run = roots.run(&["specify", SOURCE], &backends, &model).await;
-    assert_ok(&run);
-    model.assert_exhausted();
-    let candidate = revision_of(&run);
-    let run = roots.run_idle(&["--format", "json", "apply"], &backends).await;
-    refused(&run, 1, "target-unmanaged");
-    assert_eq!(roots.git.branches(project), ["main"], "nothing is sealed");
-    assert_eq!(roots.git.head(project), base);
-    let shown = roots.run_idle(&["show", "spec", "--staged"], &backends).await;
-    assert!(shown.stdout.contains(&format!("revision: {candidate}\n")), "it stays staged");
-
     // the operator's own `spec/`
     roots.project.write("spec/notes.md", "the operator's\n");
     let base = roots.git.seal(project, "notes");
-    for argv in
-        [vec!["--format", "json", "apply"], vec!["--format", "json", "specify", SOURCE, "--config"]]
-    {
-        let run = roots.run_idle(&argv, &backends).await;
-        let envelope = refused(&run, 1, "spec-ambiguous");
-        assert_message(
-            &envelope,
-            &format!("`spec/` at commit `{base}` holds `notes.md` and no specification pair"),
-        );
-    }
-    assert_eq!(roots.git.branches(project), ["main"], "nothing is sealed");
+    let run = roots.run_idle(&["--format", "json", "specify", SOURCE, "--config"], &backends).await;
+    let envelope = refused(&run, 1, "spec-ambiguous");
+    assert_message(
+        &envelope,
+        &format!("`spec/` at commit `{base}` holds `notes.md` and no specification pair"),
+    );
+    assert_eq!(roots.git.branches(project), ["main"], "nothing is committed");
+    let run = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
+    refused(&run, 2, "nothing-staged");
 }
 
 // A stored target initialises the integration working copy with its
-// layout, sealed as `Initialise` over the revision `apply` sealed as the
-// created repository's root commit, builds the committed plan's one
+// layout, sealed as `Initialise` over the revision sealed as the created
+// repository's root commit, builds the committed plan's one
 // slice through its turn's `write_files` into a working copy of its own cut
 // from that commit, verifies the integrated tree through a second turn, and
 // the result branch holds one merge commit over the initialised tree whose
@@ -1613,9 +1099,7 @@ async fn specified_serial() -> (Roots, Bundle, String, String) {
     roots.stored(TARGET, MOCK_TARGET);
     let backends = roots.backends().await;
     roots.targeted();
-    let applied = roots.applied(&backends, &specifying_serial()).await;
-    let revision = revision_of(&applied);
-    let base = roots.git.result(&roots.repo());
+    let (revision, base) = roots.sealed("serial");
     (roots, backends, base, revision)
 }
 
@@ -1841,7 +1325,7 @@ async fn build_resumed_staged() {
     );
     assert!(
         roots.git.subject(project, &sealed).starts_with("Revision "),
-        "the branch stands where `apply` left it"
+        "the branch stands where it stood"
     );
 
     let model = ScriptedModel::answering([VERDICT_ANSWER]);
@@ -1893,8 +1377,7 @@ async fn build_conflict() {
     roots.stored(TARGET, MOCK_TARGET);
     let backends = roots.backends().await;
     roots.targeted();
-    roots.applied(&backends, &specifying_pair()).await;
-    let base = roots.git.result(&roots.repo());
+    let (_, base) = roots.sealed("pair");
 
     // one build at a time, so the turns arrive in slice order
     let model = ScriptedModel::answering([
@@ -2013,7 +1496,7 @@ async fn build_secret() {
          so none of it is sealed:\n- build/leak.pem: a PEM private key block",
     );
     assert_hint(&envelope, ".emery/vcs/worktrees/<slice>");
-    assert_eq!(roots.git.result(project), sealed, "the branch stands where `apply` left it");
+    assert_eq!(roots.git.result(project), sealed, "the branch stands where it stood");
     assert_eq!(roots.git.head(project), base);
     let copy = mount.join(".emery/vcs/worktrees/SLICE-001");
     assert!(copy.join("build/leak.pem").exists(), "the copy stays as it was written");
@@ -2052,7 +1535,7 @@ async fn build_secret_in_link() {
         "slice `SLICE-001` (greeting) failed in wave 1: what the build wrote carries a credential, \
          so none of it is sealed:\n- src/hook: a GitHub token",
     );
-    assert_eq!(roots.git.result(project), sealed, "the branch stands where `apply` left it");
+    assert_eq!(roots.git.result(project), sealed, "the branch stands where it stood");
     assert_eq!(roots.git.run(project, &["rev-parse", "HEAD"]), base);
     assert_eq!(
         fs::read_link(copy.join("src/hook")).expect("the link stays").to_str(),
@@ -2100,7 +1583,7 @@ async fn build_change_unreadable() {
         "slice `SLICE-001` (greeting) failed in wave 1: reading `vendor/` under \
          `./.emery/vcs/worktrees/SLICE-001`: ",
     );
-    assert_eq!(roots.git.result(project), sealed, "the branch stands where `apply` left it");
+    assert_eq!(roots.git.result(project), sealed, "the branch stands where it stood");
     assert_eq!(roots.git.run(project, &["rev-parse", "HEAD"]), base);
     assert!(copy.join("vendor/.git").is_dir(), "the copy stays as it was left");
     assert_eq!(
@@ -2114,7 +1597,7 @@ async fn build_change_unreadable() {
 // the store's alone to write: the SDK's tools refuse the path, so the model's
 // shell is the one way to it, and a document it rewrote there refuses the
 // slice before anything is sealed, the sealed commit still holding the
-// document as `apply` sealed it and the copy as the shell left it.
+// document as it was sealed and the copy as the shell left it.
 #[tokio::test]
 async fn build_spec_rewritten() {
     let (roots, backends, base) = specified().await;
@@ -2138,7 +1621,7 @@ async fn build_spec_rewritten() {
          where the sealed specification lives, so none of it is sealed:\n- spec/spec.json",
     );
     assert_hint(&envelope, ".emery/vcs/worktrees/<slice>");
-    assert_eq!(roots.git.result(project), sealed, "the branch stands where `apply` left it");
+    assert_eq!(roots.git.result(project), sealed, "the branch stands where it stood");
     assert_eq!(roots.git.head(project), base);
     assert_eq!(
         roots.git.run(project, &["show", &format!("{sealed}:spec/spec.json")]),
@@ -2202,8 +1685,6 @@ async fn build_dirty_checkout() {
     roots.stored(SOURCE, MOCK_SOURCE);
     roots.stored(TARGET, MOCK_TARGET);
     let backends = roots.backends().await;
-    let model = specifying();
-    assert_ok(&roots.run(&["specify", SOURCE], &backends, &model).await);
     roots.checkout_targeted();
     let run = roots.run_idle(&["--format", "json", "build"], &backends).await;
     let envelope = refused(&run, 1, "repository-required");
@@ -2343,8 +1824,8 @@ async fn build_from_published_result() {
     assert_hint(&envelope, "git diff <result> <commit>");
 }
 
-// A `[target]` naming no repository seals the revision into one the engine
-// creates under the target's name, as its root commit, and a build naming
+// A `[target]` naming no repository builds in the one the engine keeps
+// under the target's name, its revision the root commit, and a build naming
 // its adapter on the command line builds there: `Initialise` over the root
 // holds the adapter's layout and a `.gitignore` of the engine's own
 // directory, the slice is merged over it and the result branch moved there,
@@ -2357,17 +1838,10 @@ async fn build_laid() {
     roots.stored(TARGET, MOCK_TARGET);
     roots.project.write("emery.toml", format!("[target]\nadapter = \"{TARGET}\"\n"));
     let backends = roots.backends().await;
-    let run = roots.applied(&backends, &specifying()).await;
-    let revision = revision_of(&run);
+    let (revision, root) = roots.sealed("greeting");
     let label = BRANCH.to_owned();
     let repo = roots.repo();
-    let root = roots.git.result(&repo);
-    assert!(
-        run.stdout
-            .ends_with(&format!("  sealed revision {revision} on {label} at {}\n", &root[..8])),
-        "{}",
-        run.stdout
-    );
+    assert_eq!(roots.git.result(&repo), root);
     assert_eq!(roots.git.subject(&repo, &root), format!("Revision {revision}"));
     assert_eq!(roots.git.run(&repo, &["rev-list", "--max-parents=0", &label]), root);
     assert_eq!(roots.git.run(&repo, &["ls-tree", "--name-only", &root]), "spec");
@@ -2508,7 +1982,7 @@ async fn specify_repository() {
         "emery.toml",
         format!(
             "[[source]]\nname = \"docs\"\nadapter = \"{SOURCE}\"\nrepository = \"{url}\"\n\
-             revision = \"v1\"\n"
+             revision = \"v1\"\n\n[target]\nname = \"target\"\nadapter = \"{TARGET}\"\n"
         ),
     );
     let backends = roots.backends().await;
@@ -2546,6 +2020,7 @@ async fn specify_repository() {
 #[tokio::test]
 async fn specify_fetched() {
     let roots = Roots::new();
+    roots.targeted();
     roots.published(SOURCE, MOCK_SOURCE);
     let backends = roots.backends().await;
     let model = specifying();
@@ -2554,7 +2029,7 @@ async fn specify_fetched() {
 
     assert_ok(&run);
     model.assert_exhausted();
-    let candidate = revision_of(&run);
+    let candidate = proposal_of(&run);
     assert_eq!(roots.stored_files(), [stored_name(SOURCE)], "the fetched release is kept");
     assert_eq!(
         roots.store.read(&stored_name(SOURCE)),
@@ -2567,7 +2042,7 @@ async fn specify_fetched() {
     let model = specifying();
     let run = emery(roots.deployment(&["specify", SOURCE]), &backends, &model).await;
     assert_ok(&run);
-    assert_eq!(revision_of(&run), candidate, "the same release drafts the same candidate");
+    assert_eq!(proposal_of(&run), candidate, "the same release proposes the same pair");
     model.assert_exhausted();
 }
 
@@ -2576,6 +2051,7 @@ async fn specify_fetched() {
 #[tokio::test]
 async fn precompiled_fetched() {
     let roots = Roots::new();
+    roots.targeted();
     let cwasm = precompiled(&roots, MOCK_SOURCE);
     roots.published(SOURCE, &cwasm);
     let backends = roots.backends().await;
@@ -2597,6 +2073,7 @@ async fn precompiled_fetched() {
 #[tokio::test]
 async fn specify_unrouted() {
     let roots = Roots::new();
+    roots.targeted();
     let backends = roots.backends().await;
     let model = ScriptedModel::default();
 
@@ -2623,6 +2100,7 @@ async fn specify_unrouted() {
 #[tokio::test]
 async fn file_off_reference() {
     let roots = Roots::new();
+    roots.targeted();
     fs::copy(MOCK_SOURCE, roots.store.path().join("source.wasm")).expect("copying the mock");
     let backends = roots.backends().await;
     let model = ScriptedModel::default();
@@ -2646,7 +2124,10 @@ async fn pin_held() {
     let pin = Digest::of(&fs::read(stored).expect("the stored release"));
     roots.project.write(
         "emery.toml",
-        format!("[[source]]\nname = \"docs\"\nadapter = \"{SOURCE}\"\ndigest = \"{pin}\"\n"),
+        format!(
+            "[[source]]\nname = \"docs\"\nadapter = \"{SOURCE}\"\ndigest = \"{pin}\"\n\n\
+             [target]\nname = \"target\"\nadapter = \"{TARGET}\"\n"
+        ),
     );
     let backends = roots.backends().await;
     let model = specifying();
@@ -2666,7 +2147,10 @@ async fn pin_mismatch() {
     let pin = Digest::of(b"other bytes");
     roots.project.write(
         "emery.toml",
-        format!("[[source]]\nname = \"docs\"\nadapter = \"{SOURCE}\"\ndigest = \"{pin}\"\n"),
+        format!(
+            "[[source]]\nname = \"docs\"\nadapter = \"{SOURCE}\"\ndigest = \"{pin}\"\n\n\
+             [target]\nname = \"target\"\nadapter = \"{TARGET}\"\n"
+        ),
     );
     let backends = roots.backends().await;
     let model = ScriptedModel::default();
@@ -2698,12 +2182,11 @@ async fn pin_layered() {
     let backends = roots.backends().await;
 
     let model = specifying();
-    let run =
-        emery(roots.deployment(&["specify", SOURCE, "--config", "--apply"]), &backends, &model)
-            .await;
+    let run = emery(roots.deployment(&["specify", SOURCE, "--config"]), &backends, &model).await;
     assert_ok(&run);
     model.assert_exhausted();
 
+    roots.sealed("greeting");
     let model = building();
     let run = emery(roots.deployment(&["build", TARGET, "--config"]), &backends, &model).await;
     assert_ok(&run);
@@ -2715,6 +2198,7 @@ async fn pin_layered() {
 #[tokio::test]
 async fn precompiled_in_store() {
     let roots = Roots::new();
+    roots.targeted();
     let cwasm = precompiled(&roots, MOCK_SOURCE);
     roots.stored(SOURCE, &cwasm);
     let backends = roots.backends().await;
@@ -2741,7 +2225,8 @@ async fn two_versions_one_run() {
         "emery.toml",
         format!(
             "[[source]]\nname = \"docs\"\nadapter = \"{SOURCE}\"\n\n\
-             [[source]]\nname = \"api\"\nadapter = \"acme:source@0.1.0-dev\"\n"
+             [[source]]\nname = \"api\"\nadapter = \"acme:source@0.1.0-dev\"\n\n\
+             [target]\nname = \"target\"\nadapter = \"{TARGET}\"\n"
         ),
     );
     let backends = roots.backends().await;
@@ -2763,7 +2248,7 @@ async fn build_source_only() {
     roots.stored(SOURCE, MOCK_SOURCE);
     let backends = roots.backends().await;
     roots.targeted();
-    roots.applied(&backends, &specifying()).await;
+    roots.sealed("greeting");
 
     let model = ScriptedModel::default();
     let run = emery(

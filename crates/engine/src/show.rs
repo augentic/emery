@@ -1,10 +1,9 @@
-//! Reads documents from the current specification revision, the staged candidate, or the staged amendment.
+//! Reads documents from what is current for a target, or from the proposal staged for it.
 //!
 //! [`show`] returns the selected document as Markdown and structured JSON,
 //! together with the identifier of what it was read from. What is current
 //! is read from the target's result branch, a grammar 11 pair or a grammar
-//! 10 revision; the staged candidate and the staged amendment from the
-//! engine's own storage.
+//! 10 revision; the proposal from the engine's own storage, by target.
 
 use std::fmt::{self, Display, Formatter};
 use std::num::NonZeroUsize;
@@ -12,7 +11,7 @@ use std::num::NonZeroUsize;
 use anyhow::Context as _;
 use omnia_sdk::{Error, bad_request};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use strum::{AsRefStr, EnumString, VariantArray};
 
 use crate::adapter::AdapterRef;
@@ -20,51 +19,45 @@ pub use crate::build::{BudgetSource, ScheduledSlice};
 use crate::current::{Base, Current};
 use crate::pair::{self, Pair};
 use crate::revision::{self, Document, ID, REQUIREMENTS, Revision, TYPES};
-pub use crate::revision::{
-    Amendment, AmendmentBase, BriefState, Change, ChangeClass, DesignDiff, PartChange, PartClass,
-    SliceId, Waves,
-};
-use crate::store;
+pub use crate::revision::{SliceId, Waves};
+use crate::store::{self, Proposal};
 use crate::vcs::TargetRef;
 
-/// Returns one document from the current revision, the staged candidate, or the staged amendment.
+/// Returns one document of what is current for a target, or the proposal staged for it.
 ///
-/// What is current for [`ShowInput::target`] is read as
-/// [`apply`](crate::apply::apply) reads it: the tip of the target's result
-/// branch where it exists, else the commit the repository stands at,
+/// What is current for [`ShowInput::target`] is the tip of the target's
+/// result branch where it exists, else the commit the repository stands at,
 /// whatever the checkout holds beyond it. The spec and design of a grammar
 /// 11 pair are shown as well as a grammar 10 revision's; the plan and
-/// schedule are a grammar 10 revision's alone. The staged candidate needs no
-/// target, and neither does the [`Amendment`](Artifact::Amendment), which
-/// stands staged alone until it is sealed. The
-/// [`Schedule`](Artifact::Schedule) cuts the current revision's plan into
-/// slices under [`ShowInput::budget`], the target adapter's metadata, or
+/// schedule are a grammar 10 revision's alone. The
+/// [`Amendment`](Artifact::Amendment) is the proposal `specify` staged for
+/// the target: both proposed documents whole, with the target and the
+/// commit it was drafted over. The [`Schedule`](Artifact::Schedule) cuts the
+/// current revision's plan into slices under [`ShowInput::budget`], the
+/// target adapter's metadata, or
 /// [`DEFAULT_BUDGET`](crate::build::DEFAULT_BUDGET), with no model turn.
 ///
 /// # Errors
 ///
 /// - Returns [`omnia_sdk::ErrorKind::NotFound`] with code `spec-not-generated` when the
-///   target holds no specification, naming a staged candidate where one
-///   stands, and with code `nothing-staged` when [`ShowInput::staged`] is
-///   set and no candidate is staged, or the amendment is asked for and none
-///   is staged.
+///   target holds no specification, naming a proposal staged for it where
+///   one stands, and with code `nothing-staged` when the amendment is asked
+///   for and no proposal is staged for the target.
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code `build-target-required` when
-///   no target names the repository and the candidate is not asked for,
-///   when [`ShowInput::staged`] is set for the
-///   [`Schedule`](Artifact::Schedule), when the plan or the schedule is
-///   asked of a grammar 11 pair, with code `amendment-pending` when a
-///   revision document is asked for from the staging slot and an amendment
-///   stands there, with code `spec-outdated` when the staged document uses a
-///   different grammar, and the refusals of what the target holds that
+///   no target names the repository, when the plan or the schedule is asked
+///   of a grammar 11 pair, and the refusals of what the target holds that
 ///   [`specify`](crate::specify::specify) names otherwise.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage, validation, or serialisation
-///   fails.
+///   fails, a staged document rewritten beneath the engine among them.
 pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
     match input.artifact {
         Artifact::Amendment => {
-            let staged = store::staged_amendment().await?.ok_or_else(store::no_amendment_staged)?;
-            tracing::debug!(amendment = %staged.id, "amendment read");
-            ShowOutput::new(&staged.amendment, staged.id)
+            let target = input.required_target()?;
+            let proposal = store::proposal(&target.name)
+                .await?
+                .ok_or_else(|| store::nothing_staged(&target.name))?;
+            tracing::debug!(proposal = %proposal.id, "proposal read");
+            ShowOutput::proposal(&proposal)
         }
         Artifact::Spec => match input.read().await? {
             Read::Revision(id, revision) => ShowOutput::new(&revision.spec, id),
@@ -78,10 +71,6 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
             let (id, revision) = input.revision().await?;
             ShowOutput::new(&revision.plan, id)
         }
-        Artifact::Schedule if input.staged => Err(bad_request!(
-            "`emery show schedule` cuts the sealed plan `emery build` reads, not the staged \
-             candidate; inspect the staged parts with `emery show plan --staged`"
-        )),
         Artifact::Schedule => {
             let (id, revision) = input.revision().await?;
             let (budget, source) = BudgetSource::resolve_with(
@@ -103,18 +92,7 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
 pub struct ShowInput {
     /// The artifact projected as Markdown and structured JSON.
     pub artifact: Artifact,
-    /// Whether to read the staged candidate in place of the current revision.
-    ///
-    /// Not read for the [`Amendment`](Artifact::Amendment), which is staged
-    /// or nothing; refused for the [`Schedule`](Artifact::Schedule), which
-    /// cuts the current revision's plan as [`build`](crate::build::build)
-    /// reads it.
-    #[serde(default)]
-    pub staged: bool,
-    /// The target whose repository the current revision is read from.
-    ///
-    /// Required unless [`staged`](Self::staged) is set or the artifact is
-    /// the [`Amendment`](Artifact::Amendment).
+    /// The target the document is read for; a run naming none is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<TargetRef>,
     /// The maximum number of requirements per build slice for the [`Schedule`](Artifact::Schedule).
@@ -138,12 +116,11 @@ pub struct ShowInput {
 }
 
 impl ShowInput {
-    /// Selects `artifact` from the current revision of `target`.
+    /// Selects `artifact` for `target`.
     #[must_use]
     pub const fn new(artifact: Artifact, target: Option<TargetRef>) -> Self {
         Self {
             artifact,
-            staged: false,
             target,
             budget: None,
             budget_source: None,
@@ -152,8 +129,11 @@ impl ShowInput {
         }
     }
 
-    // The revision a plan or a schedule is read from, with its id: the
-    // staged candidate, or the current revision of `self.target`.
+    fn required_target(&self) -> Result<&TargetRef, Error> {
+        self.target.as_ref().ok_or_else(|| store::target_required("`emery show`"))
+    }
+
+    // The revision a plan or a schedule is read from, with its id.
     async fn revision(&self) -> Result<(String, Revision), Error> {
         match self.read().await? {
             Read::Revision(id, revision) => Ok((id, revision)),
@@ -165,27 +145,19 @@ impl ShowInput {
         }
     }
 
-    // What a document of `self.artifact` is read from: the staged candidate,
-    // or what is current for `self.target`.
+    // What is current for `self.target`.
     async fn read(&self) -> Result<Read, Error> {
-        let read = if self.staged {
-            let candidate = store::staged().await?.ok_or_else(store::nothing_staged)?;
-            Read::Revision(candidate.id, candidate.revision)
-        } else {
-            let target =
-                self.target.as_ref().ok_or_else(|| store::target_required("`emery show`"))?;
-            let repo = target.repo()?;
-            let current = Current::resolve(&repo, &target.name).await?;
-            match &current.base {
-                Base::Legacy(legacy) => Read::Revision(legacy.id.clone(), legacy.revision.clone()),
-                Base::Pair(pair) => {
-                    Read::Pair(current.commit.clone().unwrap_or_default(), pair.clone())
-                }
-                Base::Unmanaged => return Err(current.unmanaged()),
-                Base::New => return Err(store::not_generated(&current).await),
+        let repo = self.required_target()?.repo()?;
+        let current = Current::resolve(&repo, &self.required_target()?.name).await?;
+        let read = match &current.base {
+            Base::Legacy(legacy) => Read::Revision(legacy.id.clone(), legacy.revision.clone()),
+            Base::Pair(pair) => {
+                Read::Pair(current.commit.clone().unwrap_or_default(), pair.clone())
             }
+            Base::Unmanaged => return Err(current.unmanaged()),
+            Base::New => return Err(store::not_generated(&current).await),
         };
-        tracing::debug!(staged = self.staged, artifact = self.artifact.as_ref(), "documents read");
+        tracing::debug!(artifact = self.artifact.as_ref(), "documents read");
         Ok(read)
     }
 }
@@ -229,9 +201,9 @@ pub enum Artifact {
     Plan,
     /// The build schedule, rendered as `schedule.md`.
     Schedule,
-    /// The staged [`Amendment`], rendered as `amendment.md`.
+    /// The proposal staged for the target: both proposed documents whole.
     ///
-    /// Read from the staging slot alone: an amendment is never current.
+    /// Read from the target's staging slot alone: a proposal is never current.
     Amendment,
 }
 
@@ -313,9 +285,8 @@ impl Display for Schedule {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct ShowOutput {
-    /// The identifier of what was read: the current revision, the staged
-    /// candidate, or the staged amendment, or, for a grammar 11 pair, the
-    /// commit it was read at.
+    /// The identifier of what was read: the current grammar 10 revision, the
+    /// commit a grammar 11 pair was read at, or the staged proposal.
     pub revision: String,
     /// The Markdown projection, including revision front matter.
     pub body: String,
@@ -333,6 +304,34 @@ impl ShowOutput {
             body: document.to_markdown(&revision),
             revision,
             document: value,
+        })
+    }
+
+    // The proposal staged for a target: front matter naming it, the target,
+    // and the commit it was drafted over, then both documents. The JSON
+    // carries the same with each document typed, and the claims that
+    // explain each record the proposal touched.
+    fn proposal(proposal: &Proposal) -> Result<Self, Error> {
+        let binding = &proposal.binding;
+        let document = json!({
+            "target": binding.target(),
+            "base": { "commit": binding.commit(), "result": binding.result() },
+            "spec": serde_json::to_value(&proposal.pair.spec).context("the proposed spec does not serialise")?,
+            "design": serde_json::to_value(&proposal.pair.design).context("the proposed design does not serialise")?,
+            "citations": proposal.citations,
+        });
+        let commit = binding.commit().unwrap_or("none");
+        Ok(Self {
+            body: format!(
+                "---\nemery: {}\nproposal: {}\ntarget: {}\nbase: {commit}\n---\n\n{}\n{}",
+                pair::EMERY,
+                proposal.id,
+                binding.target(),
+                proposal.pair.spec,
+                proposal.pair.design
+            ),
+            revision: proposal.id.clone(),
+            document,
         })
     }
 

@@ -27,7 +27,7 @@ impl<'a, B: Borrow<Basis<'a>>> Display for BasesSection<'a, B> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         for basis in self.0 {
             let basis: &Basis<'a> = basis.borrow();
-            let coverage = if basis.covered {
+            let coverage = if basis.covered() {
                 "evidenced"
             } else {
                 "not evidenced — `then` is the outcome the statements name, else `[unknown]`"
@@ -72,20 +72,12 @@ impl<'a, B: Borrow<Basis<'a>>> Display for BasesSection<'a, B> {
                     )?;
                 }
             }
+            for (number, scenario) in (1..).zip(basis.scenarios) {
+                writeln!(f, "  - Standing scenario {number}:{scenario}")?;
+            }
         }
 
         Ok(())
-    }
-}
-
-// The `## Claims` section of a document brief's turn.
-//
-// Every claim of every extract is listed under its source name and kind.
-pub struct ClaimsSection<'a>(pub &'a [Extract]);
-
-impl Display for ClaimsSection<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        claims(f, self.0, |_| true)
     }
 }
 

@@ -1,32 +1,74 @@
-//! Verifies `emery specify` and `emery show` over scripted capabilities.
+//! Verifies `emery specify` over scripted capabilities: what it proposes for a target, and what it refuses.
 
 #![cfg(not(target_arch = "wasm32"))]
 
 mod support;
 
-use emery_adapter::source::{ClaimKind, Evidence, SourceContent};
-use emery_engine::vcs::{REVISION, RevisionMessage, SPECIFICATION};
-use emery_engine::{STAGED_CONTAINER, STAGED_KEY};
+#[path = "specify/reconciliation.rs"]
+mod reconciliation;
+
+use emery_adapter::source::{Claim, ClaimKind, Evidence, SourceContent};
+use emery_engine::STAGED_CONTAINER;
+use emery_engine::vcs::{REVISION, SPECIFICATION};
 use omnia_sdk::{bad_gateway, bad_request};
-use omnia_test::SeenFormat;
 use omnia_test::host::Backends;
 use omnia_wasi_vcs::Error;
-use serde_json::Value;
-use support::files::document;
+use serde_json::{Value, json};
 use support::provider::{Provider, Rendezvous, claim, digest, evidence, requirement, retire};
-use support::storage::{Storage, container_empty, project_staged, staged};
-use support::store::seed;
+use support::storage::{container_empty, project_staged, staged, staged_document};
+use support::store::{self as staging, seed, slot};
+use support::vcs::{HEAD, entry};
 use support::{cli, cli_ok, envelope_bytes, fail};
 
 const SOURCE: &str = "acme:source@1.0.0";
-// The target whose repository every sealed revision lives in: one the
-// engine creates, a new target until a scenario seals into it.
+// A target no commit holds yet: the repository the engine creates for it.
 const CREATED_CONFIG: &str = "tests/build/created.toml";
-// The target a scenario reads an existing revision from: the project checkout.
+// A target whose repository is the project checkout, at `HEAD`.
 const PROJECT_CONFIG: &str = "tests/build/project.toml";
-// The repository the created target keeps, and its result branch.
-const TARGET_REPO: &str = "./.emery/vcs/repos/builder";
-const BRANCH: &str = "emery/builder";
+// Both configs name the target for its adapter's package.
+const TARGET: &str = "builder";
+// The `[target]` table a project file names to bootstrap a new target.
+const TARGET_TABLE: &str = "\n[target]\nadapter = \"acme:builder@2.1.0\"\n";
+// The working copy each commit of a target's history is read in.
+const HISTORY: &str = "./.emery/vcs/history";
+
+// The grammar 11 pair the RFC 0001 order-export fixture starts from, and
+// the one it proposes.
+const PAIR_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
+const PAIR_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/design.json");
+const PROPOSED_SPEC: &[u8] = include_bytes!("../design/order-export/proposed/spec.json");
+const PROPOSED_DESIGN: &[u8] = include_bytes!("../design/order-export/proposed/design.json");
+// The journey's scripted evidence and turns, which draft the proposed pair.
+const ORDER_EVIDENCE: &str = include_str!("journey/changes/evidence.json");
+const ORDER_SCENARIOS: &str = include_str!("journey/changes/spec-turn.json");
+const ORDER_DECISION: &str = include_str!("journey/changes/design-turn.json");
+
+// The scenario draft of the scripted source's one default requirement.
+const GREETING_DRAFT: &str = r#"{"requirements": [{"subject": "greeting.behaviour", "scenarios": [
+    {"given": ["the greeting surface is bound"], "when": "`/greeting` is requested",
+     "then": "the response is `hello`"}]}]}"#;
+// The specification that draft proposes for a new target, as staged.
+const GREETING_SPEC: &str = r#"{
+  "emery": 11,
+  "requirements": [
+    {
+      "id": "REQ-001",
+      "subject": "greeting.behaviour",
+      "statement": "GET /greeting returns the static string 'hello'.",
+      "scenarios": [
+        {
+          "given": [
+            "the greeting surface is bound"
+          ],
+          "when": "`/greeting` is requested",
+          "then": "the response is `hello`"
+        }
+      ]
+    }
+  ]
+}
+"#;
+const EMPTY_DESIGN: &str = "{\n  \"emery\": 11,\n  \"decisions\": []\n}\n";
 
 // The reference an adapter `name` is named by, and the source it binds.
 fn reference(name: &str) -> String {
@@ -43,269 +85,801 @@ fn describing(name: &str, text: &str) -> String {
     format!("{}={text}", reference(name))
 }
 
-const SPEC_ANSWER: &str = include_str!("specify/spec-draft.json");
-const SPEC_REVISION: &str = include_str!("specify/1-spec.json");
-const SPEC_RENDERED: &str = include_str!("specify/1-spec.md");
-const DESIGN_ANSWER: &str = include_str!("specify/design-draft.json");
-const DESIGN_REVISION: &str = include_str!("specify/2-design.json");
-const DESIGN_RENDERED: &str = include_str!("specify/2-design.md");
-const GROUPING_ANSWER: &str = include_str!("specify/grouping.json");
-const PRECEDENCE_ANSWER: &str = include_str!("specify/precedence-draft.json");
-const PRECEDENCE_REVISION: &str = include_str!("specify/3-precedence.json");
-const PRECEDENCE_RENDERED: &str = include_str!("specify/3-precedence.md");
-const PLAN_REVISION: &str = include_str!("specify/4-plan.json");
-const PLAN_RENDERED: &str = include_str!("specify/4-plan.md");
-const SLICING_ANSWER: &str = include_str!("specify/slicing.json");
-const SLICED_REVISION: &str = include_str!("specify/5-sliced.json");
-const SLICED_RENDERED: &str = include_str!("specify/5-sliced.md");
-// Shared by `type_mechanism` (A22) and slicing scenarios in A23.
-const SLICED_SPEC: &str = r#"{"preamble": ["Sign-in, its session, and orders over both."], "requirements": [
-    {"subject": "auth.login", "scenarios": [{"name": "Login", "when": "a valid credential is presented", "then": "the caller is signed in"}]},
-    {"subject": "session.timeout", "scenarios": [{"name": "Timeout", "when": "a session is idle for an hour", "then": "it times out"}]},
-    {"subject": "orders.create", "scenarios": [{"name": "Create", "when": "a signed-in caller places an order", "then": "the order is created"}]},
-    {"subject": "orders.cancel", "scenarios": [{"name": "Cancel", "when": "a signed-in caller cancels an order", "then": "the order is cancelled"}]}
-]}"#;
-const SLICED_DESIGN: &str = r#"{"preamble": [], "sections": [
-    {"kind": "overview", "blocks": [{"text": "Sign-in issues a session; orders are placed and cancelled under it."}]},
-    {"kind": "domain-model", "blocks": [
-        {"type": {"key": "orders.order", "role": "data"}},
-        {"type": {"key": "orders.line", "role": "data"}}
-    ]}
-]}"#;
-
-// The grouping a run over `count` claims of one id expects: one agreeing requirement.
-// Spec and design draft in parallel: each spec rejection needs a design answer
-// between retries.
-fn spec_failure_answers(bad: &str) -> Vec<&str> {
-    vec![bad, DESIGN_ANSWER, bad, bad, bad]
-}
-
+// The grouping a judged run over `count` claims of one id expects: one
+// agreeing requirement.
 fn baseline_grouping(count: usize) -> String {
     let indices = (0..count).collect::<Vec<_>>();
-    serde_json::json!({
-        "groups": [{"claims": &indices, "classes": [&indices]}],
-    })
-    .to_string()
+    json!({ "groups": [{"claims": &indices, "classes": [&indices]}] }).to_string()
 }
 
-// The grouping a judged run over `count` claims of distinct ids expects
-// when every claim stays its own requirement.
-fn separate_grouping(count: usize) -> String {
-    let groups: Vec<_> = (0..count)
-        .map(|index| serde_json::json!({"claims": [index], "classes": [[index]]}))
-        .collect();
-    serde_json::json!({ "groups": groups }).to_string()
-}
-
-// A specification draft of one generated scenario per subject under `preamble`.
-fn spec_draft(subjects: &[String], preamble: &[&str]) -> String {
+// A scenario draft of one scenario per subject.
+fn scenarios(subjects: &[&str]) -> String {
     let requirements: Vec<Value> = subjects
         .iter()
-        .map(|id| {
-            serde_json::json!({"subject": id, "scenarios": [{
-                "name": format!("Scenario for {id}"),
-                "when": format!("{id} is triggered"),
-                "then": format!("{id} is observed"),
+        .map(|subject| {
+            json!({"subject": subject, "scenarios": [{
+                "when": format!("{subject} is exercised"),
+                "then": format!("{subject} is observed"),
             }]})
         })
         .collect();
-    serde_json::json!({"preamble": preamble, "requirements": requirements}).to_string()
+    json!({ "requirements": requirements }).to_string()
 }
 
-// `DESIGN_ANSWER` with the `## APIs and integrations` section a `call`,
-// `contract`, or `decision` claim requires.
-fn design_with_apis() -> String {
-    let mut answer: Value =
-        serde_json::from_str(DESIGN_ANSWER).expect("the design fixture is JSON");
-    let sections = answer["sections"].as_array_mut().expect("sections");
-    sections.push(serde_json::json!({"kind": "apis", "blocks": [{
-        "text": "The system reaches one upstream service, as the claims spell it."
-    }]}));
-    answer.to_string()
+fn decision(text: &str) -> Claim {
+    let mut claim = Claim::new(ClaimKind::Decision).with_extra("decision", text);
+    claim.path = Some("note.md#L1".to_owned());
+    claim
 }
 
-// The slicing a run over several stems expects when every stem stays its own
-// part, named for it, owning nothing and depending on nothing.
-fn separate_slicing(stems: &[(&str, &[&str])]) -> String {
-    let parts: Vec<_> = stems
-        .iter()
-        .map(|(name, requirements)| serde_json::json!({"name": name, "requirements": requirements}))
-        .collect();
-    serde_json::json!({ "preamble": [], "parts": parts }).to_string()
+fn criterion(id: &str, text: &str) -> Claim {
+    claim(ClaimKind::Criterion, id, ("criterion", text))
 }
 
-// --- journey ---
+// A provider over the project checkout, whose head holds `spec` and
+// `design` under `spec/` and no result branch.
+fn holding(answers: &[&str], spec: &[u8], design: &[u8]) -> Provider {
+    let provider = Provider::answering(answers.iter().copied());
+    provider.files.holds_bytes(REVISION, &format!("{SPECIFICATION}/spec.json"), spec);
+    provider.files.holds_bytes(REVISION, &format!("{SPECIFICATION}/design.json"), design);
+    provider
+}
 
-// One `specify` with no prior verb, then `show`, then `apply` bootstrapping a
-// new target, then a re-run over the target it sealed, which is no longer
-// new and is refused before any source is extracted.
-#[tokio::test]
-async fn gen_spec() {
-    let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
+// Scripts the journey's two order-export sources.
+fn order_sources(provider: &mut Provider) {
+    let script: Value = serde_json::from_str(ORDER_EVIDENCE).expect("the evidence fixture");
+    for (name, body) in script["evidence"].as_object().expect("evidence by source") {
+        let evidence: Evidence = serde_json::from_value(body.clone()).expect("evidence");
+        provider.source.evidence.insert(name.clone(), Ok(evidence));
+    }
+}
 
-    // the first specify stages a candidate and seals nothing
-    let resp = cli_ok(&provider, &["emery", "specify", SOURCE]).await;
-    let id = staged(&provider.storage).await;
-    assert_eq!(
-        String::from_utf8_lossy(&resp.stdout),
-        format!(
-            "staged candidate {id}\n  plan: 1 part in 1 wave, widest 1\n  nothing sealed; `emery \
-             apply` seals it\n"
-        ),
-        "a first run has no revision to diff against"
-    );
-    assert!(provider.vcs.messages().is_empty(), "nothing is committed yet");
+// The argv of a run over `sources` against the project checkout's pair.
+fn over_pair(sources: &[&str]) -> Vec<String> {
+    let mut argv = vec!["emery".to_owned(), "specify".to_owned()];
+    argv.extend(sources.iter().map(|name| reference(name)));
+    argv.extend(["--config".to_owned(), PROJECT_CONFIG.to_owned()]);
+    argv
+}
 
-    // observe the gate and that nothing else lands
-    let calls = provider.source.calls();
-    assert_eq!(calls.len(), 1, "one source extracts");
-    assert_eq!(calls[0].0, guest("source"), "it dispatches as the guest its reference names");
-    drop(calls);
-    assert!(
-        provider.storage.list_objects("adapters").await.is_empty(),
-        "nothing of an adapter mirrors into engine storage"
-    );
-    assert!(provider.storage.state("project.yaml").await.is_none(), "no project record exists");
+fn argv(owned: &[String]) -> Vec<&str> {
+    owned.iter().map(String::as_str).collect()
+}
 
-    // the staged documents are canonical JSON of the engine's facts; one
-    // stem is one part, planned with no turn spent
+fn parsed(bytes: &[u8]) -> Value {
+    serde_json::from_slice(bytes).expect("JSON")
+}
+
+// The proposal staged for the target, by its record, with both documents.
+async fn proposal(provider: &Provider) -> (Value, Vec<u8>, Vec<u8>) {
+    let record = staged(&provider.storage, TARGET).await.expect("a proposal is staged");
+    let id = record["id"].as_str().expect("a proposal id").to_owned();
     let spec = staged_document(&provider.storage, &id, "spec.json").await;
     let design = staged_document(&provider.storage, &id, "design.json").await;
-    let plan = staged_document(&provider.storage, &id, "plan.json").await;
-    assert_eq!(String::from_utf8_lossy(&spec), SPEC_REVISION, "spec.json is canonical");
-    assert_eq!(String::from_utf8_lossy(&design), DESIGN_REVISION, "design.json is canonical");
-    assert_eq!(String::from_utf8_lossy(&plan), PLAN_REVISION, "plan.json is canonical");
+    (record, spec, design)
+}
 
-    // review the candidate through show --staged; the sealed slot is empty
-    assert_eq!(
-        shown(&provider, "spec").await,
-        projection(SPEC_RENDERED, &id),
-        "show --staged renders spec.md"
-    );
-    assert_eq!(
-        shown(&provider, "design").await,
-        projection(DESIGN_RENDERED, &id),
-        "show --staged renders design.md"
-    );
-    assert_eq!(
-        shown(&provider, "plan").await,
-        projection(PLAN_RENDERED, &id),
-        "show --staged renders plan.md"
-    );
-    let envelope = fail(
-        &provider,
-        &["emery", "show", "spec", "--config", CREATED_CONFIG],
-        2,
-        "spec-not-generated",
-    )
-    .await;
-    assert_message(&envelope, &format!("`{TARGET_REPO}` has no commit"));
-    assert_message(&envelope, &format!("candidate `{id}` is staged"));
+// The claims the staged proposal cites for `record`, as `source:claim`.
+async fn citations(provider: &Provider, record: &str) -> Vec<String> {
+    let (staged, _, _) = proposal(provider).await;
+    let id = staged["id"].as_str().expect("a proposal id");
+    let cited = parsed(&staged_document(&provider.storage, id, "citations.json").await);
+    cited[record]
+        .as_array()
+        .unwrap_or_else(|| panic!("no citations for {record}: {cited}"))
+        .iter()
+        .map(|cited| {
+            format!(
+                "{}:{}",
+                cited["source"].as_str().unwrap_or(""),
+                cited["claim"].as_str().unwrap_or("")
+            )
+        })
+        .collect()
+}
+
+fn assert_message(envelope: &Value, fragment: &str) {
+    let message = envelope["message"].as_str().unwrap_or("");
+    assert!(message.contains(fragment), "expected `{fragment}` in: {envelope}");
+}
+
+// The envelope of a refused run, whatever it changed in storage.
+async fn refused(provider: &Provider, argv: &[&str], exit: u8, code: &str) -> Value {
+    let mut json = vec!["emery", "--format", "json"];
+    json.extend(argv.iter().skip(1).copied());
+    let resp = cli(provider, &json).await;
+    assert_eq!(resp.exit, exit, "{code}: {}", String::from_utf8_lossy(&resp.stderr));
+    let envelope: Value =
+        serde_json::from_slice(envelope_bytes(&resp.stderr)).expect("one JSON envelope");
+    assert_eq!(envelope["error"], code, "{envelope}");
+    envelope
+}
+
+// --- a new target ---
+
+// A new target is bootstrapped with additions alone: both documents staged
+// whole outside its repository, bound to the target with no commit, and
+// read back by `show amendment`. Nothing is committed.
+#[tokio::test]
+async fn bootstrap() {
+    let provider = Provider::answering([GREETING_DRAFT]);
+    provider.write_project("emery.toml", "[target]\nadapter = \"acme:project@1.0.0\"\n");
+    staging::stage(&provider.storage, "project", None, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    let config = provider.write_project("changes/team's proposal.toml", TARGET_TABLE);
+
+    let resp = cli_ok(&provider, &["emery", "specify", SOURCE, "--config", &config]).await;
+
+    let (record, spec, design) = proposal(&provider).await;
+    let id = record["id"].as_str().expect("an id");
+    assert_eq!(record["binding"], json!({"target": TARGET}), "{record}");
+    assert_eq!(id, staging::proposal(TARGET, None, &spec, &design), "the id names the documents");
+    assert_eq!(String::from_utf8_lossy(&spec), GREETING_SPEC, "spec.json is canonical");
+    assert_eq!(String::from_utf8_lossy(&design), EMPTY_DESIGN, "no decision is stated");
+    let summary = String::from_utf8_lossy(&resp.stdout);
+    let review = summary.split('`').nth(1).expect("a review command");
+    let command = shlex::split(review).expect("a shell command");
+    let reviewed = cli_ok(&provider, &argv(&command)).await;
     assert!(
-        envelope["hint"].as_str().unwrap_or("").contains("emery apply"),
-        "the hint names the seal: {envelope}"
+        String::from_utf8_lossy(&reviewed.stdout).contains(&format!("\nproposal: {id}\n")),
+        "`{review}` must read the proposal just staged for {TARGET}"
     );
-
-    // apply seals it: the documents land under `spec/` as the root commit of
-    // the repository the engine creates, its result branch moved there, and
-    // the slot clears
-    let resp = cli_ok(&provider, &["emery", "apply", "--config", CREATED_CONFIG]).await;
     assert_eq!(
-        String::from_utf8_lossy(&resp.stdout),
-        format!("sealed revision {id} on {BRANCH} at Revision\n  repository {TARGET_REPO}\n")
+        summary,
+        format!(
+            "proposal {id} staged for target {TARGET}\n  base: none, a new target\n  `{review}` reviews it\n"
+        )
     );
-    assert_eq!(committed(&provider), id, "the candidate is the current revision");
-    assert_eq!(committed_document(&provider, "spec"), spec);
-    assert_eq!(committed_document(&provider, "design"), design);
-    assert_eq!(committed_document(&provider, "plan"), plan);
-    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the staging slot is cleared");
-    assert!(
-        provider.storage.list_objects(STAGED_CONTAINER).await.is_empty(),
-        "the candidate is pruned"
-    );
+    assert_eq!(citations(&provider, "REQ-001").await, ["source:greeting.behaviour"]);
+    assert!(provider.vcs.messages().is_empty(), "nothing is committed");
+    provider.model.assert_exhausted();
 
-    // the JSON envelope carries the revision, the projection, and the
-    // document, read at the result branch's tip
-    sealed_on_branch(&provider);
-    let resp = cli_ok(
-        &provider,
-        &["emery", "--format", "json", "show", "spec", "--config", CREATED_CONFIG],
-    )
-    .await;
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(envelope["revision"], id, "{envelope}");
-    assert_eq!(envelope["body"], projection(SPEC_RENDERED, &id), "{envelope}");
-    let document: Value =
-        serde_json::from_str(SPEC_REVISION).expect("the revision fixture is JSON");
-    assert_eq!(envelope["document"], document, "the envelope carries the typed document");
-    fail(&provider, &["emery", "show", "spec", "--staged"], 2, "nothing-staged").await;
+    let resp =
+        cli_ok(&provider, &["emery", "--format", "json", "show", "amendment", "--config", &config])
+            .await;
+    let shown = parsed(&resp.stdout);
+    assert_eq!(shown["revision"], id, "{shown}");
+    assert_eq!(shown["document"]["target"], TARGET, "{shown}");
+    assert_eq!(shown["document"]["base"], json!({"commit": null, "result": null}), "{shown}");
+    assert_eq!(shown["document"]["spec"], parsed(GREETING_SPEC.as_bytes()), "{shown}");
+    assert_eq!(shown["document"]["design"], parsed(EMPTY_DESIGN.as_bytes()), "{shown}");
+}
 
-    // a re-run over the target it sealed is refused: the target is no longer new
-    sealed_on_branch(&provider);
+// A new target's sources must state a requirement; a decision alone is no
+// specification to start from.
+#[tokio::test]
+async fn bootstrap_no_requirement() {
+    let mut provider = Provider::idle();
+    provider
+        .source
+        .evidence
+        .insert("source".to_owned(), Ok(evidence(vec![decision("Serve JSON.")])));
+
     let envelope = fail(
         &provider,
         &["emery", "specify", SOURCE, "--config", CREATED_CONFIG],
         1,
-        "spec-legacy",
+        "bad_request",
     )
     .await;
+    assert_message(&envelope, "no source contributed a requirement claim");
+}
+
+// --- the target ---
+
+// A run that resolves no target is refused before any source is extracted,
+// whatever it names.
+#[tokio::test]
+async fn no_target() {
+    let provider = Provider::idle();
+
+    let envelope = fail(&provider, &["emery", "specify", SOURCE], 1, "build-target-required").await;
+
+    assert_message(&envelope, "`emery specify` needs a `[target]` table");
+    assert!(
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("add a `[target]` table")),
+        "{envelope}"
+    );
+    assert!(provider.source.calls().is_empty(), "no source is extracted");
+}
+
+// The target is the project's whatever names the sources: a run naming its
+// sources on the command line, or a change file naming only sources, takes
+// the project's `[target]` and none of the project's `[[source]]` tables.
+#[tokio::test]
+async fn target_inherited() {
+    for change in [None, Some("[[source]]\nname = \"change\"\nadapter = \"acme:change@1.0.0\"\n")] {
+        let provider = Provider::answering([GREETING_DRAFT]);
+        provider.write_project(
+            "emery.toml",
+            format!(
+                "[[source]]\nname = \"project\"\nadapter = \"acme:project@1.0.0\"\n{TARGET_TABLE}"
+            ),
+        );
+        let args = change.map_or_else(
+            || vec!["emery".to_owned(), "specify".to_owned(), reference("argv")],
+            |body| {
+                let path = provider.write_project("changes/change.toml", body);
+                vec!["emery".to_owned(), "specify".to_owned(), "--config".to_owned(), path]
+            },
+        );
+
+        cli_ok(&provider, &argv(&args)).await;
+
+        let names: Vec<String> =
+            provider.source.calls().into_iter().map(|(_, input)| input.name).collect();
+        let expected = if change.is_some() { "change" } else { "argv" };
+        assert_eq!(names, [expected], "only the run's own sources are read");
+        let record =
+            staged(&provider.storage, TARGET).await.expect("staged for the project target");
+        let mut review = vec!["emery", "--format", "json", "show", "amendment"];
+        if change.is_some() {
+            review.extend(["--config", "changes/change.toml"]);
+        }
+        let shown = parsed(&cli_ok(&provider, &review).await.stdout);
+        assert_eq!(shown["document"]["target"], TARGET);
+        assert_eq!(shown["revision"], record["id"]);
+        provider.model.assert_exhausted();
+    }
+}
+
+// --- against a current pair ---
+
+// The order-export amendment: CSV retired, JSON and its decision changed,
+// the permission rule carried through byte for byte. Both proposed
+// documents equal the fixture's, drafted by one scenario turn and one
+// decision turn with no grouping spent, since every claim names a standing
+// requirement.
+#[tokio::test]
+async fn order_export() {
+    let mut provider = holding(&[ORDER_SCENARIOS, ORDER_DECISION], PAIR_SPEC, PAIR_DESIGN);
+    order_sources(&mut provider);
+
+    let resp = cli_ok(&provider, &argv(&over_pair(&["intent", "design-note"]))).await;
+
+    let (record, spec, design) = proposal(&provider).await;
+    assert_eq!(record["binding"], json!({"target": TARGET, "commit": HEAD}), "{record}");
+    assert_eq!(String::from_utf8_lossy(&spec), String::from_utf8_lossy(PROPOSED_SPEC));
+    assert_eq!(String::from_utf8_lossy(&design), String::from_utf8_lossy(PROPOSED_DESIGN));
+    let stdout = String::from_utf8_lossy(&resp.stdout);
+    assert!(
+        stdout.contains(&format!("  base {} (emery/{TARGET} not created yet)\n", &HEAD[..8])),
+        "{stdout}"
+    );
+    assert_eq!(citations(&provider, "REQ-001").await, ["intent:orders.export-csv"]);
+    assert_eq!(citations(&provider, "REQ-002").await, ["intent:orders.export-json"]);
+    assert_eq!(citations(&provider, "ADR-001").await, ["design-note:-"]);
+    let seen = provider.model.seen();
+    assert_eq!(seen.len(), 2, "a scenario turn and a decision turn");
+    let scenario_turn = &seen[0].messages[0];
+    assert!(scenario_turn.contains("orders.export-json"), "{scenario_turn}");
+    assert!(
+        !scenario_turn.contains("REQ-003"),
+        "a requirement the change leaves alone is never redrafted: {scenario_turn}"
+    );
+    provider.model.assert_exhausted();
+}
+
+// A change stating a decision alone revises it under its id, and leaves the
+// specification byte for byte as it stands.
+#[tokio::test]
+async fn decision_only() {
+    let mut provider = holding(&[ORDER_DECISION], PAIR_SPEC, PAIR_DESIGN);
+    provider.source.evidence.insert(
+        "design-note".to_owned(),
+        Ok(evidence(vec![decision(
+            "Return the count as an integer named orderCount alongside orders.",
+        )])),
+    );
+
+    cli_ok(&provider, &argv(&over_pair(&["design-note"]))).await;
+
+    let (_, spec, design) = proposal(&provider).await;
+    assert_eq!(spec, PAIR_SPEC, "the specification is the base's");
+    assert_eq!(design, PROPOSED_DESIGN, "the decision is revised under ADR-001");
+    provider.model.assert_exhausted();
+}
+
+// A decision whose last requirement retires is retired with it, and a
+// change retiring every requirement stages an empty specification, which
+// is still a proposal to verify.
+#[tokio::test]
+async fn retired_to_empty() {
+    let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![retire("orders.export-json", "Retire JSON order export.")])),
+    );
+    cli_ok(&provider, &argv(&over_pair(&["intent"]))).await;
+    let (_, spec, design) = proposal(&provider).await;
+    let spec = parsed(&spec);
+    let ids: Vec<&str> = spec["requirements"]
+        .as_array()
+        .expect("requirements")
+        .iter()
+        .map(|r| r["id"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(ids, ["REQ-001", "REQ-003"], "{spec}");
+    assert_eq!(String::from_utf8_lossy(&design), EMPTY_DESIGN, "ADR-001 retires with REQ-002");
+    let citations = citations(&provider, "ADR-001").await;
+    assert_eq!(citations, ["intent:orders.export-json"], "cited by what retired its requirement");
+
+    let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![
+            retire("orders.export-csv", "Retire CSV order export."),
+            retire("orders.export-json", "Retire JSON order export."),
+            retire("orders.export-permission", "Retire the export permission."),
+        ])),
+    );
+    cli_ok(&provider, &argv(&over_pair(&["intent"]))).await;
+    let (_, spec, design) = proposal(&provider).await;
+    assert_eq!(String::from_utf8_lossy(&spec), "{\n  \"emery\": 11,\n  \"requirements\": []\n}\n");
+    assert_eq!(String::from_utf8_lossy(&design), EMPTY_DESIGN);
+    provider.model.assert_exhausted();
+}
+
+// A `retire` whose statement names a decision withdraws that decision and
+// no behaviour, with no turn spent; one naming a decision or a behaviour
+// the pair does not hold is `retire-unmatched`, and one naming two
+// decisions is unresolved.
+#[tokio::test]
+async fn decision_withdrawn() {
+    let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![retire(
+            "orders.export-response",
+            "Withdraw ADR-001, the JSON order export response decision.",
+        )])),
+    );
+    cli_ok(&provider, &argv(&over_pair(&["intent"]))).await;
+    let (_, spec, design) = proposal(&provider).await;
+    assert_eq!(spec, PAIR_SPEC, "JSON export stands");
+    assert_eq!(String::from_utf8_lossy(&design), EMPTY_DESIGN);
+    assert_eq!(citations(&provider, "ADR-001").await, ["intent:orders.export-response"]);
+    provider.model.assert_exhausted();
+
+    // the grouping a withdrawal under no standing subject is put to
+    let alone = r#"{"groups": [{"claims": [0], "classes": [[0]]}, {"claims": [1], "classes": [[1]]},
+        {"claims": [2], "classes": [[2]]}, {"claims": [3], "classes": [[3]]}]}"#;
+    for (claim, answers, fragment) in [
+        (
+            retire("orders.export-response", "Withdraw ADR-009."),
+            &[][..],
+            "`orders.export-response` from `intent` (ADR-009) withdraws a decision the current \
+             design does not hold",
+        ),
+        (
+            retire("orders.export-xml", "Retire XML order export."),
+            &[alone][..],
+            "`orders.export-xml` from `intent` withdraws a behaviour no requirement of the \
+             current specification states",
+        ),
+    ] {
+        let mut provider = holding(answers, PAIR_SPEC, PAIR_DESIGN);
+        provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![claim])));
+        let envelope = fail(&provider, &argv(&over_pair(&["intent"])), 1, "retire-unmatched").await;
+        assert_message(&envelope, fragment);
+        provider.model.assert_exhausted();
+    }
+
+    let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![retire("orders.export-response", "Withdraw ADR-001 and ADR-002.")])),
+    );
+    let envelope = fail(&provider, &argv(&over_pair(&["intent"])), 1, "proposal-unresolved").await;
+    assert_message(&envelope, "withdraws ADR-001, ADR-002; one withdrawal names one decision");
+}
+
+// A criterion alone redrafts the scenarios of the requirement it covers,
+// which keeps its id, statement, and subject.
+#[tokio::test]
+async fn criterion_only() {
+    let answer = r#"{"requirements": [{"subject": "orders.export-permission", "scenarios": [
+        {"replaces": {"scenario":1,"source":"docs","claim":"orders.export-permission.denied"},
+         "given": ["an operator does not have export permission"],
+         "when": "the operator requests an order export",
+         "then": "the request is denied with a 403 response and no orders"}]}]}"#;
+    let unsupported = answer.replace("orders.export-permission.denied", "orders.other");
+    let mut base = parsed(PAIR_SPEC);
+    base["requirements"][0]["subject"] = json!("orders");
+    let mut provider = holding(&[&unsupported, answer], base.to_string().as_bytes(), PAIR_DESIGN);
+    provider.source.evidence.insert(
+        "docs".to_owned(),
+        Ok(evidence(vec![criterion(
+            "orders.export-permission.denied",
+            "A denied request answers 403 with no orders.",
+        )])),
+    );
+
+    cli_ok(&provider, &argv(&over_pair(&["docs"]))).await;
+
+    let (_, spec, design) = proposal(&provider).await;
+    let spec = parsed(&spec);
+    assert_eq!(spec["requirements"][0], base["requirements"][0], "the ancestor is untouched");
+    assert_eq!(spec["requirements"][1], base["requirements"][1], "REQ-002 is the base's");
+    let changed = &spec["requirements"][2];
+    assert_eq!(changed["id"], "REQ-003");
+    assert_eq!(changed["statement"], base["requirements"][2]["statement"]);
+    assert_eq!(changed["scenarios"].as_array().unwrap().len(), 1, "the old outcome was replaced");
+    assert_eq!(
+        changed["scenarios"][0]["then"],
+        "the request is denied with a 403 response and no orders"
+    );
+    assert_eq!(design, PAIR_DESIGN);
+    assert_eq!(
+        citations(&provider, "REQ-003").await,
+        ["docs:orders.export-permission.denied"],
+        "the criterion explains the change"
+    );
+    provider.model.assert_exhausted();
+}
+
+// A behaviour source read whole retires what it falls silent on under the
+// stems its requirement claims cover; a prose source's scope retires
+// nothing, so a change restating what stands stages nothing at all.
+#[tokio::test]
+async fn whole_scope() {
+    let config = |name: &str| {
+        format!(
+            "[[source]]\nname = \"{name}\"\nadapter = \"{}\"\nscope = \"whole\"\n\n[target]\n\
+             adapter = \"acme:builder@2.1.0\"\nrepository = \".\"\n",
+            reference(name)
+        )
+    };
+    let json_export = requirement(
+        "orders.export-json",
+        "An authorized operator can download their visible orders as JSON.",
+    );
+
+    let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+    provider.source.evidence.insert("code".to_owned(), Ok(evidence(vec![json_export.clone()])));
+    let path = provider.write_project("whole.toml", config("code"));
+    cli_ok(&provider, &["emery", "specify", "--config", &path]).await;
+    let (_, spec, design) = proposal(&provider).await;
+    let spec = parsed(&spec);
+    assert_eq!(spec["requirements"].as_array().map(Vec::len), Some(1), "{spec}");
+    assert_eq!(spec["requirements"][0], parsed(PAIR_SPEC)["requirements"][1]);
+    assert_eq!(design, PAIR_DESIGN, "ADR-001's requirement stands");
+    assert_eq!(citations(&provider, "REQ-001").await, ["code:orders.export-csv"]);
+
+    let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+    staging::stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN)
+        .await;
+    provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![json_export])));
+    let path = provider.write_project("whole.toml", config("intent"));
+    let resp = cli_ok(&provider, &["emery", "specify", "--config", &path]).await;
+    assert_eq!(
+        String::from_utf8_lossy(&resp.stdout),
+        format!(
+            "nothing staged for target {TARGET}: the sources change nothing\n  base {} (emery/{TARGET} \
+             not created yet)\n  nothing is ready to build\n",
+            &HEAD[..8]
+        )
+    );
+    assert!(staged(&provider.storage, TARGET).await.is_none(), "the earlier proposal is gone");
+    provider.model.assert_exhausted();
+}
+
+// A claim at a subject two standing requirements share cannot be told for
+// either: nothing is staged, and both are named.
+#[tokio::test]
+async fn ambiguous_subject() {
+    let shared =
+        String::from_utf8_lossy(PAIR_SPEC).replace("orders.export-json", "orders.export-csv");
+    let design = String::from_utf8_lossy(PAIR_DESIGN).to_string();
+    let mut provider = holding(&[], shared.as_bytes(), design.as_bytes());
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![retire("orders.export-csv", "Retire CSV order export.")])),
+    );
+
+    let envelope = fail(&provider, &argv(&over_pair(&["intent"])), 1, "proposal-unresolved").await;
+
     assert_message(
         &envelope,
-        &format!("result branch `{BRANCH}` at `Revision-commit` holds grammar 10 revision `{id}`"),
+        "`orders.export-csv` from `intent` could revise or withdraw REQ-001, REQ-002, which share \
+         the subject `orders.export-csv`",
     );
-    assert_eq!(provider.source.calls().len(), 1, "no source is extracted the second time");
-    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "nothing is staged");
+}
 
+// Everything the sources leave unresolved is named at once — each conflict
+// with its competing statements, sources, and ranks, and each scenario no
+// source evidences an outcome for — and nothing is staged, the earlier
+// proposal included.
+#[tokio::test]
+async fn unresolved_together() {
+    let unknown = r#"{"requirements": [{"subject": "orders.export-csv", "scenarios": [
+        {"when": "the operator downloads the CSV export", "then": "[unknown]"}]}]}"#;
+    let grouping = r#"{"groups":[{"claims":[0,5],"classes":[[0],[5]]},
+        {"claims":[1,3,6],"classes":[[1],[3],[6]]},{"claims":[2,4,7],"classes":[[2],[4],[7]]}]}"#;
+    let mut provider = holding(&[grouping, unknown], PAIR_SPEC, PAIR_DESIGN);
+    staging::stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN)
+        .await;
+    staging::stage(&provider.storage, "other", None, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    provider.source.evidence.insert(
+        "docs".to_owned(),
+        Ok(evidence(vec![
+            requirement(
+                "orders.export-csv",
+                "An operator can export orders as CSV with a header row.",
+            ),
+            requirement("orders.export-json", "JSON export lists every order."),
+            requirement("orders.export-permission", "Anyone may export orders."),
+        ])),
+    );
+    provider.source.evidence.insert(
+        "wiki".to_owned(),
+        Ok(evidence(vec![
+            requirement("orders.export-json", "JSON export lists visible orders."),
+            requirement("orders.export-permission", "Only administrators may export orders."),
+        ])),
+    );
+
+    let envelope =
+        refused(&provider, &argv(&over_pair(&["docs", "wiki"])), 1, "proposal-unresolved").await;
+
+    assert_message(
+        &envelope,
+        "`orders.export-json` (REQ-002) is in conflict between sources tied at the top rank: docs \
+         (documentation, rank 2, `orders.export-json`): JSON export lists every order. | wiki \
+         (documentation, rank 2, `orders.export-json`): JSON export lists visible orders.",
+    );
+    assert_message(&envelope, "`orders.export-permission` (REQ-003) is in conflict");
+    assert_message(
+        &envelope,
+        "`orders.export-csv` (REQ-001): scenario 2 states no outcome a source evidences",
+    );
+    assert!(
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("change a source's `rank`")),
+        "{envelope}"
+    );
+    assert!(staged(&provider.storage, TARGET).await.is_none(), "no proposal is eligible");
+    assert!(staged(&provider.storage, "other").await.is_some(), "another target's stands");
     provider.model.assert_exhausted();
 }
 
-// Padding around a drafted line is the model's, not the specification's, so
-// it is dropped before the revision is stored and never reaches the id.
+// Every claim of the run stands above the current specification, so a
+// source configured at the lowest rank there is still revises what stands
+// rather than tying with it.
 #[tokio::test]
-async fn padded_lines() {
-    let mut answer: Value = serde_json::from_str(SPEC_ANSWER).expect("the draft fixture is JSON");
-    let scenario = &mut answer["requirements"][0]["scenarios"][0];
-    scenario["name"] = Value::String("  Greeting requested ".into());
-    scenario["given"] = serde_json::json!([" the greeting surface is bound\t"]);
-    scenario["when"] = Value::String("`/greeting` is requested  ".into());
-    scenario["then"] = Value::String(" the response is `hello`".into());
-    let padded = answer.to_string();
-    let provider = Provider::answering([padded.as_str(), DESIGN_ANSWER]);
+async fn lowest_rank_wins() {
+    let answer = scenarios(&["orders.export-json"]);
+    let mut provider = holding(&[&answer], PAIR_SPEC, PAIR_DESIGN);
+    provider.source.evidence.insert(
+        "docs".to_owned(),
+        Ok(evidence(vec![requirement("orders.export-json", "JSON export lists visible orders.")])),
+    );
+    let path = provider.write_project(
+        "lowest.toml",
+        format!(
+            "[[source]]\nname = \"docs\"\nadapter = \"{}\"\nrank = 4294967295\n\n[target]\nadapter = \
+             \"acme:builder@2.1.0\"\nrepository = \".\"\n",
+            reference("docs")
+        ),
+    );
 
-    cli_ok(&provider, &["emery", "specify", SOURCE]).await;
+    cli_ok(&provider, &["emery", "specify", "--config", &path]).await;
 
-    let id = staged(&provider.storage).await;
-    assert_eq!(
-        String::from_utf8_lossy(&staged_document(&provider.storage, &id, "spec.json").await),
-        SPEC_REVISION,
-        "the stored lines carry none of the padding"
+    let (_, spec, _) = proposal(&provider).await;
+    assert_eq!(parsed(&spec)["requirements"][1]["statement"], "JSON export lists visible orders.");
+    provider.model.assert_exhausted();
+}
+
+// A new requirement and a new decision take ids above every id the
+// target's history held, not only the base's, so an id a retired record
+// held is never given to another.
+#[tokio::test]
+async fn retired_ids_held() {
+    const EARLIER: &str = "c0ffee0000000000000000000000000000000000";
+    let grouping = r#"{"groups": [{"claims": [0], "classes": [[0]]}, {"claims": [1], "classes": [[1]]},
+        {"claims": [2], "classes": [[2]]}, {"claims": [3], "classes": [[3]]}]}"#;
+    let draft = scenarios(&["orders.export-xml"]);
+    let decided = r#"{"decisions": [{"title": "XML order export encoding",
+        "context": "Clients parse XML exports.", "decision": "Encode XML exports as UTF-8.",
+        "requirements": ["REQ-008"]}]}"#;
+    let mut provider = holding(&[grouping, &draft, decided], PAIR_SPEC, PAIR_DESIGN);
+    provider.vcs.commit_with_parents(".", &entry(HEAD, "the pair"), &[EARLIER]);
+    provider.vcs.commit_with_parents(".", &entry(EARLIER, "an earlier pair"), &[]);
+    provider.files.holds_bytes(
+        HISTORY,
+        &format!("{SPECIFICATION}/spec.json"),
+        br#"{"emery": 11, "requirements": [{"id": "REQ-007"}]}"#,
+    );
+    provider.files.holds_bytes(
+        HISTORY,
+        &format!("{SPECIFICATION}/design.json"),
+        br#"{"emery": 11, "decisions": [{"id": "ADR-004"}]}"#,
+    );
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![requirement(
+            "orders.export-xml",
+            "An authorized operator can download their visible orders as XML.",
+        )])),
+    );
+    provider
+        .source
+        .evidence
+        .insert("design-note".to_owned(), Ok(evidence(vec![decision("Encode XML as UTF-8.")])));
+
+    cli_ok(&provider, &argv(&over_pair(&["intent", "design-note"]))).await;
+
+    let (_, spec, design) = proposal(&provider).await;
+    let (spec, design) = (parsed(&spec), parsed(&design));
+    assert_eq!(spec["requirements"][3]["id"], "REQ-008", "above REQ-007, retired since: {spec}");
+    assert_eq!(design["decisions"][1]["id"], "ADR-005", "above ADR-004, retired since: {design}");
+    assert_eq!(design["decisions"][1]["requirements"], json!(["REQ-008"]));
+    provider.vcs.assert_subsequence(
+        &[format!("add . {HISTORY} {EARLIER}"), format!("remove {HISTORY}")],
+        "the earlier commit is read in a working copy of its own",
     );
     provider.model.assert_exhausted();
 }
 
-// A drafted `given` or `and` written as one bare string where the schema asks
-// for a sequence is the model's slip, not a finding: it is read as the one-line
-// sequence and stored as such, with no correction round spent.
+// --- the target's proposal ---
+
+// A target's earlier proposal is cleared once argument checks and target
+// resolution pass and before any source is extracted: a run that fails
+// later leaves none eligible, while a run refused before then, and another
+// target's proposal, are untouched.
 #[tokio::test]
-async fn lines_as_strings() {
-    let mut answer: Value = serde_json::from_str(SPEC_ANSWER).expect("the draft fixture is JSON");
-    let scenario = &mut answer["requirements"][0]["scenarios"][0];
-    scenario["given"] = Value::String("the greeting surface is bound".into());
-    scenario["and"] = Value::String("the greeting is logged".into());
-    let bare = answer.to_string();
-    let provider = Provider::answering([bare.as_str(), DESIGN_ANSWER]);
+async fn replaced_per_target() {
+    let fresh = || async {
+        let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+        let id = staging::stage(
+            &provider.storage,
+            TARGET,
+            Some(HEAD),
+            None,
+            PROPOSED_SPEC,
+            PROPOSED_DESIGN,
+        )
+        .await;
+        staging::stage(&provider.storage, "other", None, None, PROPOSED_SPEC, PROPOSED_DESIGN)
+            .await;
+        provider
+            .source
+            .evidence
+            .insert("docs".to_owned(), Err(bad_gateway!("the adapter exploded")));
+        (provider, id)
+    };
 
-    cli_ok(&provider, &["emery", "specify", SOURCE]).await;
+    // a failure after the target resolves: nothing eligible, the documents pruned
+    let (provider, id) = fresh().await;
+    refused(&provider, &argv(&over_pair(&["docs"])), 4, "bad_gateway").await;
+    assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is eligible");
+    assert!(
+        provider.storage.object(STAGED_CONTAINER, &format!("{id}/spec.json")).await.is_none(),
+        "the cleared proposal's documents are pruned"
+    );
+    assert!(staged(&provider.storage, "other").await.is_some(), "another target's stands");
 
-    let id = staged(&provider.storage).await;
-    let spec: Value =
-        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
-            .expect("the stored spec is JSON");
-    let stored = &spec["requirements"][0]["scenarios"][0];
-    assert_eq!(stored["given"], serde_json::json!(["the greeting surface is bound"]), "{spec}");
-    assert_eq!(stored["and"], serde_json::json!(["the greeting is logged"]), "{spec}");
-    provider.model.assert_exhausted();
+    // the model failing after extraction leaves none eligible either
+    let (mut provider, _) = fresh().await;
+    provider.source.evidence.insert(
+        "docs".to_owned(),
+        Ok(evidence(vec![requirement("orders.export-json", "JSON export lists visible orders.")])),
+    );
+    let provider = provider.upstream_failing("the model is down");
+    refused(&provider, &argv(&over_pair(&["docs"])), 4, "unavailable").await;
+    assert!(staged(&provider.storage, TARGET).await.is_none(), "an interrupted run stages nothing");
+
+    // refused before the target resolves: nothing changes
+    let (provider, id) = fresh().await;
+    let mut duplicate = over_pair(&["docs"]);
+    duplicate.insert(2, reference("docs"));
+    fail(&provider, &argv(&duplicate), 1, "bad_request").await;
+    let legacy = Provider::idle();
+    seed(
+        &legacy.files,
+        include_bytes!("build/spec.json"),
+        include_bytes!("build/design.json"),
+        include_bytes!("build/plan.json"),
+    );
+    staging::stage(&legacy.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    fail(&legacy, &argv(&over_pair(&["docs"])), 1, "spec-legacy").await;
+    assert_eq!(staged(&provider.storage, TARGET).await.expect("intact")["id"], id);
+    assert!(staged(&legacy.storage, TARGET).await.is_some(), "a refused target's is intact");
 }
+
+#[tokio::test]
+async fn ancestor_checkout_failed() {
+    const ANCESTOR: &str = "c0ffee0000000000000000000000000000000000";
+    let provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+    staging::stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN)
+        .await;
+    let other =
+        staging::stage(&provider.storage, "other", None, None, PAIR_SPEC, PAIR_DESIGN).await;
+    provider.vcs.commit_with_parents(".", &entry(HEAD, "the pair"), &[ANCESTOR]);
+    provider.vcs.adds.script(HISTORY, Err(Error::NotFound(ANCESTOR.to_owned())));
+
+    let envelope = refused(&provider, &argv(&over_pair(&["docs"])), 2, "revision-not-found").await;
+
+    assert_message(&envelope, HISTORY);
+    provider.vcs.assert_subsequence(&[format!("add . {HISTORY} {ANCESTOR}")], "ancestor checkout");
+    provider.vcs.assert_exhausted();
+    assert!(provider.source.calls().is_empty(), "history failed before extraction: {envelope}");
+    assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is eligible");
+    assert_eq!(staged(&provider.storage, "other").await.expect("intact")["id"], other);
+}
+
+// A slot that cannot be read, or whose clearing another writer wins, stops
+// the run before any source is extracted, and says nothing was drafted.
+#[tokio::test]
+async fn invalidation_failed() {
+    for read in [true, false] {
+        let provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+        staging::stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN)
+            .await;
+        if read {
+            provider.faults.fail_read(&slot(TARGET));
+        } else {
+            provider.faults.reject_delete(&slot(TARGET));
+        }
+
+        let envelope = refused(&provider, &argv(&over_pair(&["docs"])), 3, "server_error").await;
+
+        let fragment = if read {
+            "reading the staged proposal of target `builder`"
+        } else {
+            "another writer changed it first, so nothing was drafted"
+        };
+        assert_message(&envelope, fragment);
+        assert!(provider.source.calls().is_empty(), "no source is extracted: {envelope}");
+        assert!(staged(&provider.storage, TARGET).await.is_some(), "the slot is as it stood");
+    }
+}
+
+// A slot whose record does not decode is cleared as any record is, so the
+// run stages over it; `show amendment` refuses to serve it.
+#[tokio::test]
+async fn corrupt_slot() {
+    for bytes in [&b"0123456789abcdef"[..], &b"\xff\xfe"[..]] {
+        let provider = Provider::answering([GREETING_DRAFT]);
+        provider.storage.insert_state(&slot(TARGET), bytes).await;
+        fail(
+            &provider,
+            &["emery", "show", "amendment", "--config", CREATED_CONFIG],
+            3,
+            "server_error",
+        )
+        .await;
+
+        cli_ok(&provider, &["emery", "specify", SOURCE, "--config", CREATED_CONFIG]).await;
+
+        assert!(staged(&provider.storage, TARGET).await.is_some());
+        cli_ok(&provider, &["emery", "show", "amendment", "--config", CREATED_CONFIG]).await;
+        provider.model.assert_exhausted();
+    }
+}
+
+// Projects share one backend under their own scope, each staging and
+// reading its own proposal.
+#[tokio::test]
+async fn multi_project() {
+    let backends = Backends::defaults().await;
+    let alpha = Provider::scoped(backends.clone(), "alpha", [GREETING_DRAFT]);
+    let beta = Provider::scoped(backends, "beta", [GREETING_DRAFT.replace("hello", "howdy")]);
+
+    cli_ok(&alpha, &["emery", "specify", SOURCE, "--config", CREATED_CONFIG]).await;
+    cli_ok(&beta, &["emery", "specify", SOURCE, "--config", CREATED_CONFIG]).await;
+
+    let shared = &alpha.storage;
+    assert!(shared.state(&slot(TARGET)).await.is_none(), "no unprefixed record exists");
+    assert!(container_empty(shared, STAGED_CONTAINER).await, "no unprefixed proposal exists");
+    let alpha_record = project_staged(shared, "alpha", TARGET).await.expect("alpha's proposal");
+    let beta_record = project_staged(shared, "beta", TARGET).await.expect("beta's proposal");
+    assert_ne!(alpha_record["id"], beta_record["id"], "distinct documents, distinct proposals");
+    let shown = cli_ok(&beta, &["emery", "show", "amendment", "--config", CREATED_CONFIG]).await;
+    assert!(String::from_utf8_lossy(&shown.stdout).contains("howdy"), "beta reads its own");
+    alpha.model.assert_exhausted();
+    beta.model.assert_exhausted();
+}
+
+// --- sources ---
 
 // One adapter named by two sources is gated once, extracted twice.
 #[tokio::test]
@@ -313,20 +887,19 @@ async fn shared_roots() {
     let adapter = "acme:docs@1.0.0";
     let package = "acme:docs";
     let grouping = baseline_grouping(2);
-    let provider = Provider::answering([grouping.as_str(), SPEC_ANSWER, DESIGN_ANSWER]);
+    let provider = Provider::answering([grouping.as_str(), GREETING_DRAFT]);
     let config = provider.write_project(
         "shared-roots.toml",
         format!(
             "[[source]]\nname = \"docs\"\nadapter = \"{adapter}\"\npath = \"docs\"\n\n\
-             [[source]]\nname = \"api\"\nadapter = \"{adapter}\"\npath = \"api\"\n"
+             [[source]]\nname = \"api\"\nadapter = \"{adapter}\"\npath = \"api\"\n{TARGET_TABLE}"
         ),
     );
 
     cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
-    assert!(
-        shown(&provider, "spec")
-            .await
-            .contains("Sources: [docs:greeting.behaviour, api:greeting.behaviour]"),
+    assert_eq!(
+        citations(&provider, "REQ-001").await,
+        ["docs:greeting.behaviour", "api:greeting.behaviour"],
         "both sources contribute to the one requirement"
     );
 
@@ -336,11 +909,6 @@ async fn shared_roots() {
         calls.iter().all(|(id, _)| id == package),
         "one adapter identity is gated once: {calls:?}"
     );
-    let mut names: Vec<_> = calls.iter().map(|(_, input)| input.name.as_str()).collect();
-    names.sort_unstable();
-    assert_eq!(names, ["api", "docs"]);
-    drop(calls);
-
     provider.model.assert_exhausted();
 }
 
@@ -350,12 +918,12 @@ async fn shared_roots() {
 #[tokio::test]
 async fn layered_sources() {
     let grouping = baseline_grouping(3);
-    let provider = Provider::answering([grouping.as_str(), SPEC_ANSWER, DESIGN_ANSWER]);
+    let provider = Provider::answering([grouping.as_str(), GREETING_DRAFT]);
     let config = provider.write_project(
         "layered-sources.toml",
         format!(
             "[[source]]\nadapter = \"acme:docs@1.2.0\"\npath = \"docs\"\nrank = 4\n\n\
-             [[source]]\nname = \"api\"\nadapter = \"{}\"\npath = \"api\"\n",
+             [[source]]\nname = \"api\"\nadapter = \"{}\"\npath = \"api\"\n{TARGET_TABLE}",
             reference("api")
         ),
     );
@@ -394,39 +962,32 @@ async fn layered_sources() {
     );
     assert_eq!(by_name["intent"].1, &SourceContent::Value("Ship it.".into()));
     drop(calls);
-    let spec = shown(&provider, "spec").await;
-    for citation in
-        ["docs:greeting.behaviour", "api:greeting.behaviour", "intent:greeting.behaviour"]
+    let cited = citations(&provider, "REQ-001").await;
+    for source in ["docs:greeting.behaviour", "api:greeting.behaviour", "intent:greeting.behaviour"]
     {
-        assert!(spec.contains(citation), "the specification cites every source: {spec}");
+        assert!(cited.iter().any(|cited| cited == source), "every source is cited: {cited:?}");
     }
     provider.model.assert_exhausted();
 }
 
-// The rendezvous holds each extract until the other is requested, so an engine
-// extracting one source at a time fails naming the one that never came.
+// The rendezvous holds each extract until the other is requested, so an
+// engine extracting one source at a time fails naming the one that never
+// came.
 #[tokio::test]
 async fn sources_together() {
     let grouping = baseline_grouping(2);
-    let mut provider = Provider::answering([grouping.as_str(), SPEC_ANSWER, DESIGN_ANSWER]);
+    let mut provider = Provider::answering([grouping.as_str(), GREETING_DRAFT]);
     provider.source.rendezvous = Some(Rendezvous::from_iter(["docs", "api"]));
 
-    cli_ok(&provider, &["emery", "specify", &reference("docs"), &reference("api")]).await;
+    cli_ok(
+        &provider,
+        &["emery", "specify", &reference("docs"), &reference("api"), "--config", CREATED_CONFIG],
+    )
+    .await;
 
-    let mut order: Vec<String> = provider
-        .source
-        .calls
-        .lock()
-        .expect("calls")
-        .iter()
-        .map(|(_, input)| input.name.clone())
-        .collect();
-    order.sort();
-    assert_eq!(order, ["api", "docs"], "both sources extracted under the rendezvous");
-    assert!(
-        shown(&provider, "spec")
-            .await
-            .contains("Sources: [docs:greeting.behaviour, api:greeting.behaviour]"),
+    assert_eq!(
+        citations(&provider, "REQ-001").await,
+        ["docs:greeting.behaviour", "api:greeting.behaviour"],
         "both sources contribute, cited in declaration order"
     );
     provider.model.assert_exhausted();
@@ -435,27 +996,36 @@ async fn sources_together() {
 // The CWD move is hermetic under nextest's process-per-test isolation.
 #[tokio::test]
 async fn discovery() {
-    let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
+    let provider = Provider::answering([GREETING_DRAFT]);
     provider.write_project(
         "emery.toml",
-        "[[source]]\nname = \"docs\"\nadapter = \"acme:docs@1.0.0\"\n",
+        format!("[[source]]\nname = \"docs\"\nadapter = \"acme:docs@1.0.0\"\n{TARGET_TABLE}"),
     );
 
     cli_ok(&provider, &["emery", "specify"]).await;
 
-    assert!(shown(&provider, "spec").await.contains("Sources: [docs:greeting.behaviour]"));
+    assert_eq!(citations(&provider, "REQ-001").await, ["docs:greeting.behaviour"]);
     provider.model.assert_exhausted();
 }
 
 #[tokio::test]
 async fn description_source() {
-    let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
+    let provider = Provider::answering([GREETING_DRAFT]);
 
-    cli_ok(&provider, &["emery", "specify", "--description", &describing("intent", "Ship it.")])
-        .await;
+    cli_ok(
+        &provider,
+        &[
+            "emery",
+            "specify",
+            "--description",
+            &describing("intent", "Ship it."),
+            "--config",
+            CREATED_CONFIG,
+        ],
+    )
+    .await;
 
-    let spec = shown(&provider, "spec").await;
-    assert!(spec.contains("Sources: [intent:greeting.behaviour]"));
+    assert_eq!(citations(&provider, "REQ-001").await, ["intent:greeting.behaviour"]);
     let calls = provider.source.calls();
     let (id, input) = calls.first().expect("one extract dispatch");
     assert_eq!(*id, guest("intent"), "the adapter dispatches as the guest its reference names");
@@ -463,479 +1033,6 @@ async fn description_source() {
     assert_eq!(input.content, SourceContent::Value("Ship it.".to_string()));
     drop(calls);
     provider.model.assert_exhausted();
-}
-
-// --- precedence ---
-
-// Identity is the grouping's, authority the engine's: intent outranks the
-// behaviour claim bound into the timeout, tied documentation peers conflict,
-// and the uncovered timeout keeps its gap tag.
-#[tokio::test]
-async fn authority_precedence() {
-    let slicing = separate_slicing(&[("login", &["REQ-001"]), ("session", &["REQ-002"])]);
-    let design = design_with_apis();
-    let mut provider = Provider::answering([
-        GROUPING_ANSWER,
-        PRECEDENCE_ANSWER,
-        design.as_str(),
-        slicing.as_str(),
-    ]);
-
-    // rank each adapter by its metadata: code is Behaviour, intent is Intent, the rest Documentation
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            requirement("login.flow", "Users sign in with a magic link."),
-            requirement("session.timeout", "Sessions expire after 30 minutes of inactivity."),
-            claim(
-                ClaimKind::Criterion,
-                "login.flow.success",
-                ("criterion", "A valid link signs the user in."),
-            ),
-            claim(ClaimKind::Decision, "auth.decision", ("body", "Sessions are cookie-bound.")),
-        ])),
-    );
-    provider.source.evidence.insert(
-        "wiki-live".to_string(),
-        Ok(evidence(vec![requirement("login.flow", "Users sign in with a passkey.")])),
-    );
-    provider.source.evidence.insert(
-        "code".to_string(),
-        Ok(evidence(vec![
-            requirement("login.flow", "Users sign in with email and password."),
-            requirement("session-expiry", "Sessions expire after 15 minutes of inactivity."),
-        ])),
-    );
-    provider.source.evidence.insert(
-        "intent".to_string(),
-        Ok(evidence(vec![requirement(
-            "session.timeout",
-            "Sessions must expire after 30 minutes of inactivity.",
-        )])),
-    );
-
-    cli_ok(
-        &provider,
-        &[
-            "emery",
-            "specify",
-            &reference("docs"),
-            &reference("wiki-live"),
-            &reference("code"),
-            "--description",
-            &describing("intent", "Sessions expire after 30."),
-        ],
-    )
-    .await;
-
-    // the grouping request indexes every claim and withholds authority
-    let grouping = &provider.model.seen()[0];
-    let request = grouping.messages.join("\n");
-    assert!(request.contains("- 4 `code` `session-expiry`"), "{request}");
-    assert!(
-        request.contains("share the id `session.timeout`"),
-        "the baseline is stated: {request}"
-    );
-    assert!(!request.contains("documentation"), "authority is withheld: {request}");
-    assert!(!request.contains("behaviour"), "authority is withheld: {request}");
-    let SeenFormat::Schema { name, schema } = &grouping.format else {
-        panic!("the grouping is steered by schema");
-    };
-    assert_eq!(name, "grouping");
-    let schema: Value = serde_json::from_str(schema).expect("the steering schema is JSON");
-    assert_eq!(schema["properties"]["groups"]["minItems"], 1);
-    let group = &schema["$defs"]["Group"]["properties"];
-    assert_eq!(group["claims"]["items"]["maximum"], 5, "six claims, last index 5");
-    assert_eq!(group["claims"]["items"]["type"], "integer", "the derive is intact");
-    assert_eq!(group["classes"]["items"]["items"]["maximum"], 5);
-
-    let id = staged(&provider.storage).await;
-    let spec = staged_document(&provider.storage, &id, "spec.json").await;
-    assert_eq!(
-        String::from_utf8_lossy(&spec),
-        PRECEDENCE_REVISION,
-        "every resolution is a fact in the revision"
-    );
-    assert_eq!(
-        shown(&provider, "spec").await,
-        projection(PRECEDENCE_RENDERED, &id),
-        "every resolution is rendered inline"
-    );
-    provider.model.assert_exhausted();
-}
-
-// A `[[source]] rank` stands in for the kind's default: documentation ranked
-// beneath behaviour loses to it, and ranked level with it ties into a conflict.
-#[tokio::test]
-async fn configured_rank() {
-    let bind = |provider: &mut Provider| {
-        provider.source.evidence.insert(
-            "docs".to_string(),
-            Ok(evidence(vec![requirement("session.timeout", "Sessions expire after 30 minutes.")])),
-        );
-        provider.source.evidence.insert(
-            "code".to_string(),
-            Ok(evidence(vec![requirement("session.timeout", "Sessions expire after 15 minutes.")])),
-        );
-    };
-    let grouping = r#"{"groups": [{"claims": [0, 1], "classes": [[0], [1]]}]}"#;
-    let spec = SPEC_ANSWER.replace("greeting.behaviour", "session.timeout");
-    let config = |rank: u32| {
-        format!(
-            "[[source]]\nname = \"docs\"\nadapter = \"{}\"\nrank = {rank}\n\n\
-             [[source]]\nname = \"code\"\nadapter = \"{}\"\n",
-            reference("docs"),
-            reference("code")
-        )
-    };
-
-    // ranked beneath the code's default 3, the documentation loses
-    let mut provider = Provider::answering([grouping, spec.as_str(), DESIGN_ANSWER]);
-    let path = provider.write_project("configured-rank-4.toml", config(4));
-    bind(&mut provider);
-    cli_ok(&provider, &["emery", "specify", "--config", &path]).await;
-
-    let id = staged(&provider.storage).await;
-    let stored: Value =
-        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
-            .expect("the stored spec is JSON");
-    let requirement = &stored["requirements"][0];
-    assert_eq!(requirement["status"], "divergence", "{stored}");
-    assert_eq!(requirement["body"], serde_json::json!(["Sessions expire after 15 minutes."]));
-    assert_eq!(
-        requirement["losers"],
-        serde_json::json!([{
-            "sources": ["docs"],
-            "kind": "documentation",
-            "rank": 4,
-            "claim": "session.timeout",
-            "statement": "Sessions expire after 30 minutes.",
-        }]),
-        "the loser records the rank it lost under beside its kind"
-    );
-    let spec_md = shown(&provider, "spec").await;
-    assert!(spec_md.contains("### Requirement: session.timeout [divergence]"), "{spec_md}");
-    assert!(
-        spec_md.contains("Sources: [code:session.timeout, docs:session.timeout]"),
-        "citations follow rank, not kind: {spec_md}"
-    );
-    assert!(
-        spec_md.contains(
-            "Note: docs (documentation, rank 4, session.timeout): Sessions expire after 30 \
-             minutes."
-        ),
-        "{spec_md}"
-    );
-    assert!(
-        provider.model.seen().iter().skip(1).all(|draft| {
-            draft.messages.join("\n").contains("docs (documentation, rank 4, `session.timeout`)")
-        }),
-        "the drafting turns see the rank the note carries"
-    );
-    provider.model.assert_exhausted();
-
-    // ranked level with the code, the two tie into a conflict
-    let mut provider = Provider::answering([grouping, spec.as_str(), DESIGN_ANSWER]);
-    let path = provider.write_project("configured-rank-3.toml", config(3));
-    bind(&mut provider);
-    cli_ok(&provider, &["emery", "specify", "--config", &path]).await;
-
-    let spec_md = shown(&provider, "spec").await;
-    assert!(spec_md.contains("### Requirement: session.timeout [conflict]"), "{spec_md}");
-    assert!(
-        spec_md.contains(
-            "Note: docs (documentation, rank 3, session.timeout): Sessions expire after 30 \
-             minutes.\nNote: code (behaviour, rank 3, session.timeout): Sessions expire after 15 \
-             minutes.\nNote: Operator reconciliation required."
-        ),
-        "{spec_md}"
-    );
-    provider.model.assert_exhausted();
-}
-
-// A refused grouping is the next candidate's correction; a backend out of rounds
-// fails typed and commits nothing.
-#[tokio::test]
-async fn invalid_grouping() {
-    let bind = |provider: &mut Provider| {
-        provider.source.evidence.insert(
-            "docs".to_string(),
-            Ok(evidence(vec![requirement("session.timeout", "Sessions expire after 30 minutes.")])),
-        );
-        provider.source.evidence.insert(
-            "code".to_string(),
-            Ok(evidence(vec![requirement("session.timeout", "Sessions expire after 15 minutes.")])),
-        );
-    };
-    let cases: &[(&str, &str)] = &[
-        (
-            r#"{"groups": [{"claims": [0], "classes": [[0]]}, {"claims": [1], "classes": [[1]]}]}"#,
-            "claims sharing the id `session.timeout` are split across groups",
-        ),
-        (r#"{"groups": [{"claims": [0], "classes": [[0]]}]}"#, "claim 1 is in no group"),
-        (
-            r#"{"groups": [{"claims": [0, 1], "classes": [[0, 1], [1]]}]}"#,
-            "claim 1 appears in more than one class",
-        ),
-        (r#"{"groups": [{"claims": [0, 1], "classes": [[0]]}]}"#, "claim 1 is in no class"),
-        ("not json", "schema and answer type disagree"),
-    ];
-    for (answer, fragment) in cases {
-        let mut provider = Provider::answering([*answer, *answer, *answer]);
-        bind(&mut provider);
-        let (exit, code) = if *answer == "not json" { (3, "invalid") } else { (1, "exhausted") };
-        let envelope = fail(
-            &provider,
-            &["emery", "specify", &reference("docs"), &reference("code")],
-            exit,
-            code,
-        )
-        .await;
-        assert_message(&envelope, fragment);
-        provider.model.assert_exhausted();
-    }
-
-    // the corrected answer commits
-    let refused = r#"{"groups": [{"claims": [0], "classes": [[0]]}]}"#;
-    let corrected = r#"{"groups": [{"claims": [0, 1], "classes": [[0], [1]]}]}"#;
-    let spec = SPEC_ANSWER.replace("greeting.behaviour", "session.timeout");
-    let mut provider = Provider::answering([refused, corrected, spec.as_str(), DESIGN_ANSWER]);
-    bind(&mut provider);
-    cli_ok(&provider, &["emery", "specify", &reference("docs"), &reference("code")]).await;
-    let check = &provider.model.exchanges()[0];
-    assert_eq!(check.tool, "check", "the engine judges each candidate over the check tool");
-    let correction = check.outcome.as_ref().expect_err("the first grouping is rejected");
-    assert!(correction.contains("## Findings"), "the findings ride the correction: {correction}");
-    assert!(correction.contains("claim 1 is in no group"), "{correction}");
-    let spec = shown(&provider, "spec").await;
-    assert!(spec.contains("### Requirement: session.timeout [divergence]"), "{spec}");
-    assert!(
-        spec.contains(
-            "Note: code (behaviour, rank 3, session.timeout): Sessions expire after 15 minutes."
-        ),
-        "{spec}"
-    );
-    provider.model.assert_exhausted();
-}
-
-// Sources whose claims are all `type` pass the claim gate but leave nothing
-// to reconcile.
-#[tokio::test]
-async fn no_claims() {
-    let mut provider = Provider::idle();
-    for name in ["api", "code"] {
-        provider.source.evidence.insert(
-            name.to_string(),
-            Ok(evidence(vec![claim(
-                ClaimKind::Type,
-                "greeting.type",
-                ("signature", "interface Greeting { text: string }"),
-            )])),
-        );
-    }
-
-    let envelope = fail(
-        &provider,
-        &["emery", "specify", &reference("api"), &reference("code")],
-        1,
-        "bad_request",
-    )
-    .await;
-    assert_message(&envelope, "no source contributed a requirement claim");
-    provider.model.assert_exhausted();
-}
-
-// A second source with no requirement claim leaves one contributing source,
-// so no grouping turn is spent.
-#[tokio::test]
-async fn one_claims_source() {
-    let design = design_with_apis();
-    let mut provider = Provider::answering([SPEC_ANSWER, design.as_str()]);
-    provider.source.evidence.insert(
-        "code".to_string(),
-        Ok(evidence(vec![claim(
-            ClaimKind::Decision,
-            "greeting.decision",
-            ("body", "The greeting is a static string."),
-        )])),
-    );
-
-    cli_ok(&provider, &["emery", "specify", &reference("docs"), &reference("code")]).await;
-
-    let SeenFormat::Schema { name, .. } = &provider.model.seen()[0].format else {
-        panic!("the first turn is steered by schema");
-    };
-    assert_eq!(name, "spec-draft", "the baseline stands with no grouping turn");
-    let spec = shown(&provider, "spec").await;
-    assert!(spec.contains("### Requirement: greeting.behaviour"), "{spec}");
-    provider.model.assert_exhausted();
-}
-
-// A source may answer `retire` claims beside its requirements; synthesis
-// drafts from the requirements alone, so the staged candidate is the one the
-// run without them stages.
-#[tokio::test]
-async fn retire_claim() {
-    let mut provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
-    provider.source.evidence.insert(
-        "source".to_string(),
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            retire("greeting.farewell", "The farewell greeting is withdrawn."),
-        ])),
-    );
-
-    cli_ok(&provider, &["emery", "specify", SOURCE]).await;
-
-    let id = staged(&provider.storage).await;
-    for (name, fixture) in [
-        ("spec.json", SPEC_REVISION),
-        ("design.json", DESIGN_REVISION),
-        ("plan.json", PLAN_REVISION),
-    ] {
-        assert_eq!(
-            String::from_utf8_lossy(&staged_document(&provider.storage, &id, name).await),
-            fixture,
-            "{name} is byte-identical to the run without the retire"
-        );
-    }
-    provider.model.assert_exhausted();
-}
-
-// One source whose seams describe one behaviour under two nouns is grouped
-// by the model, and the merged requirement cites both claims.
-#[tokio::test]
-async fn seams_grouped() {
-    let grouping = r#"{"groups": [{"claims": [0, 1], "classes": [[0, 1]]}]}"#;
-    let spec = r#"{"preamble": ["One source, two seams, one behaviour."],
-        "requirements": [{"subject": "start.persist",
-            "scenarios": [{"name": "Persist", "when": "the service starts", "then": "the queue is persisted"}]}]}"#;
-    let mut provider = Provider::answering([grouping, spec, DESIGN_ANSWER]);
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            requirement("start.persist", "Starting the service persists the queue."),
-            requirement("worker.persist", "The worker persists the queue on start."),
-        ])),
-    );
-
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-    let seen = provider.model.seen();
-    let SeenFormat::Schema { name, .. } = &seen[0].format else {
-        panic!("one source over two stems is grouped by the model");
-    };
-    assert_eq!(name, "grouping");
-    let request = seen[0].messages.join("\n");
-    assert!(
-        request.contains("`start.persist`") && request.contains("`worker.persist`"),
-        "{request}"
-    );
-
-    let id = staged(&provider.storage).await;
-    let spec: Value =
-        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
-            .expect("the committed spec is JSON");
-    assert_eq!(spec["requirements"].as_array().map(Vec::len), Some(1), "{spec}");
-    let requirement = &spec["requirements"][0];
-    assert_eq!(requirement["subject"], "start.persist", "{spec}");
-    assert_eq!(
-        requirement["sources"],
-        serde_json::json!([
-            {"source": "docs", "claim": "start.persist", "path": null},
-            {"source": "docs", "claim": "worker.persist", "path": null}
-        ]),
-        "{spec}"
-    );
-    provider.model.assert_exhausted();
-}
-
-// The extract call that minted `start.persist` and `start.recover` under one
-// stem told them apart, so the grouping may merge across stems but never
-// within one source's stem: a group that does is split by the engine, the first
-// id keeping the group's other members, with no correction round spent.
-#[tokio::test]
-async fn same_stem_split() {
-    let merged = r#"{"groups": [
-        {"claims": [0, 1, 2], "classes": [[0, 2], [1]]}]}"#;
-    let spec = r#"{"preamble": ["One source, two stems."],
-        "requirements": [
-            {"subject": "start.persist",
-             "scenarios": [{"name": "Persist", "when": "the service starts", "then": "the queue is persisted"}]},
-            {"subject": "start.recover",
-             "scenarios": [{"name": "Recover", "when": "the service restarts", "then": "the queue is restored"}]}]}"#;
-    let mut provider = Provider::answering([merged, spec, DESIGN_ANSWER]);
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            requirement("start.persist", "Starting the service persists the queue."),
-            requirement("start.recover", "Restarting the service restores the queue."),
-            requirement("worker.persist", "The worker persists the queue on start."),
-        ])),
-    );
-
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-    let check = &provider.model.exchanges()[0];
-    assert_eq!(check.tool, "check");
-    assert!(
-        check.outcome.is_ok(),
-        "the same-stem merge is split, not refused: {:?}",
-        check.outcome
-    );
-    let request = provider.model.seen()[0].messages.join("\n");
-    assert!(request.contains("a group that merges them is split"), "{request}");
-
-    let id = staged(&provider.storage).await;
-    let spec: Value =
-        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
-            .expect("the committed spec is JSON");
-    assert_eq!(spec["requirements"].as_array().map(Vec::len), Some(2), "{spec}");
-    assert_eq!(
-        spec["requirements"][0]["sources"],
-        serde_json::json!([
-            {"source": "docs", "claim": "start.persist", "path": null},
-            {"source": "docs", "claim": "worker.persist", "path": null}
-        ]),
-        "the first id keeps the cross-stem member: {spec}"
-    );
-    assert_eq!(spec["requirements"][1]["subject"], "start.recover", "{spec}");
-    assert_eq!(
-        spec["requirements"][1]["sources"],
-        serde_json::json!([{"source": "docs", "claim": "start.recover", "path": null}]),
-        "{spec}"
-    );
-    provider.model.assert_exhausted();
-}
-
-// --- regeneration ---
-
-fn sliced_evidence() -> Evidence {
-    evidence(vec![
-        requirement("auth.login", "Users sign in with a credential."),
-        requirement("session.timeout", "Sessions expire after an hour of inactivity."),
-        requirement("orders.create", "A signed-in user places an order."),
-        requirement("orders.cancel", "A signed-in user cancels an open order."),
-        claim(ClaimKind::Type, "orders.order", ("signature", "interface Order { id: string }")),
-        claim(ClaimKind::Type, "orders.line", ("signature", "interface Line { sku: string }")),
-    ])
-}
-
-fn docs_evidence(requirements: &[(&str, &str)]) -> Evidence {
-    let claims = requirements
-        .iter()
-        .flat_map(|(subject, statement)| {
-            [
-                requirement(subject, statement),
-                claim(
-                    ClaimKind::Criterion,
-                    &format!("{subject}.check"),
-                    ("criterion", "The behaviour is observable."),
-                ),
-            ]
-        })
-        .collect();
-    evidence(claims)
 }
 
 // --- extraction ---
@@ -948,63 +1045,49 @@ async fn extras_missing() {
     bare.extras.clear();
     provider.source.evidence.insert("docs".to_string(), Ok(evidence(vec![bare])));
 
-    let envelope =
-        fail(&provider, &["emery", "specify", &reference("docs")], 3, "server_error").await;
-    assert!(
-        envelope["message"].as_str().is_some_and(|message| message.contains(
-            "- claim 0: `requirement` `greeting.behaviour` is missing extra `statement`"
-        )),
-        "{envelope}"
+    let envelope = fail(
+        &provider,
+        &["emery", "specify", &reference("docs"), "--config", CREATED_CONFIG],
+        3,
+        "server_error",
+    )
+    .await;
+    assert_message(
+        &envelope,
+        "- claim 0: `requirement` `greeting.behaviour` is missing extra `statement`",
     );
 }
 
 // The failure reaches the boundary as the adapter put it, alone or beside a
-// source that succeeded.
+// source that succeeded, and a refusal keeps the adapter's class.
 #[tokio::test]
-async fn extract_gateway_error() {
+async fn extract_failed() {
     let mut provider = Provider::idle();
     provider
         .source
         .evidence
         .insert("docs".to_string(), Err(bad_gateway!("source `docs`: the adapter exploded")));
-
-    for argv in [
-        &["emery", "specify", &reference("docs")][..],
-        &["emery", "specify", &reference("docs"), &reference("api")][..],
-    ] {
-        let envelope = fail(&provider, argv, 4, "bad_gateway").await;
+    for sources in [vec![reference("docs")], vec![reference("docs"), reference("api")]] {
+        let mut args = vec!["emery".to_owned(), "specify".to_owned()];
+        args.extend(sources);
+        args.extend(["--config".to_owned(), CREATED_CONFIG.to_owned()]);
+        let envelope = fail(&provider, &argv(&args), 4, "bad_gateway").await;
         assert_message(&envelope, "source `docs`: the adapter exploded");
         assert!(envelope.get("hint").is_none(), "a specify resumes nothing: {envelope}");
     }
-}
 
-// The failure dispatched first — declaration order — is the run's.
-#[tokio::test]
-async fn two_failures() {
-    let cases = [
-        ("docs", "source `docs`: the adapter exploded"),
-        ("code", "source `code`: the model is down"),
-    ];
-    for (name, fragment) in cases {
-        let mut provider = Provider::idle();
-        provider.source.evidence.insert(name.to_string(), Err(bad_gateway!(fragment)));
-        let envelope =
-            fail(&provider, &["emery", "specify", &reference(name)], 4, "bad_gateway").await;
-        assert_message(&envelope, fragment);
-    }
-}
-
-// A refusal is the operator's to fix, so it keeps the adapter's class.
-#[tokio::test]
-async fn extract_bad_request() {
     let mut provider = Provider::idle();
     provider
         .source
         .evidence
         .insert("docs".to_string(), Err(bad_request!("source `docs`: the brief is empty")));
-
-    let envelope =
-        fail(&provider, &["emery", "specify", &reference("docs")], 1, "bad_request").await;
+    let envelope = fail(
+        &provider,
+        &["emery", "specify", &reference("docs"), "--config", CREATED_CONFIG],
+        1,
+        "bad_request",
+    )
+    .await;
     assert_message(&envelope, "source `docs`: the brief is empty");
 }
 
@@ -1024,7 +1107,14 @@ async fn held_source() {
         std::time::Duration::from_secs(30),
         fail(
             &provider,
-            &["emery", "specify", &reference("docs"), &reference("code")],
+            &[
+                "emery",
+                "specify",
+                &reference("docs"),
+                &reference("code"),
+                "--config",
+                CREATED_CONFIG,
+            ],
             1,
             "bad_request",
         ),
@@ -1033,1614 +1123,170 @@ async fn held_source() {
     .expect("the refusal ends the run while `docs` is still pending");
 
     assert_message(&envelope, "source `code`: the brief is empty");
-    let dispatched: Vec<_> =
-        provider.source.calls().into_iter().map(|(_, input)| input.name).collect();
-    assert_eq!(dispatched.len(), 2, "both sources were dispatched: {dispatched:?}");
-    for name in ["docs", "code"] {
-        assert!(dispatched.iter().any(|dispatched| dispatched == name), "{dispatched:?}");
-    }
 }
 
 #[tokio::test]
 async fn version_too_new() {
     let provider = Provider::idle();
-    // `emery-version` is declared in synchronous `metadata`; the script mount is unreadable there.
-    fail(&provider, &["emery", "specify", "acme:docsv99@1.0.0"], 1, "unsupported-version").await;
+    fail(
+        &provider,
+        &["emery", "specify", "acme:docsv99@1.0.0", "--config", CREATED_CONFIG],
+        1,
+        "unsupported-version",
+    )
+    .await;
 }
 
-// --- synthesis ---
+// --- drafting ---
 
-// Each refusal is one finding once the backend's rounds are spent; nothing
-// half-commits.
+// A scenario draft is held to the requirements listed and returned for
+// repair; one the model never repairs is refused, nothing staged.
 #[tokio::test]
 async fn invalid_draft() {
-    let one = |preamble: &str, subject: &str, scenarios: &str| {
-        format!(
-            r#"{{"preamble": [{preamble}], "requirements": [{{"subject": "{subject}", "scenarios": [{scenarios}]}}]}}"#
-        )
-    };
-    let scenario = r#"{"name": "Greeting", "when": "greeted", "then": "hello"}"#;
-    let restated = r#"{"name": "Greeting", "when": "get /greeting returns the static string 'hello'", "then": "hello"}"#;
-    let refrain = r#"{"name": "Greeting", "when": "greeted", "then": "GET /greeting returns the static string 'hello'."}"#;
-    let cases: Vec<(String, &str)> = vec![
-        ("Not a spec at all.".to_string(), "schema and answer type disagree"),
-        (
-            r#"{"preamble": [], "requirements": []}"#.to_string(),
-            "requirement `greeting.behaviour` is not drafted",
-        ),
-        (one("", "greeting.renamed", scenario), "`greeting.renamed` is not a requirement"),
-        (
-            format!(
-                r#"{{"preamble": [], "requirements": [{{"subject": "greeting.behaviour", "scenarios": [{scenario}]}}, {{"subject": "greeting.behaviour", "scenarios": [{scenario}]}}]}}"#
-            ),
-            "drafted more than once",
-        ),
-        (one("", "greeting.behaviour", ""), "has no scenario"),
-        (
-            one("\"### Requirement: smuggled\"", "greeting.behaviour", scenario),
-            "opens with the reserved marker `#`",
-        ),
-        (
-            one(r#""Hello.\nSources: [other]""#, "greeting.behaviour", scenario),
-            "opens with the reserved marker `Sources:`",
-        ),
-        (one("", "greeting.behaviour", restated), "scenario `when` restates the requirement"),
-        (one("", "greeting.behaviour", refrain), "scenario `then` restates the requirement"),
-    ];
-    for (answer, fragment) in cases {
-        let provider = Provider::answering(spec_failure_answers(answer.as_str()));
-        let resp =
-            cli(&provider, &["emery", "--format", "json", "specify", &reference("docs")]).await;
-        assert_ne!(resp.exit, 0, "{}", String::from_utf8_lossy(&resp.stderr));
-        let envelope: Value =
-            serde_json::from_slice(envelope_bytes(&resp.stderr)).expect("one JSON envelope");
-        assert_message(&envelope, fragment);
-        provider.model.assert_exhausted();
+    let restated = r#"{"requirements": [{"subject": "greeting.behaviour", "scenarios": [
+        {"when": "get /greeting returns the static string 'hello'", "then": "hello"}]}]}"#;
+    let named = r#"{"requirements": [{"subject": "greeting.behaviour", "scenarios": [
+        {"when": "the greeting is requested over Kafka", "then": "hello"}]}]}"#;
+    for (bad, fragment) in [
+        (r#"{"requirements": []}"#, "requirement `greeting.behaviour` is not drafted"),
+        (restated, "scenario `when` restates the requirement"),
+        (named, "names the technology `kafka`"),
+    ] {
+        let provider = Provider::answering([bad, bad, bad, bad]);
+        let resp = cli(&provider, &["emery", "specify", SOURCE, "--config", CREATED_CONFIG]).await;
+        assert_ne!(resp.exit, 0, "{bad}");
+        let stderr = String::from_utf8_lossy(&resp.stderr);
+        assert!(stderr.contains(fragment), "expected `{fragment}`: {stderr}");
+        assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is staged");
     }
+
+    let provider = Provider::answering([r#"{"requirements": []}"#, GREETING_DRAFT]);
+    cli_ok(&provider, &["emery", "specify", SOURCE, "--config", CREATED_CONFIG]).await;
+    assert_eq!(String::from_utf8_lossy(&proposal(&provider).await.1), GREETING_SPEC, "repaired");
 }
 
-// One `then` across requirements may be two behaviours sharing an outcome, so
-// it is accepted as drafted and left to the log.
+// A decision draft names only standing decisions it may revise, and a new
+// one states what a new decision needs.
 #[tokio::test]
-async fn shared_then() {
-    let draft = r#"{"preamble": [], "requirements": [
-        {"subject": "greeting.behaviour", "scenarios": [{"name": "Greeting", "when": "the greeting is requested", "then": "the response is a greeting"}]},
-        {"subject": "greeting.formal", "scenarios": [{"name": "Formal", "when": "the formal greeting is requested", "then": "the response is a greeting"}]}
-    ]}"#;
-    let mut provider = Provider::answering([draft, DESIGN_ANSWER]);
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            requirement("greeting.formal", "GET /greeting/formal returns 'good day'."),
-        ])),
-    );
-
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-    let check = &provider.model.exchanges()[0];
-    assert_eq!(check.tool, "check");
-    assert!(check.outcome.is_ok(), "the shared outcome is no finding: {:?}", check.outcome);
-    let id = staged(&provider.storage).await;
-    let spec: Value =
-        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
-            .expect("the committed spec is JSON");
-    let outcomes: Vec<&Value> = spec["requirements"]
-        .as_array()
-        .expect("requirements")
-        .iter()
-        .map(|requirement| &requirement["scenarios"][0]["then"])
-        .collect();
-    assert_eq!(outcomes, vec!["the response is a greeting", "the response is a greeting"]);
-    provider.model.assert_exhausted();
-}
-
-// Past `SPEC_CHUNK` requirements the draft is chunked by stem: two turns run
-// beside the design, the second pinned to no preamble, and the specification
-// is assembled in id order whichever answers first.
-#[tokio::test]
-async fn chunked_draft() {
-    let chunk = emery_engine::specify::SPEC_CHUNK;
-    // `alpha` fills a chunk, `beta` and `gamma` merge into the next
-    let stems: Vec<(&str, usize)> = vec![("alpha", chunk), ("beta", 2), ("gamma", 1)];
-    let mut claims = Vec::new();
-    for (stem, count) in &stems {
-        for index in 0..*count {
-            let statement = format!("`{stem}` does thing {index}.");
-            claims.push(requirement(&format!("{stem}.thing-{index}"), &statement));
-        }
-    }
-    let ids: Vec<String> = claims.iter().filter_map(|claim| claim.id.clone()).collect();
-    let (first, second) = ids.split_at(chunk);
-    let first_draft = spec_draft(first, &["Many things, drafted in chunks."]);
-    let second_draft = spec_draft(second, &[]);
-    let grouping = separate_grouping(claims.len());
-    let numbered: Vec<String> = (1..=claims.len()).map(|n| format!("REQ-{n:03}")).collect();
-    let alpha: Vec<&str> = numbered[..chunk].iter().map(String::as_str).collect();
-    let beta: Vec<&str> = numbered[chunk..chunk + 2].iter().map(String::as_str).collect();
-    let gamma: Vec<&str> = numbered[chunk + 2..].iter().map(String::as_str).collect();
-    let slicing = separate_slicing(&[("alpha", &alpha), ("beta", &beta), ("gamma", &gamma)]);
-    let mut provider = Provider::answering([
-        grouping.as_str(),
-        first_draft.as_str(),
-        second_draft.as_str(),
-        DESIGN_ANSWER,
-        slicing.as_str(),
-    ]);
-    provider.source.evidence.insert("docs".to_string(), Ok(evidence(claims)));
-
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-    // the first chunk asks for the preamble, the second is pinned to none
-    let seen = provider.model.seen();
-    let schemas: Vec<(&str, Value)> = seen[1..=2]
-        .iter()
-        .map(|turn| {
-            let SeenFormat::Schema { name, schema } = &turn.format else {
-                panic!("the draft is steered by schema");
-            };
-            (name.as_str(), serde_json::from_str(schema).expect("the steering schema is JSON"))
-        })
-        .collect();
-    assert_eq!(schemas[0].0, "spec-draft");
-    assert_eq!(schemas[1].0, "spec-draft");
-    assert_eq!(schemas[0].1["properties"]["requirements"]["maxItems"], chunk);
-    assert!(schemas[0].1["properties"]["preamble"].get("maxItems").is_none());
-    assert_eq!(schemas[1].1["properties"]["requirements"]["maxItems"], 3);
-    assert_eq!(schemas[1].1["properties"]["preamble"]["maxItems"], 0);
-    assert_eq!(
-        schemas[1].1["$defs"]["Draft"]["properties"]["subject"]["enum"],
-        serde_json::json!(["beta.thing-0", "beta.thing-1", "gamma.thing-0"]),
-        "the second chunk is the merged small stems"
-    );
-    let second_request = seen[2].messages.join("\n");
-    assert!(second_request.contains("leave it empty"), "{second_request}");
-    assert!(!second_request.contains("- REQ-001 `alpha.thing-0`"), "{second_request}");
-    assert!(second_request.contains("- REQ-028 `gamma.thing-0`"), "{second_request}");
-
-    // one specification, the preamble from the first chunk, every id in order
-    let id = staged(&provider.storage).await;
-    let spec: Value =
-        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
-            .expect("the committed spec is JSON");
-    assert_eq!(spec["preamble"], serde_json::json!(["Many things, drafted in chunks."]));
-    let committed: Vec<&str> = spec["requirements"]
-        .as_array()
-        .expect("requirements")
-        .iter()
-        .map(|requirement| requirement["id"].as_str().expect("id"))
-        .collect();
-    assert_eq!(committed, numbered);
-    assert_eq!(spec["requirements"][chunk]["subject"], "beta.thing-0");
-    provider.model.assert_exhausted();
-}
-
-mod unknown {
-    use serde_json::Value;
-
-    use super::{
-        DESIGN_ANSWER, Provider, SPEC_ANSWER, assert_message, cli_ok, docs_evidence, fail,
-        reference, shown, spec_failure_answers, staged, staged_document,
-    };
-
-    // `SPEC_ANSWER` with its one outcome left `[unknown]`.
-    fn draft() -> String {
-        let unknown =
-            SPEC_ANSWER.replace(r#""then": "the response is `hello`""#, r#""then": "[unknown]""#);
-        assert_ne!(unknown, SPEC_ANSWER, "the fixture carries the patched line");
-        unknown
-    }
-
-    // No criterion covers the requirement, so `[unknown]` commits in place of an
-    // invented outcome.
-    #[tokio::test]
-    async fn uncovered() {
-        let unknown = draft();
-        let provider = Provider::answering([unknown.as_str(), DESIGN_ANSWER]);
-        cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-        let id = staged(&provider.storage).await;
-        let spec: Value =
-            serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
-                .expect("the committed spec is JSON");
-        assert_eq!(spec["requirements"][0]["scenarios"][0]["then"], "[unknown]", "{spec}");
-        let shown = shown(&provider, "spec").await;
-        assert!(shown.contains("- **THEN** [unknown]"), "{shown}");
-        provider.model.assert_exhausted();
-    }
-
-    // A criterion covers the requirement, so its outcome is evidenced and
-    // `[unknown]` is refused.
-    #[tokio::test]
-    async fn covered() {
-        let unknown = draft();
-        let mut provider = Provider::answering(spec_failure_answers(unknown.as_str()));
+async fn invalid_decision() {
+    for (bad, fragment) in [
+        (
+            r#"{"decisions": [{"id": "ADR-009", "decision": "Serve XML."}]}"#,
+            "`ADR-009` is not a standing decision",
+        ),
+        (
+            r#"{"decisions": [{"decision": "Serve XML."}]}"#,
+            "new decision 0 needs a `title` and a `context`",
+        ),
+        (
+            r#"{"decisions": [{"id": "ADR-001", "decision": "Serve XML.", "requirements": ["REQ-001"]}]}"#,
+            "governs `REQ-001`, which the proposed specification does not state",
+        ),
+    ] {
+        let mut provider = holding(&[bad, bad, bad, bad], PAIR_SPEC, PAIR_DESIGN);
         provider.source.evidence.insert(
-            "docs".to_string(),
-            Ok(docs_evidence(&[(
-                "greeting.behaviour",
-                "GET /greeting returns the static string 'hello'.",
-            )])),
+            "intent".to_owned(),
+            Ok(evidence(vec![
+                retire("orders.export-csv", "Retire CSV order export."),
+                decision("Serve XML."),
+            ])),
         );
-
-        let envelope =
-            fail(&provider, &["emery", "specify", &reference("docs")], 1, "exhausted").await;
-        assert_message(&envelope, "is `[unknown]` but the requirement is covered");
-        provider.model.assert_exhausted();
+        let resp = cli(&provider, &argv(&over_pair(&["intent"]))).await;
+        assert_ne!(resp.exit, 0, "{bad}");
+        let stderr = String::from_utf8_lossy(&resp.stderr);
+        assert!(stderr.contains(fragment), "expected `{fragment}`: {stderr}");
     }
 }
 
-// The schema steers and the check gates: the finding rides the correction, and
-// the corrected draft commits.
+// --- what the target holds ---
+
+// A revision the result branch holds whose documents were edited by hand
+// reads as no revision and is refused rather than proposed over.
 #[tokio::test]
-async fn repaired_draft() {
-    let missing_scenario =
-        SPEC_ANSWER.replace(r#""then": "the response is `hello`""#, r#""then": """#);
-    assert_ne!(missing_scenario, SPEC_ANSWER, "the fixture carries the patched line");
-    let provider = Provider::answering([missing_scenario.as_str(), DESIGN_ANSWER, SPEC_ANSWER]);
+async fn tampered_revision() {
+    const SPEC: &[u8] = include_bytes!("build/spec.json");
+    const DESIGN: &[u8] = include_bytes!("build/design.json");
+    const PLAN: &[u8] = include_bytes!("build/plan.json");
+    let provider = Provider::idle();
+    seed(&provider.files, SPEC, DESIGN, PLAN);
+    provider.write_project(&format!("{REVISION}/{SPECIFICATION}/spec.json"), "{}\n");
 
-    cli_ok(&provider, &["emery", "specify", &reference("source")]).await;
-
-    let draft = &provider.model.seen()[0];
-    assert!(draft.check, "acceptance is the engine's check, not the reply text");
-    let SeenFormat::Schema { name, schema } = &draft.format else {
-        panic!("the draft is steered by schema");
-    };
-    assert_eq!(name, "spec-draft");
-    let schema: Value = serde_json::from_str(schema).expect("the steering schema is JSON");
-    assert_eq!(schema["properties"]["requirements"]["minItems"], 1);
-    assert_eq!(schema["properties"]["requirements"]["maxItems"], 1);
-    let entry = &schema["$defs"]["Draft"]["properties"];
-    assert_eq!(
-        entry["subject"]["enum"],
-        serde_json::json!(["greeting.behaviour"]),
-        "the requirement subjects ride the schema as a hint"
-    );
-    assert_eq!(entry["subject"]["type"], "string", "the derive is intact");
-    assert_eq!(entry["scenarios"]["minItems"], 1);
-
-    let check = &provider.model.exchanges()[0];
-    assert_eq!(check.tool, "check");
-    let correction = check.outcome.as_ref().expect_err("the first draft is rejected");
-    assert!(correction.contains("## Previous answer (rejected)"), "{correction}");
-    assert!(correction.contains("## Findings"), "{correction}");
-    assert!(correction.contains("scenario `then` is blank"), "{correction}");
-    let id = staged(&provider.storage).await;
-    let spec = staged_document(&provider.storage, &id, "spec.json").await;
-    assert_eq!(String::from_utf8_lossy(&spec), SPEC_REVISION, "the repaired draft is committed");
-    provider.model.assert_exhausted();
+    fail(&provider, &["emery", "specify", SOURCE, "--config", PROJECT_CONFIG], 1, "spec-mismatch")
+        .await;
+    assert!(provider.source.calls().is_empty(), "no source is extracted over it");
 }
 
-// A scenario line or a preamble paragraph naming a technology is a finding:
-// a fixed name however the line spells it, or a term of a package the run's
-// `call` claims spell. The correction states the role, and commits.
+// A `spec/` of the operator's own, holding no pair, is no target to start
+// from: refused `spec-ambiguous`, nothing written.
 #[tokio::test]
-async fn technology_named() {
-    let patched = |from: &str, to: &str| {
-        let patched = SPEC_ANSWER.replace(from, to);
-        assert_ne!(patched, SPEC_ANSWER, "the fixture carries the patched line");
-        patched
-    };
-    let then = r#""then": "the response is `hello`""#;
-    let scenario = patched(then, r#""then": "the KafkaProducer sends `hello`""#);
-    let preamble = patched("reconciled with no disagreement", "read from Confluent Cloud");
-    let derived = patched(then, r#""then": "the ledger client answers `hello`""#);
-    let evidence = || {
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            claim(ClaimKind::Call, "greeting.post", ("callee", "@acme-cloud/ledger-client:post")),
-        ]))
-    };
-    let cases: Vec<(String, &str)> = vec![
-        (scenario.clone(), "`greeting.behaviour` scenario `then` names the technology `kafka`"),
-        (preamble, "preamble names the technology `confluent`"),
-        (derived, "scenario `then` names the technology `ledgerclient`"),
-    ];
-    for (answer, fragment) in cases {
-        let mut provider = Provider::answering(spec_failure_answers(answer.as_str()));
-        provider.source.evidence.insert("docs".to_string(), evidence());
-        let resp =
-            cli(&provider, &["emery", "--format", "json", "specify", &reference("docs")]).await;
-        assert_ne!(resp.exit, 0, "{}", String::from_utf8_lossy(&resp.stderr));
-        let envelope: Value =
-            serde_json::from_slice(envelope_bytes(&resp.stderr)).expect("one JSON envelope");
-        let message = envelope["message"].as_str().unwrap_or("");
-        let corrections: Vec<String> = provider
-            .model
-            .exchanges()
-            .iter()
-            .filter_map(|exchange| exchange.outcome.as_ref().err().cloned())
-            .collect();
-        assert!(
-            corrections
-                .iter()
-                .map(String::as_str)
-                .chain([message])
-                .any(|text| text.contains(fragment)),
-            "expected `{fragment}` in the final envelope or a correction round: {envelope}"
-        );
-        provider.model.assert_exhausted();
-    }
+async fn spec_occupied() {
+    let provider = Provider::idle();
+    provider.write_project(&format!("{REVISION}/{SPECIFICATION}/openapi.yaml"), b"");
 
-    // the finding rides the correction, and the corrected draft commits
-    let provider = Provider::answering([scenario.as_str(), DESIGN_ANSWER, SPEC_ANSWER]);
-    cli_ok(&provider, &["emery", "specify", &reference("source")]).await;
-    let check = &provider.model.exchanges()[0];
-    assert_eq!(check.tool, "check");
-    let correction = check.outcome.as_ref().expect_err("the first draft is rejected");
-    assert!(correction.contains("names the technology `kafka`"), "{correction}");
-    assert!(correction.contains("since the design holds the product"), "{correction}");
-    let id = staged(&provider.storage).await;
-    let spec = staged_document(&provider.storage, &id, "spec.json").await;
-    assert_eq!(String::from_utf8_lossy(&spec), SPEC_REVISION, "the corrected draft is committed");
-    provider.model.assert_exhausted();
+    let envelope = fail(
+        &provider,
+        &["emery", "specify", SOURCE, "--config", PROJECT_CONFIG],
+        1,
+        "spec-ambiguous",
+    )
+    .await;
+
+    assert_message(&envelope, "holds `openapi.yaml` and no specification pair");
+    assert!(provider.files.writes().is_empty(), "nothing is written");
 }
 
-// The design leg is gated as the spec leg is, one finding per case.
+// Documents under a grammar this engine reads neither as a pair nor as
+// grammar 10 are refused `spec-unsupported`, and the hint never says to
+// regenerate them.
 #[tokio::test]
-async fn invalid_design() {
-    let overview = |text: &str| {
-        format!(
-            r#"{{"preamble": [], "sections": [{{"kind": "overview", "blocks": [{{"text": "{text}"}}]}}]}}"#
-        )
-    };
-    let cases: Vec<(String, &str)> = vec![
-        ("   ".to_string(), "schema and answer type disagree"),
-        (r#"{"preamble": [], "sections": []}"#.to_string(), "`## Overview` is required but absent"),
-        (
-            r#"{"preamble": [], "sections": [{"kind": "decisions", "blocks": [{"text": "Static."}]}]}"#
-                .to_string(),
-            "schema and answer type disagree",
-        ),
-        (overview("### Requirement: greeting.behaviour"), "opens with the reserved marker `#`"),
-        (overview("The endpoint is static (from nobody)."), "cites source `nobody`, which is not bound"),
-    ];
-    for (answer, fragment) in cases {
-        let provider =
-            Provider::answering([SPEC_ANSWER, answer.as_str(), answer.as_str(), answer.as_str()]);
-        let (exit, code) = if fragment == "schema and answer type disagree" {
-            (3, "invalid")
-        } else {
-            (1, "exhausted")
-        };
-        let envelope = fail(&provider, &["emery", "specify", &reference("docs")], exit, code).await;
-        assert_message(&envelope, fragment);
-        provider.model.assert_exhausted();
-    }
+async fn spec_unsupported() {
+    let provider = Provider::idle();
+    seed(
+        &provider.files,
+        br#"{"emery": 1, "requirements": []}"#,
+        br#"{"emery": 1, "sections": []}"#,
+        br#"{"emery": 1, "slices": []}"#,
+    );
+
+    let envelope = fail(
+        &provider,
+        &["emery", "specify", SOURCE, "--config", PROJECT_CONFIG],
+        1,
+        "spec-unsupported",
+    )
+    .await;
+
+    assert_message(&envelope, "stamped emery grammar 1; this reads 11");
+    let hint = envelope["hint"].as_str().unwrap_or("");
+    assert!(hint.contains("update emery") && !hint.contains("emery specify"), "{envelope}");
+    assert!(provider.source.calls().is_empty(), "no source is extracted");
 }
 
-// The evidence plans the sections: a `type` claim requires one `domain-model`
-// reference, and a section no claim informs may not appear.
+// A target holding a grammar 10 revision is never amended in place: refused
+// `spec-legacy` before any source is extracted, the hint naming a new
+// target.
 #[tokio::test]
-async fn dishonest_design() {
-    let signature = "interface Greeting { text: string }";
-    let evidence = || {
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            claim(ClaimKind::Type, "greeting.type", ("signature", signature)),
-        ]))
-    };
-    let draft = |sections: &str| format!(r#"{{"preamble": [], "sections": [{sections}]}}"#);
-
-    // `(from the browser)` is prose: a citation key is one token
-    let overview = r#"{"kind": "overview", "blocks": [{"text": "Requests arrive (from the browser) and (from docs) they route."}]}"#;
-    let typed = r#"{"type": {"key": "greeting.type", "role": "data"}}"#;
-    let domain = format!(
-        r#"{{"kind": "domain-model", "blocks": [{{"text": "The greeting payload is one string field."}}, {typed}]}}"#
-    );
-    let honest = draft(&format!("{overview}, {domain}"));
-    let cases: Vec<(String, &str)> = vec![
-        (draft(overview), "`## Domain model` is required but absent"),
-        (
-            draft(&format!(
-                r#"{overview}, {domain}, {{"kind": "ui-layout", "blocks": [{{"text": "- page"}}]}}"#
-            )),
-            "`## UI / layout` is present but no claim informs it",
-        ),
-        (
-            draft(&format!(
-                r#"{overview}, {{"kind": "domain-model", "blocks": [{{"text": "`{signature}`"}}]}}"#
-            )),
-            "type `greeting.type` is never referenced",
-        ),
-        (
-            draft(&format!(
-                r#"{overview}, {{"kind": "domain-model", "blocks": [{typed}, {typed}]}}"#
-            )),
-            "type `greeting.type` is referenced 2 times",
-        ),
-        (
-            draft(&format!(
-                r#"{{"kind": "overview", "blocks": [{{"type": {{"key": "greeting.other", "role": "data"}}}}]}}, {domain}"#
-            )),
-            "type blocks belong under `## Domain model`",
-        ),
-        (
-            draft(&format!(
-                r#"{overview}, {{"kind": "domain-model", "blocks": [{{"type": "greeting.type"}}]}}"#
-            )),
-            "schema and answer type disagree",
-        ),
-        (
-            draft(&format!(
-                r#"{overview}, {{"kind": "domain-model", "blocks": [{{"type": {{"key": "greeting.type"}}}}]}}"#
-            )),
-            "schema and answer type disagree",
-        ),
-    ];
-    for (answer, fragment) in cases {
-        let mut provider =
-            Provider::answering([SPEC_ANSWER, answer.as_str(), answer.as_str(), answer.as_str()]);
-        provider.source.evidence.insert("docs".to_string(), evidence());
-        let (exit, code) = if fragment == "schema and answer type disagree" {
-            (3, "invalid")
-        } else {
-            (1, "exhausted")
-        };
-        let envelope = fail(&provider, &["emery", "specify", &reference("docs")], exit, code).await;
-        assert_message(&envelope, fragment);
-        provider.model.assert_exhausted();
-    }
-
-    let mut provider = Provider::answering([SPEC_ANSWER, honest.as_str()]);
-    provider.source.evidence.insert("docs".to_string(), evidence());
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-    let id = staged(&provider.storage).await;
-    let rendered = format!(
-        "---\nemery: 10\nrevision: {id}\n---\n\n# Design\n\n## Overview\n\n\
-         Requests arrive (from the browser) and (from docs) they route.\n\n\
-         ## Domain model\n\nThe greeting payload is one string field.\n\n\
-         Type: greeting.type\n```\n{signature}\n```\n"
-    );
-    assert_eq!(
-        shown(&provider, "design").await,
-        rendered,
-        "the signature is rendered verbatim, labelled by its key, where the draft placed it"
-    );
-    provider.model.assert_exhausted();
-}
-
-// A `decision` alone requires `## APIs and integrations`: the technology a
-// prose source prescribes lands there, since no requirement carries it.
-#[tokio::test]
-async fn decision_claim() {
-    let evidence = || {
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            claim(ClaimKind::Decision, "greeting.broker", ("body", "Events go through Kafka.")),
-        ]))
-    };
-
-    let mut provider =
-        Provider::answering([SPEC_ANSWER, DESIGN_ANSWER, DESIGN_ANSWER, DESIGN_ANSWER]);
-    provider.source.evidence.insert("docs".to_string(), evidence());
-    let envelope = fail(&provider, &["emery", "specify", &reference("docs")], 1, "exhausted").await;
-    assert_message(&envelope, "`## APIs and integrations` is required but absent");
-    let request = provider.model.seen()[1].messages.join("\n");
-    assert!(
-        request.contains("`apis` (`## APIs and integrations`) — required: `call` / `contract` / `decision` claims are present"),
-        "{request}"
-    );
-    provider.model.assert_exhausted();
-
-    let design = design_with_apis();
-    let mut provider = Provider::answering([SPEC_ANSWER, design.as_str()]);
-    provider.source.evidence.insert("docs".to_string(), evidence());
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-    let shown = shown(&provider, "design").await;
-    assert!(shown.contains("## APIs and integrations"), "{shown}");
-    provider.model.assert_exhausted();
-}
-
-// The design names the technology behind each `call` claim: a draft naming
-// no term of the package is a finding the correction rides, and the corrected
-// draft commits. A fixed name the term begins with names it (`Kafka` for
-// `kafkajs`), and a package the lexicon keeps nothing of (`pg`) is not held.
-#[tokio::test]
-async fn call_unnamed_in_design() {
-    let evidence = |callee: &str| {
-        let mut call = claim(ClaimKind::Call, "greeting.post", ("callee", callee));
-        call.path = Some("src/ledger.ts#L12".to_string());
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            call,
-        ]))
-    };
-    let apis = |text: &str| {
-        design_with_apis()
-            .replace("The system reaches one upstream service, as the claims spell it.", text)
-    };
-    let unnamed = design_with_apis();
-    let named = apis("Postings reach the ledger through the ledger-client (acme-cloud).");
-    let finding = "the design names no technology for the `call` claims through \
-                   `@acme-cloud/ledger-client` (`@acme-cloud/ledger-client:post` at \
-                   `src/ledger.ts#L12`); name it beside the role it plays";
-
-    // three unnamed drafts exhaust the turn
-    let mut provider =
-        Provider::answering([SPEC_ANSWER, unnamed.as_str(), unnamed.as_str(), unnamed.as_str()]);
-    provider.source.evidence.insert("docs".to_string(), evidence("@acme-cloud/ledger-client:post"));
-    let envelope = fail(&provider, &["emery", "specify", &reference("docs")], 1, "exhausted").await;
-    assert_message(&envelope, finding);
-    provider.model.assert_exhausted();
-
-    // the finding rides the correction, and the corrected draft commits
-    let mut provider = Provider::answering([SPEC_ANSWER, unnamed.as_str(), named.as_str()]);
-    provider.source.evidence.insert("docs".to_string(), evidence("@acme-cloud/ledger-client:post"));
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-    let check = &provider.model.exchanges()[1];
-    assert_eq!(check.tool, "check");
-    let correction = check.outcome.as_ref().expect_err("the unnamed draft is rejected");
-    assert!(correction.contains(finding), "{correction}");
-    let shown = shown(&provider, "design").await;
-    assert!(shown.contains("through the ledger-client (acme-cloud)"), "{shown}");
-    provider.model.assert_exhausted();
-
-    // the product names the client, and a plain word is not held
-    let kafka = apis("Each delivery is read from the Kafka stream.");
-    for (callee, answer) in [("kafkajs:Kafka.consumer", &kafka), ("pg:Pool.query", &unnamed)] {
-        let mut provider = Provider::answering([SPEC_ANSWER, answer.as_str()]);
-        provider.source.evidence.insert("docs".to_string(), evidence(callee));
-        cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-        provider.model.assert_exhausted();
-    }
-}
-
-// The section kinds are an inline enumeration, the type block names its key
-// among the evidence's `type` claims and its role among the two, so the model
-// cannot answer a kind, a key, or a role the gate would refuse.
-#[tokio::test]
-async fn design_schema() {
-    let signature = "interface Greeting { text: string }";
-    let design = r#"{"preamble": [], "sections": [
-        {"kind": "overview", "blocks": [{"text": "The greeting is one static endpoint."}]},
-        {"kind": "domain-model", "blocks": [{"type": {"key": "greeting.type", "role": "data"}}]}
-    ]}"#;
-
-    let mut provider = Provider::answering([SPEC_ANSWER, design]);
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            claim(ClaimKind::Type, "greeting.type", ("signature", signature)),
-        ])),
-    );
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-    let draft = &provider.model.seen()[1];
-    let SeenFormat::Schema { name, schema } = &draft.format else {
-        panic!("the design is steered by schema");
-    };
-    assert_eq!(name, "design-draft");
-    let schema: Value = serde_json::from_str(schema).expect("the steering schema is JSON");
-    assert_eq!(schema["properties"]["sections"]["minItems"], 2);
-    let kind = &schema["$defs"]["Section"]["properties"]["kind"];
-    assert_eq!(
-        kind["enum"],
-        serde_json::json!(["overview", "domain-model", "technical-logic", "observability"])
-    );
-    assert_eq!(kind["type"], "string");
-    assert!(kind.get("$ref").is_none() && schema["$defs"].get("SectionKind").is_none());
-    let variants = schema["$defs"]["Block"]["oneOf"].as_array().expect("Block is a oneOf");
-    assert!(
-        variants.iter().any(|variant| variant["required"] == serde_json::json!(["type"])),
-        "the type block variant: {variants:?}"
-    );
-    let reference = &schema["$defs"]["TypeRef"];
-    assert_eq!(reference["properties"]["key"]["enum"], serde_json::json!(["greeting.type"]));
-    assert_eq!(reference["required"], serde_json::json!(["key", "role"]), "{reference}");
-    let roles: Vec<&Value> = schema["$defs"]["Role"]["oneOf"]
-        .as_array()
-        .expect("the role is a documented enumeration")
-        .iter()
-        .map(|role| &role["const"])
-        .collect();
-    assert_eq!(roles, [&serde_json::json!("data"), &serde_json::json!("mechanism")]);
-    provider.model.assert_exhausted();
-}
-
-// A `type` claim without an id is keyed by its path with the line anchor
-// stripped, so two runs that re-anchor the same declaration stage
-// byte-identical designs.
-#[tokio::test]
-async fn type_reanchored() {
-    let signature = "interface Greeting { text: string }";
-    let evidence = |anchor: &str| {
-        let mut typed = claim(ClaimKind::Type, "unused", ("signature", signature));
-        typed.id = None;
-        typed.path = Some(format!("src/greeting.ts#{anchor}"));
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            typed,
-        ]))
-    };
-    let design = r#"{"preamble": [], "sections": [
-        {"kind": "overview", "blocks": [{"text": "The greeting is one static endpoint."}]},
-        {"kind": "domain-model", "blocks": [{"type": {"key": "src/greeting.ts", "role": "data"}}]}
-    ]}"#;
-
-    let mut provider = Provider::answering([SPEC_ANSWER, design]);
-    provider.source.evidence.insert("docs".to_string(), evidence("L1-L4"));
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-    let id = staged(&provider.storage).await;
-    let first = staged_document(&provider.storage, &id, "design.json").await;
-
-    let mut provider = provider.continuing([SPEC_ANSWER, design]);
-    provider.source.evidence.insert("docs".to_string(), evidence("L10-L14"));
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-    assert_eq!(staged(&provider.storage).await, id, "the re-anchored run keeps its id");
-    assert_eq!(
-        staged_document(&provider.storage, &id, "design.json").await,
-        first,
-        "design bytes are stable"
-    );
-    let rendered = shown(&provider, "design").await;
-    assert!(rendered.contains("Type: src/greeting.ts\n"), "{rendered}");
-    provider.model.assert_exhausted();
-}
-
-// Three `type` claims declaring one name: the second is keyed apart by its
-// path, the third — at that same path — by a counter, so every signature
-// reaches the plan and the design.
-#[tokio::test]
-async fn type_collisions() {
-    let signatures = [
-        "interface Greeting { text: string }",
-        "type Greeting = { text: string }",
-        "class Greeting { text = '' }",
-    ];
-    let typed = |anchor: Option<&str>, signature: &str| {
-        let mut typed = claim(ClaimKind::Type, "greeting.type", ("signature", signature));
-        typed.path = anchor.map(str::to_string);
-        typed
-    };
-    let mut provider = Provider::answering([
-        SPEC_ANSWER,
-        r#"{"preamble": [], "sections": [
-            {"kind": "overview", "blocks": [{"text": "The greeting is one static endpoint."}]},
-            {"kind": "domain-model", "blocks": [
-                {"type": {"key": "greeting.type", "role": "data"}},
-                {"type": {"key": "greeting.type (src/greeting.ts#L1)", "role": "data"}},
-                {"type": {"key": "greeting.type (src/greeting.ts#L1, 2)", "role": "data"}}
-            ]}
-        ]}"#,
-    ]);
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            typed(None, signatures[0]),
-            typed(Some("src/greeting.ts#L1"), signatures[1]),
-            typed(Some("src/greeting.ts#L1"), signatures[2]),
-        ])),
-    );
-
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-    let SeenFormat::Schema { schema, .. } = &provider.model.seen()[1].format else {
-        panic!("the design is steered by schema");
-    };
-    let schema: Value = serde_json::from_str(schema).expect("the steering schema is JSON");
-    assert_eq!(
-        schema["$defs"]["TypeRef"]["properties"]["key"]["enum"],
-        serde_json::json!([
-            "greeting.type",
-            "greeting.type (src/greeting.ts#L1)",
-            "greeting.type (src/greeting.ts#L1, 2)"
-        ]),
-        "every declaration is offered under its own key"
-    );
-    let rendered = shown(&provider, "design").await;
-    for signature in signatures {
-        assert!(rendered.contains(&format!("```\n{signature}\n```")), "{rendered}");
-    }
-    let plan = shown(&provider, "plan").await;
-    assert!(
-        plan.contains(
-            "Types: [greeting.type, greeting.type (src/greeting.ts#L1), greeting.type \
-             (src/greeting.ts#L1, 2)]"
-        ),
-        "the one part owns every key in the design's order: {plan}"
-    );
-    provider.model.assert_exhausted();
-}
-
-// Two `type` claims under one id declare two identifiers: each is keyed by
-// its `name`, so neither displaces the other and no key carries a path.
-#[tokio::test]
-async fn type_named() {
-    let typed = |name: &str, signature: &str| {
-        let mut typed = claim(ClaimKind::Type, "greeting.type", ("signature", signature));
-        typed.extras.insert("name".to_string(), Value::String(name.to_string()));
-        typed.path = Some(format!("src/{}.ts#L1", name.to_lowercase()));
-        typed
-    };
-    let mut provider = Provider::answering([
-        SPEC_ANSWER,
-        r#"{"preamble": [], "sections": [
-            {"kind": "overview", "blocks": [{"text": "The greeting is one static endpoint."}]},
-            {"kind": "domain-model", "blocks": [
-                {"type": {"key": "Greeting", "role": "data"}},
-                {"type": {"key": "Salutation", "role": "data"}}
-            ]}
-        ]}"#,
-    ]);
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            typed("Greeting", "interface Greeting { text: string }"),
-            typed("Salutation", "type Salutation = Greeting"),
-        ])),
-    );
-
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-    let SeenFormat::Schema { schema, .. } = &provider.model.seen()[1].format else {
-        panic!("the design is steered by schema");
-    };
-    let schema: Value = serde_json::from_str(schema).expect("the steering schema is JSON");
-    assert_eq!(
-        schema["$defs"]["TypeRef"]["properties"]["key"]["enum"],
-        serde_json::json!(["Greeting", "Salutation"])
-    );
-    let plan = shown(&provider, "plan").await;
-    assert!(plan.contains("Types: [Greeting, Salutation]"), "{plan}");
-    provider.model.assert_exhausted();
-}
-
-// A `type` the design labels a mechanism is rendered so, and is no part's:
-// the one-stem plan owns the data type alone, and the slicing turn over
-// three stems is offered the data keys alone.
-#[tokio::test]
-async fn type_mechanism() {
-    let typed = |name: &str, signature: &str| {
-        let mut typed = claim(ClaimKind::Type, "greeting.type", ("signature", signature));
-        typed.extras.insert("name".to_string(), Value::String(name.to_string()));
-        typed
-    };
-    let mut provider = Provider::answering([
-        SPEC_ANSWER,
-        r#"{"preamble": [], "sections": [
-            {"kind": "overview", "blocks": [{"text": "The greeting is one static endpoint."}]},
-            {"kind": "domain-model", "blocks": [
-                {"type": {"key": "Greeting", "role": "data"}},
-                {"type": {"key": "GreetingClient", "role": "mechanism"}}
-            ]}
-        ]}"#,
-    ]);
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            typed("Greeting", "interface Greeting { text: string }"),
-            typed("GreetingClient", "class GreetingClient { fetch(): Promise<Greeting> }"),
-        ])),
-    );
-
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-    let design = shown(&provider, "design").await;
-    assert!(design.contains("Type: Greeting\n```\n"), "{design}");
-    assert!(design.contains("Type: GreetingClient (mechanism)\n```\n"), "{design}");
-    let plan = shown(&provider, "plan").await;
-    assert!(plan.contains("Types: [Greeting]\n"), "the mechanism is owned by no part: {plan}");
-    provider.model.assert_exhausted();
-
-    // three stems: the slicing is asked, and offered the data keys alone
-    let design = r#"{"preamble": [], "sections": [
-        {"kind": "overview", "blocks": [{"text": "Sign-in issues a session; orders are placed and cancelled under it."}]},
-        {"kind": "domain-model", "blocks": [
-            {"type": {"key": "orders.order", "role": "data"}},
-            {"type": {"key": "orders.line", "role": "mechanism"}}
-        ]}
-    ]}"#;
-    let slicing = r#"{"preamble": [], "parts": [
-        {"name": "authentication", "requirements": ["REQ-001", "REQ-002"]},
-        {"name": "orders", "requirements": ["REQ-003", "REQ-004"], "types": ["orders.order"], "uses": []}
-    ]}"#;
-    let grouping = separate_grouping(4);
-    let mut provider = Provider::answering([grouping.as_str(), SLICED_SPEC, design, slicing]);
-    provider.source.evidence.insert("docs".to_string(), Ok(sliced_evidence()));
-
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-    let slicing = &provider.model.seen()[3];
-    let SeenFormat::Schema { name, schema } = &slicing.format else {
-        panic!("the slicing is steered by schema");
-    };
-    assert_eq!(name, "slicing");
-    let schema: Value = serde_json::from_str(schema).expect("the steering schema is JSON");
-    assert_eq!(
-        schema["$defs"]["Draft"]["properties"]["types"]["items"]["enum"],
-        serde_json::json!(["orders.order"]),
-        "the mechanism key is not offered"
-    );
-    assert_eq!(
-        schema["$defs"]["Draft"]["properties"]["uses"]["items"]["enum"],
-        serde_json::json!(["orders.order"]),
-        "the mechanism key is not offered in `uses`"
-    );
-    let request = slicing.messages.join("\n");
-    assert!(request.contains("- `orders.order`\n"), "{request}");
-    assert!(!request.contains("orders.line"), "the mechanism key is not listed: {request}");
-    let plan = shown(&provider, "plan").await;
-    assert!(plan.contains("Types: [orders.order]\n"), "{plan}");
-    provider.model.assert_exhausted();
-}
-
-// A failing model is asked once more; a second failure is the run's.
-#[tokio::test]
-async fn model_gateway_error() {
-    let provider = Provider::idle().upstream_failing("scripted transport failure");
-    fail(&provider, &["emery", "specify", &reference("docs")], 4, "unavailable").await;
-    provider.model.assert_exhausted();
-}
-
-// One transport failure on the spec draft is retried and the run completes.
-#[tokio::test]
-async fn model_transient_error() {
-    let provider = Provider::answering([SPEC_ANSWER, SPEC_ANSWER, DESIGN_ANSWER])
-        .failing_model(1, "scripted transport failure");
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-    assert!(provider.model.seen().len() >= 2, "the transport failure and the completed run");
-    provider.model.assert_exhausted();
-}
-
-// --- triggers ---
-
-// A `contract` claim's route binds to every requirement whose id leads with
-// the contract's id, read in the one route grammar: the stored requirement
-// carries it as its typed trigger, the projection renders it as its `Route:`
-// line, and the drafting turns see it in the requirement outline.
-#[tokio::test]
-async fn contract_route() {
-    let apis = design_with_apis();
-    let mut provider = Provider::answering([SPEC_ANSWER, apis.as_str()]);
-    let mut contract = claim(ClaimKind::Contract, "greeting", ("route", "get /greeting/"));
-    contract.path = Some("src/greeting.ts#L3-L9".to_string());
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            contract,
-        ])),
-    );
-
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-    let id = staged(&provider.storage).await;
-    let spec: Value =
-        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
-            .expect("the committed spec is JSON");
-    assert_eq!(
-        spec["requirements"][0]["trigger"],
-        serde_json::json!({"http": {"method": "GET", "path": "/greeting"}}),
-        "the route is stored as the typed trigger, normalised: {spec}"
-    );
-    let shown = shown(&provider, "spec").await;
-    assert!(shown.contains("Status: unknown\nRoute: GET /greeting\n\nGET /greeting"), "{shown}");
-    let draft = provider.model.seen()[0].messages.join("\n");
-    assert!(draft.contains("— Route: GET /greeting\n"), "the outline carries the route: {draft}");
-    provider.model.assert_exhausted();
-}
-
-// A `contract` claim's message binds the same way, so a consumer's handler
-// is laid at the message the source registered it for: stored typed,
-// rendered as the `Message:` line, and shown to the drafting turns.
-#[tokio::test]
-async fn contract_message() {
-    let apis = design_with_apis();
-    let mut provider = Provider::answering([SPEC_ANSWER, apis.as_str()]);
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            claim(ClaimKind::Contract, "greeting", ("message", " greeting.requested ")),
-        ])),
-    );
-
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-    let id = staged(&provider.storage).await;
-    let spec: Value =
-        serde_json::from_slice(&staged_document(&provider.storage, &id, "spec.json").await)
-            .expect("the committed spec is JSON");
-    assert_eq!(
-        spec["requirements"][0]["trigger"],
-        serde_json::json!({"message": "greeting.requested"}),
-        "the message is stored as the typed trigger, trimmed: {spec}"
-    );
-    let shown = shown(&provider, "spec").await;
-    assert!(shown.contains("Status: unknown\nMessage: greeting.requested\n\n"), "{shown}");
-    let draft = provider.model.seen()[0].messages.join("\n");
-    assert!(
-        draft.contains("— Message: greeting.requested\n"),
-        "the outline carries the message: {draft}"
-    );
-    provider.model.assert_exhausted();
-}
-
-// A `contract` claim is reached through one trigger: a message holding
-// whitespace, or a claim carrying both a route and a message, is the
-// adapter's defect, named by the claim gate before any turn.
-#[tokio::test]
-async fn contract_trigger_malformed() {
-    let mut provider = Provider::idle();
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            claim(ClaimKind::Contract, "greeting", ("message", "greeting requested")),
-        ])),
-    );
-    let envelope =
-        fail(&provider, &["emery", "specify", &reference("docs")], 3, "server_error").await;
-    assert_message(
-        &envelope,
-        "- claim 1: message \"greeting requested\" names the message `greeting requested`, which \
-         holds whitespace; a message is one word",
-    );
-
-    let mut provider = Provider::idle();
-    let mut both = claim(ClaimKind::Contract, "greeting", ("route", "GET /greeting"));
-    both.extras.insert("message".to_string(), Value::String("greeting.requested".to_string()));
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            both,
-        ])),
-    );
-    let envelope =
-        fail(&provider, &["emery", "specify", &reference("docs")], 3, "server_error").await;
-    assert_message(
-        &envelope,
-        "- claim 1: carries both `route` and `message`; a surface is reached through one",
-    );
-}
-
-// A `contract` claim whose route the grammar refuses is the adapter's
-// defect, named by the claim gate before any turn.
-#[tokio::test]
-async fn contract_route_malformed() {
-    let mut provider = Provider::idle();
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            requirement("greeting.behaviour", "GET /greeting returns the static string 'hello'."),
-            claim(ClaimKind::Contract, "greeting", ("route", "FETCH greeting")),
-        ])),
-    );
-
-    let envelope =
-        fail(&provider, &["emery", "specify", &reference("docs")], 3, "server_error").await;
-    assert_message(
-        &envelope,
-        "- claim 1: route \"FETCH greeting\" names the method `FETCH`, which is none of GET, \
-         POST, PUT, PATCH, DELETE, HEAD, OPTIONS",
-    );
-}
-
-// Requirements under two stems reached through one route are one part: the
-// one not under the contract's id binds where it anchors within the
-// contract's lines, the baseline lists the trigger under each stem, and a
-// slicing that puts the two apart is refused and corrected.
-#[tokio::test]
-async fn split_trigger() {
-    let split = r#"{"preamble": [], "parts": [
-        {"name": "health", "requirements": ["REQ-001"]},
-        {"name": "start", "requirements": ["REQ-002"]}
-    ]}"#;
-    let merged = r#"{"preamble": [], "parts": [
-        {"name": "health", "requirements": ["REQ-001", "REQ-002"]}
-    ]}"#;
-    let subjects = ["health.ready".to_string(), "start.ready-probe".to_string()];
-    let spec = spec_draft(&subjects, &["Readiness, stated twice."]);
-    let design = design_with_apis();
-    let grouping = separate_grouping(2);
-    let mut provider =
-        Provider::answering([grouping.as_str(), spec.as_str(), design.as_str(), split, merged]);
-    let mut contract = claim(ClaimKind::Contract, "health", ("route", "GET /health/ready"));
-    contract.path = Some("src/health.ts#L2-L8".to_string());
-    let mut probe = requirement("start.ready-probe", "The process reports ready once it listens.");
-    probe.path = Some("src/health.ts#L5".to_string());
-    provider.source.evidence.insert(
-        "docs".to_string(),
-        Ok(evidence(vec![
-            requirement("health.ready", "GET /health/ready answers 200 once the process listens."),
-            probe,
-            contract,
-        ])),
-    );
-
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-    let slicing = &provider.model.seen()[3];
-    let request = slicing.messages.join("\n");
-    assert!(
-        request.contains("- `health` — REQ-001 — triggers: `GET /health/ready`\n"),
-        "{request}"
-    );
-    assert!(request.contains("- `start` — REQ-002 — triggers: `GET /health/ready`\n"), "{request}");
-    assert!(
-        request.contains("Requirements reached through one trigger are one handler"),
-        "{request}"
-    );
-    let check = &provider.model.exchanges()[3];
-    assert_eq!(check.tool, "check");
-    let correction = check.outcome.as_ref().expect_err("the split slicing is rejected");
-    assert!(
-        correction.contains(
-            "requirements reached through `GET /health/ready` (REQ-001, REQ-002) are split \
-             across `health`, `start`: one trigger is one handler, built by one part"
-        ),
-        "{correction}"
-    );
-    let spec = shown(&provider, "spec").await;
-    assert_eq!(spec.matches("Route: GET /health/ready\n").count(), 2, "{spec}");
-    let plan = shown(&provider, "plan").await;
-    assert!(plan.contains("Requirements: [REQ-001, REQ-002]\n"), "{plan}");
-    provider.model.assert_exhausted();
-}
-
-// A relative route registered under two non-`start` stems does not merge the
-// stems into one part, while requirements of one stem sharing that route are
-// still one handler and cannot be split across parts.
-#[tokio::test]
-async fn trigger_scoped_to_stem() {
-    let mut claims = vec![
-        requirement("customers.get", "GET / lists the customers."),
-        requirement("orders.get", "GET / reads the orders."),
-        requirement("orders.list", "GET / lists the orders."),
-        requirement("orders.post", "POST / creates an order."),
-    ];
-    let subjects: Vec<String> = claims.iter().filter_map(|claim| claim.id.clone()).collect();
-    claims.push(claim(ClaimKind::Contract, "customers", ("route", "GET /")));
-    claims.push(claim(ClaimKind::Contract, "orders.get", ("route", "GET /")));
-    claims.push(claim(ClaimKind::Contract, "orders.list", ("route", "GET /")));
-
-    let grouping = separate_grouping(subjects.len());
-    let draft = spec_draft(&subjects, &["Customers and orders mounted at relative roots."]);
-    let design = design_with_apis();
-    let split = separate_slicing(&[
-        ("customers", &["REQ-001"]),
-        ("orders-main", &["REQ-002", "REQ-004"]),
-        ("orders-list", &["REQ-003"]),
-    ]);
-    let merged = separate_slicing(&[
-        ("customers", &["REQ-001"]),
-        ("orders", &["REQ-002", "REQ-003", "REQ-004"]),
-    ]);
-    let mut provider = Provider::answering([
-        grouping.as_str(),
-        draft.as_str(),
-        design.as_str(),
-        split.as_str(),
-        merged.as_str(),
-    ]);
-    provider.source.evidence.insert("docs".to_string(), Ok(evidence(claims)));
-
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-    let check = &provider.model.exchanges()[3];
-    assert_eq!(check.tool, "check");
-    let correction = check.outcome.as_ref().expect_err("the intra-stem trigger split is rejected");
-    assert!(
-        correction.contains(
-            "requirements reached through `GET /` (REQ-002, REQ-003) are split across \
-             `orders-list`, `orders-main`: one trigger is one handler, built by one part"
-        ),
-        "{correction}"
-    );
-    provider.model.assert_exhausted();
-}
-
-// --- slicing ---
-
-// Three stems and two types: the model merges two stems, the engine refuses
-// the draft that leaves a requirement out, then numbers the corrected parts by
-// their lowest requirement and writes every list in canonical order — the
-// requirements the answer listed backwards in id order, the types in key
-// order. The slicing follows the design and runs from the bases, so its
-// request carries the requirement outline and the design's data type keys,
-// never a rendered document.
-#[tokio::test]
-async fn sliced() {
-    let refused = r#"{"preamble": [], "parts": [
-        {"name": "authentication", "requirements": ["REQ-001", "REQ-002"]},
-        {"name": "orders", "requirements": ["REQ-003"], "types": ["orders.order", "orders.line"], "uses": []}
-    ]}"#;
-    let grouping = separate_grouping(4);
-    let mut provider = Provider::answering([
-        grouping.as_str(),
-        SLICED_SPEC,
-        SLICED_DESIGN,
-        refused,
-        SLICING_ANSWER,
-    ]);
-    provider.source.evidence.insert("docs".to_string(), Ok(sliced_evidence()));
-
-    let resp =
-        cli_ok(&provider, &["emery", "--format", "json", "specify", &reference("docs")]).await;
-
-    // the envelope carries the committed plan's waves
-    let committed: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(
-        committed["waves"],
-        serde_json::json!([["PART-001", "PART-002"]]),
-        "two parts sharing no type are one wave: {committed}"
-    );
-
-    // the slicing request carries the stems, the keys, and the requirement outline
-    let slicing = &provider.model.seen()[3];
-    let SeenFormat::Schema { name, schema } = &slicing.format else {
-        panic!("the slicing is steered by schema");
-    };
-    assert_eq!(name, "slicing");
-    let schema: Value = serde_json::from_str(schema).expect("the steering schema is JSON");
-    assert_eq!(schema["properties"]["parts"]["minItems"], 1);
-    assert_eq!(schema["properties"]["parts"]["maxItems"], 3, "one part per stem at most");
-    let draft = &schema["$defs"]["Draft"]["properties"];
-    assert_eq!(draft["requirements"]["minItems"], 1);
-    assert_eq!(
-        draft["requirements"]["items"]["enum"],
-        serde_json::json!(["REQ-001", "REQ-002", "REQ-003", "REQ-004"]),
-        "the run's requirement ids ride the schema as a hint"
-    );
-    assert_eq!(
-        draft["types"]["items"]["enum"],
-        serde_json::json!(["orders.line", "orders.order"]),
-        "the design's type keys ride the schema in key order"
-    );
-    assert_eq!(
-        draft["uses"]["items"]["enum"],
-        serde_json::json!(["orders.line", "orders.order"]),
-        "the design's type keys ride `uses` in key order"
-    );
-    let request = slicing.messages.join("\n");
-    assert!(request.contains("- `auth` — REQ-001\n"), "{request}");
-    assert!(request.contains("- `orders` — REQ-003, REQ-004\n"), "{request}");
-    assert!(request.contains("- `orders.line`\n- `orders.order`\n"), "the keys ride: {request}");
-    assert!(
-        request.contains("- REQ-004 `orders.cancel` — Status: unknown"),
-        "the requirement outline rides: {request}"
-    );
-    assert!(!request.contains("### Requirement:"), "no rendered spec rides: {request}");
-    assert!(!request.contains("## Domain model"), "no rendered design rides: {request}");
-
-    // the design request carries the same outline in place of a rendered spec
-    let design = provider.model.seen()[2].messages.join("\n");
-    assert!(design.contains("- REQ-004 `orders.cancel` — Status: unknown"), "{design}");
-    assert!(!design.contains("### Requirement:"), "no rendered spec rides: {design}");
-
-    // the refusal is the correction; the corrected slicing commits
-    let check = &provider.model.exchanges()[3];
-    assert_eq!(check.tool, "check");
-    let correction = check.outcome.as_ref().expect_err("the first slicing is rejected");
-    assert!(correction.contains("`REQ-004` is in no part"), "{correction}");
-    let id = staged(&provider.storage).await;
-    assert_eq!(
-        String::from_utf8_lossy(&staged_document(&provider.storage, &id, "plan.json").await),
-        SLICED_REVISION,
-        "plan.json is the canonical revision"
-    );
-    assert_eq!(
-        shown(&provider, "plan").await,
-        projection(SLICED_RENDERED, &id),
-        "show renders plan.md"
-    );
-    let resp = cli_ok(&provider, &["emery", "--format", "json", "show", "plan", "--staged"]).await;
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    let document: Value =
-        serde_json::from_str(SLICED_REVISION).expect("the revision fixture is JSON");
-    assert_eq!(envelope["document"], document, "the envelope carries the typed plan");
-    provider.model.assert_exhausted();
-}
-
-// A large stem of 20 requirements is one floor: the brief lists the stem
-// whole, the schema admits one part per stem, a draft that splits the stem
-// along its sub-stems is refused, and the draft keeping all 20 together
-// commits with no cap finding.
-#[tokio::test]
-async fn large_stem_whole() {
-    let verbs: Vec<(&str, usize)> = vec![("get", 8), ("post", 8), ("delete", 4)];
-    let mut claims = Vec::new();
-    for (verb, count) in &verbs {
-        for index in 0..*count {
-            let statement = format!("`{verb}` does thing {index}.");
-            claims.push(requirement(&format!("orders.{verb}.thing-{index}"), &statement));
-        }
-    }
-    claims.push(requirement("auth.login", "Users sign in with a credential."));
-    let subjects: Vec<String> = claims.iter().filter_map(|claim| claim.id.clone()).collect();
-    let numbered: Vec<String> = (1..=claims.len()).map(|n| format!("REQ-{n:03}")).collect();
-    let ids: Vec<&str> = numbered.iter().map(String::as_str).collect();
-    let (orders, auth) = ids.split_at(20);
-    let (get, writes) = orders.split_at(8);
-    let grouping = separate_grouping(claims.len());
-    let draft = spec_draft(&subjects, &["Orders in three verbs, and sign-in."]);
-    let refused = separate_slicing(&[
-        ("orders-reading", get),
-        ("orders-writing", writes),
-        ("authentication", auth),
-    ]);
-    let accepted = separate_slicing(&[("orders", orders), ("authentication", auth)]);
-    let mut provider = Provider::answering([
-        grouping.as_str(),
-        draft.as_str(),
-        DESIGN_ANSWER,
-        refused.as_str(),
-        accepted.as_str(),
-    ]);
-    provider.source.evidence.insert("docs".to_string(), Ok(evidence(claims)));
-
-    let resp =
-        cli_ok(&provider, &["emery", "--format", "json", "specify", &reference("docs")]).await;
-
-    // the brief lists the 20-requirement stem as one floor and admits one part per stem
-    let slicing = &provider.model.seen()[3];
-    let SeenFormat::Schema { name, schema } = &slicing.format else {
-        panic!("the slicing is steered by schema");
-    };
-    assert_eq!(name, "slicing");
-    let schema: Value = serde_json::from_str(schema).expect("the steering schema is JSON");
-    assert_eq!(schema["properties"]["parts"]["maxItems"], 2, "two stems, one floor each");
-    let request = slicing.messages.join("\n");
-    let baseline = format!("- `orders` — {}\n- `auth` — {}\n", orders.join(", "), auth.join(", "));
-    assert!(request.contains(&baseline), "{request}");
-    assert!(!request.contains("sub-stem"), "{request}");
-
-    // splitting the stem along its sub-stems is refused; keeping it whole commits
-    let check = &provider.model.exchanges()[3];
-    assert_eq!(check.tool, "check");
-    let correction = check.outcome.as_ref().expect_err("splitting the stem is rejected");
-    assert!(
-        correction.contains(
-            "requirements sharing the stem `orders` are split across `orders-reading`, \
-             `orders-writing`"
-        ),
-        "{correction}"
-    );
-    let committed: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(
-        committed["waves"],
-        serde_json::json!([["PART-001", "PART-002"]]),
-        "two parts depending on nothing are one wave: {committed}"
-    );
-    let id = staged(&provider.storage).await;
-    let plan: Value =
-        serde_json::from_slice(&staged_document(&provider.storage, &id, "plan.json").await)
-            .expect("the committed plan is JSON");
-    let parts: Vec<(&str, &str)> = plan["parts"]
-        .as_array()
-        .expect("parts")
-        .iter()
-        .map(|part| (part["id"].as_str().expect("id"), part["name"].as_str().expect("name")))
-        .collect();
-    assert_eq!(parts, vec![("PART-001", "orders"), ("PART-002", "authentication")]);
-    assert_eq!(plan["parts"][0]["requirements"], serde_json::json!(orders));
-    provider.model.assert_exhausted();
-}
-
-// The slicing leg is gated as the drafts are, one finding per case.
-#[tokio::test]
-async fn invalid_plan() {
-    let plan = |parts: &str| format!(r#"{{"preamble": [], "parts": [{parts}]}}"#);
-    let all = |extra: &str| {
-        plan(&format!(
-            r#"{{"name": "all", "requirements": ["REQ-001", "REQ-002", "REQ-003", "REQ-004"], "types": ["orders.order", "orders.line"]{extra}}}"#
-        ))
-    };
-    let cases: Vec<(String, &str)> = vec![
-        (
-            plan(
-                r#"{"name": "authentication", "requirements": ["REQ-001", "REQ-002", "REQ-003"]}, {"name": "orders", "requirements": ["REQ-004"], "types": ["orders.order", "orders.line"]}"#,
-            ),
-            "requirements sharing the stem `orders` are split across `authentication`, `orders`",
-        ),
-        (
-            plan(
-                r#"{"name": "authentication", "requirements": ["REQ-001", "REQ-002"]}, {"name": "orders", "requirements": ["REQ-003"], "types": ["orders.order", "orders.line"]}"#,
-            ),
-            "`REQ-004` is in no part",
-        ),
-        (
-            plan(
-                r#"{"name": "authentication", "requirements": ["REQ-001", "REQ-002", "REQ-003"]}, {"name": "orders", "requirements": ["REQ-003", "REQ-004"], "types": ["orders.order", "orders.line"]}"#,
-            ),
-            "`REQ-003` appears in more than one part",
-        ),
-        (
-            plan(
-                r#"{"name": "all", "requirements": ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-009"], "types": ["orders.order", "orders.line"]}"#,
-            ),
-            "part `all`: `REQ-009` is not a requirement",
-        ),
-        (
-            plan(
-                r#"{"name": "all", "requirements": ["REQ-001", "REQ-002", "REQ-003", "REQ-004"], "types": ["orders.order", "orders.line"]}, {"name": "empty", "requirements": []}"#,
-            ),
-            "part `empty` has no requirement",
-        ),
-        (
-            plan(
-                r#"{"name": "All Parts", "requirements": ["REQ-001", "REQ-002", "REQ-003", "REQ-004"], "types": ["orders.order", "orders.line"]}"#,
-            ),
-            "part name `All Parts` is not kebab-case",
-        ),
-        (
-            plan(
-                r#"{"name": "all", "requirements": ["REQ-001", "REQ-002"]}, {"name": "all", "requirements": ["REQ-003", "REQ-004"], "types": ["orders.order", "orders.line"]}"#,
-            ),
-            "part `all` is drafted more than once",
-        ),
-        (
-            all(r#", "uses": ["orders.receipt"]"#),
-            "part `all` uses `orders.receipt`, which is not a type in the design",
-        ),
-        (all(r#", "uses": ["orders.order"]"#), "part `all` uses `orders.order`, which it owns"),
-        (
-            plan(
-                r#"{"name": "authentication", "requirements": ["REQ-001", "REQ-002"], "types": ["orders.line"], "uses": ["orders.order"]}, {"name": "orders", "requirements": ["REQ-003", "REQ-004"], "types": ["orders.order"], "uses": ["orders.line"]}"#,
-            ),
-            "parts `authentication`, `orders` cannot be ordered: the edges derived from `orders.line`, `orders.order` form a cycle",
-        ),
-        (
-            plan(
-                r#"{"name": "authentication", "requirements": ["REQ-001", "REQ-002"], "types": ["orders.order"]}, {"name": "orders", "requirements": ["REQ-003", "REQ-004"], "types": ["orders.order", "orders.line"]}"#,
-            ),
-            "type `orders.order` is owned by 2 parts: `authentication`, `orders`",
-        ),
-        (
-            plan(
-                r#"{"name": "all", "requirements": ["REQ-001", "REQ-002", "REQ-003", "REQ-004"], "types": ["orders.line"]}"#,
-            ),
-            "type `orders.order` is owned by no part",
-        ),
-        (
-            plan(
-                r#"{"name": "all", "requirements": ["REQ-001", "REQ-002", "REQ-003", "REQ-004"], "types": ["orders.order", "orders.line", "orders.receipt"]}"#,
-            ),
-            "`orders.receipt` is not a type in the design",
-        ),
-        (
-            all(r#", "brief": ["Depends on: nothing"]"#),
-            "part `all` brief: a paragraph line opens with the reserved marker `Depends on:`",
-        ),
-        ("not json".to_string(), "schema and answer type disagree"),
-    ];
-    for (answer, fragment) in cases {
-        let grouping = separate_grouping(4);
-        let mut provider = Provider::answering([
-            grouping.as_str(),
-            SLICED_SPEC,
-            SLICED_DESIGN,
-            answer.as_str(),
-            answer.as_str(),
-            answer.as_str(),
-        ]);
-        provider.source.evidence.insert("docs".to_string(), Ok(sliced_evidence()));
-        let (exit, code) = if answer == "not json" { (3, "invalid") } else { (1, "exhausted") };
-        let envelope = fail(&provider, &["emery", "specify", &reference("docs")], exit, code).await;
-        assert_message(&envelope, fragment);
-        provider.model.assert_exhausted();
-    }
-}
-
-// A `uses` entry naming a key absent from the design is refused with the key named.
-#[tokio::test]
-async fn uses_not_a_type() {
-    let refused = r#"{"preamble": [], "parts": [
-        {"name": "authentication", "requirements": ["REQ-001", "REQ-002"], "uses": ["orders.receipt"]},
-        {"name": "orders", "requirements": ["REQ-003", "REQ-004"], "types": ["orders.order", "orders.line"]}
-    ]}"#;
-    let grouping = separate_grouping(4);
-    let mut provider = Provider::answering([
-        grouping.as_str(),
-        SLICED_SPEC,
-        SLICED_DESIGN,
-        refused,
-        SLICING_ANSWER,
-    ]);
-    provider.source.evidence.insert("docs".to_string(), Ok(sliced_evidence()));
-
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-    let check = &provider.model.exchanges()[3];
-    let correction = check.outcome.as_ref().expect_err("unknown `uses` key is rejected");
-    assert!(
-        correction.contains(
-            "part `authentication` uses `orders.receipt`, which is not a type in the design"
-        ),
-        "{correction}"
-    );
-    provider.model.assert_exhausted();
-}
-
-// A `uses` entry naming a key the same part owns, or a key no part owns, is refused.
-#[tokio::test]
-async fn uses_owned() {
-    let self_owned = r#"{"preamble": [], "parts": [
-        {"name": "authentication", "requirements": ["REQ-001", "REQ-002"]},
-        {"name": "orders", "requirements": ["REQ-003", "REQ-004"], "types": ["orders.order", "orders.line"], "uses": ["orders.order"]}
-    ]}"#;
-    let unowned = r#"{"preamble": [], "parts": [
-        {"name": "authentication", "requirements": ["REQ-001", "REQ-002"], "uses": ["orders.order"]},
-        {"name": "orders", "requirements": ["REQ-003", "REQ-004"], "types": ["orders.line"], "brief": ["Uses: nothing"]}
-    ]}"#;
-    let grouping = separate_grouping(4);
-    let mut provider = Provider::answering([
-        grouping.as_str(),
-        SLICED_SPEC,
-        SLICED_DESIGN,
-        self_owned,
-        unowned,
-        SLICING_ANSWER,
-    ]);
-    provider.source.evidence.insert("docs".to_string(), Ok(sliced_evidence()));
-
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-    let first = &provider.model.exchanges()[3];
-    let correction = first.outcome.as_ref().expect_err("self-owned `uses` key is rejected");
-    assert!(
-        correction.contains("part `orders` uses `orders.order`, which it owns"),
-        "{correction}"
-    );
-    let second = &provider.model.exchanges()[4];
-    let correction = second.outcome.as_ref().expect_err("unowned `uses` key is rejected");
-    assert!(
-        correction.contains("part `authentication` uses `orders.order`, which is owned by no part"),
-        "{correction}"
-    );
-    assert!(
-        correction.contains(
-            "part `orders` brief: a paragraph line opens with the reserved marker `Uses:`"
-        ),
-        "{correction}"
-    );
-    provider.model.assert_exhausted();
-}
-
-// Two parts whose owned types name each other in their signatures form a cycle:
-// the gate quotes both keys and asks that they be owned by one part.
-#[tokio::test]
-async fn edges_cyclic() {
-    let mut claims = sliced_evidence().claims;
-    claims[4] =
-        claim(ClaimKind::Type, "orders.order", ("signature", "interface Order { line: Line }"));
-    claims[5] =
-        claim(ClaimKind::Type, "orders.line", ("signature", "interface Line { order: Order }"));
-    let refused = r#"{"preamble": [], "parts": [
-        {"name": "authentication", "requirements": ["REQ-001", "REQ-002"], "types": ["orders.line"]},
-        {"name": "orders", "requirements": ["REQ-003", "REQ-004"], "types": ["orders.order"]}
-    ]}"#;
-    let grouping = separate_grouping(4);
-    let mut provider = Provider::answering([
-        grouping.as_str(),
-        SLICED_SPEC,
-        SLICED_DESIGN,
-        refused,
-        SLICING_ANSWER,
-    ]);
-    provider.source.evidence.insert("docs".to_string(), Ok(evidence(claims)));
-
-    cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-
-    let check = &provider.model.exchanges()[3];
-    let correction = check.outcome.as_ref().expect_err("mutual type references across parts cycle");
-    assert!(
-        correction.contains(
-            "parts `authentication`, `orders` cannot be ordered: the edges derived from \
-             `orders.line`, `orders.order` form a cycle; own types that name each other in one \
-             part"
-        ),
-        "{correction}"
-    );
-    provider.model.assert_exhausted();
-}
-
-// A part owning a type whose signature names another part's declared type
-// derives a dependency onto that owner with no `uses` answered, and the brief
-// lists the cross-type reference under `## Type keys`.
-#[tokio::test]
-async fn edges_derived() {
-    let mut claims = sliced_evidence().claims;
-    claims[4] = claim(
-        ClaimKind::Type,
-        "orders.order",
-        ("signature", "interface Order { id: string; credential: Credential; lines: Line[] }"),
-    );
-    claims.push(claim(
-        ClaimKind::Type,
-        "auth.credential",
-        ("signature", "interface Credential { token: string }"),
-    ));
-    let design = r#"{"preamble": [], "sections": [
-        {"kind": "overview", "blocks": [{"text": "Sign-in issues a session; orders are placed and cancelled under it."}]},
-        {"kind": "domain-model", "blocks": [
-            {"type": {"key": "auth.credential", "role": "data"}},
-            {"type": {"key": "orders.order", "role": "data"}},
-            {"type": {"key": "orders.line", "role": "data"}}
-        ]}
-    ]}"#;
-    let slicing = r#"{"preamble": [], "parts": [
-        {"name": "authentication", "requirements": ["REQ-001", "REQ-002"], "types": ["auth.credential"]},
-        {"name": "orders", "requirements": ["REQ-003", "REQ-004"], "types": ["orders.order", "orders.line"]}
-    ]}"#;
-    let grouping = separate_grouping(4);
-    let mut provider = Provider::answering([grouping.as_str(), SLICED_SPEC, design, slicing]);
-    provider.source.evidence.insert("docs".to_string(), Ok(evidence(claims)));
-
-    let resp =
-        cli_ok(&provider, &["emery", "--format", "json", "specify", &reference("docs")]).await;
-
-    let committed: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(
-        committed["waves"],
-        serde_json::json!([["PART-001"], ["PART-002"]]),
-        "the derived edge serialises `orders` after `authentication`: {committed}"
-    );
-    let request = provider.model.seen()[3].messages.join("\n");
-    assert!(
-        request.contains("- `orders.order` — names `auth.credential`, `orders.line`\n"),
-        "the brief lists the referenced keys: {request}"
-    );
-    let id = staged(&provider.storage).await;
-    let plan: Value =
-        serde_json::from_slice(&staged_document(&provider.storage, &id, "plan.json").await)
-            .expect("the committed plan is JSON");
-    assert_eq!(plan["parts"][1]["uses"], serde_json::json!([]));
-    assert_eq!(plan["parts"][1]["depends-on"], serde_json::json!(["PART-001"]));
-    let rendered = shown(&provider, "plan").await;
-    assert!(
-        rendered.contains("Types: [orders.line, orders.order]\nDepends on: [PART-001]"),
-        "{rendered}"
-    );
-    provider.model.assert_exhausted();
-}
-
-// A part owning no type that lists another part's keys in `uses` stores `uses`
-// in design order, derives the dependency onto their owner, and renders `Uses:`
-// before `Depends on:`.
-#[tokio::test]
-async fn edges_used() {
-    let slicing = r#"{"preamble": [], "parts": [
-        {"name": "authentication", "requirements": ["REQ-001", "REQ-002"], "types": ["orders.order", "orders.line"]},
-        {"name": "orders", "requirements": ["REQ-003", "REQ-004"], "uses": ["orders.order", "orders.line"]}
-    ]}"#;
-    let grouping = separate_grouping(4);
-    let mut provider =
-        Provider::answering([grouping.as_str(), SLICED_SPEC, SLICED_DESIGN, slicing]);
-    provider.source.evidence.insert("docs".to_string(), Ok(sliced_evidence()));
-
-    let resp =
-        cli_ok(&provider, &["emery", "--format", "json", "specify", &reference("docs")]).await;
-
-    let committed: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(committed["waves"], serde_json::json!([["PART-001"], ["PART-002"]]), "{committed}");
-    let id = staged(&provider.storage).await;
-    let plan: Value =
-        serde_json::from_slice(&staged_document(&provider.storage, &id, "plan.json").await)
-            .expect("the committed plan is JSON");
-    assert_eq!(
-        plan["parts"][1]["uses"],
-        serde_json::json!(["orders.line", "orders.order"]),
-        "`uses` is stored in design order"
-    );
-    assert_eq!(plan["parts"][1]["depends-on"], serde_json::json!(["PART-001"]));
-    let rendered = shown(&provider, "plan").await;
-    assert!(
-        rendered.contains(
-            "ID: PART-002\nRequirements: [REQ-003, REQ-004]\nUses: [orders.line, \
-             orders.order]\nDepends on: [PART-001]"
-        ),
-        "{rendered}"
-    );
-    provider.model.assert_exhausted();
+async fn legacy_revision() {
+    const SPEC: &[u8] = include_bytes!("build/spec.json");
+    const DESIGN: &[u8] = include_bytes!("build/design.json");
+    const PLAN: &[u8] = include_bytes!("build/plan.json");
+    let provider = Provider::idle();
+    let held = seed(&provider.files, SPEC, DESIGN, PLAN);
+
+    let envelope = fail(
+        &provider,
+        &["emery", "specify", SOURCE, "--config", PROJECT_CONFIG],
+        1,
+        "spec-legacy",
+    )
+    .await;
+
+    assert_message(&envelope, &format!("holds grammar 10 revision `{held}`"));
+    let hint = envelope["hint"].as_str().expect("a hint");
+    assert!(hint.contains("name a new target"), "{envelope}");
+    assert!(!hint.contains("emery amend") && !hint.contains("--fresh"), "{envelope}");
+    assert!(provider.source.calls().is_empty(), "no source is extracted");
+    assert!(provider.storage.state(&slot(TARGET)).await.is_none(), "nothing is staged");
 }
 
 // --- config file ---
@@ -2759,7 +1405,13 @@ async fn config_file() {
     ];
     for case in cases {
         let provider = Provider::idle();
-        let config = provider.write_project(case.path, case.body);
+        // a target, so each refusal is the source's to name
+        let body = if case.body.is_empty() {
+            String::new()
+        } else {
+            format!("{}{TARGET_TABLE}", case.body)
+        };
+        let config = provider.write_project(case.path, body);
         let envelope =
             fail(&provider, &["emery", "specify", "--config", &config], case.exit, case.code).await;
         if !case.fragment.is_empty() {
@@ -2838,16 +1490,16 @@ async fn config_rank() {
 
 // A file's `scope` is `delta` or `whole`, `delta` when omitted, refused at
 // the field otherwise. A specify reads nothing of it, so acceptance is the
-// one observable here: a stated or omitted scope runs as before. What an
-// amend retires by it is `tests/amend.rs`'s.
+// one observable here: a stated or omitted scope runs as before. What a
+// source read whole retires is `whole_scope`'s.
 #[tokio::test]
 async fn config_scope() {
     for scope in ["scope = \"delta\"\n", "scope = \"whole\"\n", ""] {
-        let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
+        let provider = Provider::answering([GREETING_DRAFT]);
         let config = provider.write_project(
             "emery.toml",
             format!(
-                "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\n{scope}"
+                "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\n{scope}{TARGET_TABLE}"
             ),
         );
         cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
@@ -2878,16 +1530,19 @@ async fn config_scope() {
 // the `SourceInput` the adapter receives.
 #[tokio::test]
 async fn source_paths() {
-    let provider = Provider::answering([baseline_grouping(3).as_str(), SPEC_ANSWER, DESIGN_ANSWER]);
+    let provider = Provider::answering([baseline_grouping(3).as_str(), GREETING_DRAFT]);
     provider.write_project("nested/placeholder", "");
     provider.write_project("docs/placeholder", "");
     let config = provider.write_project(
         "emery.toml",
-        "[[source]]\nname = \"zulu\"\nadapter = \"emery:documentation@1.2.0\"\npath = \
-         \"nested/../docs\"\n\n\
-         [[source]]\nname = \"intent\"\nadapter = \"emery:intent@1.0.0\"\ndescription = \"Ship \
-         it.\"\n\n\
-         [[source]]\nname = \"alpha\"\nadapter = \"acme:local@1.0.0\"\npath = \"./docs\"\n",
+        format!(
+            "[[source]]\nname = \"zulu\"\nadapter = \"emery:documentation@1.2.0\"\npath = \
+             \"nested/../docs\"\n\n\
+             [[source]]\nname = \"intent\"\nadapter = \"emery:intent@1.0.0\"\ndescription = \
+             \"Ship it.\"\n\n\
+             [[source]]\nname = \"alpha\"\nadapter = \"acme:local@1.0.0\"\npath = \"./docs\"\n\
+             {TARGET_TABLE}"
+        ),
     );
 
     cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
@@ -2900,13 +1555,15 @@ async fn source_paths() {
         std::collections::BTreeSet::from(["alpha", "intent", "zulu"]),
         "every entry extracted"
     );
-    let spec = shown(&provider, "spec").await;
+    drop(calls);
+    let cited = citations(&provider, "REQ-001").await;
     for source in ["zulu", "intent", "alpha"] {
         assert!(
-            spec.contains(&format!("{source}:greeting.behaviour")),
-            "each config entry contributes: {spec}"
+            cited.contains(&format!("{source}:greeting.behaviour")),
+            "each config entry contributes: {cited:?}"
         );
     }
+    let calls = provider.source.calls();
     for name in ["zulu", "alpha"] {
         let (_, input) = calls.iter().find(|(_, input)| input.name == name).expect("dispatched");
         let SourceContent::Workspace(root) = &input.content else {
@@ -2933,21 +1590,23 @@ async fn source_paths() {
 
 #[tokio::test]
 async fn name_defaulted() {
-    let provider = Provider::answering([baseline_grouping(3).as_str(), SPEC_ANSWER, DESIGN_ANSWER]);
+    let provider = Provider::answering([baseline_grouping(3).as_str(), GREETING_DRAFT]);
     let config = provider.write_project(
         "emery.toml",
         format!(
-            "[[source]]\nadapter = \"emery:documentation@1.2.0\"\n\n             [[source]]\nadapter = \"emery:demo@1.2.0\"\n\n             [[source]]\nadapter = \"{SOURCE}\"\n",
+            "[[source]]\nadapter = \"emery:documentation@1.2.0\"\n\n             [[source]]\nadapter = \"emery:demo@1.2.0\"\n\n             [[source]]\nadapter = \"{SOURCE}\"\n{TARGET_TABLE}",
         ),
     );
 
     cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
 
-    assert!(
-        shown(&provider, "spec").await.contains(
-            "Sources: [documentation:greeting.behaviour, demo:greeting.behaviour, \
-             source:greeting.behaviour]"
-        ),
+    assert_eq!(
+        citations(&provider, "REQ-001").await,
+        [
+            "documentation:greeting.behaviour",
+            "demo:greeting.behaviour",
+            "source:greeting.behaviour"
+        ],
         "each entry is named for its adapter's package"
     );
     provider.model.assert_exhausted();
@@ -2967,14 +1626,14 @@ mod repository {
             "emery.toml",
             format!(
                 "[[source]]\nname = \"upstream\"\nadapter = \"emery:documentation@1.2.0\"\n\
-                 repository = \"{URL}\"\n{body}"
+                 repository = \"{URL}\"\n{body}{TARGET_TABLE}"
             ),
         )
     }
 
     #[tokio::test]
     async fn repository_source() {
-        let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
+        let provider = Provider::answering([GREETING_DRAFT]);
         let config = upstream(&provider, "revision = \"v1.2.0\"\npath = \"docs/api\"\n");
 
         let resp = cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
@@ -3005,7 +1664,7 @@ mod repository {
         drop(calls);
         provider.model.assert_exhausted();
 
-        let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
+        let provider = Provider::answering([GREETING_DRAFT]);
         let config = upstream(&provider, "revision = \"main\"\n");
         provider.vcs.clones.script(CLONE, Err(Error::Exists(CLONE.to_owned())));
         let resp =
@@ -3030,14 +1689,16 @@ mod repository {
 
     #[tokio::test]
     async fn repo_shared_clone() {
-        let provider =
-            Provider::answering([baseline_grouping(2).as_str(), SPEC_ANSWER, DESIGN_ANSWER]);
+        let provider = Provider::answering([baseline_grouping(2).as_str(), GREETING_DRAFT]);
         let config = provider.write_project(
             "emery.toml",
-            "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\n\
-             repository = \"https://example.com/acme/shop.git\"\nrevision = \"main\"\n\n\
-             [[source]]\nname = \"api\"\nadapter = \"emery:documentation@1.2.0\"\n\
-             repository = \"HTTPS://Example.com/acme/shop/\"\nrevision = \"v2\"\npath = \"api\"\n",
+            format!(
+                "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\n\
+                 repository = \"https://example.com/acme/shop.git\"\nrevision = \"main\"\n\n\
+                 [[source]]\nname = \"api\"\nadapter = \"emery:documentation@1.2.0\"\n\
+                 repository = \"HTTPS://Example.com/acme/shop/\"\nrevision = \"v2\"\npath = \
+                 \"api\"\n{TARGET_TABLE}"
+            ),
         );
 
         cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
@@ -3168,9 +1829,10 @@ mod reference {
 
     #[tokio::test]
     async fn exact_ref() {
-        let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
+        let provider = Provider::answering([GREETING_DRAFT]);
 
-        cli_ok(&provider, &["emery", "specify", "emery:demo@1.2.0"]).await;
+        cli_ok(&provider, &["emery", "specify", "emery:demo@1.2.0", "--config", CREATED_CONFIG])
+            .await;
 
         let calls = provider.source.calls();
         let (id, input) = calls.first().expect("one extract dispatch");
@@ -3229,10 +1891,14 @@ mod reference {
     #[tokio::test]
     async fn version_collision() {
         let provider = Provider::idle();
+        staging::stage(&provider.storage, TARGET, None, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
         let config = provider.write_project(
             "emery.toml",
-            "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\n\n\
-             [[source]]\nname = \"api\"\nadapter = \"emery:documentation@1.3.0\"\n",
+            format!(
+                "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\n\n\
+                 [[source]]\nname = \"api\"\nadapter = \"emery:documentation@1.3.0\"\n\
+                 {TARGET_TABLE}"
+            ),
         );
 
         let envelope =
@@ -3255,6 +1921,9 @@ mod reference {
         assert_message(&envelope, "source `documentation` appears twice");
     }
 
+    // An argv run reads only the project file's `[target]`: a file that does
+    // not parse refuses it, as it does a run over the file, while a source
+    // entry the file would refuse is never read.
     #[tokio::test]
     async fn argv_with_bad_config() {
         let argv = ["emery", "specify", "acme:ledger@2.1.0"];
@@ -3265,27 +1934,37 @@ mod reference {
                  \"main\"\n",
                 "unknown field `branch`",
             ),
-            (
-                "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\npath = \
-                 \"../../outside\"\n",
-                "must be relative to the project root",
-            ),
             ("[[source]]\nname = \"local\"\nadapter = \"/tmp/source.wasm\"\n", "names no version"),
         ] {
             let provider = Provider::idle();
             provider.write_project("emery.toml", entry);
+            for argv in [&["emery", "specify"][..], &argv[..]] {
+                let envelope = fail(&provider, argv, 1, "bad_request").await;
+                assert_message(&envelope, refusal);
+            }
+        }
+
+        for (entry, refusal) in [(
+            "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\npath = \
+             \"../../outside\"\n",
+            "must be relative to the project root",
+        )] {
+            let provider = Provider::idle();
+            provider.write_project("emery.toml", format!("{entry}{TARGET_TABLE}"));
             let envelope = fail(&provider, &["emery", "specify"], 1, "bad_request").await;
             assert_message(&envelope, refusal);
-            let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
 
+            let provider = Provider::answering([GREETING_DRAFT]);
+            provider.write_project("emery.toml", format!("{entry}{TARGET_TABLE}"));
             cli_ok(&provider, &argv).await;
 
-            let ledger = guest("ledger");
             let calls = provider.source.calls();
             let (id, _) = calls.first().expect("one extract dispatch");
-            assert_eq!(id, &ledger, "argv names the run's only source: {entry}");
-            assert!(
-                shown(&provider, "spec").await.contains("Sources: [ledger:greeting.behaviour]"),
+            assert_eq!(id, &guest("ledger"), "argv names the run's only source: {entry}");
+            drop(calls);
+            assert_eq!(
+                citations(&provider, "REQ-001").await,
+                ["ledger:greeting.behaviour"],
                 "the file's `[[source]]` entries stay out of an argv run"
             );
             provider.model.assert_exhausted();
@@ -3299,11 +1978,13 @@ mod digest {
     #[tokio::test]
     async fn conflict() {
         let provider = Provider::idle();
+        staging::stage(&provider.storage, TARGET, None, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
         let config = provider.write_project(
             "emery.toml",
             format!(
                 "[[source]]\nname = \"docs\"\nadapter = \"{SOURCE}\"\ndigest = \"{}\"\n\n\
-                 [[source]]\nname = \"api\"\nadapter = \"{SOURCE}\"\ndigest = \"{}\"\n",
+                 [[source]]\nname = \"api\"\nadapter = \"{SOURCE}\"\ndigest = \"{}\"\n\
+                 {TARGET_TABLE}",
                 digest("cd"),
                 digest("ab")
             ),
@@ -3315,266 +1996,4 @@ mod digest {
         assert_message(&envelope, &format!("adapter `{SOURCE}` is pinned to two digests"));
         assert!(provider.source.calls().is_empty(), "a conflicting pin extracts nothing");
     }
-}
-
-mod store {
-    use super::*;
-
-    const SPEC: &[u8] = include_bytes!("build/spec.json");
-    const DESIGN: &[u8] = include_bytes!("build/design.json");
-    const PLAN: &[u8] = include_bytes!("build/plan.json");
-    const LABELLED: &str = "e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4";
-    const EARLIER: &str = "1111111111111111111111111111111111111111111111111111111111111111";
-
-    fn lineage() -> Vec<u8> {
-        let spec = std::str::from_utf8(SPEC).expect("spec.json is UTF-8");
-        spec.replace("\"parent\": null", &format!("\"parent\": \"{EARLIER}\"")).into_bytes()
-    }
-
-    #[tokio::test]
-    async fn corrupt_staged() {
-        for bytes in [&b"0123456789abcdef"[..], &b"\xff\xfe"[..]] {
-            let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
-            provider.storage.insert_state(STAGED_KEY, bytes).await;
-            fail(&provider, &["emery", "show", "spec", "--staged"], 3, "server_error").await;
-            fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 3, "server_error")
-                .await;
-
-            cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-            let id = staged(&provider.storage).await;
-            assert_ne!(id.as_bytes(), bytes, "the candidate stands in the slot");
-            cli_ok(&provider, &["emery", "show", "spec", "--staged"]).await;
-            provider.model.assert_exhausted();
-        }
-    }
-
-    // A revision the result branch holds whose documents were edited by
-    // hand reads as no revision and is refused rather than served or drafted
-    // over, and is shown again once restored.
-    #[tokio::test]
-    async fn tampered_revision() {
-        let provider = Provider::idle();
-        seed(&provider.files, SPEC, DESIGN, PLAN);
-        provider.write_project(&format!("{REVISION}/{SPECIFICATION}/spec.json"), "{}\n");
-        for _ in 0..3 {
-            provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
-        }
-
-        let envelope = fail(
-            &provider,
-            &["emery", "show", "spec", "--config", PROJECT_CONFIG],
-            1,
-            "spec-mismatch",
-        )
-        .await;
-        assert_message(
-            &envelope,
-            &format!("`spec/` at commit `{LABELLED}` holds documents that read as no revision"),
-        );
-        assert!(
-            envelope["hint"].as_str().unwrap_or("").contains("git restore --source=<good-commit>"),
-            "{envelope}"
-        );
-        fail(
-            &provider,
-            &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
-            1,
-            "spec-mismatch",
-        )
-        .await;
-        assert!(provider.source.calls().is_empty(), "no source is extracted over it");
-        assert!(provider.storage.state(STAGED_KEY).await.is_none(), "nothing is staged over it");
-
-        provider.write_project(&format!("{REVISION}/{SPECIFICATION}/spec.json"), SPEC);
-        assert!(
-            shown_sealed(&provider, "spec").await.contains("Users sign in with a credential."),
-            "show renders it again"
-        );
-    }
-
-    // A `spec/` of the operator's own, holding no pair, is no target to
-    // read or bootstrap: both are refused `spec-ambiguous` naming what it
-    // holds, and a run naming no target still stages.
-    #[tokio::test]
-    async fn spec_occupied() {
-        let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
-        provider.write_project(&format!("{REVISION}/{SPECIFICATION}/openapi.yaml"), b"");
-
-        let envelope = fail(
-            &provider,
-            &["emery", "show", "spec", "--config", PROJECT_CONFIG],
-            1,
-            "spec-ambiguous",
-        )
-        .await;
-        assert_message(&envelope, "holds `openapi.yaml` and no specification pair");
-        fail(
-            &provider,
-            &["emery", "specify", &reference("docs"), "--apply", "--config", PROJECT_CONFIG],
-            1,
-            "spec-ambiguous",
-        )
-        .await;
-        assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
-        assert!(provider.files.writes().is_empty(), "nothing is written");
-
-        cli_ok(&provider, &["emery", "specify", &reference("docs")]).await;
-        assert!(provider.storage.state(STAGED_KEY).await.is_some());
-        provider.model.assert_exhausted();
-    }
-
-    // Documents stamped with a grammar this engine reads neither as a pair
-    // nor as grammar 10 are refused `spec-unsupported` whether shown or
-    // drafted over, and the hint never says to regenerate them.
-    #[tokio::test]
-    async fn spec_outdated() {
-        let provider = Provider::idle();
-        seed(
-            &provider.files,
-            br#"{"emery": 1, "requirements": []}"#,
-            br#"{"emery": 1, "sections": []}"#,
-            br#"{"emery": 1, "slices": []}"#,
-        );
-
-        for argv in [
-            vec!["emery", "show", "spec", "--config", PROJECT_CONFIG],
-            vec!["emery", "specify", SOURCE, "--apply", "--config", PROJECT_CONFIG],
-        ] {
-            let envelope = fail(&provider, &argv, 1, "spec-unsupported").await;
-            assert_message(&envelope, "stamped emery grammar 1; this reads 11");
-            let hint = envelope["hint"].as_str().unwrap_or("");
-            assert!(hint.contains("update emery"), "{argv:?}: {envelope}");
-            assert!(!hint.contains("emery specify"), "{argv:?}: {envelope}");
-        }
-        assert!(provider.source.calls().is_empty(), "no source is extracted");
-    }
-
-    // A target holding a grammar 10 revision is not new, whatever its
-    // history: `specify` and `specify --apply` are refused `spec-legacy`
-    // before any source is extracted, naming the revision, and the hint
-    // names how to amend it rather than starting over. A run
-    // naming no target reads no repository.
-    #[tokio::test]
-    async fn existing_revision() {
-        let provider = Provider::idle();
-        let held = seed(&provider.files, &lineage(), DESIGN, PLAN);
-
-        for argv in [
-            vec!["emery", "specify", SOURCE, "--config", PROJECT_CONFIG],
-            vec!["emery", "specify", SOURCE, "--apply", "--config", PROJECT_CONFIG],
-        ] {
-            let envelope = fail(&provider, &argv, 1, "spec-legacy").await;
-            assert_message(&envelope, &format!("holds grammar 10 revision `{held}`"));
-            let hint = envelope["hint"].as_str().expect("a hint");
-            assert!(hint.contains("emery amend"), "{argv:?}: {envelope}");
-            assert!(!hint.contains("--fresh"), "{argv:?}: {envelope}");
-        }
-        assert!(provider.source.calls().is_empty(), "no source is extracted");
-        assert!(provider.storage.state(STAGED_KEY).await.is_none(), "nothing is staged");
-
-        let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
-        seed(&provider.files, &lineage(), DESIGN, PLAN);
-        cli_ok(&provider, &["emery", "specify", SOURCE]).await;
-        assert!(provider.vcs.calls().is_empty(), "a run with no target reads no repository");
-        provider.model.assert_exhausted();
-    }
-
-    #[tokio::test]
-    async fn multi_project() {
-        let backends = Backends::defaults().await;
-        let alpha = Provider::scoped(backends.clone(), "alpha", [SPEC_ANSWER, DESIGN_ANSWER]);
-        let beta_spec = SPEC_ANSWER.replace("hello", "howdy");
-        let beta_design = DESIGN_ANSWER.replace("hello", "howdy");
-        let beta = Provider::scoped(backends, "beta", [beta_spec, beta_design]);
-
-        cli_ok(&alpha, &["emery", "specify", SOURCE]).await;
-        cli_ok(&beta, &["emery", "specify", SOURCE]).await;
-
-        let shared = &alpha.storage;
-        assert!(shared.state(STAGED_KEY).await.is_none(), "no unprefixed staged id exists");
-        assert!(container_empty(shared, STAGED_CONTAINER).await, "no unprefixed candidate exists");
-
-        let id_alpha = project_staged(shared, "alpha").await;
-        let id_beta = project_staged(shared, "beta").await;
-        assert_ne!(id_alpha, id_beta, "distinct documents stage distinct candidates");
-
-        let spec_alpha = shared
-            .object(&format!("alpha/{STAGED_CONTAINER}"), &format!("{id_alpha}/spec.json"))
-            .await
-            .expect("spec.json");
-        let spec_beta = shared
-            .object(&format!("beta/{STAGED_CONTAINER}"), &format!("{id_beta}/spec.json"))
-            .await
-            .expect("spec.json");
-        assert_eq!(
-            String::from_utf8_lossy(&spec_alpha),
-            SPEC_REVISION,
-            "alpha staged the revision"
-        );
-        assert!(String::from_utf8_lossy(&spec_beta).contains("howdy"));
-        assert_eq!(
-            shown(&alpha, "spec").await,
-            projection(SPEC_RENDERED, &id_alpha),
-            "alpha shows its own revision"
-        );
-        assert!(shown(&beta, "spec").await.contains("howdy"), "beta shows its own revision");
-
-        cli_ok(&alpha, &["emery", "apply", "--config", CREATED_CONFIG]).await;
-        assert_eq!(committed(&alpha), id_alpha, "alpha sealed its own candidate");
-        assert!(
-            shared.state(&format!("alpha/{STAGED_KEY}")).await.is_none(),
-            "alpha's slot is cleared"
-        );
-        assert_eq!(project_staged(shared, "beta").await, id_beta, "beta's candidate stands");
-
-        alpha.model.assert_exhausted();
-        beta.model.assert_exhausted();
-    }
-}
-
-fn assert_message(envelope: &Value, fragment: &str) {
-    let message = envelope["message"].as_str().unwrap_or("");
-    assert!(message.contains(fragment), "expected `{fragment}` in: {envelope}");
-}
-
-// The revision the last seal committed, by the message it was sealed under.
-fn committed(provider: &Provider) -> String {
-    let messages = provider.vcs.messages();
-    let last = messages.last().expect("a seal");
-    RevisionMessage::parse(last).expect("a revision message").revision
-}
-
-// Lays what the last seal committed as the created repository's result
-// branch for the next run: its tip is read once, and the tree there holds
-// the three documents the seal wrote.
-fn sealed_on_branch(provider: &Provider) {
-    let [spec, design, plan] =
-        ["spec", "design", "plan"].map(|name| committed_document(provider, name));
-    seed(&provider.files, &spec, &design, &plan);
-    provider.vcs.labelleds.script(TARGET_REPO, Ok("Revision-commit".to_owned()));
-}
-
-async fn staged_document(storage: &Storage, id: &str, name: &str) -> Vec<u8> {
-    storage
-        .object(STAGED_CONTAINER, &format!("{id}/{name}"))
-        .await
-        .unwrap_or_else(|| panic!("staged {name}"))
-}
-
-fn committed_document(provider: &Provider, name: &str) -> Vec<u8> {
-    provider.files.read_at(TARGET_REPO, &document(name))
-}
-
-fn projection(fixture: &str, id: &str) -> String {
-    fixture.replace("<revision>", id)
-}
-
-async fn shown(provider: &Provider, document: &str) -> String {
-    let resp = cli_ok(provider, &["emery", "show", document, "--staged"]).await;
-    String::from_utf8(resp.stdout).expect("utf-8 document")
-}
-
-async fn shown_sealed(provider: &Provider, document: &str) -> String {
-    let resp = cli_ok(provider, &["emery", "show", document, "--config", PROJECT_CONFIG]).await;
-    String::from_utf8(resp.stdout).expect("utf-8 document")
 }

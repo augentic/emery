@@ -38,8 +38,20 @@ pub enum EntryKind {
 /// Returns [`omnia_sdk::ErrorKind::ServerError`] when `path` holds neither a file nor a symbolic
 /// link, or what it holds cannot be read.
 pub fn read(at: &str, path: &str) -> Result<Vec<u8>, Error> {
-    carried(&Path::new(at).join(path))
+    let full = Path::new(at).join(path);
+    fs::symlink_metadata(&full)
+        .and_then(|entry| carried(&full, entry.file_type()))
         .map_err(|error| server_error!("reading `{path}` under `{at}`: {error}"))
+}
+
+pub(crate) fn read_optional(at: &str, path: &str) -> Result<Option<Vec<u8>>, Error> {
+    let full = Path::new(at).join(path);
+    let failure = |error| server_error!("reading `{path}` under `{at}`: {error}");
+    match fs::symlink_metadata(&full) {
+        Ok(metadata) => carried(&full, metadata.file_type()).map(Some).map_err(failure),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(failure(error)),
+    }
 }
 
 /// Lists what the directory at `path` beneath `at` holds.
@@ -90,8 +102,7 @@ fn listed(full: &Path) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
-fn carried(full: &Path) -> io::Result<Vec<u8>> {
-    let kind = fs::symlink_metadata(full)?.file_type();
+fn carried(full: &Path, kind: fs::FileType) -> io::Result<Vec<u8>> {
     if kind.is_symlink() {
         Ok(fs::read_link(full)?.into_os_string().into_encoded_bytes())
     } else if kind.is_file() {

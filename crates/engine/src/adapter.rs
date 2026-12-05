@@ -199,12 +199,30 @@ pub struct Loaded<M> {
     pub metadata: M,
 }
 
-// Duplicate references are loaded once, under one pin, and all load before
-// any is held to its axis or asked for metadata.
-pub async fn load<'a>(
-    adapters: impl IntoIterator<Item = (&'a AdapterRef, Option<&'a str>)>,
-) -> Result<BTreeMap<AdapterRef, Loaded<SourceMetadata>>, Error> {
-    load_axis(Axis::Source, adapters, source_adapter::metadata).await
+// One release per guest name, under at most one digest per release.
+pub struct SourceAdapters<'a>(BTreeMap<&'a AdapterRef, Option<&'a str>>);
+
+impl<'a> SourceAdapters<'a> {
+    pub fn new(
+        adapters: impl IntoIterator<Item = (&'a AdapterRef, Option<&'a str>)>,
+    ) -> Result<Self, Error> {
+        let pins = distinct(adapters)?;
+        let mut names = BTreeMap::new();
+        for &adapter in pins.keys() {
+            let guest = adapter.guest();
+            if let Some(first) = names.insert(guest.clone(), adapter) {
+                return Err(bad_request!(
+                    "adapters `{first}` and `{adapter}` would both register as `{guest}`; a run loads \
+                     one adapter per guest name"
+                ));
+            }
+        }
+        Ok(Self(pins))
+    }
+
+    pub async fn load(self) -> Result<BTreeMap<AdapterRef, Loaded<SourceMetadata>>, Error> {
+        load_axis(Axis::Source, self.0, source_adapter::metadata).await
+    }
 }
 
 pub async fn load_target(
@@ -236,22 +254,8 @@ async fn load_axis<'a, M: Declared>(
     axis: Axis, adapters: impl IntoIterator<Item = (&'a AdapterRef, Option<&'a str>)>,
     metadata: impl Fn(&str) -> M,
 ) -> Result<BTreeMap<AdapterRef, Loaded<M>>, Error> {
-    let pins = distinct(adapters)?;
-
-    // refuse two references the loader would register as one guest
-    let mut names: BTreeMap<String, &AdapterRef> = BTreeMap::new();
-    for &adapter in pins.keys() {
-        let guest = adapter.guest();
-        if let Some(first) = names.insert(guest.clone(), adapter) {
-            return Err(bad_request!(
-                "adapters `{first}` and `{adapter}` would both register as `{guest}`; a run loads \
-                 one adapter per guest name"
-            ));
-        }
-    }
-
     // load all adapters in parallel
-    let loaders = pins.into_iter().map(|(adapter, pin)| async move {
+    let loaders = adapters.into_iter().map(|(adapter, pin)| async move {
         let plugin = acquire(adapter, pin).await?;
         Ok::<_, Error>((adapter, plugin))
     });

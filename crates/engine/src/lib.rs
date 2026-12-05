@@ -1,19 +1,15 @@
 //! Provides transport-independent operations for creating, reading, and building Emery revisions.
 //!
-//! [`specify`] extracts source claims, reconciles requirements by authority,
-//! synthesises a specification, design, and build plan, and stages them as
-//! one content-addressed candidate. [`apply`] seals the staged candidate as
-//! the current revision. [`amend`] matches change sources against the
-//! current revision and stages the amendment. [`show`] renders any one
-//! document from the current revision, or from the staged candidate, or the
-//! staged amendment. [`build`] builds every slice of the current plan
-//! through a target adapter in dependency waves.
+//! [`specify`] extracts source claims, reconciles them against the target's
+//! current specification and design under authority rank, and stages the
+//! proposed pair for that target. [`show`] renders any one document of what
+//! is current for a target, or the proposal staged for it. [`build`] builds
+//! every slice of a target's current grammar 10 plan through a target
+//! adapter in dependency waves.
 //!
 //! Command-line parsing and presentation are handled outside this crate.
 
 mod adapter;
-pub mod amend;
-pub mod apply;
 mod authority;
 mod brief;
 pub mod build;

@@ -1,10 +1,10 @@
-//! Synthesises the drafted content of `spec.md`.
+//! Drafts the scenarios of the requirements a run adds or changes.
 //!
-//! Drafts introductory paragraphs and acceptance scenarios in chunks of at
-//! most [`SPEC_CHUNK`] requirements, holding all drafted prose against the
-//! run's technology [`Lexicon`]. An amendment drafts the requirements its
-//! change adds or revises alone, each whole under the id it keeps, and
-//! takes the rest of the specification from the base.
+//! The engine settles each requirement's id, subject, statement, and
+//! trigger; the model drafts its observable scenarios, in chunks of at most
+//! [`SPEC_CHUNK`] requirements, held against the run's technology
+//! [`Lexicon`]. A requirement the run leaves alone is never listed, so its
+//! scenarios stand as the base states them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
@@ -17,9 +17,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::brief::{Brief, Review};
-use crate::revision::{self, Change, ChangeClass, EMERY, Requirement, Scenario, Spec};
+use crate::pair::Scenario;
+use crate::revision::{self, ReqId};
 use crate::specify::basis::{Basis, Contributor};
-use crate::specify::sections::{self, BasesSection, ClaimsSection};
+use crate::specify::sections::{self, BasesSection};
 use crate::specify::{Extract, shape};
 
 /// How many requirements one `spec-draft` turn drafts at most.
@@ -29,42 +30,29 @@ use crate::specify::{Extract, shape};
 /// chunk's regeneration rather than the whole draft's.
 pub const SPEC_CHUNK: usize = 25;
 
-// A synthesis brief for the drafted portions of `spec.md`.
-//
-// The brief combines extracted claims with one chunk of their reconciled
-// requirement bases.
+// The outcome a scenario states where no claim evidences one: a gap the
+// engine reports rather than a guess.
+pub const UNKNOWN: &str = "[unknown]";
+
+// A typed question for the scenarios of one chunk of the drafted
+// requirements, beside the claims under the chunk's stems.
 pub struct SpecBrief<'a> {
     extracts: &'a [Extract],
     bases: Vec<&'a Basis<'a>>,
-    lead: Lead,
+    // Whether the run bootstraps a target, so every requirement is new.
+    bootstrap: bool,
     lexicon: Lexicon,
 }
 
 impl<'a> SpecBrief<'a> {
     // Returns the briefs `bases` are drafted under, in requirement order:
-    // one per chunk of at most `SPEC_CHUNK` requirements, grouped by
-    // stem — a stem past the cap split, smaller ones merged up to it — the
-    // first alone asking for the preamble. Every chunk holds its draft to
-    // one `Lexicon`: the fixed names, and the packages the run's `call`
-    // claims spell.
+    // one per chunk of at most `SPEC_CHUNK` requirements, grouped by stem —
+    // a stem past the cap split, smaller ones merged up to it. Every chunk
+    // holds its draft to one `Lexicon`: the fixed names, and the packages
+    // the run's `call` claims spell. An empty slice yields no brief and
+    // spends no turn.
     #[must_use]
-    pub fn chunked(extracts: &'a [Extract], bases: &'a [Basis<'a>]) -> Vec<Self> {
-        Self::cut(extracts, bases, false)
-    }
-
-    // Returns the briefs an amendment drafts `bases` under, in requirement order.
-    //
-    // `bases` are the requirements the change adds, revises, or leaves in
-    // conflict, each under the id it keeps, chunked as
-    // `chunked` chunks them. No chunk drafts a preamble,
-    // since the base's stands, and each is told it amends the current
-    // specification. An empty slice yields no brief and spends no turn.
-    #[must_use]
-    pub fn amending(extracts: &'a [Extract], bases: &'a [Basis<'a>]) -> Vec<Self> {
-        Self::cut(extracts, bases, true)
-    }
-
-    fn cut(extracts: &'a [Extract], bases: &'a [Basis<'a>], amending: bool) -> Vec<Self> {
+    pub fn chunked(extracts: &'a [Extract], bases: &'a [Basis<'a>], bootstrap: bool) -> Vec<Self> {
         let lexicon = Lexicon::from_packages(sections::packages(extracts).into_keys());
         let mut stems: Vec<(&str, Vec<&'a Basis<'a>>)> = Vec::new();
         for basis in bases {
@@ -96,88 +84,22 @@ impl<'a> SpecBrief<'a> {
 
         chunks
             .into_iter()
-            .enumerate()
-            .map(|(index, bases)| Self {
+            .map(|bases| Self {
                 extracts,
                 bases,
-                lead: match (amending, index) {
-                    (true, _) => Lead::Amendment,
-                    (false, 0) => Lead::Preamble,
-                    (false, _) => Lead::Chunk,
-                },
+                bootstrap,
                 lexicon: lexicon.clone(),
             })
             .collect()
-    }
-
-    // Returns the specification the chunks' accepted answers make together:
-    // the preamble the first carried, and every requirement in id order.
-    #[must_use]
-    pub fn assemble(drafts: Vec<(Vec<String>, Vec<Requirement>)>) -> Spec {
-        let mut preamble = Vec::new();
-        let mut requirements = Vec::new();
-        for (paragraphs, drafted) in drafts {
-            preamble.extend(paragraphs);
-            requirements.extend(drafted);
-        }
-        requirements.sort_by_key(|requirement| requirement.id);
-
-        Spec {
-            emery: EMERY,
-            parent: None,
-            preamble,
-            requirements,
-        }
-    }
-
-    // Returns the specification `base` amended by `changes` and `drafts`.
-    //
-    // The preamble is the base's. Each unchanged
-    // requirement is the base's as it stands, each
-    // retired one is left out, and every other is the
-    // one `drafts` drafted under its id. The requirements are ordered by id,
-    // and `parent` names the base revision.
-    #[must_use]
-    pub fn amend(
-        base: &Spec, parent: String, changes: &[Change],
-        drafts: Vec<(Vec<String>, Vec<Requirement>)>,
-    ) -> Spec {
-        let kept: BTreeSet<_> = changes
-            .iter()
-            .filter(|change| change.class == ChangeClass::Unchanged)
-            .map(|change| change.id)
-            .collect();
-        let mut requirements: Vec<Requirement> = base
-            .requirements
-            .iter()
-            .filter(|requirement| kept.contains(&requirement.id))
-            .cloned()
-            .chain(drafts.into_iter().flat_map(|(_, drafted)| drafted))
-            .collect();
-        requirements.sort_by_key(|requirement| requirement.id);
-
-        Spec {
-            emery: EMERY,
-            parent: Some(parent),
-            preamble: base.preamble.clone(),
-            requirements,
-        }
     }
 }
 
 impl Brief for SpecBrief<'_> {
     type Answer = SpecAnswer;
-    type Output = (Vec<String>, Vec<Requirement>);
+    type Output = Vec<(ReqId, Vec<Scenario>)>;
 
     const NAME: &'static str = "spec-draft";
-    const PROSE: &'static [&'static str] = &[
-        "synthesise.md",
-        "authority.md",
-        "claim-landing.md",
-        "requirement-block.md",
-        "spec-format.md",
-        "tags.md",
-    ];
+    const PROSE: &'static [&'static str] = &["scenarios.md", "authority.md"];
 
     fn tighten(&self, schema: &mut Value) -> Result<(), Error> {
         let count = self.bases.len();
@@ -188,36 +110,13 @@ impl Brief for SpecBrief<'_> {
         Self::at(schema, "/$defs/Draft/properties/subject")?.insert("enum".to_owned(), subjects);
         Self::at(schema, "/$defs/Draft/properties/scenarios")?
             .insert("minItems".to_owned(), json!(1));
-        if self.lead != Lead::Preamble {
-            Self::at(schema, "/properties/preamble")?.insert("maxItems".to_owned(), json!(0));
-        }
         Ok(())
     }
 
     fn verify(&self, answer: &SpecAnswer, review: &mut Review) {
-        match self.lead {
-            Lead::Preamble => {
-                review.paragraphs(&answer.preamble, "preamble");
-                for text in &answer.preamble {
-                    review.technology(&self.lexicon, text, "preamble");
-                }
-            }
-            Lead::Chunk if !answer.preamble.is_empty() => {
-                review.note(
-                    "the preamble is drafted with the first requirements; leave it empty here",
-                );
-            }
-            Lead::Amendment if !answer.preamble.is_empty() => {
-                review.note("the preamble is the current specification's; leave it empty");
-            }
-            Lead::Chunk | Lead::Amendment => {}
-        }
-
-        // each draft against its requirement
         let by_subject: BTreeMap<&str, &Basis<'_>> =
             self.bases.iter().map(|basis| (basis.subject, *basis)).collect();
         let mut seen = BTreeSet::new();
-        let mut outcomes: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
         for draft in &answer.requirements {
             let subject = draft.subject.as_str();
             if !seen.insert(subject) {
@@ -228,79 +127,65 @@ impl Brief for SpecBrief<'_> {
                 review.note(format_args!("`{subject}` is not a requirement"));
                 continue;
             };
-            for outcome in draft.verify(basis, &self.lexicon, review) {
-                outcomes.entry(outcome).or_default().insert(subject);
-            }
+            draft.verify(basis, &self.lexicon, review);
         }
 
         // requirements no draft covers
         for basis in self.bases.iter().filter(|basis| !seen.contains(basis.subject)) {
             review.note(format_args!("requirement `{}` is not drafted", basis.subject));
         }
-
-        // one outcome across requirements: two behaviours can share one, so
-        // it is noted for the log, not held against the draft
-        for (then, subjects) in outcomes.iter().filter(|(_, subjects)| subjects.len() > 1) {
-            tracing::debug!(
-                then = then.as_str(),
-                requirements = subjects.len(),
-                "one `then` repeats across requirements"
-            );
-        }
     }
 
     fn into_output(self, answer: SpecAnswer) -> Result<Self::Output, Error> {
-        let mut drafts: BTreeMap<String, Vec<Scenario>> = answer
-            .requirements
-            .into_iter()
-            .map(|draft| {
-                let scenarios = draft.scenarios.into_iter().map(Scenario::trimmed).collect();
-                (draft.subject, scenarios)
+        let mut drafts: BTreeMap<String, Vec<DraftScenario>> =
+            answer.requirements.into_iter().map(|draft| (draft.subject, draft.scenarios)).collect();
+        self.bases
+            .iter()
+            .map(|basis| {
+                let updates = drafts.remove(basis.subject).ok_or_else(|| {
+                    server_error!("requirement `{}` was accepted without a draft", basis.subject)
+                })?;
+                let mut scenarios = basis.scenarios.to_vec();
+                for update in updates {
+                    if let Some(slot) = update.replaces.as_ref().map(|r| r.scenario) {
+                        let old =
+                            slot.checked_sub(1).and_then(|i| scenarios.get_mut(i)).ok_or_else(
+                                || server_error!("{} has no standing scenario {slot}", basis.id),
+                            )?;
+                        *old = update.into();
+                    } else {
+                        let scenario = update.into();
+                        if !scenarios.contains(&scenario) {
+                            scenarios.push(scenario);
+                        }
+                    }
+                }
+                Ok((basis.id, scenarios))
             })
-            .collect();
-        let mut requirements = Vec::with_capacity(self.bases.len());
-        for basis in self.bases {
-            let scenarios = drafts.remove(basis.subject).ok_or_else(|| {
-                server_error!("requirement `{}` was accepted without a draft", basis.subject)
-            })?;
-            requirements.push(basis.requirement(scenarios));
-        }
-
-        Ok((answer.preamble, requirements))
+            .collect()
     }
 }
 
 impl Display for SpecBrief<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self.lead {
-            Lead::Preamble => {
-                write!(f, "Draft `spec.md`.\n\n{claims}", claims = ClaimsSection(self.extracts))?;
-            }
-            Lead::Chunk => {
-                f.write_str(
-                    "Draft `spec.md`: the requirements below, one chunk of the specification's. \
-                     The preamble is drafted with the first chunk, so leave it empty. The claims \
-                     listed are the ones under this chunk's stems and the detail anchored beside \
-                     them; the source's other claims are other chunks' to draft from.\n\n",
-                )?;
-                let scope = Scope::of(self.extracts, &self.bases);
-                sections::claims(f, self.extracts, |claim| scope.keeps(claim))?;
-            }
-            Lead::Amendment => {
-                f.write_str(
-                    "Draft `spec.md`: the requirements below, which amend the current \
-                     specification. Each is one the change sources add to it or revise in it, \
-                     drafted whole, scenarios included; the specification's other requirements \
-                     stand as they are and are not listed. The preamble is the current \
-                     specification's and is kept, so leave it empty. The claims listed are the \
-                     ones under this chunk's stems and the detail anchored beside them; the \
-                     sources' other claims are other chunks' to draft from, or restate \
-                     requirements that stand.\n\n",
-                )?;
-                let scope = Scope::of(self.extracts, &self.bases);
-                sections::claims(f, self.extracts, |claim| scope.keeps(claim))?;
-            }
+        if self.bootstrap {
+            f.write_str(
+                "Draft the scenarios of the requirements below, which the specification states \
+                 for the first time. ",
+            )?;
+        } else {
+            f.write_str(
+                "Draft the scenarios of the requirements below, each one the change sources add \
+                 to the current specification or revise in it, drafted whole. The \
+                 specification's other requirements stand as they are and are not listed. ",
+            )?;
         }
+        f.write_str(
+            "The claims listed are the ones under this chunk's stems and the detail anchored \
+             beside them.\n\n",
+        )?;
+        let scope = Scope::of(self.extracts, &self.bases);
+        sections::claims(f, self.extracts, |claim| scope.keeps(claim))?;
 
         write!(
             f,
@@ -310,22 +195,10 @@ impl Display for SpecBrief<'_> {
     }
 }
 
-// What a chunk opens with: a specify's first chunk drafts the preamble and
-// lists every claim, a later chunk drafts no preamble, and an amendment's
-// chunk drafts none either, since the base's stands.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Lead {
-    Preamble,
-    Chunk,
-    Amendment,
-}
-
-// The claims one chunk past the first is drafted from: every claim whose id
-// leads with one of the chunk's stems — its requirements, the criteria and
-// examples under them — and every unidentified claim anchored in a file one
-// of those requirement claims is anchored in, the detail beside them. The
-// first chunk carries the preamble, which describes the whole, so it lists
-// every claim instead.
+// The claims one chunk is drafted from: every claim whose id leads with one
+// of the chunk's stems — its requirements, the criteria and examples under
+// them — and every unidentified claim anchored in a file one of those
+// requirement claims is anchored in, the detail beside them.
 struct Scope<'a> {
     stems: BTreeSet<&'a str>,
     files: BTreeSet<&'a str>,
@@ -361,21 +234,71 @@ impl<'a> Scope<'a> {
     }
 }
 
-/// Model-authored content for a specification.
-///
-/// The engine supplies headings, provenance, requirement bodies, and notes.
+/// The scenarios one turn drafts.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(title = "Emery spec draft")]
 pub struct SpecAnswer {
-    /// Markdown paragraphs before the first requirement.
-    pub preamble: Vec<String>,
     /// One draft per requirement subject, in any order.
     pub requirements: Vec<Draft>,
 }
 
-// The outcome a scenario states where no criterion evidences one.
-const UNKNOWN: &str = "[unknown]";
+/// The drafted scenarios of one requirement.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Draft {
+    /// The requirement subject exactly as supplied by the engine.
+    #[schemars(regex(pattern = CLAIM_ID_REGEX))]
+    pub subject: String,
+    /// At least one scenario.
+    pub scenarios: Vec<DraftScenario>,
+}
+
+/// One observable scenario: its conditions, the action, and the outcome, each one line.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DraftScenario {
+    /// The standing obligation and the source claim that supersedes it. Omit for an addition.
+    #[serde(default)]
+    replaces: Option<Replacement>,
+    /// The conditions the scenario starts from, none or more.
+    #[serde(default)]
+    pub given: Vec<String>,
+    /// The event or input that starts the scenario.
+    pub when: String,
+    /// What the scenario observes once it has run, or `[unknown]` where no claim evidences it.
+    pub then: String,
+}
+
+impl From<DraftScenario> for Scenario {
+    fn from(draft: DraftScenario) -> Self {
+        Self {
+            given: draft.given.iter().map(|line| line.trim().to_owned()).collect(),
+            when: draft.when.trim().to_owned(),
+            then: draft.then.trim().to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Replacement {
+    /// The standing scenario's number, from one.
+    scenario: usize,
+    /// The name of the source that supersedes the standing obligation.
+    source: String,
+    /// Its winning requirement claim or covering criterion.
+    claim: String,
+}
+
+impl Replacement {
+    fn supported(&self, basis: &Basis<'_>) -> bool {
+        basis.criteria.iter().any(|c| c.source == self.source && c.claim == self.claim)
+            || basis.classes[0]
+                .iter()
+                .any(|c| c.record.is_none() && c.source == self.source && c.id == self.claim)
+    }
+}
 
 // Whitespace collapsed, trailing punctuation dropped, lowercased: the shape
 // two lines are compared in.
@@ -387,63 +310,65 @@ fn normalised(text: &str) -> String {
         .to_lowercase()
 }
 
-/// Drafted acceptance scenarios for one requirement.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Draft {
-    /// The requirement subject exactly as supplied by the engine.
-    #[schemars(regex(pattern = CLAIM_ID_REGEX))]
-    pub subject: String,
-    /// At least one scenario.
-    pub scenarios: Vec<Scenario>,
+// Whether `then` states no evidenced outcome.
+pub fn unknown(then: &str) -> bool {
+    normalised(then) == UNKNOWN
 }
 
 impl Draft {
-    // Returns each evidenced `then` outcome the scenarios state, normalised,
-    // for the check across requirements.
-    fn verify(&self, basis: &Basis<'_>, lexicon: &Lexicon, review: &mut Review) -> Vec<String> {
+    fn verify(&self, basis: &Basis<'_>, lexicon: &Lexicon, review: &mut Review) {
         let label = format!("`{}`", self.subject);
         if self.scenarios.is_empty() {
-            review.note(format_args!("{label} has no scenario"));
+            review.gap(format!(
+                "{label} ({}): no scenario outcome is evidenced; bind a source that states one",
+                basis.id
+            ));
         }
 
         // the requirement's own statements, which no scenario line may restate
         let statements: BTreeSet<String> =
             basis.classes.iter().flatten().map(|member| normalised(&member.statement)).collect();
 
-        let mut outcomes = Vec::new();
+        let mut replaced = BTreeSet::new();
         for scenario in &self.scenarios {
-            review.line(&scenario.name, format_args!("{label} scenario `name`"));
-            review.technology(lexicon, &scenario.name, format_args!("{label} scenario `name`"));
-            for (field, text) in scenario.lines() {
+            if let Some(replacement) = &scenario.replaces {
+                let slot = replacement.scenario;
+                if !(1..=basis.scenarios.len()).contains(&slot) || !replaced.insert(slot) {
+                    review.note(format_args!(
+                        "{label}: scenario {slot} is not a distinct standing scenario"
+                    ));
+                }
+                if !replacement.supported(basis) {
+                    review.note(format_args!("{label}: scenario {slot} needs a winning claim or covering criterion for its replacement"));
+                }
+            }
+            let lines = scenario
+                .given
+                .iter()
+                .map(|line| ("given", line.as_str()))
+                .chain([("when", scenario.when.as_str()), ("then", scenario.then.as_str())]);
+            for (field, text) in lines {
                 review.line(text, format_args!("{label} scenario `{field}`"));
                 review.technology(lexicon, text, format_args!("{label} scenario `{field}`"));
             }
 
-            let when = normalised(&scenario.when);
-            if statements.contains(&when) {
+            if statements.contains(&normalised(&scenario.when)) {
                 review.note(format_args!(
                     "{label} scenario `when` restates the requirement; state the trigger"
                 ));
             }
-
-            let then = normalised(&scenario.then);
-            if statements.contains(&then) {
+            if statements.contains(&normalised(&scenario.then)) {
                 review.note(format_args!(
                     "{label} scenario `then` restates the requirement; state the outcome the \
                      scenario observes"
                 ));
             }
-            if then == UNKNOWN && basis.covered {
+            if unknown(&scenario.then) && basis.covered() {
                 review.note(format_args!(
-                    "{label} scenario `then` is `{UNKNOWN}` but the requirement is covered; \
-                     state the evidenced outcome"
+                    "{label} scenario `then` is `{UNKNOWN}` but a criterion covers the \
+                     requirement; state the evidenced outcome"
                 ));
             }
-            if !then.is_empty() && then != UNKNOWN {
-                outcomes.push(then);
-            }
         }
-        outcomes
     }
 }

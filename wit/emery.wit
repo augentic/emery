@@ -69,8 +69,9 @@ interface source {
     intent,
     requirement,
     criterion,
-    /// A withdrawal: the behaviour its id names no longer applies. Carries
-    /// a `statement` extra and nothing of another kind's.
+    /// A withdrawal: the behaviour its id names no longer applies, or the
+    /// design decision its statement names (`ADR-001`) does, the behaviour
+    /// standing. Carries a `statement` extra and nothing of another kind's.
     retire,
     decision,
     section,
