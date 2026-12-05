@@ -152,11 +152,11 @@ Whenever a slice build, merge, or wave verification fails, Emery integrates all 
 | Error code | Exit | Cause | Recovery |
 | --- | --- | --- | --- |
 | `build-target-required` | `1` | No target adapter passed and no `[target]` table found in `emery.toml`. | Pass `<adapter>` or configure `[target]` in `emery.toml`. |
-| `spec-not-generated` | `2` | The target is new: its repository is absent or has no commit. | Run `emery apply` to seal a staged candidate. |
+| `spec-not-generated` | `2` | The target repository is absent or has no commit. | For a new specification, omit `repository` from `[target]`, then seal the staged candidate with `emery apply`. |
 | `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
 | `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |
 | `proposal-stale` | `1` | Another run moved the result branch after this run read it, so the verified wave was not published; its slices stay committed in `.emery/vcs/integration`. | Re-run `emery build`, which reads the branch where it now stands. |
-| `base-not-sealed` | `1` | Under `repository = "."`, the project working tree has uncommitted changes outside `.emery/`, or has no commits. | Commit or stash pending changes (and add `.emery/` to `.gitignore`), then re-run `emery build`. |
+| `base-not-sealed` | `1` | Under `repository = "."`, the project working tree has uncommitted changes outside `.emery/`. | Commit or stash pending changes (and add `.emery/` to `.gitignore`), then re-run `emery build`. |
 | `repository-required` | `1` | Under `repository = "."`, the project directory is not a Git repository. | Initialize Git (`git init`) and commit, or remove `repository = "."`. |
 | `spec-mismatch` / `spec-ambiguous` / other `spec-*` | `1` | `spec/` at the target's commit was edited by hand, holds files beside or instead of a specification, or holds a grammar 11 pair. | Fix what the message names on a branch you own, then select that commit. |
 | `merge-unresolved` | `1` | Two slices in a wave conflicted on a deleted/non-text file, or AI merge resolution could not resolve the conflict. | Inspect `.emery/vcs/worktrees/<slice>` and `.emery/vcs/integration`, then re-run `emery build` (which rebuilds over the already-merged slices) or add a merge rule to the adapter. |

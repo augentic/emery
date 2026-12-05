@@ -119,7 +119,7 @@ When `--format json` is passed, `emery show` writes a single JSON object to `std
 | --- | --- | --- | --- |
 | `build-target-required` | `1` | Bare `emery show <spec\|design\|plan\|schedule>` was run with no `[target]` table in `--config` or `emery.toml`. | Pass `--staged` to view a staged candidate, or add `[target]` to `emery.toml`. |
 | `bad_request` | `1` | `emery show schedule --staged` was run. | Use `emery show plan --staged` to inspect the staged candidate's parts, or seal first with `emery apply`. |
-| `spec-not-generated` | `2` | The target is new: its repository is absent or has no commit. | Run `emery apply` if a candidate is staged, or `emery specify --apply` to create one. |
+| `spec-not-generated` | `2` | The target repository is absent or has no commit. | For a new specification, omit `repository` from `[target]`. Run `emery apply` if a candidate is staged, or `emery specify --apply` to create one. |
 | `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
 | `nothing-staged` | `2` | `--staged` was passed with no staged candidate, or `emery show amendment` was run with no staged amendment. | Run `emery specify` (for `--staged`) or `emery amend` (for `amendment`) first. |
 | `amendment-pending` | `1` | `emery show <spec\|design\|plan> --staged` was run while an amendment (not a candidate) is staged. | Run `emery show amendment` to inspect the staged amendment. |

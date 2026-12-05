@@ -83,7 +83,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `spec-outdated` | `1` | `apply`, `show --staged` | The staged item uses another `emery` grammar stamp than this binary supports. |
 | `spec-mismatch` | `1` | All verbs reading the target | Grammar 10 documents at the target's commit read as no one revision: tampered JSON, or hand-merged conflict state. |
 | `repository-required` | `1` | `specify`, `amend`, `apply`, `build`, `show` | `[target] repository = "."` is set, but the project directory is not a Git repository. |
-| `base-not-sealed` | `1` | `specify --apply`, `apply`, `build` | `[target] repository = "."` has no commits yet, or (for `build`) has uncommitted changes outside `.emery/`. |
+| `base-not-sealed` | `1` | `specify`, `apply`, `build` | `specify` or `apply` needs a root commit in the project checkout (`repository = "."`), which Emery never creates; or `build` found uncommitted changes outside `.emery/`. |
 | `merge-unresolved` | `1` | `build` | Slice merge conflicted on a deleted/non-text path or AI merge resolution exhausted its rounds. |
 | `verify-failed` | `1` | `build` | Wave verification (`Task::Verify`) returned `passed: false`. |
 | `secret-detected` | `1` | `apply`, `build` | Secret gate caught a credential filename or token pattern in pending changes. |

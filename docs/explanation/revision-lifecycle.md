@@ -118,7 +118,8 @@ Emery reads the `spec/` directory of the commit that is current, and nothing els
 
 | `spec/` at that commit | What it is | What `emery specify` does |
 | --- | --- | --- |
-| No commit at all | A new target | Drafts and stages a candidate, which `apply` seals as the root commit. |
+| No commit in an engine-managed repository | A new target | Drafts and stages a candidate, which `apply` seals as the root commit. |
+| No commit in the project checkout (`repository = "."`) | No base Emery can seal over | `base-not-sealed` before drafting; omit `repository` to let Emery create the target repository. |
 | No `spec/` entry | Code Emery does not manage | Refuses `target-unmanaged`. |
 | `spec.json` and `design.json` stamped grammar 10, with `plan.json` | A grammar 10 revision | Refuses `spec-legacy`. `amend`, `apply`, and `build` still read it. |
 | `spec.json` and `design.json` stamped grammar 11, nothing else | A grammar 11 pair | Passes the gate, then refuses before any adapter loads, since drafting over a pair lands later. `show spec` and `show design` render it. |

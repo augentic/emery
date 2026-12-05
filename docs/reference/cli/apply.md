@@ -86,7 +86,7 @@ Whenever `emery apply` refuses to seal, the staged candidate or amendment remain
 | `spec-incomplete` / `spec-malformed` / `spec-unsupported` / `spec-ambiguous` / `spec-mismatch` | `1` | The target's `spec/` does not read as what a seal can land over. | Fix what the message names on a branch you own, then select that commit. |
 | `spec-outdated` | `1` | The staged item uses another `emery` grammar stamp. | Stage it again with `emery specify`. |
 | `secret-detected` | `1` | One of the staged specification documents contains a credential pattern. | Remove the secret from your source input, re-run `specify` or `amend`, and `apply` again. |
-| `repository-required` | `1` | `[target] repository = "."` is set, but the project directory is not a Git repository. | Initialize a Git repository (`git init`) and create a commit, or change `[target] repository`. |
+| `repository-required` | `1` | `[target] repository = "."` is set, but the project directory is not a Git repository. | For a new specification, omit `repository` from `[target]`. For an amendment, select the target it was drafted against. |
 | `base-not-sealed` | `1` | `[target] repository = "."` is set, but the repository has no commits yet, which the engine cannot seal over. | Name a target with no `repository`, so Emery creates its own. |
 | `revision-not-found` | `2` | The `[target] repository` URL does not exist, has no default branch, or conflicts with an engine-created repository of the same `name`. | Check the URL or remove `.emery/vcs/repos/<name>`. |
 | `bad_gateway` | `4` | The remote `[target] repository` could not be reached. | Check network and Git credentials and retry. |

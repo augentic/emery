@@ -1293,6 +1293,47 @@ async fn show_spec_mismatch() {
     assert!(shown.stdout.contains(&format!("revision: {revision}\n")), "{}", shown.stdout);
 }
 
+// An unborn project is not a destination for a root seal. Even a source
+// that cannot load must get the target refusal first. The suggested target
+// must accept the original unbound candidate without another drafting run.
+#[tokio::test]
+async fn checkout_unborn() {
+    let roots = Roots::new();
+    let project = roots.project.path();
+    roots.git.run(project, &["init", "--quiet"]);
+    roots.checkout_targeted();
+    roots.project.write("notes.txt", "operator's work\n");
+    roots.git.run(project, &["add", "notes.txt"]);
+    let backends = roots.backends().await;
+    let hint = "omit `repository` from `[target]`";
+
+    let run = roots.run_idle(&["--format", "json", "specify", SOURCE, "--config"], &backends).await;
+    assert_hint(&refused(&run, 1, "base-not-sealed"), hint);
+    let run = roots.run_idle(&["--format", "json", "show", "spec", "--staged"], &backends).await;
+    refused(&run, 2, "nothing-staged");
+
+    roots.stored(SOURCE, MOCK_SOURCE);
+    let candidate = unbound(&roots, &backends).await;
+    for args in [
+        &["--format", "json", "specify", SOURCE, "--config", "--apply"][..],
+        &["--format", "json", "apply"],
+    ] {
+        let run = roots.run_idle(args, &backends).await;
+        assert_hint(&refused(&run, 1, "base-not-sealed"), hint);
+    }
+    let run = roots.run_idle(&["--format", "json", "build"], &backends).await;
+    assert_hint(&refused(&run, 2, "spec-not-generated"), hint);
+
+    roots.targeted();
+    let run = roots.run_idle(&["apply"], &backends).await;
+    assert_ok(&run);
+    let repo = roots.repo();
+    assert_eq!(roots.git.revision_at(&repo, &roots.git.result(&repo)), candidate);
+    assert!(roots.git.branches(project).is_empty(), "the project still has no commit");
+    assert_eq!(roots.git.run(project, &["diff", "--cached", "--name-only"]), "notes.txt");
+    assert!(!project.join("spec").exists(), "nothing was written to the checkout");
+}
+
 // A project checkout holding code and no pair is no new target: `specify`
 // naming it is refused `target-unmanaged` before any adapter loads, and a
 // candidate staged without it is refused the same at `apply`, which seals

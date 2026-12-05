@@ -370,7 +370,7 @@ impl Sealing {
         if let Some(binding) = &staged.binding {
             binding.holds(current, StagedKind::Revision, &staged.id)?;
         }
-        current.bootstrap()?;
+        current.bootstrap(repo)?;
         Ok(Self {
             revision: staged.revision,
             parent: None,
@@ -619,37 +619,26 @@ pub async fn commit(
     };
 
     // the tree the seal lands over
-    let (copy, cut) = match message.base.as_deref() {
-        Some(at) => (WorkingCopy::cut(&repo.path(), REVISION, at).await?, true),
-        None if repo.is_created() => {
-            repo.init().await?;
+    let (copy, cut) = if let Some(at) = message.base.as_deref() {
+        (WorkingCopy::cut(&repo.path(), REVISION, at).await?, true)
+    } else {
+        repo.require_root_seal()?;
+        repo.init().await?;
 
-            // HACK: the capability cannot commit only while a repository has
-            // no commit, so the head is read again just before the root seal
-            // lands in the checkout
-            if let Some(head) = repo.head().await? {
-                return Err(Error::bad_request(
-                    "proposal-stale",
-                    format!(
-                        "`{}` stands at commit `{head}`, though this run read it with no commit; \
-                         nothing was sealed",
-                        repo.path()
-                    ),
-                ));
-            }
-            (WorkingCopy::checkout(&repo.path()), false)
-        }
-        None => {
-            return Err(match repo {
-                BuildRepo::Project => Error::bad_request(
-                    "base-not-sealed",
-                    "the project repository has no commit to hold the specification",
+        // HACK: the capability cannot commit only while a repository has
+        // no commit, so the head is read again just before the root seal
+        // lands in the checkout
+        if let Some(head) = repo.head().await? {
+            return Err(Error::bad_request(
+                "proposal-stale",
+                format!(
+                    "`{}` stands at commit `{head}`, though this run read it with no commit; \
+                     nothing was sealed",
+                    repo.path()
                 ),
-                BuildRepo::Target { .. } => {
-                    server_error!("{} answered no commit to seal over", repo.path())
-                }
-            });
+            ));
         }
+        (WorkingCopy::checkout(&repo.path()), false)
     };
 
     let sealed = seal_copy(&documents, &message, &copy).await;

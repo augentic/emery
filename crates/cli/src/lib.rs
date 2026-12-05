@@ -180,8 +180,8 @@ const SPECIFY_DESC: &str = "Stage spec.md, design.md, and plan.md from source ad
     `emery show <artifact> --staged` to review and `emery apply` to seal; `--apply` seals \
     it in the same run. The `[target]` table of the config, named or discovered, says \
     which repository the specification lives in, and `--apply` needs one. A draft from \
-    the sources alone bootstraps a new target only: one whose repository is absent or \
-    has no commit. What is current for the target is resolved before any adapter loads, \
+    the sources alone needs a new target with no `repository` key: Emery makes the first \
+    commit only in its own repository. What is current is resolved before any adapter loads, \
     as the tip of its result branch `emery/<target>` where it exists, else the commit the \
     repository stands at, and a target that is not new is refused there: code with no \
     `spec/` pair (`target-unmanaged`), grammar 10 documents (`spec-legacy`), an \
@@ -484,6 +484,8 @@ enum Invoked {
 }
 
 impl Invoked {
+    const NEW_TARGET_HINT: &str = "for a new specification, omit `repository` from `[target]` so Emery can create the target repository";
+
     fn hint(self, error: &Error) -> Option<&'static str> {
         if let Some(hint) = adoption_hint(error.code()) {
             return Some(hint);
@@ -539,12 +541,13 @@ impl Invoked {
                 "compare the claim's id against `emery show spec` and remove or reword the withdrawal"
             }
             "spec-outdated" => "re-run `emery specify <adapter>...` to regenerate the revision",
+            "repository-required" if matches!(self, Self::Specify | Self::Apply) => {
+                Self::NEW_TARGET_HINT
+            }
             "repository-required" => {
                 "run `git init` and commit, set `[target] repository` to a URL, or drop the key"
             }
-            "base-not-sealed" => {
-                "commit or stash pending changes, and add `.emery/` to `.gitignore`"
-            }
+            "base-not-sealed" => Self::unsealed_hint(error.description()),
             "revision-not-found" => {
                 "check `repository` and `revision` in `emery.toml`, or remove `.emery/vcs/repos/<name>` if the URL changed"
             }
@@ -583,10 +586,21 @@ impl Invoked {
         Some(hint)
     }
 
+    fn unsealed_hint(description: &str) -> &'static str {
+        if description.starts_with("the project repository has no commit") {
+            Self::NEW_TARGET_HINT
+        } else {
+            "commit or stash pending changes, and add `.emery/` to `.gitignore`"
+        }
+    }
+
     // The description says where the revision stands: a staged candidate or
     // amendment, or nothing sealed; `amend` is told the way back to a sealed
     // revision ends in re-running it.
     fn not_generated_hint(self, description: &str) -> &'static str {
+        if description.contains(": `.` has no commit") {
+            return Self::NEW_TARGET_HINT;
+        }
         match self {
             Self::Amend if description.contains("candidate `") => {
                 "run `emery apply` to seal the staged candidate, then `emery amend`"
@@ -632,7 +646,7 @@ fn adoption_hint(code: &str) -> Option<&'static str> {
             "integrate `emery/<target>` and your branch on a branch you own, verify that commit read-only in a clean copy, then `git update-ref refs/heads/emery/<target> <commit> <result>` and re-run"
         }
         "target-unmanaged" => {
-            "name a new target, an absent or empty repository, or commit a grammar 11 `spec/` pair beside the code on a branch you own and run from it"
+            "name a new target with no `repository` key, or commit a grammar 11 `spec/` pair beside the code on a branch you own and run from it"
         }
         "spec-legacy" => {
             "on a branch you own, write a grammar 11 pair mapping each operative grammar 10 design constraint to a requirement or a decision, remove the grammar 10 documents, and run from that commit"

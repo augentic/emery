@@ -177,9 +177,9 @@ impl Current {
     // Holds the target to one a run drafting from its sources alone may
     // start: a new one. Refuses what `pair` refuses, and an existing pair,
     // which a draft from the sources alone would replace.
-    pub fn bootstrap(&self) -> Result<(), Error> {
+    pub fn bootstrap(&self, repo: &BuildRepo) -> Result<(), Error> {
         match self.pair()? {
-            None => Ok(()),
+            None => repo.require_root_seal(),
             Some(_) => Err(self.pair_unread()),
         }
     }

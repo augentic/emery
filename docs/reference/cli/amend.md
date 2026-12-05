@@ -136,7 +136,7 @@ When `--apply` is passed, the final line is replaced by `  sealed revision <id> 
 | `build-target-required` | `1` | CLI sources were passed without `--config`, or neither the change file nor `emery.toml` has a `[target]` table. | Pass `--config` or add `[target]` to `emery.toml`. |
 | `amendment-pending` | `1` | An unsealed `specify` candidate is currently staged in `.emery/storage/`. | Seal it with `emery apply` or inspect it with `emery show spec --staged` first. |
 | `retire-unmatched` | `1` | A `retire` claim did not match any existing requirement in the current revision. | Compare the claim's ID in the error message against `emery show spec` and update or remove the withdrawal. |
-| `spec-not-generated` | `2` | The target is new: its repository is absent or has no commit. | Seal an initial revision with `emery specify --apply` on it. |
+| `spec-not-generated` | `2` | The target repository is absent or has no commit. | For a new specification, omit `repository` from `[target]` before sealing the initial revision. |
 | `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
 | `spec-mismatch` / other `spec-*` | `1` | `spec/` at the target's commit was edited by hand, holds something beside the documents, or holds a grammar 11 pair, which no amend reads yet. | Fix what the message names on a branch you own, then select that commit. |
 | `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |

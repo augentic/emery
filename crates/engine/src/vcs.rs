@@ -698,6 +698,21 @@ impl BuildRepo {
         matches!(self, Self::Target { url: None, .. })
     }
 
+    // Only a repository the engine owns may receive its first commit from
+    // a seal. Drafting and sealing must agree on this before either writes.
+    pub(crate) fn require_root_seal(&self) -> Result<(), Error> {
+        match self {
+            Self::Target { url: None, .. } => Ok(()),
+            Self::Project => Err(Error::bad_request(
+                "base-not-sealed",
+                "the project repository has no commit to hold the specification",
+            )),
+            Self::Target { url: Some(_), .. } => {
+                Err(server_error!("{} answered no commit to seal over", self.path()))
+            }
+        }
+    }
+
     /// The name of the commit [`head`](Self::head) answers, as an operator spells it.
     ///
     /// `HEAD` for the project checkout and a created repository, and

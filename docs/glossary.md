@@ -63,7 +63,7 @@ What a verb reads for a target: the tip of its result branch where the branch ex
 
 ### New target
 
-A target whose repository is absent or has no commit. [`emery specify`](reference/cli/specify.md) drafts into a new target only: code with no pair is `target-unmanaged`, a grammar 10 revision `spec-legacy`, and a `spec/` that does not read a `spec-*` code naming what it holds. A sealed revision changes through [`emery amend`](reference/cli/amend.md), and a new specification starts under a new `[target] name`.
+A target whose repository is absent or has no commit. To bootstrap one with [`emery specify`](reference/cli/specify.md), omit `repository` from `[target]`: Emery can make the first commit in its own repository, never in the project checkout. Code with no pair is `target-unmanaged`, a grammar 10 revision `spec-legacy`, and an unreadable `spec/` gets a `spec-*` code naming what it holds. A sealed revision changes through [`emery amend`](reference/cli/amend.md).
 
 ### Baseline
 

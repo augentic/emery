@@ -59,7 +59,7 @@ use crate::{Rank, apply, preopen_path, store, vcs};
 /// before any adapter loads: the tip of its result branch,
 /// `emery/<target>`, where it exists, else the commit the repository stands
 /// at. A draft from the sources alone bootstraps a new target only, one
-/// whose repository is absent or has no commit, and the candidate is bound
+/// whose engine-managed repository is absent or has no commit, and the candidate is bound
 /// to it as it stood; any other target is refused there. A run naming no
 /// target reads no repository. Under [`SpecifyInput::apply`] the candidate
 /// is staged first and sealed in the same run, only while the target still
@@ -70,6 +70,7 @@ use crate::{Rank, apply, preopen_path, store, vcs};
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when the run is refused:
 ///   - an empty source list, with code `specify-source-required`;
 ///   - an amendment standing staged, with code `amendment-pending`;
+///   - a project checkout with no commit to seal over, with code `base-not-sealed`;
 ///   - the repository's head holding commits the result branch lacks, with
 ///     code `checkout-ahead`, or neither holding the other, with code
 ///     `checkout-diverged`;
@@ -121,7 +122,7 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
             let repo = target.repo()?;
             let current = Current::resolve(&repo, &target.name).await?;
             current.modifiable()?;
-            current.bootstrap()?;
+            current.bootstrap(&repo)?;
             Some((repo, current))
         }
         None if input.apply => return Err(store::target_required("`emery specify --apply`")),

@@ -41,7 +41,7 @@ emery amend --description emery:intent@0.39.0="Add order cancellation" --config
 
 | Command | Purpose |
 | --- | --- |
-| `emery specify <adapter>...` | Extracts typed claims from source adapters, reconciles requirements by authority rank, synthesises the specification, design, and build plan, and stages the candidate revision. Pass `--apply` to seal in the same run. Drafts only into a new target: a repository that is absent or has no commit. |
+| `emery specify <adapter>...` | Extracts typed claims from source adapters, reconciles requirements by authority rank, synthesises the specification, design, and build plan, and stages the candidate revision. Pass `--apply` to seal in the same run. For a new target, omit `[target] repository` so Emery can make the first commit in its own repository. |
 | `emery amend <adapter>...` | Matches change sources against the existing requirements in the current revision and stages an incremental `Amendment` (classifying each requirement as `added`, `changed`, `retired`, `conflict`, or `unchanged`). Pass `--apply` to seal in the same run. |
 | `emery apply` | Commits ("seals") the currently staged candidate or amendment to the target Git repository under `spec/` on the target's result branch `emery/<target>`, then clears the staging area. |
 | `emery build [<adapter>]` | Cuts the sealed plan's parts into budget-sized slices (`--budget`), builds them in dependency waves inside isolated Git worktrees, verifies each integrated wave, and advances the result branch `emery/<target>`. |
