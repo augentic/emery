@@ -740,13 +740,17 @@ async fn apply_resumed() {
     let backends = roots.backends().await;
     let candidate = unbound(&roots, &backends).await;
     roots.targeted();
-    assert_ok(&roots.run_idle(&["apply"], &backends).await);
     let repo = roots.repo();
-    let sealed = roots.git.result(&repo);
-
-    // the branch gone, as before the seal's move; the same candidate staged
-    roots.git.run(&repo, &["branch", "-D", BRANCH]);
-    assert_eq!(unbound(&roots, &backends).await, candidate, "the same candidate");
+    roots.git.run(roots.project.path(), &["init", "--quiet", TARGET_REPO]);
+    let lock = repo.join(format!(".git/refs/heads/{BRANCH}.lock"));
+    fs::create_dir_all(lock.parent().unwrap()).expect("creating the ref directory");
+    fs::write(&lock, "").expect("holding the result branch lock");
+    let interrupted = roots.run_idle(&["apply"], &backends).await;
+    assert_ne!(interrupted.status.code(), 0, "the result branch cannot be created");
+    let sealed = roots.git.head(&repo);
+    assert_eq!(roots.git.revision_at(&repo, &sealed), candidate);
+    assert_eq!(roots.git.branches(&repo), ["main"]);
+    fs::remove_file(lock).expect("releasing the result branch lock");
 
     let run = roots.run_idle(&["apply"], &backends).await;
 
@@ -762,12 +766,16 @@ async fn apply_resumed() {
         )
     );
 
-    // the head the same documents over a parent, with no branch
+    // a newly drafted identical candidate does not own the completed seal
+    assert_eq!(unbound(&roots, &backends).await, candidate);
+    let run = roots.run_idle(&["--format", "json", "apply"], &backends).await;
+    refused(&run, 1, "spec-legacy");
+    assert_eq!(roots.git.result(&repo), sealed);
+
+    // the head holds the same documents over a parent, with no branch
     let forged = roots.git.forged(&repo, Some(&sealed), "Copy the specification");
     roots.git.run(&repo, &["reset", "--quiet", "--hard", &forged]);
     roots.git.run(&repo, &["branch", "-D", BRANCH]);
-    assert_eq!(unbound(&roots, &backends).await, candidate, "the same candidate");
-
     let run = roots.run_idle(&["--format", "json", "apply"], &backends).await;
 
     refused(&run, 1, "spec-legacy");
@@ -884,28 +892,44 @@ async fn checkout_diverged() {
              branch `{BRANCH}` is at `{tip}`"
         ),
     );
-    assert_hint(&envelope, "integrate `emery/<target>` and your branch");
+    assert_hint(&envelope, "integrate `emery/<target>` and the reported checkout commit");
     let shown = roots.run_idle(&["show", "spec"], &backends).await;
     assert_ok(&shown);
 
     // both lines integrated, the merge selected, the run builds nothing new
     roots.git.run(&repo, &["merge", "--quiet", "--no-edit", BRANCH]);
     let merged = roots.git.head(&repo);
+    assert_eq!(roots.git.run(&repo, &["rev-parse", "HEAD^2"]), tip);
     roots.git.run(&repo, &["update-ref", &format!("refs/heads/{BRANCH}"), &merged, &tip]);
-    let model = building();
-    let run = roots.run(&["build"], &backends, &model).await;
+    let run = roots.run_idle(&["build"], &backends).await;
     assert_ok(&run);
-    model.assert_exhausted();
+    assert!(run.stdout.contains("\n  resumed: SLICE-001\n"), "{}", run.stdout);
     assert!(run.stdout.contains(&format!("\n  base {merged}\n")), "{}", run.stdout);
-    assert_ne!(roots.git.result(&repo), tip);
+    assert_eq!(roots.git.result(&repo), merged);
     assert_eq!(roots.git.run(&repo, &["rev-list", "--max-parents=0", BRANCH]), sealed);
+}
+
+#[tokio::test]
+async fn orphan_with_result() {
+    let (roots, backends, _, _) = built().await;
+    let repo = roots.repo();
+    let result = roots.git.result(&repo);
+    roots.git.run(&repo, &["switch", "--orphan", "empty"]);
+
+    assert_ok(&roots.run_idle(&["show", "spec"], &backends).await);
+    let run = roots.run_idle(&["build"], &backends).await;
+    assert_ok(&run);
+    assert!(run.stdout.contains("\n  resumed: SLICE-001\n"), "{}", run.stdout);
+    assert_eq!(roots.git.result(&repo), result);
+    assert_eq!(roots.git.run(&repo, &["symbolic-ref", "HEAD"]), "refs/heads/empty");
+    assert!(!roots.git.branches(&repo).contains(&"empty".to_owned()));
 }
 
 // A target holding a grammar 10 revision is not new however much of its
 // history Emery wrote: its seal, a build's slice trailers, and a verify that
 // passed are no evidence of a grammar 11 pair, so a further `specify` is
 // refused `spec-legacy` before any adapter loads, naming the revision, and
-// the hint names the pair to write rather than starting over.
+// the hint keeps the target amendable.
 #[tokio::test]
 async fn specify_over_built() {
     let (roots, backends, first, sealed) = built().await;
@@ -929,7 +953,7 @@ async fn specify_over_built() {
                 "result branch `{BRANCH}` at `{built_head}` holds grammar 10 revision `{first}`"
             ),
         );
-        assert_hint(&envelope, "write a grammar 11 pair");
+        assert_hint(&envelope, "emery amend");
         assert!(!envelope["hint"].as_str().unwrap_or("").contains("--fresh"), "{envelope}");
     }
     assert_eq!(roots.git.result(&repo), built_head, "the branch stands");
@@ -1282,7 +1306,7 @@ async fn show_spec_mismatch() {
         &format!("`spec/` at commit `{edited}` holds documents that read as no revision ("),
     );
     assert_message(&envelope, "edited or merged by hand");
-    assert_hint(&envelope, "git checkout <branch> -- spec/");
+    assert_hint(&envelope, "git restore --source=<good-commit>");
     let run = roots.run_idle(&["--format", "json", "build"], &backends).await;
     refused(&run, 1, "spec-mismatch");
 
@@ -1358,6 +1382,7 @@ async fn checkout_unmanaged() {
         ),
     );
     assert_hint(&envelope, "name a new target");
+    assert_hint(&envelope, "git branch emery/<target> origin/emery/<target>");
 
     let model = specifying();
     let run = roots.run(&["specify", SOURCE], &backends, &model).await;
@@ -2263,6 +2288,59 @@ async fn build_brownfield() {
     );
     assert_eq!(roots.git.run(&clone, &["rev-parse", "refs/heads/emery/shop"]), head);
     assert_eq!(roots.git.branches(&origin), ["emery/shop", "main"], "still nothing is pushed");
+}
+
+#[tokio::test]
+async fn empty_remote_target() {
+    let roots = Roots::new();
+    let remote = roots.git.root.path().join("empty.git");
+    roots.git.run(roots.git.root.path(), &["init", "--quiet", "--bare", "empty.git"]);
+    roots.project.write(
+        "emery.toml",
+        format!(
+            "[target]\nname = \"shop\"\nadapter = \"{TARGET}\"\nrepository = \"file://{}\"\n",
+            remote.display()
+        ),
+    );
+    let backends = roots.backends().await;
+    let run = roots.run_idle(&["--format", "json", "specify", SOURCE, "--config"], &backends).await;
+    let envelope = refused(&run, 2, "revision-not-found");
+    assert_message(&envelope, "has no `origin/HEAD`");
+    assert_hint(&envelope, "for a new specification omit `repository`");
+    assert_eq!(roots.git.branches(&remote), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn build_from_published_result() {
+    let (roots, backends, _, _) = built().await;
+    let origin = roots.repo();
+    let tip = roots.git.result(&origin);
+    roots.git.run(&origin, &["merge", "--ff-only", BRANCH]);
+    roots.project.write(
+        "emery.toml",
+        format!(
+            "[target]\nname = \"shop\"\nadapter = \"{TARGET}\"\nrepository = \"file://{}\"\n",
+            origin.display()
+        ),
+    );
+    let clone = roots.project.path().join(".emery/vcs/repos/shop");
+    assert!(!clone.exists());
+    let run = roots.run_idle(&["build"], &backends).await;
+    assert_ok(&run);
+    assert!(run.stdout.contains("\n  resumed: SLICE-001\n"), "{}", run.stdout);
+    assert_eq!(roots.git.run(&clone, &["rev-parse", "refs/heads/emery/shop"]), tip);
+
+    fs::write(origin.join("notes.md"), "published later\n").expect("writing the note");
+    let ahead = roots.git.committed(&origin, "notes.md", "published");
+    let run = roots.run_idle(&["--format", "json", "build"], &backends).await;
+    let envelope = refused(&run, 1, "checkout-ahead");
+    assert_eq!(roots.git.head(&clone), tip);
+    assert_message(
+        &envelope,
+        &format!("`origin/HEAD` of `./.emery/vcs/repos/shop` is at `{ahead}`"),
+    );
+    assert_hint(&envelope, "in the named repository");
+    assert_hint(&envelope, "git diff <result> <commit>");
 }
 
 // A `[target]` naming no repository seals the revision into one the engine

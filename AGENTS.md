@@ -2,7 +2,7 @@
 
 A Rust workspace producing the `emery` binary:
 
-- `emery specify <adapter>...` extracts typed claims from source adapters, derives requirements under authority rank, drafts a specification, a design, and a build plan of logical parts, and stages them as one content-addressed candidate. `--apply` also seals it. A run naming a target bootstraps a new one only: a repository that is absent or has no commit.
+- `emery specify <adapter>...` extracts typed claims from source adapters, derives requirements under authority rank, drafts a specification, a design, and a build plan of logical parts, and stages them as one content-addressed candidate. `--apply` also seals it. A run naming a target bootstraps an absent or empty Emery-managed repository only; omit `[target] repository`.
 - `emery apply` seals the staged candidate or amendment as the current revision: one commit in the target's repository holding `spec/`, on the target's result branch `emery/<target>`.
 - `emery build [<adapter>]` cuts the current plan's parts into budget-sized slices (`--budget` / `[target] budget` / adapter metadata) and builds them in waves through one target adapter. Each slice is built in its own working copy and merged under the adapter's merge rules, with conflicts resolved by the model. Each wave is verified and moves the result branch, so a re-run resumes by committed requirements.
 - `emery show <spec|design|plan|schedule|amendment> [--staged] [--budget <N>]` prints a Markdown projection of the current revision, the build schedule cut from its plan, the staged candidate, or the staged amendment.
@@ -93,7 +93,7 @@ Comments follow the conventions `std`, `serde`, and `tokio` converge on: docs st
 - Tests drive the public boundary over strict scripted doubles, scripting exactly the exchanges a run consumes. Never private internals, the operator's filesystem, a network, or a live model. A test fn names the scenario (`gen_spec`, `no_sources`), never the outcome.
 - Every CLI-reachable behaviour lives in root `tests/`, driving `tests/support::Provider::cli` over a precompiled engine guest and scripted adapter components (`crates/test-programs`) through `omnia_test::host`, asserting the exit code, the envelope, scripted storage, and the recorded version-control calls. JSON failures on stderr may follow log lines; parse with `support::envelope_bytes`.
 - The SDK's integration suites use the same component rung: `crates/test-programs` drivers (`sdk_extract`, `sdk_survey`, `sdk_build`, `sdk_verify`) over `crates/sdk/tests/support`.
-- The adapter boundary (store, fetch, pin, loader refusals, real components) and the repository boundary (commits, labels, clones, dirty checkouts) are asserted in `tests/runtime.rs` under the real runtime, with a hermetic git as the oracle.
+- The adapter boundary (store, fetch, pin, loader refusals, real components) and the repository boundary (commits, result branches, clones, dirty checkouts) are asserted in `tests/runtime.rs` under the real runtime, with a hermetic git as the oracle.
 - Crate suites survive only for independent library contracts (`sdk`, `prose`); unit tests only for CLI-unreachable branches.
 
 ## Commands

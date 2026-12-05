@@ -12,7 +12,7 @@ use std::fmt;
 pub use emery_adapter::SPECIFICATION;
 use emery_adapter::target::{MergeRule, MergeStrategy};
 use emery_adapter::{SKIP_DIRS, is_kebab};
-use omnia_sdk::vcs::{self, Change, LogEntry, Rule, Strategy, Unmerged, Workspace};
+use omnia_sdk::vcs::{self, Change, Rule, Strategy, Unmerged, Workspace};
 use omnia_sdk::{Error, ErrorKind, bad_gateway, bad_request, server_error};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -233,24 +233,6 @@ impl fmt::Display for Message {
             wave = self.wave,
         )
     }
-}
-
-// Adds to `merged` the requirements `revision`'s slices merged along
-// `entries`, newest first, up to the commit that sealed `revision`; whether
-// that seal was among them.
-fn gather(entries: &[LogEntry], revision: &str, merged: &mut BTreeSet<ReqId>) -> bool {
-    for entry in entries {
-        if RevisionMessage::parse(&entry.message).is_some_and(|sealed| sealed.revision == revision)
-        {
-            return true;
-        }
-        if let Some(message) = Message::parse(&entry.message)
-            && message.revision == revision
-        {
-            merged.extend(message.requirements);
-        }
-    }
-    false
 }
 
 /// The message a revision is sealed under in the repository its specification lives in.
@@ -496,6 +478,12 @@ impl SourceClone {
 
 async fn resolve_at(at: &str, subject: Subject<'_>, revision: &str) -> Result<String, Error> {
     let workspace = subject.open(at).await?;
+    resolve_in(&workspace, subject, revision).await
+}
+
+async fn resolve_in(
+    workspace: &Workspace, subject: Subject<'_>, revision: &str,
+) -> Result<String, Error> {
     workspace
         .resolve(revision.to_owned())
         .await
@@ -746,23 +734,42 @@ impl BuildRepo {
     ///   reached, or wants credentials.
     /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when the capability fails otherwise.
     pub async fn head(&self) -> Result<Option<String>, Error> {
-        match self {
-            Self::Project => {
-                self.open().await?.head().await.map_err(|error| self.subject().refusal(error))
-            }
+        Ok(self.at_head().await?.and_then(|(_, head)| head))
+    }
+
+    // An unborn checkout can coexist with a result branch (git switch
+    // --orphan). Only an absent repository implies that both refs are absent.
+    pub(crate) async fn refs(
+        &self, branch: &str,
+    ) -> Result<(Option<String>, Option<String>), Error> {
+        let Some((workspace, head)) = self.at_head().await? else {
+            return Ok((None, None));
+        };
+        let result = workspace
+            .bookmark(branch.to_owned())
+            .await
+            .map_err(|error| self.subject().refusal(error))?;
+        Ok((head, result))
+    }
+
+    async fn at_head(&self) -> Result<Option<(Workspace, Option<String>)>, Error> {
+        let workspace = match self {
+            Self::Project => self.open().await?,
             Self::Target { name, url: Some(url) } => {
                 let at = target_path(name);
                 ensure(url, &at).await?;
-                resolve_at(&at, Subject::Repository(url), DEFAULT_BRANCH).await.map(Some)
+                let workspace = Subject::Repository(url).open(&at).await?;
+                let head = resolve_in(&workspace, Subject::Repository(url), DEFAULT_BRANCH).await?;
+                return Ok(Some((workspace, Some(head))));
             }
             Self::Target { name, url: None } => match vcs::open(&target_path(name)).await {
-                Err(error) if is_not_found(&error) => Ok(None),
-                Err(error) => Err(self.subject().refusal(error)),
-                Ok(workspace) => {
-                    workspace.head().await.map_err(|error| self.subject().refusal(error))
-                }
+                Err(error) if is_not_found(&error) => return Ok(None),
+                Err(error) => return Err(self.subject().refusal(error)),
+                Ok(workspace) => workspace,
             },
-        }
+        };
+        let head = workspace.head().await.map_err(|error| self.subject().refusal(error))?;
+        Ok(Some((workspace, head)))
     }
 
     /// Holds `head`, the commit the repository stands at, as the one a build starts from.
@@ -806,46 +813,29 @@ impl BuildRepo {
         }
     }
 
-    /// The requirements of `revision` merged on the first-parent chain from `tip` back to the commit that sealed it.
+    /// The requirements of `revision` already integrated into the selected commit's history.
     ///
-    /// The chain above `head`, the commit the repository stands at, is read
-    /// at once. Where the seal is not on it, as when the checkout stands at
-    /// `tip` or between the seal and `tip`, the chain is read on beneath
-    /// `head` in strides, down to the seal or the repository's root commit,
-    /// which no slice is, so the requirements are those of the whole chain
-    /// above the seal. The requirements are read from the [`Message`]s a build
-    /// sealed along the chain; a commit a build did not write, or one of
-    /// another revision, is passed over, so a chain naming none builds every
-    /// slice from `tip`.
+    /// An operator's merge can bring in a result through any parent. Each
+    /// line ends at its revision seal or its root. A slice merge's own
+    /// [`Message`] records its requirements; its temporary side branch is
+    /// not independent evidence of progress.
     ///
     /// # Errors
     ///
     /// Returns [`omnia_sdk::ErrorKind::NotFound`] with code `revision-not-found` when the
-    /// repository holds no `tip` or no `head`, and [`omnia_sdk::ErrorKind::ServerError`]
+    /// repository holds no selected commit, and [`omnia_sdk::ErrorKind::ServerError`]
     /// when a stride of the chain reads no commit or the capability fails otherwise.
-    pub async fn merged_over(
-        &self, tip: &str, head: &str, revision: &str,
-    ) -> Result<BTreeSet<ReqId>, Error> {
+    pub async fn merged_over(&self, tip: &str, revision: &str) -> Result<BTreeSet<ReqId>, Error> {
         let workspace = self.open().await?;
         let mut merged = BTreeSet::new();
-
-        // the chain above the head, in one read
-        let mut sealed = if tip == head {
-            false
-        } else {
-            let entries = workspace
-                .log_all(tip, Some(head))
-                .await
-                .map_err(|error| self.subject().refusal(error))?;
-            gather(&entries, revision, &mut merged)
-        };
-
-        // the chain at and beneath the head, a stride at a time, down to the
-        // seal or the root
-        let mut at = head.to_owned();
-        while !sealed {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![tip.to_owned()];
+        'history: while let Some(at) = pending.pop() {
+            if seen.contains(&at) {
+                continue;
+            }
             let Some(below) = self.beneath(&workspace, &at).await? else {
-                break;
+                continue;
             };
             let entries = workspace
                 .log_all(&at, Some(&below))
@@ -857,14 +847,31 @@ impl BuildRepo {
                     self.path()
                 ));
             }
-            sealed = gather(&entries, revision, &mut merged);
-            at = below;
+            for entry in entries {
+                if !seen.insert(entry.id.clone())
+                    || RevisionMessage::parse(&entry.message).is_some()
+                {
+                    continue 'history;
+                }
+                if let Some(slice) = Message::parse(&entry.message) {
+                    if slice.revision == revision {
+                        merged.extend(slice.requirements);
+                    }
+                    continue;
+                }
+                for n in 2.. {
+                    let parent = workspace
+                        .resolve(format!("{}^{n}", entry.id))
+                        .await
+                        .map_err(|error| self.subject().refusal(error))?;
+                    let Some(parent) = parent else { break };
+                    pending.push(parent);
+                }
+            }
+            pending.push(below);
         }
         if merged.is_empty() {
-            tracing::info!(
-                tip,
-                "the result branch holds no slice of this revision; every slice builds from it"
-            );
+            tracing::info!(tip, "the selected commit holds no merged slice of this revision");
         }
         Ok(merged)
     }

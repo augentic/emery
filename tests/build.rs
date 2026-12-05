@@ -353,7 +353,7 @@ fn resumed_from(base: &str, tip: &str) -> Vec<String> {
         format!("descends . {base} {tip}"),
     ];
     calls.extend(read_revision(".", tip));
-    calls.extend(["pending .".to_owned(), format!("log . {tip} {base}")]);
+    calls.extend(["pending .".to_owned(), format!("resolve . {tip}~64")]);
     calls
 }
 
@@ -558,6 +558,7 @@ async fn build_waves() {
         "{envelope}"
     );
 
+    let (provider, _) = wide();
     script_heads(&provider, ".", BASE);
     for slice in [AUTHENTICATION, WIDE_ORDERS, WIDE_SESSIONS] {
         wrote(&provider, slice);
@@ -691,9 +692,11 @@ async fn conflict_resumed_wave() {
     let id = seed(&provider.files, SPEC, DESIGN, WIDE_PLAN);
     let copy = worktree("SLICE-002");
     provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
-    provider.vcs.logs.script(
+    provider.vcs.history(
         ".",
-        Ok(vec![
+        LABELLED,
+        HEAD,
+        &[
             entry(
                 "w1",
                 &format!(
@@ -706,7 +709,7 @@ async fn conflict_resumed_wave() {
                 &message(&id, WIDE_ORDERS, "REQ-003, REQ-004", "REQ-003, REQ-004", HEAD, 1),
             ),
             entry("m:SLICE-001", &message(&id, AUTHENTICATION, "REQ-001", "REQ-001", HEAD, 1)),
-        ]),
+        ],
     );
     provider.vcs.merges.script(INTEGRATION, Ok(conflicted(&["src/lib.rs"])));
     changed(&provider, "SLICE-002", &[("src/lib.rs", ChangeKind::Modified)]);
@@ -733,13 +736,12 @@ async fn conflict_resumed_wave() {
 
 // Scripts the integration working copy an earlier run left sitting on
 // `STAGED`, its first-parent chain back to the head holding `entries`.
-fn staged(provider: &Provider, entries: Vec<Entry>) {
+fn staged(provider: &Provider, entries: &[Entry]) {
     provider.vcs.adds.script(INTEGRATION, Err(Error::Exists(INTEGRATION.to_owned())));
     for _ in 0..8 {
         provider.vcs.heads.script(INTEGRATION, Ok(STAGED.to_owned()));
     }
-    provider.vcs.descends.script(".", Ok(true));
-    provider.vcs.logs.script(".", Ok(entries));
+    provider.vcs.history(".", STAGED, HEAD, entries);
 }
 
 // The exchange that reads the integration copy an earlier run left and cuts
@@ -779,13 +781,13 @@ async fn conflict_staged_higher() {
 
     staged(
         &provider,
-        vec![entry(
+        &[entry(
             "m:SLICE-003",
             &message(&id, WIDE_ORDERS, "REQ-003, REQ-004", "REQ-003, REQ-004", HEAD, 1),
         )],
     );
     script_heads(&provider, ".", BASE);
-    provider.vcs.logs.script(".", Ok(vec![]));
+    provider.vcs.history(".", HEAD, BASE, &[entry(HEAD, "base")]);
     provider.vcs.merges.script(INTEGRATION, Ok(conflicted(&["src/lib.rs"])));
     changed(
         &provider,
@@ -1400,15 +1402,15 @@ async fn build_bad_verdict() {
 async fn build_resumed() {
     let (provider, id) = wide();
     provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
-    provider.vcs.logs.script(
-        ".",
-        Ok(vec![
+    provider.vcs.history(
+        ".", LABELLED, HEAD,
+        &[
             entry("w1", &format!("Wave 1 verified\n\nRevision: {id}\nAdapter: {BUILDER}\nSlices: SLICE-001, SLICE-003")),
             entry("m:SLICE-003", &message(&id, WIDE_ORDERS, "REQ-003, REQ-004", "REQ-003, REQ-004", HEAD, 1)),
             entry("m:SLICE-001", &message(&id, AUTHENTICATION, "REQ-001", "REQ-001", HEAD, 1)),
             entry("m:SLICE-002", &message("other-revision", WIDE_SESSIONS, "REQ-002", "REQ-002", HEAD, 2)),
             entry("c0ffee", "Merge branch 'feature'"),
-        ]),
+        ],
     );
 
     let resp =
@@ -1433,15 +1435,17 @@ async fn build_resumed() {
     assert_eq!(envelope["head"], HEAD, "{envelope}");
 
     provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
-    provider.vcs.logs.script(
+    provider.vcs.history(
         ".",
-        Ok(vec![
+        LABELLED,
+        HEAD,
+        &[
             entry(
                 "m:SLICE-003",
                 &message(&id, WIDE_ORDERS, "REQ-003, REQ-004", "REQ-003, REQ-004", HEAD, 1),
             ),
             entry("m:SLICE-001", &message(&id, AUTHENTICATION, "REQ-001", "REQ-001", HEAD, 1)),
-        ]),
+        ],
     );
     wrote(&provider, WIDE_SESSIONS);
     let resp = cli_ok(&provider, &["emery", "build", "--config", PROJECT_CONFIG]).await;
@@ -1467,26 +1471,21 @@ async fn build_resumed() {
 async fn build_resumed_beneath() {
     let (provider, id) = wide();
     provider.vcs.labelleds.script(".", Ok(HEAD.to_owned()));
-    // `HEAD~64`, `s1~64`, `s2~64` beneath the root, and `s2~32`
-    provider.vcs.resolves.script(".", Ok("s1".to_owned()));
-    provider.vcs.resolves.script(".", Ok("s2".to_owned()));
-    provider.vcs.resolves.script(".", Err(Error::NotFound("s2~64".to_owned())));
-    provider.vcs.resolves.script(".", Ok("s3".to_owned()));
-    provider.vcs.logs.script(
+    let mut chain: Vec<_> = (0..160).map(|i| entry(&format!("c{i}"), "notes")).collect();
+    chain[0].message = message(&id, WIDE_ORDERS, "REQ-003, REQ-004", "REQ-003, REQ-004", HEAD, 1);
+    chain[131].message = format!("Revision {id}\n\nRevision: {id}");
+    chain[132].message = message(&id, WIDE_SESSIONS, "REQ-002", "REQ-002", HEAD, 1);
+    provider.vcs.history(".", HEAD, "root", &chain);
+    provider.vcs.commit_with_parents(
         ".",
-        Ok(vec![entry(
-            "m:SLICE-003",
-            &message(&id, WIDE_ORDERS, "REQ-003, REQ-004", "REQ-003, REQ-004", HEAD, 1),
-        )]),
+        &entry("c130", "integrate three lines"),
+        &["c131", "notes", "built"],
     );
-    provider.vcs.logs.script(".", Ok(vec![entry("c0ffee", "Merge branch 'feature'")]));
-    provider.vcs.logs.script(
+    provider.vcs.commit_with_parents(".", &entry("notes", "notes"), &["c131"]);
+    provider.vcs.commit_with_parents(
         ".",
-        Ok(vec![
-            entry("m:SLICE-001", &message(&id, AUTHENTICATION, "REQ-001", "REQ-001", HEAD, 1)),
-            entry("sealed", &format!("Revision {id}\n\nRevision: {id}")),
-            entry("m:SLICE-002", &message(&id, WIDE_SESSIONS, "REQ-002", "REQ-002", HEAD, 1)),
-        ]),
+        &entry("built", &message(&id, AUTHENTICATION, "REQ-001", "REQ-001", HEAD, 1)),
+        &["c131"],
     );
 
     let resp =
@@ -1503,30 +1502,36 @@ async fn build_resumed_beneath() {
     provider.vcs.assert_subsequence(
         &[
             format!("resolve . {HEAD}~64"),
-            format!("log . {HEAD} s1"),
-            "resolve . s1~64".to_owned(),
-            "log . s1 s2".to_owned(),
-            "resolve . s2~64".to_owned(),
-            "resolve . s2~32".to_owned(),
-            "log . s2 s3".to_owned(),
+            format!("log . {HEAD} c64"),
+            "log . c64 c128".to_owned(),
+            "resolve . c128~64".to_owned(),
+            "resolve . c128~32".to_owned(),
+            "log . c128 root".to_owned(),
         ],
         "the chain beneath the tip, a stride a read, down to the seal",
     );
     assert!(
-        !provider.vcs.calls().iter().any(|call| call.starts_with("resolve . s3~")),
+        !provider.vcs.calls().iter().any(|call| call.starts_with("resolve . root~")),
         "nothing is read beneath the seal: {:?}",
         provider.vcs.calls()
     );
+}
 
-    // a stride that reads no commit
-    let (provider, _) = wide();
-    provider.vcs.labelleds.script(".", Ok(HEAD.to_owned()));
-    provider.vcs.resolves.script(".", Ok("s1".to_owned()));
-    provider.vcs.logs.script(".", Ok(Vec::new()));
-    let envelope =
-        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 3, "server_error").await;
-    assert_message(&envelope, &format!("read no commit from `{HEAD}` back to `s1`"));
-    assert!(provider.target.verifies().is_empty(), "nothing is built");
+#[tokio::test]
+async fn empty_history_range() {
+    // A known nonempty range, above or below the checkout, cannot be skipped.
+    for (tip, base) in [(LABELLED, HEAD), (HEAD, "below")] {
+        let (provider, _) = wide();
+        provider.vcs.labelleds.script(".", Ok(tip.to_owned()));
+        provider.vcs.history(".", tip, base, &[entry(tip, "merged")]);
+        provider.vcs.logs.script(&format!(". {tip} {base}"), Ok(Vec::new()));
+        let envelope =
+            fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 3, "server_error")
+                .await;
+        assert_message(&envelope, &format!("read no commit from `{tip}` back to `{base}`"));
+        assert!(dispatched(&provider).is_empty(), "no slice is rebuilt");
+        assert!(provider.target.verifies().is_empty(), "no wave is verified");
+    }
 }
 
 // A label recording every slice leaves nothing to build: no slice is
@@ -1536,15 +1541,17 @@ async fn build_resumed_beneath() {
 async fn build_resumed_complete() {
     let (provider, id) = planned();
     provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
-    provider.vcs.logs.script(
+    provider.vcs.history(
         ".",
-        Ok(vec![
+        LABELLED,
+        HEAD,
+        &[
             entry("m:SLICE-002", &message(&id, ORDERS, "REQ-003, REQ-004", "REQ-003", HEAD, 2)),
             entry(
                 "m:SLICE-001",
                 &message(&id, AUTHENTICATION, "REQ-001, REQ-002", "REQ-001, REQ-002", HEAD, 1),
             ),
-        ]),
+        ],
     );
 
     let resp = cli_ok(&provider, &["emery", "build", "--config", PROJECT_CONFIG]).await;
@@ -1577,16 +1584,18 @@ async fn build_candidate_staged() {
     // two runs, text then JSON, each resumed complete
     for _ in 0..2 {
         provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
-        provider.vcs.logs.script(
+        provider.vcs.history(
             ".",
-            Ok(vec![
+            LABELLED,
+            HEAD,
+            &[
                 entry("m:SLICE-002", &message(&id, ORDERS, "REQ-003, REQ-004", "REQ-003", HEAD, 2)),
                 entry(
                     "m:SLICE-001",
                     &message(&id, AUTHENTICATION, "REQ-001, REQ-002", "REQ-001, REQ-002", HEAD, 1),
                 ),
                 entry("sealed", &format!("Revision {id}\n\nRevision: {id}")),
-            ]),
+            ],
         );
     }
     let before = provider.storage.snapshot().await;
@@ -1625,16 +1634,18 @@ async fn build_amendment_staged() {
     let amendment = stage_amendment(&provider.storage, AMENDMENT).await;
     for _ in 0..2 {
         provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
-        provider.vcs.logs.script(
+        provider.vcs.history(
             ".",
-            Ok(vec![
+            LABELLED,
+            HEAD,
+            &[
                 entry("m:SLICE-002", &message(&id, ORDERS, "REQ-003, REQ-004", "REQ-003", HEAD, 2)),
                 entry(
                     "m:SLICE-001",
                     &message(&id, AUTHENTICATION, "REQ-001, REQ-002", "REQ-001, REQ-002", HEAD, 1),
                 ),
                 entry("sealed", &format!("Revision {id}\n\nRevision: {id}")),
-            ]),
+            ],
         );
     }
     let before = provider.storage.snapshot().await;
@@ -1670,8 +1681,12 @@ async fn build_amendment_staged() {
 #[tokio::test]
 async fn build_checkout_ahead() {
     for (answers, code, hint) in [
-        ([false, true], "checkout-ahead", "verify `HEAD` read-only"),
-        ([false, false], "checkout-diverged", "integrate `emery/<target>` and your branch"),
+        ([false, true], "checkout-ahead", "git diff <result> <commit>"),
+        (
+            [false, false],
+            "checkout-diverged",
+            "integrate `emery/<target>` and the reported checkout commit",
+        ),
     ] {
         let (provider, _) = planned();
         provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
@@ -1707,15 +1722,17 @@ async fn build_checkout_ahead() {
 async fn build_resumed_empty() {
     let (provider, _) = planned();
     provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
-    provider.vcs.logs.script(
+    provider.vcs.history(
         ".",
-        Ok(vec![
+        LABELLED,
+        HEAD,
+        &[
             entry("c0ffee", "Merge branch 'feature'"),
             entry(
                 "m:SLICE-001",
                 &message("other-revision", AUTHENTICATION, "REQ-001", "REQ-001", HEAD, 1),
             ),
-        ]),
+        ],
     );
 
     let resp =
@@ -1758,7 +1775,7 @@ async fn build_resumed_staged() {
             entry("m:SLICE-001", &message(&id, AUTHENTICATION, "REQ-001", "REQ-001", HEAD, 1)),
         ]
     };
-    staged(&provider, chain());
+    staged(&provider, &chain());
     wrote(&provider, WIDE_SESSIONS);
 
     let resp =
@@ -1810,7 +1827,7 @@ async fn build_resumed_staged() {
 
     // the same run again in text, the branch the first one moved deleted
     provider.vcs.labelleds.script(".", Err(Error::NotFound(BRANCH.to_owned())));
-    staged(&provider, chain());
+    staged(&provider, &chain());
     wrote(&provider, WIDE_SESSIONS);
     let resp = cli_ok(&provider, &["emery", "build", "--config", PROJECT_CONFIG]).await;
     let stdout = String::from_utf8_lossy(&resp.stdout);
@@ -1870,7 +1887,7 @@ async fn resume_staged_sibling() {
     provider.vcs.pending.script(INTEGRATION, Ok(vec![]));
     staged(
         &provider,
-        vec![entry("m:SLICE-001", &message(&id, AUTHENTICATION, "REQ-001", "REQ-001", HEAD, 1))],
+        &[entry("m:SLICE-001", &message(&id, AUTHENTICATION, "REQ-001", "REQ-001", HEAD, 1))],
     );
     wrote(&provider, WIDE_ORDERS);
     wrote(&provider, WIDE_SESSIONS);
@@ -1964,7 +1981,7 @@ async fn stale_other_revision() {
     let (provider, id) = planned();
     staged(
         &provider,
-        vec![
+        &[
             entry("m:SLICE-002", &message(&id, ORDERS, "REQ-003, REQ-004", "REQ-003", HEAD, 2)),
             entry(
                 "m:SLICE-001",
@@ -1991,7 +2008,7 @@ async fn stale_other_revision() {
     // a chain that seals no slice
     staged(
         &provider,
-        vec![entry(
+        &[entry(
             "w1",
             &format!("Wave 1 verified\n\nRevision: {id}\nAdapter: {BUILDER}\nSlices: SLICE-001"),
         )],
@@ -2080,6 +2097,7 @@ repository = \"{REMOTE_URL}\"
     assert_eq!(roots, [worktree("SLICE-001"), worktree("SLICE-002")]);
 
     // the next run finds the clone and fetches
+    provider.vcs.history(TARGET_REPO, HEAD, "origin/HEAD-commit", &[entry(HEAD, "built")]);
     provider.vcs.clones.script(TARGET_REPO, Err(Error::Exists(TARGET_REPO.to_owned())));
     cli_ok(&provider, &["emery", "build", "--config", &config]).await;
     let calls = provider.vcs.calls();
@@ -2424,6 +2442,7 @@ async fn build_no_revision() {
 #[tokio::test]
 async fn build_result_current() {
     let (provider, _) = planned();
+    provider.vcs.history(".", LABELLED, HEAD, &[entry(LABELLED, "notes")]);
     provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
     let before = provider.storage.snapshot().await;
 
@@ -2461,7 +2480,9 @@ async fn build_spec_mismatch() {
         &format!("`spec/` at commit `{LABELLED}` holds documents that read as no revision"),
     );
     assert!(
-        envelope["hint"].as_str().is_some_and(|hint| hint.contains("git checkout <branch>")),
+        envelope["hint"]
+            .as_str()
+            .is_some_and(|hint| hint.contains("git restore --source=<good-commit>")),
         "{envelope}"
     );
     assert!(provider.target.calls().is_empty(), "no slice is dispatched");
@@ -2556,6 +2577,7 @@ async fn build_base_not_sealed() {
     assert_eq!(provider.target.calls().len(), 2);
 
     // a repository with no commit yet holds no revision either
+    let provider = Provider::idle();
     for _ in 0..8 {
         provider.vcs.heads.script(".", Err(Error::NotFound("HEAD".to_owned())));
     }
@@ -2567,8 +2589,8 @@ async fn build_base_not_sealed() {
         "no specification revision is current for target `builder`: `.` has no commit",
     );
     assert!(
-        provider.vcs.calls().iter().rev().any(|call| call == "head ."),
-        "nothing is cut past the head check"
+        !provider.vcs.calls().iter().any(|call| call.starts_with("add ")),
+        "neither ref names a commit to read"
     );
 }
 
@@ -2633,12 +2655,14 @@ async fn build_laid() {
     assert_eq!(provider.target.calls().len(), 2, "every slice builds");
 
     // an adapter whose layout holds a `.gitignore` is given none
+    let (provider, _) = planned();
     init_target_repo(&provider, TARGET_REPO);
     initialised(&provider, &[".gitignore", "Cargo.toml"]);
     cli_ok(&provider, &["emery", "build", BUILDER]).await;
-    assert_eq!(provider.vcs.messages()[3], "Initialise");
+    assert_eq!(provider.vcs.messages()[0], "Initialise");
 
     // so is one whose tree already holds one
+    let (provider, _) = planned();
     init_target_repo(&provider, TARGET_REPO);
     provider.files.lists(INTEGRATION, ".", &[(".gitignore", EntryKind::File)]);
     initialised(&provider, &["Cargo.toml"]);
@@ -2712,6 +2736,7 @@ async fn build_initialised() {
         "the engine writes nothing in a repository it holds"
     );
 
+    provider.vcs.labelleds.script(TARGET_REPO, Err(Error::NotFound(BRANCH.to_owned())));
     provider.vcs.clones.script(TARGET_REPO, Err(Error::Exists(TARGET_REPO.to_owned())));
     provider.vcs.resolves.script(TARGET_REPO, Ok(BASE.to_owned()));
     initialised(&provider, &["src/lib.rs", "Cargo.toml"]);
@@ -2759,12 +2784,14 @@ async fn build_laid_resumed() {
     let (provider, id) = planned();
     init_target_repo(&provider, TARGET_REPO);
     provider.vcs.labelleds.script(TARGET_REPO, Ok(LABELLED.to_owned()));
-    provider.vcs.logs.script(
+    provider.vcs.history(
         TARGET_REPO,
-        Ok(vec![entry(
+        LABELLED,
+        BASE,
+        &[entry(
             "m:SLICE-001",
             &message(&id, AUTHENTICATION, "REQ-001, REQ-002", "REQ-001, REQ-002", HEAD, 1),
-        )]),
+        )],
     );
 
     let resp = cli_ok(&provider, &["emery", "--format", "json", "build", BUILDER]).await;
@@ -2799,7 +2826,7 @@ async fn build_repository_missing() {
         fail(&provider, &["emery", "build", "--config", &config], 2, "revision-not-found").await;
     assert_message(&envelope, &format!("repository `{REMOTE_URL}` has no `origin/HEAD`"));
     assert!(
-        envelope["hint"].as_str().is_some_and(|hint| hint.contains(".emery/vcs/repos/<name>")),
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("remote has a default branch")),
         "{envelope}"
     );
     assert!(provider.target.calls().is_empty(), "no slice is dispatched");
@@ -3855,9 +3882,11 @@ async fn budget_flag_precedence() {
 async fn resume_requirements() {
     let (provider, id) = budgeted_revision(&[("a", 3, None), ("b", 3, None), ("c", 3, None)]);
     provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
-    provider.vcs.logs.script(
+    provider.vcs.history(
         ".",
-        Ok(vec![
+        LABELLED,
+        HEAD,
+        &[
             entry(
                 "m:SLICE-003",
                 &message(
@@ -3881,7 +3910,7 @@ async fn resume_requirements() {
                 ),
             ),
             entry("m:SLICE-001", &message(&id, AUTHENTICATION, "REQ-001", "REQ-001", HEAD, 1)),
-        ]),
+        ],
     );
 
     let resp = cli_ok(
@@ -3924,9 +3953,11 @@ async fn resume_budget_change() {
         ("j", 1, None),
     ]);
     provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
-    provider.vcs.logs.script(
+    provider.vcs.history(
         ".",
-        Ok(vec![
+        LABELLED,
+        HEAD,
+        &[
             entry(
                 "m:SLICE-002",
                 &message(
@@ -3939,7 +3970,7 @@ async fn resume_budget_change() {
                 ),
             ),
             entry("m:SLICE-001", &message(&id, AUTHENTICATION, "REQ-001", "REQ-001", HEAD, 1)),
-        ]),
+        ],
     );
 
     let resp = cli_ok(

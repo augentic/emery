@@ -3372,7 +3372,7 @@ mod store {
             &format!("`spec/` at commit `{LABELLED}` holds documents that read as no revision"),
         );
         assert!(
-            envelope["hint"].as_str().unwrap_or("").contains("git checkout <branch> -- spec/"),
+            envelope["hint"].as_str().unwrap_or("").contains("git restore --source=<good-commit>"),
             "{envelope}"
         );
         fail(
@@ -3452,7 +3452,7 @@ mod store {
     // A target holding a grammar 10 revision is not new, whatever its
     // history: `specify` and `specify --apply` are refused `spec-legacy`
     // before any source is extracted, naming the revision, and the hint
-    // names the grammar 11 pair to write rather than starting over. A run
+    // names how to amend it rather than starting over. A run
     // naming no target reads no repository.
     #[tokio::test]
     async fn existing_revision() {
@@ -3466,7 +3466,7 @@ mod store {
             let envelope = fail(&provider, &argv, 1, "spec-legacy").await;
             assert_message(&envelope, &format!("holds grammar 10 revision `{held}`"));
             let hint = envelope["hint"].as_str().expect("a hint");
-            assert!(hint.contains("write a grammar 11 pair"), "{argv:?}: {envelope}");
+            assert!(hint.contains("emery amend"), "{argv:?}: {envelope}");
             assert!(!hint.contains("--fresh"), "{argv:?}: {envelope}");
         }
         assert!(provider.source.calls().is_empty(), "no source is extracted");

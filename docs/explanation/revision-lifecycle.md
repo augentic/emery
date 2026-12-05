@@ -59,6 +59,8 @@ To proceed, seal the staged item with [`emery apply`](../reference/cli/apply.md)
 
 A staged item records the target it was drafted for as Emery read it then: the target's name, the commit it read, and where the result branch stood (or that it did not exist yet). `emery apply` seals the item only while all three still hold. If another seal landed, the branch moved, or the item was drafted for another target, `apply` refuses with `proposal-stale` and leaves the item staged.
 
+When `specify` names no target, `apply` first validates an empty managed destination and records that binding before writing to Git. A retry can finish the interrupted seal there. Re-drafting identical documents without a target does not recreate that binding.
+
 ---
 
 ## Target repository modes
@@ -81,9 +83,9 @@ Every target has exactly one **result branch**, `emery/<target>`: a local branch
 
 What is **current** for a target is decided by that branch alone:
 
-- **The branch exists:** its tip is current, wherever your checkout stands.
+- **The branch exists:** its tip is current, even if your checkout is on an orphan branch with no commit yet.
 - **The branch does not exist yet (first use):** the commit the repository stands at is current: `HEAD` for the project or a created repository, `origin/HEAD` for a clone.
-- **The repository is absent or has no commit:** the target is **new**.
+- **Neither ref names a commit:** only an Emery-managed target can receive its first seal. An unborn project checkout is not a bootstrap destination, and a remote must have a default branch with a commit.
 
 Earlier seals, `Revision:` and slice trailers, the content of `.emery/storage/`, and branches the remote holds under the same name are never read to decide it.
 
@@ -103,12 +105,14 @@ The repository's head is compared with the branch's tip:
 
 Emery never adopts a commit it did not write. When your checkout is ahead because you committed on it, you select that commit yourself, after you have checked it:
 
-1. Review what changed: `git diff emery/<target> <commit> -- spec/`.
+1. Work in the repository named in the refusal (for a URL target, `.emery/vcs/repos/<name>`). Review `git diff <result> <commit> -- spec/` using the reported hashes. For a clone, `<commit>` is the fetched `origin/HEAD`, not necessarily its checked-out `HEAD`.
 2. Verify `<commit>` read-only, in a clean copy.
 3. Move the branch, only if it still stands where the refusal said: `git update-ref refs/heads/emery/<target> <commit> <result>`.
 4. Re-run the verb.
 
 For diverged lines, integrate both on a branch you own first, then select the merge commit the same way.
+
+In a teammate's fresh clone, a published result may exist only as `origin/emery/<target>`. After verifying that commit, create the missing local branch with `git branch emery/<target> origin/emery/<target>`. No checkout or force update is required.
 
 ---
 
@@ -129,7 +133,7 @@ Emery reads the `spec/` directory of the commit that is current, and nothing els
 | A pair beside any other entry, files with no pair, or `spec` or a document that is not a regular file | Ambiguous | Refuses `spec-ambiguous`, naming what stands there. |
 | Grammar 10 documents that read as no one revision | Edited or merged by hand | Refuses `spec-mismatch`. |
 
-A grammar 10 revision is never adopted as a pair, however Emery sealed it, built it, or verified it: none of that shows its design constraints carried into a requirement or decision. To move a grammar 10 target on, write a grammar 11 pair on a branch you own that maps each operative constraint, remove the grammar 10 documents, and select that commit. No refusal ever suggests regenerating, starting over, or deleting `spec/`.
+A grammar 10 revision is never adopted as a pair, however Emery sealed it, built it, or verified it. Use `emery amend` to change that revision. Converting its documents to grammar 11 is not a recovery for `spec-legacy`: this release can display a pair but cannot amend or build it.
 
 ---
 

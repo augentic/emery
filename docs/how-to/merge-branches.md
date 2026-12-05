@@ -96,7 +96,7 @@ If you commit conflict markers inside `spec/*.json`, hand-edit a JSON file, or t
 
 ```text
 error[spec-mismatch]: `spec/` at commit `<commit>` holds documents that read as no revision ...
-  hint: keep one side's `spec/` whole (`git checkout <branch> -- spec/`) and re-run the other side's `emery amend`
+  hint: on a branch you own, restore the whole directory from a known-good revision (`git restore --source=<good-commit> --staged --worktree -- spec/`), commit the repair, and select that commit
 ```
 
 Checking out one line's `spec/` whole (`git checkout <branch> -- spec/`) and re-running the other line's `emery amend` guarantees that requirement IDs, data type ownership, and content digests remain valid.

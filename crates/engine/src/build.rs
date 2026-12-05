@@ -42,7 +42,7 @@ use crate::{RETRIES, describe, is_retryable, secrets, store, vcs};
 /// The revision is what is current for the target, read as
 /// [`apply`](crate::apply::apply) reads it: the tip of the result branch
 /// `emery/<target>` where it exists, else the commit the repository stands
-/// at, which is the base. The slices the branch already holds over the base
+/// at. The slices already merged into that commit for the current revision
 /// are not built again, and neither are those the integration working copy
 /// holds merged over the branch's tip from a run that ended before their
 /// wave was verified: they are verified in their wave instead. A
@@ -81,8 +81,6 @@ use crate::{RETRIES, describe, is_retryable, secrets, store, vcs};
 ///   - when the target's name is not kebab-case;
 ///   - with code `checkout-ahead` or `checkout-diverged`, when the
 ///     repository's head holds commits the result branch lacks;
-///   - with code `spec-outdated`, when the stored revision uses another
-///     grammar;
 ///   - with code `spec-mismatch`, when `spec/` holds grammar 10 documents
 ///     other than the three of one revision;
 ///   - the other refusals of what the target holds that
@@ -98,7 +96,7 @@ use crate::{RETRIES, describe, is_retryable, secrets, store, vcs};
 ///     checkout as its repository ([`vcs::PROJECT`]) and the project is no
 ///     repository;
 ///   - with code `base-not-sealed`, when the project checkout holds pending
-///     changes outside `.emery/`, listed, or no commit;
+///     changes outside `.emery/`, listed;
 ///   - with code `verify-failed`, when the adapter does not verify a wave,
 ///     each failing check listed;
 ///   - with code `spec-rewritten`, when a path the initialisation, a
@@ -155,17 +153,14 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         metadata,
     } = adapter::load_target(&input.adapter, input.digest.as_deref()).await?;
 
-    // the base, and what the result branch already holds over it
+    // the checkout base, and what is already merged into the selected commit
     let head = located.head.as_deref().unwrap_or(&current.commit);
     let base = repo.base(head).await?;
     let branch = located.branch.clone();
-    let merged = match &located.result {
-        Some(tip) => Some((tip.clone(), repo.merged_over(tip, &base, &revision_id).await?)),
-        None => None,
-    };
+    let merged = repo.merged_over(&current.commit, &revision_id).await?;
     let (budget, budget_source) =
         BudgetSource::resolve(input.budget, input.budget_source, metadata.budget);
-    let mut progress = Progress::start(&base, merged);
+    let mut progress = Progress::start(&current.commit, located.result.clone(), merged);
     let Integration {
         copy: integration,
         head,
@@ -212,6 +207,9 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     };
 
     run.waves(&mut progress).await?;
+    if progress.result.is_none() && !progress.resumed.is_empty() {
+        repo.move_branch(&branch, &progress.head, None).await?;
+    }
     integration.remove().await?;
 
     Ok(BuildOutput {
@@ -923,16 +921,10 @@ struct Progress {
 }
 
 impl Progress {
-    // `result` is the result branch's tip and the requirements its chain
-    // names over the base; `None` starts a first build from the base.
-    fn start(base: &str, result: Option<(String, BTreeSet<ReqId>)>) -> Self {
-        let (head, result, merged) = match result {
-            Some((head, merged)) => (head.clone(), Some(head), merged),
-            None => (base.to_owned(), None, BTreeSet::new()),
-        };
+    fn start(head: &str, result: Option<String>, merged: BTreeSet<ReqId>) -> Self {
         Self {
             resumed: Vec::new(),
-            head,
+            head: head.to_owned(),
             result,
             merged,
             staged: Vec::new(),

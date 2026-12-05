@@ -17,6 +17,51 @@ pub const HEAD: &str = "9f8e7d6c5b4a39281706f5e4d3c2b1a0f9e8d7c6";
 
 type Queued<T> = BTreeMap<String, VecDeque<Result<T, Error>>>;
 
+#[derive(Clone, Debug, Default)]
+struct History(BTreeMap<String, (String, Vec<String>)>);
+
+impl History {
+    fn parents(&self, id: &str) -> &[String] {
+        self.0.get(id).map_or(&[], |(_, parents)| parents.as_slice())
+    }
+
+    fn reaches(&self, tip: &str, base: &str) -> bool {
+        let mut pending = vec![tip];
+        let mut seen = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if id == base {
+                return true;
+            }
+            if seen.insert(id) {
+                pending.extend(self.parents(id).iter().map(String::as_str));
+            }
+        }
+        false
+    }
+
+    fn ancestor(&self, revision: &str) -> Option<String> {
+        if let Some((id, n)) = revision.rsplit_once('^') {
+            return self.parents(id).get(n.parse::<usize>().ok()?.checked_sub(1)?).cloned();
+        }
+        let (mut id, n) = revision.rsplit_once('~')?;
+        for _ in 0..n.parse::<usize>().ok()? {
+            id = self.parents(id).first()?;
+        }
+        Some(id.to_owned())
+    }
+
+    fn log<'a>(&'a self, mut tip: &'a str, base: &str) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        while !self.reaches(base, tip) {
+            let Some((message, parents)) = self.0.get(tip) else { break };
+            entries.push(entry(tip, message));
+            let Some(first) = parents.first() else { break };
+            tip = first;
+        }
+        entries
+    }
+}
+
 pub type Merge = (String, Vec<Rule>);
 
 #[derive(Clone, Debug, Default)]
@@ -57,6 +102,7 @@ pub struct VcsScript {
     pub adds: Queue<()>,
     pub removes: Queue<()>,
     pub labels: Queue<()>,
+    history: Arc<Mutex<BTreeMap<String, History>>>,
     pub calls: Arc<Mutex<Vec<String>>>,
     pub messages: Arc<Mutex<Vec<String>>>,
     pub merged: Arc<Mutex<Vec<Merge>>>,
@@ -73,6 +119,29 @@ pub struct VcsScript {
 }
 
 impl VcsScript {
+    pub fn commit_with_parents(&self, repo: &str, commit: &Entry, parents: &[&str]) {
+        let parents = parents.iter().map(|id| (*id).to_owned()).collect();
+        self.history
+            .lock()
+            .expect("history")
+            .entry(repo.to_owned())
+            .or_default()
+            .0
+            .insert(commit.id.clone(), (commit.message.clone(), parents));
+    }
+
+    pub fn history(&self, repo: &str, tip: &str, base: &str, entries: &[Entry]) {
+        let mut histories = self.history.lock().expect("history");
+        let history = histories.entry(repo.to_owned()).or_default();
+        let mut parent = base;
+        for (i, commit) in entries.iter().enumerate().rev() {
+            let id = if i == 0 { tip } else { &commit.id };
+            history.0.insert(id.to_owned(), (commit.message.clone(), vec![parent.to_owned()]));
+            parent = id;
+        }
+        drop(histories);
+    }
+
     pub fn bind_project(&self, root: &Path) {
         *self.project.lock().expect("project") = Some(root.to_path_buf());
     }
@@ -152,21 +221,31 @@ impl VcsClient for VcsScript {
     fn resolve(&self, repo: Place, revision: String) -> FutureResult<String> {
         let key = self.place_key(&repo);
         self.record(format!("resolve {key} {revision}"));
-        // an ancestor no script describes is absent, as beneath a root
-        let answer = self.resolves.take(&key).unwrap_or_else(|| {
-            if revision.contains('~') {
-                Err(Error::NotFound(revision.clone()))
-            } else {
-                Ok(format!("{revision}-commit"))
-            }
-        });
+        let answer = if revision.contains(['~', '^']) {
+            self.history
+                .lock()
+                .expect("history")
+                .get(&key)
+                .and_then(|history| history.ancestor(&revision))
+                .ok_or(Error::NotFound(revision))
+        } else {
+            self.resolves.take(&key).unwrap_or_else(|| Ok(format!("{revision}-commit")))
+        };
         async move { answer.map_err(Into::into) }.boxed()
     }
 
     fn descends(&self, repo: Place, ancestor: String, descendant: String) -> FutureResult<bool> {
         let key = self.place_key(&repo);
         self.record(format!("descends {key} {ancestor} {descendant}"));
-        let answer = self.descends.take(&key).unwrap_or(Ok(true));
+        let answer = self.descends.take(&key).unwrap_or_else(|| {
+            Ok(ancestor == descendant
+                || self
+                    .history
+                    .lock()
+                    .expect("history")
+                    .get(&key)
+                    .is_some_and(|history| history.reaches(&descendant, &ancestor)))
+        });
         async move { answer.map_err(Into::into) }.boxed()
     }
 
@@ -181,7 +260,13 @@ impl VcsClient for VcsScript {
         } else if inited {
             match self.heads.take(&key) {
                 Some(Ok(head)) => Ok(head),
-                _ => Ok(HEAD.to_owned()),
+                _ => Ok(self
+                    .cut
+                    .lock()
+                    .expect("cut")
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| HEAD.to_owned())),
             }
         } else {
             self.heads.take(&key).unwrap_or_else(|| {
@@ -201,9 +286,12 @@ impl VcsClient for VcsScript {
             let word = first.split_whitespace().next().unwrap_or_default();
             Ok(Some(format!("{word}-commit")))
         });
-        if matches!(&answer, Ok(Some(_))) {
-            self.forget(&key);
-            self.unborn.lock().expect("unborn").remove(&key);
+        if let Ok(Some(commit)) = &answer {
+            if self.unborn.lock().expect("unborn").remove(&key) {
+                self.cut.lock().expect("cut").insert(key, commit.clone());
+            } else {
+                self.forget(&key);
+            }
         }
         async move { answer.map_err(Into::into) }.boxed()
     }
@@ -231,7 +319,14 @@ impl VcsClient for VcsScript {
     fn log(&self, repo: Place, revision: String, base: String) -> FutureResult<Vec<Entry>> {
         let key = self.place_key(&repo);
         self.record(format!("log {key} {revision} {base}"));
-        let answer = self.logs.take(&key).unwrap_or_else(|| Ok(Vec::new()));
+        let answer = self.logs.take(&format!("{key} {revision} {base}")).unwrap_or_else(|| {
+            Ok(self
+                .history
+                .lock()
+                .expect("history")
+                .get(&key)
+                .map_or_else(Vec::new, |history| history.log(&revision, &base)))
+        });
         async move { answer.map_err(Into::into) }.boxed()
     }
 

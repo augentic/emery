@@ -13,7 +13,7 @@ use support::files::document;
 use support::provider::{Provider, cli};
 use support::storage::staged;
 use support::store::{bind, revision, seed, stage, stage_amendment, written};
-use support::vcs::HEAD;
+use support::vcs::{HEAD, entry};
 use support::{cli_ok, fail};
 
 // The one-source reference `specify` names; the scripted loader lands any
@@ -90,7 +90,7 @@ async fn staged_candidate() {
     let first = |prefix: &str| calls.iter().position(|call| call.starts_with(prefix));
     assert!(
         first("labelled ") > first(&format!("commit {TARGET_REPO}")),
-        "a repository with no commit has no branch to read: {calls:?}"
+        "an absent repository has no branch to read: {calls:?}"
     );
     for (name, body) in [("spec", SPEC), ("design", DESIGN), ("plan", PLAN)] {
         assert_eq!(provider.files.read_at(TARGET_REPO, &document(name)), body, "{name}.json");
@@ -162,6 +162,14 @@ async fn candidate_not_new() {
         } else {
             assert_eq!(envelope["error"], code, "{seeded}: {envelope}");
         }
+        if code == "spec-legacy" {
+            assert!(
+                envelope["hint"]
+                    .as_str()
+                    .is_some_and(|hint| hint.contains("once the candidate is sealed")),
+                "{envelope}"
+            );
+        }
         assert!(
             message.contains(&format!("result branch `{BRANCH}` absent")),
             "{seeded}: {envelope}"
@@ -207,6 +215,7 @@ async fn proposal_stale() {
     let candidate = stage(&provider.storage, SPEC, DESIGN, WIDE_PLAN).await;
     bind(&provider.storage, "builder", None, None).await;
     seed(&provider.files, SPEC, DESIGN, PLAN);
+    provider.vcs.history(".", MOVED, HEAD, &[entry(MOVED, "sealed since")]);
     provider.vcs.labelleds.script(".", Ok(MOVED.to_owned()));
     let envelope =
         fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "proposal-stale").await;
@@ -240,13 +249,16 @@ async fn seal_interrupted() {
     let provider = Provider::idle();
     let config = created(&provider);
     let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
-    bind(&provider.storage, "builder", None, None).await;
     provider.vcs.labels.script(TARGET_REPO, Err(Error::Access("index.lock held".to_owned())));
+    provider.vcs.commits.script(TARGET_REPO, Ok(Some(HEAD.to_owned())));
 
     let resp = cli(&provider, &["emery", "--format", "json", "apply", "--config", &config]).await;
 
     assert_eq!(resp.exit, 4, "{}", String::from_utf8_lossy(&resp.stderr));
     assert_eq!(staged(&provider.storage).await, candidate, "the candidate stands staged");
+    let record = provider.storage.state(STAGED_KEY).await.expect("the claimed slot");
+    let slot: Value = serde_json::from_slice(&record).expect("a staged record");
+    assert_eq!(slot["binding"], json!({"target": "builder"}));
     assert_eq!(provider.vcs.messages(), [root_seal(&candidate)], "the root seal was committed");
 
     // the head now holds what the interrupted seal committed; a candidate
@@ -266,7 +278,6 @@ async fn seal_interrupted() {
 
     // drafted for this target while it was new, the seal resumes
     bind(&provider.storage, "builder", None, None).await;
-    provider.vcs.resolves.script(TARGET_REPO, Err(Error::NotFound(format!("{HEAD}~1"))));
     provider.vcs.commits.script(REVISION, Ok(None));
     let resp = cli_ok(&provider, &["emery", "apply", "--config", &config]).await;
     assert_eq!(
@@ -298,6 +309,9 @@ async fn seal_cleared_interrupted() {
         bind(&provider.storage, "builder", None, None).await;
         provider.vcs.mark_ready(TARGET_REPO);
         seed(&provider.files, SPEC, DESIGN, PLAN);
+        if tip != HEAD {
+            provider.vcs.history(TARGET_REPO, tip, HEAD, &[entry(tip, "built")]);
+        }
         provider.vcs.labelleds.script(TARGET_REPO, Ok(tip.to_owned()));
         provider.vcs.commits.script(REVISION, Ok(None));
 
@@ -336,7 +350,7 @@ async fn seal_cleared_interrupted() {
 // root seal of it in the created repository. A head there with a parent,
 // or the project checkout's head, is a target that is not new: a bound
 // candidate is `proposal-stale`, an unbound one `spec-legacy`, no branch
-// moves, and it stays staged. The root seal resumes, bound or not.
+// moves, and it stays staged. Only a bound candidate can resume a root seal.
 #[tokio::test]
 async fn head_holds_candidate() {
     for bound in [true, false] {
@@ -349,7 +363,7 @@ async fn head_holds_candidate() {
         }
         provider.vcs.mark_ready(TARGET_REPO);
         seed(&provider.files, SPEC, DESIGN, PLAN);
-        provider.vcs.resolves.script(TARGET_REPO, Ok(MOVED.to_owned()));
+        provider.vcs.history(TARGET_REPO, HEAD, MOVED, &[entry(HEAD, "not a root seal")]);
         let code = if bound { "proposal-stale" } else { "spec-legacy" };
 
         fail(&provider, &["emery", "apply", "--config", &config], 1, code).await;
@@ -373,21 +387,20 @@ async fn head_holds_candidate() {
     );
     assert_eq!(staged(&provider.storage).await, candidate, "the project: staged");
 
-    // a root seal of the candidate, staged with no target
-    let provider = Provider::idle();
-    let config = created(&provider);
-    stage(&provider.storage, SPEC, DESIGN, PLAN).await;
-    provider.vcs.mark_ready(TARGET_REPO);
-    seed(&provider.files, SPEC, DESIGN, PLAN);
-    provider.vcs.resolves.script(TARGET_REPO, Err(Error::NotFound(format!("{HEAD}~1"))));
-    provider.vcs.commits.script(REVISION, Ok(None));
-    cli_ok(&provider, &["emery", "apply", "--config", &config]).await;
-    assert_eq!(
-        sealed_branch(&provider),
-        Some((TARGET_REPO.to_owned(), BRANCH.to_owned(), HEAD.to_owned())),
-        "the branch moves to the root seal"
-    );
-    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the slot is cleared");
+    // identical documents do not identify the destination of an unbound draft
+    for has_branch in [false, true] {
+        let provider = Provider::idle();
+        let config = created(&provider);
+        let id = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
+        provider.vcs.mark_ready(TARGET_REPO);
+        seed(&provider.files, SPEC, DESIGN, PLAN);
+        if has_branch {
+            provider.vcs.labelleds.script(TARGET_REPO, Ok(HEAD.to_owned()));
+        }
+        fail(&provider, &["emery", "apply", "--config", &config], 1, "spec-legacy").await;
+        assert_eq!(sealed_branch(&provider), None);
+        assert_eq!(staged(&provider.storage).await, id);
+    }
 }
 
 // Another run that creates the repository and seals into it after this
@@ -405,6 +418,7 @@ async fn created_meanwhile() {
     provider.vcs.heads.script(TARGET_REPO, Ok(MOVED.to_owned()));
     provider.vcs.inits.script(TARGET_REPO, Err(Error::Exists(TARGET_REPO.to_owned())));
     let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
+    bind(&provider.storage, "builder", None, None).await;
 
     let envelope =
         fail(&provider, &["emery", "apply", "--config", &config], 1, "proposal-stale").await;
@@ -436,6 +450,7 @@ async fn branch_moved() {
     let provider = Provider::idle();
     let config = created(&provider);
     let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
+    bind(&provider.storage, "builder", None, None).await;
     provider.vcs.labelleds.script(TARGET_REPO, Ok(MOVED.to_owned()));
 
     let envelope =
@@ -596,6 +611,12 @@ async fn apply_amendment() {
     assert_eq!(labels, [format!("label . {BRANCH} Revision-commit")], "one branch moves once");
 
     // nothing is staged now
+    provider.vcs.history(
+        ".",
+        "Revision-commit",
+        HEAD,
+        &[entry("Revision-commit", &message.to_string())],
+    );
     fail(&provider, &["emery", "show", "amendment"], 2, "nothing-staged").await;
     fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 2, "nothing-staged").await;
 
@@ -611,6 +632,28 @@ async fn apply_amendment() {
              {outgoing}: spec +1 -0 ~1 retired 1, design +0 -0 ~0, plan +0 -0 ~1\n"
         )
     );
+}
+
+#[tokio::test]
+async fn amendment_retry_binding() {
+    let provider = Provider::idle();
+    let outgoing = seed(&provider.files, SPEC, DESIGN, PLAN);
+    let body = amendment_over(&outgoing, HEAD);
+    let argv = &["emery", "apply", "--config", PROJECT_CONFIG];
+    stage_amendment(&provider.storage, &body).await;
+    cli_ok(&provider, argv).await;
+    provider.vcs.history(".", "Revision-commit", HEAD, &[entry("Revision-commit", "seal")]);
+
+    // a historical unbound record, distinct from a retry on the bound target
+    let id = stage_amendment(&provider.storage, &body).await;
+    fail(&provider, argv, 1, "proposal-stale").await;
+    let record = provider.storage.state(STAGED_KEY).await.expect("amendment retained");
+    let slot: Value = serde_json::from_slice(&record).expect("a staged record");
+    assert_eq!(slot["id"], id);
+    bind(&provider.storage, "builder", Some(HEAD), None).await;
+    provider.vcs.commits.script(REVISION, Ok(None));
+    cli_ok(&provider, argv).await;
+    assert!(provider.storage.state(STAGED_KEY).await.is_none());
 }
 
 // An amendment whose change sources disagree over a requirement seals as a
@@ -760,6 +803,7 @@ async fn apply_amendment_stale() {
     let current = seed(&provider.files, SPEC, DESIGN, PLAN);
     stage_amendment(&provider.storage, &amendment_over(&current, HEAD)).await;
     bind(&provider.storage, "builder", Some(HEAD), None).await;
+    provider.vcs.history(".", MOVED, HEAD, &[entry(MOVED, "built since")]);
     provider.vcs.labelleds.script(".", Ok(MOVED.to_owned()));
     let envelope =
         fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "proposal-stale").await;
@@ -782,7 +826,7 @@ async fn apply_ahead() {
     let current = seed(&provider.files, SPEC, DESIGN, PLAN);
     let amendment = stage_amendment(&provider.storage, &amendment_over(&current, MOVED)).await;
     provider.vcs.labelleds.script(".", Ok(MOVED.to_owned()));
-    provider.vcs.descends.script(".", Ok(false));
+    provider.vcs.history(".", HEAD, MOVED, &[entry(HEAD, "checkout ahead")]);
 
     let envelope =
         fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "checkout-ahead").await;
@@ -855,6 +899,7 @@ async fn unsealable_project() {
     let provider = Provider::idle();
     let config = created(&provider);
     stage(&provider.storage, SPEC, DESIGN, PLAN).await;
+    bind(&provider.storage, "builder", None, None).await;
     provider.vcs.pending.script(
         TARGET_REPO,
         Ok(vec![Change {

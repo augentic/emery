@@ -35,14 +35,14 @@ When sealing, Emery:
 
 1. Resolves the target repository (`"."` for the project repository, a clone of a Git URL at `.emery/vcs/repos/<name>`, or an engine-created repository at `.emery/vcs/repos/<name>` when `repository` is omitted).
 2. Resolves what is current for the target, as [`emery specify`](specify.md#a-target-is-new-or-refused) does, and refuses a checkout holding commits the result branch lacks (`checkout-ahead`, `checkout-diverged`). Under `--apply` on `specify` or `amend`, this is read again at the seal, after drafting, rather than taken from the run's first read.
-3. Checks that the target stands as it did when the item was staged: the same target, the same commit, the result branch where it was (`proposal-stale` otherwise).
+3. Checks the item's binding: the same target, commit, and result branch (`proposal-stale` otherwise). If `specify` named no target, `apply` validates a new managed destination and records it in the staged item **before** making the first Git write.
 4. Creates a temporary Git worktree at `.emery/vcs/revision` starting from the base commit, or, for a repository the engine creates, creates it and seals in its checkout, only while it still has no commit (`proposal-stale` otherwise).
 5. Writes `spec/spec.json`, `spec/design.json`, and `spec/plan.json` and scans them with the [secret gate](../../explanation/security-and-sandbox.md#the-secret-gate-secret-detected).
 6. Commits the three files with a structured `Revision <id>` message, moves the local branch `emery/<target>` to that commit, removes the temporary worktree, and clears the staging area.
 
 Sealing never modifies your checked-out working tree or moves your active branch.
 
-A seal interrupted part way can be run again:
+A seal interrupted part way can be run again on the bound target. Identical documents alone do not let an unbound candidate adopt an existing target:
 
 - If the result branch's tip already holds the staged revision byte for byte, `emery apply` seals nothing, leaves the branch where it stands, and clears the staging area.
 - With no result branch, a head holding the revision is adopted only where it is a candidate's root commit in a repository the engine created, left by a seal that stopped before moving the branch. `emery apply` points the branch at it and clears the staging area. Any other head is a target that is not new.
@@ -51,7 +51,7 @@ For a conceptual walkthrough of target repository modes, commit trailers, and re
 
 ### Sealing a candidate
 
-A candidate staged by `emery specify` bootstraps a new target: one whose repository is absent or has no commit. It is sealed with no `Parent:` trailer, as the root commit of a repository the engine creates. A candidate over a target that is not new is refused with the code [`emery specify`](specify.md#a-target-is-new-or-refused) names (`target-unmanaged`, `spec-legacy`, or a `spec-*` code), leaving the candidate staged. A project repository with no commit cannot be sealed over (`base-not-sealed`).
+A candidate staged by `emery specify` bootstraps only an absent or empty Emery-managed repository. Omit `repository` to seal it as the root commit, with no `Parent:` trailer. Other destinations are refused as described under [`emery specify`](specify.md#a-target-is-new-or-refused); the candidate stays staged.
 
 ### Sealing an amendment
 
@@ -74,7 +74,7 @@ The root-level `spec/` directory in the target repository is reserved exclusivel
 
 ### Refusals
 
-Whenever `emery apply` refuses to seal, the staged candidate or amendment remains untouched in `.emery/storage/`.
+If `emery apply` fails, the documents stay staged. Refusing a destination before the seal starts leaves an untargeted draft unbound. Once sealing starts, the binding persists so a retry can finish on the same target.
 
 | Error code | Exit | Cause | Recovery |
 | --- | --- | --- | --- |
@@ -82,13 +82,13 @@ Whenever `emery apply` refuses to seal, the staged candidate or amendment remain
 | `build-target-required` | `1` | No `[target]` table found in `--config` or the project-root `emery.toml`. | Add a `[target]` table to `emery.toml` or pass `--config <path>`. |
 | `proposal-stale` | `1` | The item was staged for another target, or the target's commit or result branch moved since, or the amendment's base is no longer current at its commit. | Re-run `emery amend` against the current revision, or `emery specify` for a new target, then `emery apply`. |
 | `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |
-| `target-unmanaged` / `spec-legacy` | `1` | A candidate over a target that holds code with no pair, or a grammar 10 revision. | Name a new `[target]`, or use `emery amend` for a sealed revision. |
+| `target-unmanaged` / `spec-legacy` | `1` | A candidate cannot replace existing code or a grammar 10 revision. | Seal the candidate in a new managed target. To change the old revision, select its target again and run `emery amend` after the slot clears. |
 | `spec-incomplete` / `spec-malformed` / `spec-unsupported` / `spec-ambiguous` / `spec-mismatch` | `1` | The target's `spec/` does not read as what a seal can land over. | Fix what the message names on a branch you own, then select that commit. |
 | `spec-outdated` | `1` | The staged item uses another `emery` grammar stamp. | Stage it again with `emery specify`. |
 | `secret-detected` | `1` | One of the staged specification documents contains a credential pattern. | Remove the secret from your source input, re-run `specify` or `amend`, and `apply` again. |
 | `repository-required` | `1` | `[target] repository = "."` is set, but the project directory is not a Git repository. | For a new specification, omit `repository` from `[target]`. For an amendment, select the target it was drafted against. |
 | `base-not-sealed` | `1` | `[target] repository = "."` is set, but the repository has no commits yet, which the engine cannot seal over. | Name a target with no `repository`, so Emery creates its own. |
-| `revision-not-found` | `2` | The `[target] repository` URL does not exist, has no default branch, or conflicts with an engine-created repository of the same `name`. | Check the URL or remove `.emery/vcs/repos/<name>`. |
+| `revision-not-found` | `2` | The `[target] repository` URL does not exist, has no default branch, or conflicts with an engine-created repository of the same `name`. | Check the URL and its default branch. For a new specification use a fresh target name and omit `repository`; Emery does not seed empty remotes. |
 | `bad_gateway` | `4` | The remote `[target] repository` could not be reached. | Check network and Git credentials and retry. |
 
 This is the CLI command invoked by the [`/emery:apply`](../../../plugins/emery/skills/apply/SKILL.md) Cursor skill.

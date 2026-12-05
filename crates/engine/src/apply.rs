@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::current::Current;
 use crate::revision::Diff;
+use crate::store;
 pub use crate::store::StagedKind;
-use crate::store::{self, Sealing, StagedItem};
 use crate::vcs::{BuildRepo, TargetRef};
 
 /// Seals the staged candidate or amendment as the current revision in the target's repository.
@@ -77,24 +77,14 @@ pub async fn apply(input: ApplyInput) -> Result<ApplyOutput, Error> {
 pub(crate) async fn seal(repo: &BuildRepo, target: &str) -> Result<ApplyOutput, Error> {
     let current = Current::resolve(repo, target).await?;
     current.modifiable()?;
-    let (kind, amendment, sealing) =
-        match store::staged_item().await?.ok_or_else(store::nothing_staged)? {
-            StagedItem::Revision(staged) => {
-                (StagedKind::Revision, None, Sealing::candidate(staged, &current, repo).await?)
-            }
-            StagedItem::Amendment(staged) => {
-                let id = staged.id.clone();
-                (StagedKind::Amendment, Some(id), Sealing::amendment(staged, &current)?)
-            }
-        };
-    let sealed = store::commit(repo, sealing, &current).await?;
+    let sealed = store::commit(repo, &current).await?;
     tracing::info!(
         revision = %sealed.id,
         parent = sealed.parent.as_deref().unwrap_or("none"),
         commit = %sealed.commit,
         branch = %sealed.branch,
-        %kind,
-        amendment = amendment.as_deref().unwrap_or("none"),
+        kind = %sealed.kind,
+        amendment = sealed.amendment.as_deref().unwrap_or("none"),
         "sealed"
     );
 
@@ -104,8 +94,8 @@ pub(crate) async fn seal(repo: &BuildRepo, target: &str) -> Result<ApplyOutput, 
         commit: sealed.commit,
         branch: sealed.branch,
         repository: repo.path(),
-        kind,
-        amendment,
+        kind: sealed.kind,
+        amendment: sealed.amendment,
         diff: sealed.diff,
     })
 }

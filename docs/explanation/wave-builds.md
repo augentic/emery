@@ -202,7 +202,9 @@ Emery stores no separate build database. Instead, it resumes interrupted builds 
 
 ### Resuming by committed requirements on the result branch
 
-When `emery build` starts and the result branch `emery/<target>` exists, Emery walks its first-parent chain from the tip back to the commit that sealed the current revision, wherever the checkout stands on it, reading the `Requirements:` and `Revision:` trailers on every slice commit for the current revision. A commit no build wrote, or one of another revision, is passed over. Every requirement ID already committed on the branch is added to the `merged` set; slices whose requirements are all in `merged` are recorded in `resumed` and skipped. Before the branch exists, nothing is merged and every slice builds.
+Emery starts at the tip of the local `emery/<target>` branch, or at the repository's selected head if the branch does not exist. It follows each parent of an operator's merge, stopping each line at a revision seal or the root. A slice merge records its own `Requirements:`; only slices for the current `Revision:` count. A slice whose requirements are all present is reported as `resumed` and is not built again.
+
+A fresh clone can therefore resume a result already merged into its default branch. If all slices are present, Emery creates the missing local result branch at the selected commit without running the adapter's build or verify tasks. It does not select a remote-tracking result branch on your behalf.
 
 ### Resuming staged slices from `.emery/vcs/integration`
 
@@ -222,7 +224,7 @@ Because resume tracks committed `Requirements:` rather than fixed slice IDs, you
 - When you re-run at a **different budget** mid-part, `Schedule::new` keeps the part's already-committed requirements together as one resumed slice (`SLICE-NNN`) and packs only the part's remaining unbuilt requirements into fresh slices under the new budget. No requirement is ever built twice.
 
 > [!NOTE]
-> Resume applies only within the **same revision**. When you seal an amendment with `emery apply`, the amended specification has a new revision ID (`emery/<new-id>`), so the next `emery build` builds the slices of the new revision over the existing repository tree.
+> Resume applies only within the **same revision**. Sealing an amendment gives the specification a new revision ID but keeps the branch name `emery/<target>`. The next build builds the new revision over the existing tree.
 
 ---
 

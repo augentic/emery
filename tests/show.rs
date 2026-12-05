@@ -249,7 +249,7 @@ async fn amendment_pending() {
 // A grammar 10 `spec/` whose specification a hand merge of two branches
 // that each sealed one left conflicted reads as no revision, and is refused
 // rather than served: `show` fails `spec-mismatch` naming the commit and
-// what failed to read, hinted to keep one side's three files whole, and
+// what failed to read, hinted to restore the whole directory, and
 // `apply` over a candidate is refused the same before anything is written,
 // since the tree is the operator's to restore first.
 #[tokio::test]
@@ -271,7 +271,7 @@ async fn show_hand_merged() {
     assert!(
         envelope["hint"]
             .as_str()
-            .is_some_and(|hint| hint.contains("git checkout <branch> -- spec/")),
+            .is_some_and(|hint| hint.contains("git restore --source=<good-commit>")),
         "{envelope}"
     );
 
@@ -286,7 +286,7 @@ async fn show_hand_merged() {
 // read as no one revision's: the plan places a requirement the
 // specification does not state and leaves one it states unplaced. It is
 // refused the same way, the description naming the breaks, so the hint
-// says to keep one side whole.
+// says to restore a known-good revision.
 #[tokio::test]
 async fn show_hand_mixed() {
     let mut plan: Value = serde_json::from_slice(PLAN).expect("the plan fixture");
@@ -312,7 +312,7 @@ async fn show_hand_mixed() {
     assert!(
         envelope["hint"]
             .as_str()
-            .is_some_and(|hint| hint.contains("git checkout <branch> -- spec/")),
+            .is_some_and(|hint| hint.contains("git restore --source=<good-commit>")),
         "{envelope}"
     );
 

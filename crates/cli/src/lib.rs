@@ -236,8 +236,8 @@ const BUILD_DESC: &str = "Build the current plan through a target adapter.\n\n\
     `<name>` is the `[target] name`, the adapter's package name when the config gives \
     none. A build in which no slice is merged yet first has the adapter initialise the \
     tree — scaffold the files of its layout the tree lacks, with no model turn — and \
-    seals them as the `Initialise` commit every slice builds over. The result branch is \
-    resumed: the slices it records over the head are not built again, and neither are the slices \
+    seals them as the `Initialise` commit every slice builds over. Slices of this revision \
+    already merged into the selected commit are not built again, and neither are the slices \
     `.emery/vcs/integration` holds merged over it from a run that ended before their wave \
     was verified, which are verified instead. The rest go \
     in waves: every slice whose dependencies are merged is built at once, up to `--jobs` \
@@ -487,7 +487,7 @@ impl Invoked {
     const NEW_TARGET_HINT: &str = "for a new specification, omit `repository` from `[target]` so Emery can create the target repository";
 
     fn hint(self, error: &Error) -> Option<&'static str> {
-        if let Some(hint) = adoption_hint(error.code()) {
+        if let Some(hint) = self.adoption_hint(error.code()) {
             return Some(hint);
         }
         let hint = match error.code() {
@@ -510,11 +510,8 @@ impl Invoked {
             }
             "build-target-required" => self.target_hint(),
             "spec-not-generated" => self.not_generated_hint(error.description()),
-            "spec-mismatch" if error.description().contains("edited or merged by hand") => {
-                "keep one side's `spec/` whole (`git checkout <branch> -- spec/`) and re-run `emery amend`"
-            }
             "spec-mismatch" => {
-                "restore `spec/` (`git checkout emery/<target> -- spec/`) or move the directory aside"
+                "on a branch you own, restore the whole directory from a known-good revision (`git restore --source=<good-commit> --staged --worktree -- spec/`), commit the repair, and select that commit"
             }
             "nothing-staged" if error.description().contains("amendment") => {
                 "run `emery amend <adapter>...` to stage an amendment first"
@@ -548,6 +545,9 @@ impl Invoked {
                 "run `git init` and commit, set `[target] repository` to a URL, or drop the key"
             }
             "base-not-sealed" => Self::unsealed_hint(error.description()),
+            "revision-not-found" if error.description().ends_with("has no `origin/HEAD`") => {
+                "check that the remote has a default branch with a commit; for a new specification omit `repository` from `[target]`"
+            }
             "revision-not-found" => {
                 "check `repository` and `revision` in `emery.toml`, or remove `.emery/vcs/repos/<name>` if the URL changed"
             }
@@ -632,40 +632,40 @@ impl Invoked {
             }
         }
     }
-}
 
-// The hints of the refusals of what a target holds, and of a checkout
-// holding commits its result branch lacks: each names the next step an
-// operator takes on a branch of their own, and none starts the target over.
-fn adoption_hint(code: &str) -> Option<&'static str> {
-    let hint = match code {
-        "checkout-ahead" => {
-            "review `git diff emery/<target> HEAD -- spec/`, verify `HEAD` read-only in a clean copy, then `git update-ref refs/heads/emery/<target> <commit> <result>` and re-run"
-        }
-        "checkout-diverged" => {
-            "integrate `emery/<target>` and your branch on a branch you own, verify that commit read-only in a clean copy, then `git update-ref refs/heads/emery/<target> <commit> <result>` and re-run"
-        }
-        "target-unmanaged" => {
-            "name a new target with no `repository` key, or commit a grammar 11 `spec/` pair beside the code on a branch you own and run from it"
-        }
-        "spec-legacy" => {
-            "on a branch you own, write a grammar 11 pair mapping each operative grammar 10 design constraint to a requirement or a decision, remove the grammar 10 documents, and run from that commit"
-        }
-        "spec-incomplete" => {
-            "commit the missing companion document beside it on a branch you own, then re-run"
-        }
-        "spec-malformed" => {
-            "correct the named record of `spec/` on a branch you own, then re-run; `emery show` output is never a source"
-        }
-        "spec-unsupported" => {
-            "update emery if the stamp is newer than it reads; otherwise bring both documents to one grammar on a branch you own"
-        }
-        "spec-ambiguous" => {
-            "remove what the description names from `spec/` on a branch you own, verify that commit, then re-run"
-        }
-        _ => return None,
-    };
-    Some(hint)
+    fn adoption_hint(self, code: &str) -> Option<&'static str> {
+        let hint = match code {
+            "checkout-ahead" => {
+                "in the named repository, review `git diff <result> <commit> -- spec/` using the two reported commits, verify <commit> read-only in a clean copy, then `git update-ref refs/heads/emery/<target> <commit> <result>` and re-run"
+            }
+            "checkout-diverged" => {
+                "in the named repository, integrate `emery/<target>` and the reported checkout commit on a branch you own, verify the merge read-only in a clean copy, then `git update-ref refs/heads/emery/<target> <merge-commit> <result>` and re-run"
+            }
+            "target-unmanaged" => {
+                "if the local result branch is missing and the remote has a verified result, run `git branch emery/<target> origin/emery/<target>` in the target repository; for a new specification name a new target with no `repository` key"
+            }
+            "spec-legacy" if self == Self::Apply => {
+                "apply the staged candidate to a new target with no `repository` key; to change this existing revision, run `emery amend <adapter>... --config` once the candidate is sealed"
+            }
+            "spec-legacy" => {
+                "run `emery amend <adapter>... --config` to change the existing revision, or name a new target with no `repository` key"
+            }
+            "spec-incomplete" => {
+                "commit the missing companion document beside it on a branch you own, then re-run"
+            }
+            "spec-malformed" => {
+                "correct the named record of `spec/` on a branch you own, then re-run; `emery show` output is never a source"
+            }
+            "spec-unsupported" => {
+                "update emery if the stamp is newer than it reads; otherwise bring both documents to one grammar on a branch you own"
+            }
+            "spec-ambiguous" => {
+                "remove what the description names from `spec/` on a branch you own, verify that commit, then re-run"
+            }
+            _ => return None,
+        };
+        Some(hint)
+    }
 }
 
 // Distinguishes plugin loader errors (`adapter `<ref>`: ...`) from model or

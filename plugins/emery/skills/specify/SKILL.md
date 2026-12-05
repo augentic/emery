@@ -6,7 +6,9 @@ argument-hint: <adapter>
 
 # Specify Skill
 
-`emery specify` is the one generate verb: it resolves the named source adapters — each an exact package reference, `namespace:name@version`, read from the store `~/.emery/adapters` and fetched into it on the first run that names it — extracts, derives the requirements, synthesises, slices the specification into a build plan, and stages the three documents as one **candidate** in `.emery/storage`, which [`/emery:apply`](../apply/SKILL.md) seals as the current revision in the target's repository; `--apply` does both in one run. Nothing about the source list persists between runs — repeat the sources on every invocation, or keep them in an operator-owned `emery.toml`. Every run starts from its sources alone: nothing of the sealed revision reaches the synthesis, requirements number from `REQ-001` in source order, and a second run replaces the candidate. A run naming a `[target]` bootstraps a new target only — a repository that is absent or has no commit — and is refused before any adapter loads otherwise: a sealed revision is revised with [`/emery:amend`](../amend/SKILL.md), never by a second specify, and a new specification starts under a new `[target] name`. This skill installs or refreshes the CLI, elicits arguments, invokes the verb, re-projects the staged candidate, relays its output, and offers the seal.
+`emery specify` resolves the named source adapters (`namespace:name@version`), extracts their evidence, and stages the specification, design and build plan as one **candidate** in `.emery/storage`. [`/emery:apply`](../apply/SKILL.md) seals it; `--apply` drafts and seals in one run.
+
+Repeat the sources on every invocation or keep them in an operator-owned `emery.toml`. Each run derives requirements from its sources alone, numbers them from `REQ-001`, and replaces the previous candidate. To start a named target, omit `repository` and use an absent or empty managed repository. An empty remote or project checkout cannot receive the first seal. To change an existing revision use [`/emery:amend`](../amend/SKILL.md).
 
 ## Invocation
 

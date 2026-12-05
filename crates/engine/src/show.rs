@@ -54,7 +54,7 @@ use crate::vcs::TargetRef;
 ///   [`Schedule`](Artifact::Schedule), when the plan or the schedule is
 ///   asked of a grammar 11 pair, with code `amendment-pending` when a
 ///   revision document is asked for from the staging slot and an amendment
-///   stands there, with code `spec-outdated` when the document read uses a
+///   stands there, with code `spec-outdated` when the staged document uses a
 ///   different grammar, and the refusals of what the target holds that
 ///   [`specify`](crate::specify::specify) names otherwise.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage, validation, or serialisation

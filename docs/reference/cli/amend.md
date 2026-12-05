@@ -39,7 +39,7 @@ Before loading any adapters, `emery amend` validates five preconditions:
 
 1. **Valid source names:** No change source may use the reserved name `baseline` (which Emery uses internally for the current revision's existing requirements).
 2. **Target configured:** A `[target]` table must be present in the change file or project-root `emery.toml` (`build-target-required` if missing; passing CLI sources without `--config` reads no file and therefore fails).
-3. **Current revision exists:** What is current for the target (the tip of its result branch `emery/<target>`, else the commit the repository stands at) must hold a readable grammar 10 revision (`spec-not-generated`, `spec-mismatch`, or another `spec-*` code otherwise), and the checkout may hold no commit the branch lacks (`checkout-ahead`, `checkout-diverged`).
+3. **Current revision exists:** The result branch tip (or the repository's head if no branch exists) must hold a readable grammar 10 revision. A valid grammar 11 pair is read-only and is refused with `bad_request`, not a `spec-*` recovery code. The checkout may hold no commit the branch lacks (`checkout-ahead`, `checkout-diverged`).
 4. **No staged candidate:** No unsealed `specify` candidate may be currently staged in `.emery/storage/` (`amendment-pending` if one is staged; re-running `emery amend` replaces a previously staged *amendment*, never a candidate).
 
 ### Requirement change classes
@@ -138,7 +138,8 @@ When `--apply` is passed, the final line is replaced by `  sealed revision <id> 
 | `retire-unmatched` | `1` | A `retire` claim did not match any existing requirement in the current revision. | Compare the claim's ID in the error message against `emery show spec` and update or remove the withdrawal. |
 | `spec-not-generated` | `2` | The target repository is absent or has no commit. | For a new specification, omit `repository` from `[target]` before sealing the initial revision. |
 | `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
-| `spec-mismatch` / other `spec-*` | `1` | `spec/` at the target's commit was edited by hand, holds something beside the documents, or holds a grammar 11 pair, which no amend reads yet. | Fix what the message names on a branch you own, then select that commit. |
+| `spec-mismatch` / other `spec-*` | `1` | `spec/` at the target's commit is inconsistent, malformed, unsupported, or ambiguous. | Fix what the message names on a branch you own, then select that commit. |
+| `bad_request` (no recovery code) | `1` | The selected commit holds a grammar 11 pair. | `show spec` and `show design` can read it; amending requires a grammar 10 revision. |
 | `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |
 | `proposal-stale` | `1` | Under `--apply`, the target moved while `amend` was running. | Re-run `emery amend` and `emery apply`. |
 

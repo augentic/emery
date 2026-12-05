@@ -2,7 +2,7 @@
 //!
 //! A candidate stands in the engine's own storage: `stage` writes a revision
 //! for review and `stage_amendment` an amendment, `staged` and
-//! `staged_amendment` read each back, and `clear` removes whichever stands.
+//! `staged_amendment` read each back, and a seal clears the item it consumed.
 //! The slot holds one at a time: a revision never stages over an amendment,
 //! which awaits its own seal or another `amend`, and an amendment never
 //! stages over a revision candidate, which awaits `apply`. Each staged item
@@ -190,11 +190,17 @@ struct Slot {
 impl Slot {
     // Fails closed on bytes that decode as no record.
     async fn read() -> Result<Option<Self>, Error> {
+        Ok(Self::versioned().await?.map(|(slot, _)| slot))
+    }
+
+    async fn versioned() -> Result<Option<(Self, StoreRevision)>, Error> {
         let bucket = keyvalue::default().await?;
-        let Some(raw) = bucket.read(STAGED_KEY).await.context("getting the staged record")? else {
+        let Some(entry) =
+            bucket.get(STAGED_KEY.to_owned()).await.context("getting the staged record")?
+        else {
             return Ok(None);
         };
-        Self::decode(&raw).map(Some)
+        Ok(Some((Self::decode(&entry.value)?, entry.revision)))
     }
 
     fn decode(raw: &[u8]) -> Result<Self, Error> {
@@ -237,15 +243,52 @@ impl Slot {
         Ok(())
     }
 
-    async fn item(self) -> Result<StagedItem, Error> {
+    async fn sealing(&self, current: &Current, repo: &BuildRepo) -> Result<Sealing, Error> {
         match self.kind {
             StagedKind::Revision => {
-                Staged::read(self.id, self.binding).await.map(StagedItem::Revision)
+                let staged = Staged::read(self.id.clone(), self.binding.clone()).await?;
+                Sealing::candidate(staged, current, repo).await
             }
             StagedKind::Amendment => {
-                StagedAmendment::read(self.id, self.binding).await.map(StagedItem::Amendment)
+                let staged = StagedAmendment::read(self.id.clone(), self.binding.clone()).await?;
+                Sealing::amendment(staged, current)
             }
         }
+    }
+
+    // Claim an untargeted draft only after its destination passed validation,
+    // but before writing Git. A retry can then distinguish its own seal from
+    // an unrelated repository holding an identical revision.
+    async fn bind(
+        &mut self, current: &Current, version: StoreRevision,
+    ) -> Result<StoreRevision, Error> {
+        if self.binding.is_some() {
+            return Ok(version);
+        }
+        self.binding = Some(Binding::of(current));
+        keyvalue::default()
+            .await?
+            .set_json_if(STAGED_KEY, self, None, Precondition::Matches(version))
+            .await
+            .context("binding the staged item")?
+            .map_err(|_conflict| {
+                server_error!(
+                    "the staged item changed before it could be bound; nothing was sealed"
+                )
+            })
+    }
+
+    async fn clear(&self, version: StoreRevision) -> Result<(), Error> {
+        let bucket = keyvalue::default().await?;
+        if bucket
+            .delete(STAGED_KEY.to_owned(), Some(version))
+            .await
+            .context("clearing the sealed item")?
+            .is_ok()
+        {
+            prune(&self.id, self.kind).await;
+        }
+        Ok(())
     }
 }
 
@@ -316,16 +359,10 @@ impl StagedAmendment {
     }
 }
 
-// Whatever stands in the slot, read back whole.
-pub enum StagedItem {
-    Revision(Staged),
-    Amendment(StagedAmendment),
-}
-
 // What a seal writes: the three documents as a revision, the revision it
 // records as its parent, the commit it lands over, and, for an amendment,
 // what it changed against that parent.
-pub struct Sealing {
+struct Sealing {
     revision: Revision,
     parent: Option<String>,
     over: Option<String>,
@@ -344,28 +381,20 @@ impl Sealing {
     //   That is a root commit of the created repository: only a seal
     //   commits in that checkout, and only over no commit, so no other head
     //   holding the same documents is adopted.
-    pub async fn candidate(
-        staged: Staged, current: &Current, repo: &BuildRepo,
-    ) -> Result<Self, Error> {
-        if let Base::Legacy(legacy) = &current.base
+    async fn candidate(staged: Staged, current: &Current, repo: &BuildRepo) -> Result<Self, Error> {
+        if let Some(binding) = &staged.binding
+            && binding.new_for(current)
+            && repo.is_created()
+            && let Base::Legacy(legacy) = &current.base
             && legacy.id == staged.id
+            && (current.result.is_some() || repo.is_root(&legacy.commit).await?)
         {
-            let binding = staged.binding.as_ref();
-            let held = if current.result.is_some() {
-                binding.is_none_or(|binding| binding.names(current))
-            } else {
-                binding.is_none_or(|binding| binding.new_for(current))
-                    && repo.is_created()
-                    && repo.is_root(&legacy.commit).await?
-            };
-            if held {
-                return Ok(Self {
-                    revision: staged.revision,
-                    parent: None,
-                    over: Some(legacy.commit.clone()),
-                    summary: None,
-                });
-            }
+            return Ok(Self {
+                revision: staged.revision,
+                parent: None,
+                over: Some(legacy.commit.clone()),
+                summary: None,
+            });
         }
         if let Some(binding) = &staged.binding {
             binding.holds(current, StagedKind::Revision, &staged.id)?;
@@ -390,7 +419,7 @@ impl Sealing {
     // it, seals nothing more and stays where it stands. A head holding it
     // with no result branch is no seal of this amendment's, which commits
     // in a working copy of its own.
-    pub fn amendment(staged: StagedAmendment, current: &Current) -> Result<Self, Error> {
+    fn amendment(staged: StagedAmendment, current: &Current) -> Result<Self, Error> {
         let StagedAmendment {
             id,
             amendment,
@@ -406,7 +435,9 @@ impl Sealing {
         if let Base::Legacy(legacy) = &current.base
             && legacy.id == revision.documents()?.0
             && current.result.is_some()
-            && binding.as_ref().is_none_or(|binding| binding.names(current))
+            && binding.as_ref().is_some_and(|binding| {
+                binding.names(current) && binding.commit.as_ref() == Some(&base.commit)
+            })
         {
             return Ok(Self {
                 revision,
@@ -451,6 +482,8 @@ impl Sealing {
 // and result branch it stands on, and the diff against the displaced
 // revision.
 pub struct Sealed {
+    pub kind: StagedKind,
+    pub amendment: Option<String>,
     pub id: String,
     pub parent: Option<String>,
     pub commit: String,
@@ -521,19 +554,9 @@ pub async fn staged_record() -> Result<Option<(String, StagedKind)>, Error> {
     Ok(Slot::read().await?.map(|slot| (slot.id, slot.kind)))
 }
 
-// Whatever stands in the slot, whole, or `None` when nothing is staged:
-// fails closed on an item that no longer matches its id, and
-// `spec-outdated` on one under another grammar.
-pub async fn staged_item() -> Result<Option<StagedItem>, Error> {
-    match Slot::read().await? {
-        Some(slot) => slot.item().await.map(Some),
-        None => Ok(None),
-    }
-}
-
 // The staged revision candidate whole, or `None` when nothing is staged:
 // `amendment-pending` when an amendment stands in the slot instead, read
-// no further, and what `staged_item` fails with otherwise.
+// no further.
 pub async fn staged() -> Result<Option<Staged>, Error> {
     match Slot::read().await? {
         Some(Slot {
@@ -551,8 +574,7 @@ pub async fn staged() -> Result<Option<Staged>, Error> {
 }
 
 // The staged amendment whole, or `None` when nothing is staged or a
-// revision candidate stands in the slot, read no further, and what
-// `staged_item` fails with otherwise.
+// revision candidate stands in the slot, read no further.
 pub async fn staged_amendment() -> Result<Option<StagedAmendment>, Error> {
     match Slot::read().await? {
         Some(Slot {
@@ -583,29 +605,17 @@ pub async fn no_candidate() -> Result<(), Error> {
     Slot::no_candidate(&KeyEntry::staged().await)
 }
 
-// Removes the staged candidate, documents and record, whatever its kind;
-// nothing staged is nothing to remove.
-pub async fn clear() -> Result<(), Error> {
-    let Some(Slot { id, kind, .. }) = Slot::read().await? else {
-        return Ok(());
-    };
-    let bucket = keyvalue::default().await?;
-    bucket.remove(STAGED_KEY).await.context("clearing the staged candidate")?;
-    prune(&id, kind).await;
-    Ok(())
-}
-
-// Seals `sealing` in `repo` over what `current` read: the three documents
+// Seals the staged item in `repo` over what `current` read: the three documents
 // written under `spec/` in a working copy cut at the commit the sealing
 // lands over, else, for a repository the engine creates, in the repository
 // created now as its root commit, only while it still has none; what they
 // changed held to the secret gate and sealed under a `RevisionMessage`
 // carrying the sealing's parent and summary; the result branch moved to the
-// commit; the staged item cleared; the copy removed. A revision the repository already holds seals nothing,
-// and the branch moves to the commit that holds it.
-pub async fn commit(
-    repo: &BuildRepo, sealing: Sealing, current: &Current,
-) -> Result<Sealed, Error> {
+// commit; the staged item cleared; the copy removed.
+pub async fn commit(repo: &BuildRepo, current: &Current) -> Result<Sealed, Error> {
+    let (mut slot, version) = Slot::versioned().await?.ok_or_else(nothing_staged)?;
+    let sealing = slot.sealing(current, repo).await?;
+    let version = slot.bind(current, version).await?;
     let (id, documents) = sealing.revision.documents()?;
     let diff = match &current.base {
         Base::Legacy(legacy) => Some(legacy.diff(&sealing.revision)),
@@ -650,8 +660,10 @@ pub async fn commit(
     // the result branch, from where this run read it, then the item the
     // seal consumed
     repo.move_branch(&current.branch, &commit, current.result.as_deref()).await?;
-    clear().await?;
+    slot.clear(version).await?;
     Ok(Sealed {
+        kind: slot.kind,
+        amendment: (slot.kind == StagedKind::Amendment).then_some(slot.id),
         branch: current.branch.clone(),
         id: message.revision,
         parent: message.parent,

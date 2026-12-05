@@ -87,32 +87,28 @@ impl Current {
     // or grammar 10's three documents, each refusal naming the commit.
     pub async fn resolve(repo: &BuildRepo, target: &str) -> Result<Self, Error> {
         let branch = format!("emery/{target}");
-        let head = repo.head().await?;
+        let (head, result) = repo.refs(&branch).await?;
         let mut current = Self {
             target: target.to_owned(),
             branch,
-            result: None,
-            head: head.clone(),
+            result,
+            head,
             commit: None,
             base: Base::New,
             checkout: Checkout::Behind,
             head_name: repo.head_name(),
             repository: repo.path(),
         };
-        let Some(head) = head else {
+        // the branch's tip, against the head
+        current.checkout = match (&current.head, &current.result) {
+            (Some(head), Some(tip)) if head != tip && !repo.descends(head, tip).await? => {
+                if repo.descends(tip, head).await? { Checkout::Ahead } else { Checkout::Diverged }
+            }
+            _ => Checkout::Behind,
+        };
+        let Some(commit) = current.result.as_ref().or(current.head.as_ref()).cloned() else {
             return Ok(current);
         };
-
-        // the branch's tip, against the head
-        let result = repo.branch(&current.branch).await?;
-        current.checkout = match &result {
-            None => Checkout::Behind,
-            Some(tip) if *tip == head || repo.descends(&head, tip).await? => Checkout::Behind,
-            Some(tip) if repo.descends(tip, &head).await? => Checkout::Ahead,
-            Some(_) => Checkout::Diverged,
-        };
-        let commit = result.clone().unwrap_or(head);
-        current.result = result;
 
         // what the commit holds
         let copy = WorkingCopy::cut(&repo.path(), REVISION, &commit).await?;
@@ -349,8 +345,7 @@ impl Legacy {
     }
 }
 
-// The refusal of grammar 10 documents edited or merged by hand; the CLI's
-// hint matches on the `edited or merged by hand` clause.
+// The refusal of grammar 10 documents edited or merged by hand.
 fn hand_merged(commit: &str, what: &str, why: &str) -> Error {
     mismatch(format!(
         "`{SPECIFICATION}/` at commit `{commit}` holds documents that read as {what} ({why}), so \

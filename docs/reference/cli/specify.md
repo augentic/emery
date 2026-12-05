@@ -57,7 +57,7 @@ To update an existing sealed revision while preserving `REQ-NNN` and `PART-NNN` 
 
 ### A target is new or refused
 
-A run that names a `[target]` can draft its first specification only if Emery can seal it: omit `repository` and use a target whose managed repository is absent or has no commits. An empty project checkout (`repository = "."`) is refused before any adapter loads or the staged candidate changes. Emery never makes the project's first commit.
+A run that names a `[target]` can draft its first specification only if Emery can seal it: omit `repository` and use a target whose managed repository is absent or has no commits. Emery never makes the project's first commit or seeds an empty remote. A URL must already have a default branch with a commit.
 
 For a target with a commit, Emery reads `spec/` at the tip of its result branch `emery/<target>` where the branch exists, else at the commit the repository stands at:
 

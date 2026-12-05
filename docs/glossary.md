@@ -63,7 +63,7 @@ What a verb reads for a target: the tip of its result branch where the branch ex
 
 ### New target
 
-A target whose repository is absent or has no commit. To bootstrap one with [`emery specify`](reference/cli/specify.md), omit `repository` from `[target]`: Emery can make the first commit in its own repository, never in the project checkout. Code with no pair is `target-unmanaged`, a grammar 10 revision `spec-legacy`, and an unreadable `spec/` gets a `spec-*` code naming what it holds. A sealed revision changes through [`emery amend`](reference/cli/amend.md).
+A target Emery can bootstrap: `repository` is omitted from `[target]` and its managed repository is absent or has no commit. [`emery specify`](reference/cli/specify.md) cannot bootstrap an empty project checkout or an empty remote. A sealed revision changes through [`emery amend`](reference/cli/amend.md).
 
 ### Baseline
 
