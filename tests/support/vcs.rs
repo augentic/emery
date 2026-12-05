@@ -152,7 +152,14 @@ impl VcsClient for VcsScript {
     fn resolve(&self, repo: Place, revision: String) -> FutureResult<String> {
         let key = self.place_key(&repo);
         self.record(format!("resolve {key} {revision}"));
-        let answer = self.resolves.take(&key).unwrap_or_else(|| Ok(format!("{revision}-commit")));
+        // an ancestor no script describes is absent, as beneath a root
+        let answer = self.resolves.take(&key).unwrap_or_else(|| {
+            if revision.contains('~') {
+                Err(Error::NotFound(revision.clone()))
+            } else {
+                Ok(format!("{revision}-commit"))
+            }
+        });
         async move { answer.map_err(Into::into) }.boxed()
     }
 

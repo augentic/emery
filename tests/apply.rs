@@ -349,6 +349,7 @@ async fn head_holds_candidate() {
         }
         provider.vcs.mark_ready(TARGET_REPO);
         seed(&provider.files, SPEC, DESIGN, PLAN);
+        provider.vcs.resolves.script(TARGET_REPO, Ok(MOVED.to_owned()));
         let code = if bound { "proposal-stale" } else { "spec-legacy" };
 
         fail(&provider, &["emery", "apply", "--config", &config], 1, code).await;

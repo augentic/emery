@@ -1458,6 +1458,77 @@ async fn build_resumed() {
     provider.vcs.assert_exhausted();
 }
 
+// With the checkout at the result branch's tip, the chain is read beneath
+// it a stride at a time, the stride halved near the root, down to the
+// revision's seal however far below: every slice merged above the seal is
+// resumed, whichever stride holds it. A stride that reads no commit is a
+// broken history, refused rather than taken for the end of the chain.
+#[tokio::test]
+async fn build_resumed_beneath() {
+    let (provider, id) = wide();
+    provider.vcs.labelleds.script(".", Ok(HEAD.to_owned()));
+    // `HEAD~64`, `s1~64`, `s2~64` beneath the root, and `s2~32`
+    provider.vcs.resolves.script(".", Ok("s1".to_owned()));
+    provider.vcs.resolves.script(".", Ok("s2".to_owned()));
+    provider.vcs.resolves.script(".", Err(Error::NotFound("s2~64".to_owned())));
+    provider.vcs.resolves.script(".", Ok("s3".to_owned()));
+    provider.vcs.logs.script(
+        ".",
+        Ok(vec![entry(
+            "m:SLICE-003",
+            &message(&id, WIDE_ORDERS, "REQ-003, REQ-004", "REQ-003, REQ-004", HEAD, 1),
+        )]),
+    );
+    provider.vcs.logs.script(".", Ok(vec![entry("c0ffee", "Merge branch 'feature'")]));
+    provider.vcs.logs.script(
+        ".",
+        Ok(vec![
+            entry("m:SLICE-001", &message(&id, AUTHENTICATION, "REQ-001", "REQ-001", HEAD, 1)),
+            entry("sealed", &format!("Revision {id}\n\nRevision: {id}")),
+            entry("m:SLICE-002", &message(&id, WIDE_SESSIONS, "REQ-002", "REQ-002", HEAD, 1)),
+        ]),
+    );
+
+    let resp =
+        cli_ok(&provider, &["emery", "--format", "json", "build", "--config", PROJECT_CONFIG])
+            .await;
+
+    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
+    assert_eq!(envelope["resumed"], json!(["SLICE-001", "SLICE-003"]), "{envelope}");
+    assert_eq!(
+        dispatched(&provider),
+        [("SLICE-002".to_owned(), HEAD.to_owned(), worktree("SLICE-002"))],
+        "a slice below the seal is no slice of this seal's"
+    );
+    provider.vcs.assert_subsequence(
+        &[
+            format!("resolve . {HEAD}~64"),
+            format!("log . {HEAD} s1"),
+            "resolve . s1~64".to_owned(),
+            "log . s1 s2".to_owned(),
+            "resolve . s2~64".to_owned(),
+            "resolve . s2~32".to_owned(),
+            "log . s2 s3".to_owned(),
+        ],
+        "the chain beneath the tip, a stride a read, down to the seal",
+    );
+    assert!(
+        !provider.vcs.calls().iter().any(|call| call.starts_with("resolve . s3~")),
+        "nothing is read beneath the seal: {:?}",
+        provider.vcs.calls()
+    );
+
+    // a stride that reads no commit
+    let (provider, _) = wide();
+    provider.vcs.labelleds.script(".", Ok(HEAD.to_owned()));
+    provider.vcs.resolves.script(".", Ok("s1".to_owned()));
+    provider.vcs.logs.script(".", Ok(Vec::new()));
+    let envelope =
+        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 3, "server_error").await;
+    assert_message(&envelope, &format!("read no commit from `{HEAD}` back to `s1`"));
+    assert!(provider.target.verifies().is_empty(), "nothing is built");
+}
+
 // A label recording every slice leaves nothing to build: no slice is
 // dispatched, no wave verified, the label untouched, and the run succeeds
 // reporting the labelled head.

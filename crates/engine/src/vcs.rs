@@ -37,9 +37,9 @@ pub const ORIGIN: &str = "origin";
 /// The commit a build into a cloned repository starts from: the origin's default branch, as the last fetch left it.
 pub const DEFAULT_BRANCH: &str = "origin/HEAD";
 
-// The commits beneath a repository's head a build's resume reads before it
-// gives up on finding the seal of the revision it builds.
-const MAX_BENEATH: usize = 4096;
+// The first-parent commits beneath a repository's head a build's resume
+// reads at once while it looks for the seal of the revision it builds.
+const STRIDE: usize = 64;
 
 /// The message of the one commit the engine creates a target repository with.
 pub const INITIALISE: &str = "Initialise";
@@ -796,8 +796,9 @@ impl BuildRepo {
     /// The chain above `head`, the commit the repository stands at, is read
     /// at once. Where the seal is not on it, as when the checkout stands at
     /// `tip` or between the seal and `tip`, the chain is read on beneath
-    /// `head` a commit at a time, down to the seal or the repository's first
-    /// commit. The requirements are read from the [`Message`]s a build
+    /// `head` in strides, down to the seal or the repository's root commit,
+    /// which no slice is, so the requirements are those of the whole chain
+    /// above the seal. The requirements are read from the [`Message`]s a build
     /// sealed along the chain; a commit a build did not write, or one of
     /// another revision, is passed over, so a chain naming none builds every
     /// slice from `tip`.
@@ -806,7 +807,7 @@ impl BuildRepo {
     ///
     /// Returns [`omnia_sdk::ErrorKind::NotFound`] with code `revision-not-found` when the
     /// repository holds no `tip` or no `head`, and [`omnia_sdk::ErrorKind::ServerError`]
-    /// when the capability fails otherwise.
+    /// when a stride of the chain reads no commit or the capability fails otherwise.
     pub async fn merged_over(
         &self, tip: &str, head: &str, revision: &str,
     ) -> Result<BTreeSet<ReqId>, Error> {
@@ -824,28 +825,25 @@ impl BuildRepo {
             gather(&entries, revision, &mut merged)
         };
 
-        // the chain at and beneath the head, down to the seal or the root
+        // the chain at and beneath the head, a stride at a time, down to the
+        // seal or the root
         let mut at = head.to_owned();
-        for _ in 0..MAX_BENEATH {
-            if sealed {
-                break;
-            }
-            let Some(parent) = workspace
-                .resolve(format!("{at}~1"))
-                .await
-                .map_err(|error| self.subject().refusal(error))?
-            else {
+        while !sealed {
+            let Some(below) = self.beneath(&workspace, &at).await? else {
                 break;
             };
             let entries = workspace
-                .log_all(&at, Some(&parent))
+                .log_all(&at, Some(&below))
                 .await
                 .map_err(|error| self.subject().refusal(error))?;
             if entries.is_empty() {
-                break;
+                return Err(server_error!(
+                    "{} read no commit from `{at}` back to `{below}`",
+                    self.path()
+                ));
             }
             sealed = gather(&entries, revision, &mut merged);
-            at = parent;
+            at = below;
         }
         if merged.is_empty() {
             tracing::info!(
@@ -1004,6 +1002,22 @@ impl BuildRepo {
             .is_ancestor(ancestor.to_owned(), descendant.to_owned())
             .await
             .map_err(|error| self.subject().refusal(error))
+    }
+
+    // The first-parent ancestor of `commit` at most `STRIDE` commits below
+    // it, the stride halved near the root; `None` when `commit` is the root.
+    async fn beneath(&self, workspace: &Workspace, commit: &str) -> Result<Option<String>, Error> {
+        let mut stride = STRIDE;
+        loop {
+            let below = workspace
+                .resolve(format!("{commit}~{stride}"))
+                .await
+                .map_err(|error| self.subject().refusal(error))?;
+            if below.is_some() || stride == 1 {
+                return Ok(below);
+            }
+            stride /= 2;
+        }
     }
 
     /// Whether `commit` is a root commit of the repository, one with no parent.
