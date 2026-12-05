@@ -5,7 +5,7 @@ Emery is a specification synthesis and build engine for software teams. This boo
 ## Contents
 
 - [How Emery works](#how-emery-works)
-- [Quickstart in 5 commands](#quickstart-in-5-commands)
+- [Quickstart](#quickstart)
 - [Navigating this documentation](#navigating-this-documentation)
 - [Historical archive (v1)](#historical-archive-v1)
 
@@ -14,11 +14,13 @@ Emery is a specification synthesis and build engine for software teams. This boo
 Emery separates specification authoring from code generation:
 
 1. **Specify (`emery specify`):** Runs source adapters over your inputs (such as natural-language intent, Markdown documentation, or existing TypeScript and Python code), groups related claims, matches them to the target's requirements and decisions by record, resolves disagreements by source authority rank, and stages a **proposal** of the target's next behavioural specification (`spec.json`) and design decisions (`design.json`). Records no source touches stay byte for byte.
-2. **Review (`emery show amendment`):** Renders the proposal staged for the target, with the source claims behind each record it touches.
+2. **Review (`emery show amendment`):** Reads the proposal staged for the selected target.
 3. **Read (`emery show spec`, `emery show design`):** Renders what is current for the target, read from `spec/` on its result branch `emery/<target>`.
 4. **Build (`emery build`):** Executes a grammar 10 revision's build plan in dependency waves using a target adapter. Each slice builds in an isolated temporary Git worktree, merges into an integration worktree, and passes workspace-wide verification before advancing the result branch. Building a reviewed proposal is the next step of [RFC 0001](../design/0001-amendment-first-builds.md).
 
-## Quickstart in 5 commands
+## Quickstart
+
+From a project with sources and a `[target]` in `emery.toml`:
 
 ```bash
 # 1. Propose the target's spec.json and design.json from its sources
@@ -26,16 +28,9 @@ emery specify --config
 
 # 2. Review the proposal
 emery show amendment
-
-# 3. Propose a change from a change file, which inherits the project's target
-emery specify --config changes/cancel-order.toml
-
-# 4. Read what is current for the target
-emery show spec
-
-# 5. Build a grammar 10 revision's plan wave by wave through the target adapter
-emery build
 ```
+
+Staging does not make the proposal current. To replace it using different sources, follow [Your first proposal](tutorials/quickstart.md). `emery build` needs a target with a committed grammar 10 plan; it is not the next command for this proposal.
 
 ## Navigating this documentation
 

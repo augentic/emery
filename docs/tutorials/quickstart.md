@@ -54,10 +54,9 @@ cp target/wasm32-wasip3/release/examples/source.wasm ~/.emery/adapters/example_s
 cp target/wasm32-wasip3/release/examples/target.wasm ~/.emery/adapters/example_target@0.1.0.wasm
 ```
 
-Next, create a clean temporary directory for our tutorial project and initialize it as a Git repository:
+Next, create a clean temporary directory for the tutorial project. It does not need a Git repository:
 
 ```bash
-export CURSOR_API_KEY=<your-cursor-api-key>
 emery=$PWD/target/release/emery
 
 project=$(mktemp -d)
@@ -121,20 +120,19 @@ proposal <proposal-id> staged for target greeting
   `emery show amendment` reviews it
 ```
 
-Nothing is committed and no repository is created. The proposal sits in the local staging area (`.emery/storage/`), in the one slot the target `greeting` has. Review both documents with [`emery show amendment`](../reference/cli/show.md):
+Nothing is committed and no repository is created. The proposal sits in the local staging area (`.emery/storage/`), in the one slot the target `greeting` has. Use the review command printed by `specify`:
 
 ```bash
 "$emery" show amendment
-"$emery" --format json show amendment
 ```
 
-You will see `REQ-001` (`greeting.behaviour`) with its statement and its acceptance scenario, and a design with no decisions, since the documentation states none. The JSON adds `citations`: the source claim behind each record.
+Check that the proposed greeting matches `docs/greeting.md`: requesting `/greeting` should return `hello`.
 
 ---
 
 ## 4. Change the proposal
 
-A change is a run with more sources. Put the change in a file of its own; it names no target, so it inherits the project's `greeting` and none of the project's sources:
+Replace the proposal using a different source. Put it in a file of its own; it names no target, so it inherits the project's `greeting` and none of the project's sources:
 
 ```bash
 mkdir -p changes
@@ -149,7 +147,7 @@ EOF
 "$emery" show amendment --config changes/farewell.toml
 ```
 
-The new proposal replaces the first: each target holds one, and a run clears the target's earlier proposal before it reads any source, whatever its outcome. A proposal changes what the target holds, not an earlier proposal, so while `greeting` is still new this one holds the farewell alone. Once a target holds a specification, a run like this keeps every requirement no claim touches byte for byte, keeps the ID of every requirement it changes, and gives anything new an ID the target never held. If the sources disagree with no winner, the run names each disagreement and stages nothing (`proposal-unresolved`).
+The new proposal replaces the first. Each target has one slot; after the target and arguments pass validation, `specify` clears that slot before reading sources. It starts from the **committed** specification, not the previous proposal. Since `greeting` is still new, this proposal contains the farewell alone. To propose both behaviours, supply both sources in the same run.
 
 ---
 

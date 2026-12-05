@@ -32,7 +32,7 @@ Then run `emery --version` and stop on failure.
    - the source adapters: each positional `<adapter>` is a workspace-backed source, and each `--description <adapter>=<text>` an inline one such as an operator directive. An adapter is an exact package reference with a version — `emery:typescript@0.13.0`, never `emery:typescript`, `typescript`, or a path (`adapter-reference`, exit 1) — so ask for the version when the operator names none;
    - the target: the `[target]` table of the file the run reads (`--config [<path>]`), else of the project-root `emery.toml`. A change file that names only `[[source]]` tables inherits the project's target and none of its sources. A run with no target is refused (`build-target-required`).
 
-   Positional adapters and `--description` beside `--config` layer over the file: one with the name of a `[[source]]` entry takes that entry's place whole, and any other is appended. Local paths stay relative to the project.
+   Positional adapters and `--description` beside `--config` layer over the file: one with the name of a `[[source]]` entry takes that entry's place whole, and any other is appended. A local `path` in the file is relative to the file's directory.
 3. **Invoke**:
 
 ```bash
@@ -46,7 +46,7 @@ Specify dispatches model judgment and can take a while on large workspaces. Trac
 ## Relay
 
 - Surface the CLI output verbatim. It names the target, the base commit (`base: none, a new target` before any), and the proposal ID, or says the sources change nothing and nothing is staged.
-- Review is `emery show amendment --config [<path>]`, which prints both proposed documents whole with the base they were drafted over. Never read or edit `.emery/storage` state by hand, and never edit `spec/` in the target repository.
+- Offer the review command printed by `emery specify`; preserve its `--config` argument so `emery show amendment` reads the same target's proposal. Never read or edit `.emery/storage` state by hand, and never edit `spec/` in the target repository.
 - On non-zero exit, surface the structured error and stop — never hand-roll spec documents:
   - `proposal-unresolved` lists everything the sources leave open: each conflict between sources tied at the top rank, with their statements and ranks; each claim that could revise or withdraw two records; and each scenario no source evidences an outcome for. Relay the list and the hint — correct a source, or change a source's `rank` — and let the operator decide. Nothing is staged, the earlier proposal included.
   - `retire-unmatched` names a withdrawal of a requirement or decision the target does not hold: relay it.

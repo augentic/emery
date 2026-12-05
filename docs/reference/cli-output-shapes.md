@@ -264,6 +264,8 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 
 ### `emery show <spec|design|plan|schedule|amendment>`
 
+`show amendment` reads the proposal staged for the selected target, or fails with `nothing-staged`. The following schemas describe **current** documents and schedules, not the proposal review.
+
 ```json
 {
   "revision": "9f8e7d6c…",
@@ -300,11 +302,11 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `revision` | `string` | SHA-256 ID of a grammar 10 revision; for the `spec` or `design` of a grammar 11 pair, the commit the pair was read at; for `amendment`, the proposal's ID. |
+| `revision` | `string` | SHA-256 ID of a grammar 10 revision; for the `spec` or `design` of a grammar 11 pair, the commit the pair was read at. |
 | `body` | `string` | Rendered Markdown projection (identical to `text` mode output). |
-| `document` | `Spec` \| `Design` \| `Plan` \| `Schedule` \| proposal | Stored or projected JSON document structure, detailed in the tables below; for a grammar 11 pair, the pair's `spec.json` or `design.json` as committed. |
+| `document` | `Spec` \| `Design` \| `Plan` \| `Schedule` | For a grammar 11 pair, the pair's `spec.json` or `design.json` as committed. For grammar 10, see below. |
 
-#### `document` schema by artifact
+#### Grammar 10 `document` schema by artifact
 
 | Artifact | Top-level `document` fields | Element structure |
 | --- | --- | --- |
@@ -312,7 +314,6 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | `design` | `emery` (`u32`), `parent` (`string \| null`), `preamble` (`string[]`), `sections` (`Section[]`) | Each `Section` has `kind` (`"overview"` \| `"domain-model"` \| `"apis"` \| `"technical-logic"` \| `"ui-layout"` \| `"observability"`) and `blocks` (`{ "text": "<paragraph>" }` or `{ "type": { "key", "signature", "role": "data" \| "mechanism" } }`). |
 | `plan` | `emery` (`u32`), `parent` (`string \| null`), `preamble` (`string[]`), `parts` (`Part[]`) | Each `Part` has `id` (`PART-NNN`), `name`, `requirements` (`REQ-NNN[]`), `types` (`string[]` of owned `data` type keys), `uses` (`string[]` of `data` type keys used without owning), `depends-on` (`PART-NNN[]`, engine-derived), and `brief` (`string[]`). |
 | `schedule` | `budget` (`usize`), `source` (`"flag"` \| `"config"` \| `"adapter"` \| `"default"`), `slices` (`ScheduledSlice[]`), `waves` (`SLICE-NNN[][]`), `over-budget` (`SLICE-NNN[]`) | Each `ScheduledSlice` has `id` (`SLICE-NNN`), `part` (`PART-NNN`), `name`, `index` (`u32`), `count` (`u32`), `requirements` (`REQ-NNN[]`), `types` (`string[]`, omitted when empty), and `over-budget` (`bool`). |
-| `amendment` | `target` (`string`), `base` (`{ commit, result }`, each `string \| null`), `spec` (grammar 11 `Spec`), `design` (grammar 11 `Design`), `citations` (`{ <record id>: { source, claim, path }[] }`) | The `spec` is `{ emery: 11, requirements }`, each requirement `{ id, subject, statement, trigger?, scenarios: { given, when, then }[] }`; the `design` is `{ emery: 11, decisions }`, each decision `{ id, title, requirements, context, decision }`. A citation explains a record the proposal adds, changes, or retires. |
 
 ---
 

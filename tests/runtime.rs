@@ -13,6 +13,7 @@ use std::process::Command;
 use emery_engine::vcs::Message;
 use omnia::{CompileOptions, Digest, ExitStatus};
 use omnia_test::host::{Deployment, Run, Scratch, ScriptedModel, scratch};
+use omnia_wasi_blobstore::BlobStoreClient as _;
 use serde_json::Value;
 
 #[path = "support/real.rs"]
@@ -536,7 +537,6 @@ async fn specify_stored() {
 
     let shown = roots.run_idle(&["show", "amendment"], &backends).await;
     assert_ok(&shown);
-    assert!(shown.stdout.contains(&format!("proposal: {proposal}\n")), "{}", shown.stdout);
     assert!(shown.stdout.contains("greeting.behaviour"), "{}", shown.stdout);
     let run = roots.run_idle(&["--format", "json", "show", "spec"], &backends).await;
     let envelope = refused(&run, 2, "spec-not-generated");
@@ -584,7 +584,6 @@ async fn specify_staged() {
     assert_ne!(second, first, "two requirements propose another pair");
     let shown = roots.run_idle(&["show", "amendment"], &backends).await;
     assert_ok(&shown);
-    assert!(shown.stdout.contains(&format!("proposal: {second}\n")), "{}", shown.stdout);
     assert!(shown.stdout.contains("farewell.behaviour"), "{}", shown.stdout);
     assert!(!repo.exists(), "still nothing is created");
 }
@@ -641,24 +640,27 @@ async fn propose_over_pair() {
     assert_ne!(head, root);
 
     let model = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
-    let run = roots.run(&["specify", SOURCE, "--config"], &backends, &model).await;
+    let run =
+        roots.run(&["--format", "json", "specify", SOURCE, "--config"], &backends, &model).await;
 
     assert_ok(&run);
     model.assert_exhausted();
-    assert!(
-        run.stdout.contains(&format!("\n  base {} ({BRANCH} not created yet)\n", &head[..8])),
-        "{}",
-        run.stdout
-    );
-    let shown = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
-    assert_ok(&shown);
-    let envelope: Value = serde_json::from_str(&shown.stdout).expect("one JSON envelope");
-    let document = &envelope["document"];
-    assert_eq!(document["base"]["commit"], head.as_str(), "{envelope}");
+    let summary: Value = serde_json::from_str(&run.stdout).expect("proposal summary");
+    assert_eq!(summary["base"], head, "{summary}");
+    assert!(summary["result"].is_null(), "no result branch yet: {summary}");
+    let proposal = summary["proposal"].as_str().expect("staged proposal");
+    let container =
+        backends.blobstore.get_container(emery_engine::STAGED_CONTAINER.to_owned()).await.unwrap();
+    let bytes = container
+        .get_data(format!("{proposal}/spec.json"), 0..u64::MAX)
+        .await
+        .unwrap()
+        .expect("the staged specification");
+    let staged: Value = serde_json::from_slice(&bytes).unwrap();
     let base: Value = serde_json::from_str(&pair_spec(&[(1, "greeting.behaviour")])).expect("JSON");
-    assert_eq!(document["spec"]["requirements"][0], base["requirements"][0], "kept byte for byte");
-    assert_eq!(document["spec"]["requirements"][1]["id"], "REQ-006", "{envelope}");
-    assert_eq!(document["spec"]["requirements"][1]["subject"], "welcome.behaviour");
+    assert_eq!(staged["requirements"][0], base["requirements"][0], "the current greeting stands");
+    assert_eq!(staged["requirements"][1]["id"], "REQ-006", "{staged}");
+    assert_eq!(staged["requirements"][1]["subject"], "welcome.behaviour");
     assert_eq!(roots.git.head(project), head, "nothing is committed");
     assert_eq!(roots.git.branches(project), ["main", "side"], "no branch is created");
     assert!(!project.join(".emery/vcs/history").exists(), "the history's copy is removed");

@@ -136,46 +136,25 @@ async fn pair_refused() {
     }
 }
 
-// The proposal staged for a target renders both documents whole under
-// front matter naming it, the target, and the commit it was drafted over.
-// The envelope carries the same, each document typed, and the read touches
-// no repository.
 #[tokio::test]
 async fn show_amendment() {
     let provider = Provider::idle();
-    let id =
-        stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
-
-    let resp = cli_ok(&provider, &["emery", "show", "amendment", "--config", PROJECT_CONFIG]).await;
-    let shown = String::from_utf8_lossy(&resp.stdout);
-    assert!(
-        shown.starts_with(&format!(
-            "---\nemery: 11\nproposal: {id}\ntarget: {TARGET}\nbase: {HEAD}\n---\n\n# Specification\n"
-        )),
-        "{shown}"
+    let other_config = provider.write_project(
+        "other.toml",
+        "[target]\nname = \"other\"\nadapter = \"acme:builder@2.1.0\"\n",
     );
-    assert!(shown.contains("orders.export-json") && shown.contains("# Design\n"), "{shown}");
-    assert!(!shown.contains("orders.export-csv"), "the retired requirement is gone: {shown}");
-    assert!(provider.vcs.calls().is_empty(), "a proposal is read from the slot alone");
-
-    let resp = cli_ok(
-        &provider,
-        &["emery", "--format", "json", "show", "amendment", "--config", PROJECT_CONFIG],
-    )
-    .await;
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    assert_eq!(envelope["revision"], id, "the envelope names the proposal");
-    assert_eq!(
-        envelope["document"],
-        json!({
-            "target": TARGET,
-            "base": {"commit": HEAD, "result": null},
-            "spec": serde_json::from_slice::<Value>(PROPOSED_SPEC).expect("JSON"),
-            "design": serde_json::from_slice::<Value>(PROPOSED_DESIGN).expect("JSON"),
-            "citations": {},
-        }),
-        "{envelope}"
-    );
+    for (target, field) in [(TARGET, "orderCount"), ("other", "visibleCount")] {
+        let design = String::from_utf8_lossy(PROPOSED_DESIGN).replace("orderCount", field);
+        stage(&provider.storage, target, None, None, PROPOSED_SPEC, design.as_bytes()).await;
+    }
+    for (config, own, other) in [
+        (PROJECT_CONFIG, "orderCount", "visibleCount"),
+        (&other_config, "visibleCount", "orderCount"),
+    ] {
+        let response = cli_ok(&provider, &["emery", "show", "amendment", "--config", config]).await;
+        let shown = String::from_utf8_lossy(&response.stdout);
+        assert!(shown.contains(own) && !shown.contains(other), "{shown}");
+    }
 }
 
 // `show amendment` reads the target's own slot: nothing staged for it, or a

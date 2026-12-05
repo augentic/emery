@@ -4,11 +4,11 @@
 [License: MIT OR Apache-2.0](#license)
 [Docs](https://emery.augentic.io/)
 
-Emery reconciles intent, documentation, and existing code into reviewable specifications and design decisions, and builds them. This page introduces the `emery` command-line interface (CLI) for developers and operators, with a five-command quickstart and links to the full documentation.
+Emery proposes specifications and design decisions from intent, documentation, and existing code. Its build command works separately on targets with a committed grammar 10 plan.
 
 ## Contents
 
-- [Quickstart in 5 commands](#quickstart-in-5-commands)
+- [Quickstart](#quickstart)
 - [CLI overview](#cli-overview)
 - [Installation](#installation)
 - [Documentation](#documentation)
@@ -16,9 +16,9 @@ Emery reconciles intent, documentation, and existing code into reviewable specif
 - [Historical archive (v1)](#historical-archive-v1)
 - [License](#license)
 
-## Quickstart in 5 commands
+## Quickstart
 
-Emery turns scattered project inputs into a Git-tracked specification and design (`spec.json` and `design.json`), proposed and reviewed one change at a time, and builds through WebAssembly (Wasm) adapters:
+From a project with sources and a `[target]` in `emery.toml`:
 
 ```bash
 # 1. Propose the target's spec.json and design.json from its sources
@@ -26,16 +26,9 @@ emery specify --config
 
 # 2. Review the proposal
 emery show amendment
-
-# 3. Propose a change from a change file, which inherits the project's target
-emery specify --config changes/cancel-order.toml
-
-# 4. Read what is current for the target
-emery show spec
-
-# 5. Build a grammar 10 revision's plan wave by wave through the target adapter
-emery build
 ```
+
+Nothing is committed. To replace the proposal, run `emery specify` with the new inputs and use the review command it prints. The [tutorial](docs/tutorials/quickstart.md) shows a change file that inherits the project target without replaying its sources. `emery show spec` reads the committed specification, not this proposal; `emery build` does not consume it.
 
 ## CLI overview
 
@@ -48,7 +41,7 @@ emery build
 
 In Cursor, the [`plugins/emery`](plugins/emery/README.md) plugin wraps the core workflow:
 
-- `/emery:specify` runs `emery specify` and renders the proposal through `emery show amendment`.
+- `/emery:specify` runs `emery specify` and offers its review command.
 - `/emery:build` runs `emery build` and reports the result branch `emery/<target>` it moved.
 
 ## Installation

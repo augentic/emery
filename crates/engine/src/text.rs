@@ -56,10 +56,7 @@ impl Render for BuildOutput {
             writeln!(w, "  over budget: {}", comma_separated(over.map(over_slice)))?;
         }
         if let Some(Candidate { id }) = &self.candidate {
-            writeln!(
-                w,
-                "  proposal {id} is staged and not built; `emery show amendment` reviews it"
-            )?;
+            writeln!(w, "  proposal {id} is staged and not built")?;
         }
         writeln!(w, "  base {}", self.base)?;
         if self.repository != "." {
