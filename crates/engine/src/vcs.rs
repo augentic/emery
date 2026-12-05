@@ -1006,16 +1006,36 @@ impl BuildRepo {
             .map_err(|error| self.subject().refusal(error))
     }
 
-    /// Points the local branch `name` at `commit`, creating or moving it.
+    /// Points the local branch `name` at `commit`, only while it stands at `expected`, `None` for absent.
     ///
-    /// No working copy moves with the branch.
+    /// No working copy moves with the branch. A branch another run moved
+    /// after this one read it is left where it stands.
     ///
     /// # Errors
     ///
-    /// Returns [`omnia_sdk::ErrorKind::NotFound`] with code `revision-not-found` when the
-    /// repository holds no such commit, and [`omnia_sdk::ErrorKind::ServerError`] when the
-    /// capability fails otherwise.
-    pub async fn move_branch(&self, name: &str, commit: &str) -> Result<(), Error> {
+    /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code `proposal-stale` when the
+    ///   branch no longer stands at `expected`, naming where it stands.
+    /// - Returns [`omnia_sdk::ErrorKind::NotFound`] with code `revision-not-found` when the
+    ///   repository holds no such commit, and [`omnia_sdk::ErrorKind::ServerError`] when the
+    ///   capability fails otherwise.
+    pub async fn move_branch(
+        &self, name: &str, commit: &str, expected: Option<&str>,
+    ) -> Result<(), Error> {
+        // HACK: the capability's backends check no precondition on a move,
+        // so the branch is read again just before it is moved
+        let now = self.branch(name).await?;
+        if now.as_deref() != expected {
+            let read = expected.map_or_else(|| "absent".to_owned(), |tip| format!("at `{tip}`"));
+            let stands =
+                now.map_or_else(|| "is absent".to_owned(), |tip| format!("stands at `{tip}`"));
+            return Err(Error::bad_request(
+                "proposal-stale",
+                format!(
+                    "the result branch `{name}` {stands}, though this run read it {read}; it was \
+                     not moved to `{commit}`"
+                ),
+            ));
+        }
         self.open()
             .await?
             .set_bookmark(name.to_owned(), commit.to_owned(), None)

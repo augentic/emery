@@ -140,16 +140,15 @@ impl Binding {
         Err(self.stale(current, kind, id))
     }
 
-    // `proposal-stale` unless `current` reads the target as a seal of this
-    // item interrupted before its branch moved leaves it: the same target
-    // and result branch, at the commit it was drafted at or, where it was
-    // new then, at the commit that seal made.
+    // `proposal-stale` unless `current` reads the target, whose commit holds
+    // the item's revision, as an interrupted seal of this item leaves it:
+    // the same target, its result branch where it stood when the item was
+    // staged or already moved to that commit, as a seal that failed only
+    // to clear the slot leaves it.
     fn resumes(&self, current: &Current, kind: StagedKind, id: &str) -> Result<(), Error> {
         let now = Self::of(current);
-        let resumed = self.target == now.target
-            && self.result == now.result
-            && (self.commit.is_none() || self.commit == now.commit);
-        if resumed {
+        let moved_here = now.result.is_some() && now.result == now.commit;
+        if self.target == now.target && (self.result == now.result || moved_here) {
             return Ok(());
         }
         Err(self.stale(current, kind, id))
@@ -376,17 +375,38 @@ impl Sealing {
     // `proposal-stale` unless `current` reads the target as the amendment
     // was prepared against, that base current at that commit, so a
     // revision sealed since is never displaced by a change prepared against
-    // the one before it.
+    // the one before it. A target whose commit already holds the amended
+    // revision, as a seal interrupted after its commit leaves it, seals
+    // nothing and the branch moves there.
     pub fn amendment(staged: StagedAmendment, current: &Current) -> Result<Self, Error> {
         let StagedAmendment {
             id,
             amendment,
             binding,
         } = staged;
+        let summary = Summary::of(&amendment);
+        let revision = Revision {
+            spec: amendment.spec,
+            design: amendment.design,
+            plan: amendment.plan,
+        };
+        let base = amendment.base;
+        if let Base::Legacy(legacy) = &current.base
+            && legacy.id == revision.documents()?.0
+        {
+            if let Some(binding) = &binding {
+                binding.resumes(current, StagedKind::Amendment, &id)?;
+            }
+            return Ok(Self {
+                revision,
+                parent: Some(base.revision),
+                over: Some(legacy.commit.clone()),
+                summary: Some(summary),
+            });
+        }
         if let Some(binding) = &binding {
             binding.holds(current, StagedKind::Amendment, &id)?;
         }
-        let base = &amendment.base;
         let at_base = current
             .legacy()?
             .is_some_and(|legacy| (&legacy.id, &legacy.commit) == (&base.revision, &base.commit));
@@ -406,15 +426,10 @@ impl Sealing {
                 ),
             ));
         }
-        let summary = Summary::of(&amendment);
         Ok(Self {
-            revision: Revision {
-                spec: amendment.spec,
-                design: amendment.design,
-                plan: amendment.plan,
-            },
-            parent: Some(amendment.base.revision),
-            over: Some(amendment.base.commit),
+            revision,
+            parent: Some(base.revision),
+            over: Some(base.commit),
             summary: Some(summary),
         })
     }
@@ -617,10 +632,9 @@ pub async fn commit(
     }
     let commit = sealed?;
 
-    // the result branch, then the item the seal consumed; the capability
-    // checks no precondition on the move, so the binding was checked just
-    // before
-    repo.move_branch(&current.branch, &commit).await?;
+    // the result branch, from where this run read it, then the item the
+    // seal consumed
+    repo.move_branch(&current.branch, &commit, current.result.as_deref()).await?;
     clear().await?;
     Ok(Sealed {
         branch: current.branch.clone(),

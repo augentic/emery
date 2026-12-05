@@ -1741,6 +1741,8 @@ async fn build_resumed_staged() {
     );
     assert_eq!(envelope["head"], HEAD, "{envelope}");
 
+    // the same run again in text, the branch the first one moved deleted
+    provider.vcs.labelleds.script(".", Err(Error::NotFound(BRANCH.to_owned())));
     staged(&provider, chain());
     wrote(&provider, WIDE_SESSIONS);
     let resp = cli_ok(&provider, &["emery", "build", "--config", PROJECT_CONFIG]).await;
@@ -2926,6 +2928,37 @@ async fn slice_timeout() {
     provider.vcs.assert_exhausted();
 }
 
+// A result branch another run moved after this run read it is left where
+// it stands: the verified wave is refused `proposal-stale`, naming where the
+// branch stands and where this run read it, and its slices stay committed
+// in the integration copy for the next run.
+#[tokio::test]
+async fn branch_moved() {
+    let (provider, _) = planned();
+    provider.vcs.labelleds.script(".", Err(Error::NotFound(BRANCH.to_owned())));
+    provider.vcs.labelleds.script(".", Ok(LABELLED.to_owned()));
+
+    let envelope =
+        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "proposal-stale").await;
+
+    assert_message(
+        &envelope,
+        &format!("wave 1 failed; SLICE-001 merged in it stays committed in `{INTEGRATION}`"),
+    );
+    assert_message(
+        &envelope,
+        &format!(
+            "the result branch `{BRANCH}` stands at `{LABELLED}`, though this run read it absent"
+        ),
+    );
+    assert!(
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("another run moved")),
+        "{envelope}"
+    );
+    let calls = provider.vcs.calls();
+    assert!(!calls.iter().any(|call| call.starts_with("label ")), "no branch moves: {calls:?}");
+}
+
 // A verify the backend's time budget ended is put once more over the same
 // integration copy, as one that failed upstream is, so what the first
 // attempt built under `target/` and repaired stands; a refusal of the same
@@ -2966,7 +2999,7 @@ async fn verify_timeout() {
         &envelope,
         &format!(
             "wave 1 failed; SLICE-001 merged in it stays committed in `{INTEGRATION}`; \
-             `{BRANCH}` is not set:"
+             `{BRANCH}` stays at `{HEAD}`:"
         ),
     );
     assert_message(&envelope, "budget exhausted: the correction rounds are spent");

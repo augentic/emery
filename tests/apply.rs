@@ -86,9 +86,11 @@ async fn staged_candidate() {
         ],
         "found absent, created, the revision sealed as its root commit, the branch moved",
     );
+    let calls = provider.vcs.calls();
+    let first = |prefix: &str| calls.iter().position(|call| call.starts_with(prefix));
     assert!(
-        !provider.vcs.calls().iter().any(|call| call.starts_with("labelled ")),
-        "a repository with no commit has no branch to read"
+        first("labelled ") > first(&format!("commit {TARGET_REPO}")),
+        "a repository with no commit has no branch to read: {calls:?}"
     );
     for (name, body) in [("spec", SPEC), ("design", DESIGN), ("plan", PLAN)] {
         assert_eq!(provider.files.read_at(TARGET_REPO, &document(name)), body, "{name}.json");
@@ -268,6 +270,59 @@ async fn seal_interrupted() {
         "the branch moves to the commit holding the revision"
     );
     assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the staged slot is cleared");
+}
+
+// A seal that moved its branch and failed only to clear the slot leaves
+// the branch already at the commit holding the candidate: `apply` again
+// seals nothing, the branch stays there, and the slot clears.
+#[tokio::test]
+async fn seal_cleared_interrupted() {
+    let provider = Provider::idle();
+    let config = created(&provider);
+    let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
+    bind(&provider.storage, "builder", None, None).await;
+    provider.vcs.mark_ready(TARGET_REPO);
+    seed(&provider.files, SPEC, DESIGN, PLAN);
+    provider.vcs.labelleds.script(TARGET_REPO, Ok(HEAD.to_owned()));
+    provider.vcs.commits.script(REVISION, Ok(None));
+
+    let resp = cli_ok(&provider, &["emery", "apply", "--config", &config]).await;
+
+    assert_eq!(
+        String::from_utf8_lossy(&resp.stdout),
+        format!(
+            "sealed revision {candidate} on {BRANCH} at 9f8e7d6c\n  repository {TARGET_REPO}\n  \
+             diff vs {candidate}: none (byte-stable)\n"
+        )
+    );
+    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the staged slot is cleared");
+}
+
+// A result branch another run moved after this run read it is left where
+// it stands: the seal is refused `proposal-stale`, naming where the branch
+// stands and where this run read it, and the candidate stays staged.
+#[tokio::test]
+async fn branch_moved() {
+    let provider = Provider::idle();
+    let config = created(&provider);
+    let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
+    provider.vcs.labelleds.script(TARGET_REPO, Ok(MOVED.to_owned()));
+
+    let envelope =
+        fail(&provider, &["emery", "apply", "--config", &config], 1, "proposal-stale").await;
+
+    assert!(
+        envelope["message"].as_str().is_some_and(|message| message.starts_with(&format!(
+            "the result branch `{BRANCH}` stands at `{MOVED}`, though this run read it absent"
+        ))),
+        "{envelope}"
+    );
+    assert!(
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("another run moved")),
+        "{envelope}"
+    );
+    assert_eq!(sealed_branch(&provider), None, "no branch moves");
+    assert_eq!(staged(&provider.storage).await, candidate, "the candidate stays staged");
 }
 
 // An amendment prepared against `base` at `commit`, as `emery amend` stages

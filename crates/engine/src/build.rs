@@ -804,7 +804,7 @@ impl<'a> Run<'a> {
         }
 
         let head = self.integration.head().await?;
-        self.repo.move_branch(self.branch, &head).await?;
+        self.repo.move_branch(self.branch, &head, progress.result.as_deref()).await?;
         tracing::info!(merged = merged.len(), %head, "wave verified");
         progress.verified.push(Verified {
             wave,

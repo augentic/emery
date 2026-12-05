@@ -77,7 +77,7 @@ Here `<name>` is `[target] name` in `emery.toml`, or the target adapter's packag
 
 ## The result branch
 
-Every target has exactly one **result branch**, `emery/<target>`: a local branch in the target's repository, named for the target rather than for any revision. `emery apply` moves it onto each seal, and `emery build` moves it onto each verified wave. Emery never pushes it.
+Every target has exactly one **result branch**, `emery/<target>`: a local branch in the target's repository, named for the target rather than for any revision. `emery apply` moves it onto each seal, and `emery build` moves it onto each verified wave, each only from where that run read it: a branch another run moved in between is left where it stands (`proposal-stale`). Emery never pushes it.
 
 What is **current** for a target is decided by that branch alone:
 

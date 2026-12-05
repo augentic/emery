@@ -154,6 +154,7 @@ Whenever a slice build, merge, or wave verification fails, Emery integrates all 
 | `build-target-required` | `1` | No target adapter passed and no `[target]` table found in `emery.toml`. | Pass `<adapter>` or configure `[target]` in `emery.toml`. |
 | `spec-not-generated` | `2` | The target holds no revision: its repository is absent or has no commit, or the commit holds no `spec/`. | Run `emery apply` to seal a staged candidate. |
 | `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |
+| `proposal-stale` | `1` | Another run moved the result branch after this run read it, so the verified wave was not published; its slices stay committed in `.emery/vcs/integration`. | Re-run `emery build`, which reads the branch where it now stands. |
 | `base-not-sealed` | `1` | Under `repository = "."`, the project working tree has uncommitted changes outside `.emery/`, or has no commits. | Commit or stash pending changes (and add `.emery/` to `.gitignore`), then re-run `emery build`. |
 | `repository-required` | `1` | Under `repository = "."`, the project directory is not a Git repository. | Initialize Git (`git init`) and commit, or remove `repository = "."`. |
 | `spec-mismatch` / `spec-ambiguous` / other `spec-*` | `1` | `spec/` at the target's commit was edited by hand, holds files beside or instead of a specification, or holds a grammar 11 pair. | Fix what the message names on a branch you own, then select that commit. |

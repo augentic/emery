@@ -61,6 +61,9 @@ pub struct VcsScript {
     pub messages: Arc<Mutex<Vec<String>>>,
     pub merged: Arc<Mutex<Vec<Merge>>>,
     cut: Arc<Mutex<BTreeMap<String, String>>>,
+    // the commit each branch stands at, by repository and name, as the
+    // engine last moved it or a scripted read last answered it
+    branches: Arc<Mutex<BTreeMap<(String, String), String>>>,
     project: Arc<Mutex<Option<PathBuf>>>,
     inited: Arc<Mutex<BTreeSet<String>>>,
     files: Arc<Mutex<Option<Files>>>,
@@ -275,13 +278,27 @@ impl VcsClient for VcsScript {
         let key = self.place_key(&repo);
         self.record(format!("label {key} {name} {revision}"));
         let answer = self.labels.take(&key).unwrap_or(Ok(()));
+        if answer.is_ok() {
+            self.branches.lock().expect("branches").insert((key, name), revision);
+        }
         async move { answer.map_err(Into::into) }.boxed()
     }
 
     fn labelled(&self, repo: Place, name: String) -> FutureResult<String> {
         let key = self.place_key(&repo);
         self.record(format!("labelled {key} {name}"));
-        let answer = self.labelleds.take(&key).unwrap_or(Err(Error::NotFound(name)));
+        let mut branches = self.branches.lock().expect("branches");
+        let answer = self.labelleds.take(&key).unwrap_or_else(|| {
+            branches
+                .get(&(key.clone(), name.clone()))
+                .cloned()
+                .ok_or_else(|| Error::NotFound(name.clone()))
+        });
+        match &answer {
+            Ok(tip) => branches.insert((key, name), tip.clone()),
+            Err(_) => branches.remove(&(key, name)),
+        };
+        drop(branches);
         async move { answer.map_err(Into::into) }.boxed()
     }
 
