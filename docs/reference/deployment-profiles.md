@@ -35,16 +35,15 @@ A deployment profile is defined by a single `omnia::runtime!` macro invocation (
 
 ## The storage boundary
 
-The engine accesses local staging state and the cached revision pointer exclusively through `StateStore` and `BlobStore` using fixed, deployment-neutral identifiers:
+The engine accesses staged proposals exclusively through `StateStore` and `BlobStore` using fixed, deployment-neutral identifiers:
 
 | Surface | Capability | Container / Bucket | Key / Object name | Description |
 | --- | --- | --- | --- | --- |
-| Staged item record | `StateStore` | default bucket | `staged` | JSON record (`id`, `kind`, `base`, `fresh`) for the currently staged candidate or amendment. |
-| Staged candidate blobs | `BlobStore` | `staged` | `<id>/spec.json`, `<id>/design.json`, `<id>/plan.json` | Unsealed candidate revision documents. |
-| Staged amendment blob | `BlobStore` | `staged` | `<id>/amendment.json` | Unsealed `Amendment` document. |
+| Proposal record | `StateStore` | default bucket | `staged.<target>` | JSON record (`id`, and the `binding`: `target`, `commit`, `result`) of the proposal staged for one target. One key per target, cleared with a conditional delete and set only while absent. |
+| Proposal documents | `BlobStore` | `staged` | `<id>/spec.json`, `<id>/design.json`, `<id>/citations.json` | The proposed pair and the claims behind each record it touches, written before the record that names them. |
 
 > [!NOTE]
-> Sealed revisions do **not** live in `.emery/storage/`. Once [`emery apply`](cli/apply.md) runs, the authoritative revision lives in the target Git repository as `spec/{spec,design,plan}.json` on the target's result branch `emery/<target>`, and the staging container is cleared. Nothing in `.emery/storage/` decides which revision is current.
+> A target's specification does **not** live in `.emery/storage/`. What is current lives in the target Git repository under `spec/` on the target's result branch `emery/<target>`. Nothing in `.emery/storage/` decides it.
 
 ---
 
@@ -67,11 +66,12 @@ All local state created by Emery inside your project directory sits under `.emer
 
 | Path | Lifecycle | Purpose |
 | --- | --- | --- |
-| `.emery/storage/` | Persistent cache | Holds the single staged candidate/amendment and the target it is bound to. Deleting it loses at most the staged item. |
+| `.emery/storage/` | Persistent cache | Holds at most one proposal per target, with the base it is bound to. Deleting it loses at most the proposals. |
 | `.emery/vcs/repos/<key>` | Persistent cache | Bare/cached Git clones for remote `[[source]] repository` URLs (keyed by normalized URL hash). |
-| `.emery/vcs/repos/<name>` | Persistent repo | Target Git repository when `[target] repository` is a URL clone or omitted (engine-managed repo). When omitted, this directory holds your sealed specifications and built branches—do not delete it unless you want to discard those builds. |
-| `.emery/vcs/revision` | Ephemeral worktree | Temporary Git worktree used by `emery apply` and `store::current` to read or write `spec/`. Removed immediately after use. |
-| `.emery/vcs/sources/<name>` | Ephemeral worktree | Temporary Git worktree checked out at `[[source]] revision` during `specify` and `amend`. Removed as soon as extraction finishes. |
+| `.emery/vcs/repos/<name>` | Persistent repo | Target Git repository when `[target] repository` is a URL clone or omitted (engine-managed repo). When omitted, this directory holds the target's specification and built branches—do not delete it unless you want to discard them. |
+| `.emery/vcs/revision` | Ephemeral worktree | Temporary Git worktree used to read `spec/` at the current commit. Removed immediately after use. |
+| `.emery/vcs/history` | Ephemeral worktree | Temporary Git worktree `specify` reads each earlier commit's `spec/` in, for the highest IDs the target's history held. Removed after each commit is read. |
+| `.emery/vcs/sources/<name>` | Ephemeral worktree | Temporary Git worktree checked out at `[[source]] revision` during `specify`. Removed as soon as extraction finishes. |
 | `.emery/vcs/worktrees/<slice>` | Ephemeral worktree | Isolated Git worktree for building one slice (`SLICE-NNN`). Removed on merge; kept on disk for inspection if the slice fails. |
 | `.emery/vcs/integration` | Wave worktree | Git worktree where slices in a wave are merged and verified. Removed when all waves pass; kept on disk if a wave fails so the next `emery build` can resume already-merged slices. |
 

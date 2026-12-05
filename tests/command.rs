@@ -50,8 +50,9 @@ async fn route_budget() {
     let help = cli(&provider, &["emery", "--help"]).await;
     assert_eq!(help.exit, 0);
     let help = String::from_utf8_lossy(&help.stdout);
-    assert_eq!(verbs(&help), ["amend", "apply", "build", "completions", "help", "show", "specify"]);
-    for gone in ["init", "plan", "slice", "system", "journal", "debt", "adapter"] {
+    assert_eq!(verbs(&help), ["build", "completions", "help", "show", "specify"]);
+    for gone in ["init", "plan", "slice", "system", "journal", "debt", "adapter", "apply", "amend"]
+    {
         assert!(
             !help.lines().any(|line| line.trim_start().starts_with(gone)),
             "help must not list `{gone}`: {help}"
@@ -125,19 +126,21 @@ async fn old_flags() {
 async fn verbosity_flags() {
     let provider = Provider::idle();
     for argv in [
-        &["emery", "-v", "show", "spec", "--staged"][..],
-        &["emery", "-vv", "show", "spec", "--staged"][..],
-        &["emery", "--verbose", "show", "spec", "--staged"][..],
-        &["emery", "show", "spec", "--staged", "-v"][..],
-        &["emery", "-q", "show", "spec", "--staged"][..],
-        &["emery", "-qq", "show", "spec", "--staged"][..],
-        &["emery", "show", "spec", "--staged", "--quiet"][..],
+        &["emery", "-v", "show", "amendment", "--config", PROJECT_CONFIG][..],
+        &["emery", "-vv", "show", "amendment", "--config", PROJECT_CONFIG][..],
+        &["emery", "--verbose", "show", "amendment", "--config", PROJECT_CONFIG][..],
+        &["emery", "show", "amendment", "--config", PROJECT_CONFIG, "-v"][..],
+        &["emery", "-q", "show", "amendment", "--config", PROJECT_CONFIG][..],
+        &["emery", "-qq", "show", "amendment", "--config", PROJECT_CONFIG][..],
+        &["emery", "show", "amendment", "--config", PROJECT_CONFIG, "--quiet"][..],
     ] {
         fail(&provider, argv, 2, "nothing-staged").await;
     }
 
     assert_eq!(
-        cli(&provider, &["emery", "-v", "-q", "show", "spec", "--staged"]).await.exit,
+        cli(&provider, &["emery", "-v", "-q", "show", "amendment", "--config", PROJECT_CONFIG])
+            .await
+            .exit,
         USAGE_EXIT
     );
 
@@ -183,46 +186,47 @@ async fn no_revision() {
         .await;
     }
 
-    // nothing staged is the other slot's refusal, for either kind
-    fail(&provider, &["emery", "show", "spec", "--staged"], 2, "nothing-staged").await;
-    fail(&provider, &["emery", "show", "amendment"], 2, "nothing-staged").await;
-    fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 2, "nothing-staged").await;
+    // nothing staged for the target is the proposal's refusal
+    fail(
+        &provider,
+        &["emery", "show", "amendment", "--config", PROJECT_CONFIG],
+        2,
+        "nothing-staged",
+    )
+    .await;
 }
 
-// `apply` takes no argument and `--staged` belongs to `show` alone; `apply`
-// and `show` take the `--config` and `apply` the `--repository` that name
-// the repository the revision lives in.
+// `amend`, `apply`, `--apply`, and `--staged` are deleted from the grammar,
+// not aliased; `show` takes the `--config` naming the target, and its help
+// names the proposal it reads.
 #[tokio::test]
-async fn apply_grammar() {
+async fn cutover_grammar() {
     let provider = Provider::idle();
-    assert_eq!(cli(&provider, &["emery", "apply", "spec"]).await.exit, USAGE_EXIT);
-    assert_eq!(cli(&provider, &["emery", "apply", "--staged"]).await.exit, USAGE_EXIT);
-    assert_eq!(cli(&provider, &["emery", "build", "--staged"]).await.exit, USAGE_EXIT);
-    assert_eq!(cli(&provider, &["emery", "build", "--apply"]).await.exit, USAGE_EXIT);
-    assert_eq!(
-        cli(&provider, &["emery", "show", "spec", "--repository", "."]).await.exit,
-        USAGE_EXIT
-    );
+    for argv in [
+        &["emery", "apply"][..],
+        &["emery", "amend", "acme:source@1.0.0"][..],
+        &["emery", "specify", "acme:source@1.0.0", "--apply"][..],
+        &["emery", "show", "spec", "--staged"][..],
+        &["emery", "build", "--staged"][..],
+        &["emery", "show", "spec", "--repository", "."][..],
+    ] {
+        assert_eq!(cli(&provider, argv).await.exit, USAGE_EXIT, "{argv:?}");
+    }
 
-    let help = cli_ok(&provider, &["emery", "apply", "--help"]).await;
-    let help = String::from_utf8_lossy(&help.stdout);
-    assert!(help.contains("nothing-staged"), "{help}");
-    assert!(help.contains("--config"), "{help}");
-    assert!(help.contains("--repository"), "{help}");
     let help = cli_ok(&provider, &["emery", "show", "--help"]).await;
     let help = String::from_utf8_lossy(&help.stdout);
-    assert!(help.contains("--staged"), "{help}");
-    assert!(help.contains("--config"), "{help}");
-    assert!(help.contains("amendment"), "{help}");
+    assert!(help.contains("--config") && help.contains("amendment"), "{help}");
+    assert!(!help.contains("--staged"), "{help}");
     let help = cli_ok(&provider, &["emery", "specify", "--help"]).await;
     let help = String::from_utf8_lossy(&help.stdout);
-    assert!(help.contains("--apply"), "{help}");
+    assert!(help.contains("proposal-unresolved") && !help.contains("--apply"), "{help}");
 
     let completions = cli_ok(&provider, &["emery", "completions", "zsh"]).await;
     let completions = String::from_utf8_lossy(&completions.stdout);
-    assert!(completions.contains("apply"), "{completions}");
-    assert!(completions.contains("--staged"), "{completions}");
-    assert!(completions.contains("--repository"), "{completions}");
+    for gone in ["'apply", "'amend", "--staged", "--apply"] {
+        assert!(!completions.contains(gone), "{gone}: {completions}");
+    }
+    assert!(completions.contains("--repository"), "build keeps its own: {completions}");
 }
 
 // A run naming no target on the command line or in a file is refused typed.

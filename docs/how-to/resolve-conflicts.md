@@ -1,14 +1,14 @@
 # Set authority ranks and resolve source conflicts
 
-This guide shows how to configure source authority ranks (`rank`) so higher-authority sources automatically override lower-authority ones (`[divergence]`), and how to inspect and resolve tied disagreements (`[conflict]`).
+This guide shows how to configure source authority ranks (`rank`) so higher-authority sources override lower-authority ones, and how to resolve a disagreement between sources tied at the top rank, which `emery specify` refuses to settle (`proposal-unresolved`).
 
 ## Contents
 
 - [Understand default authority ranks](#understand-default-authority-ranks)
 - [Override authority rank in `emery.toml`](#override-authority-rank-in-emerytoml)
-- [Identify `[divergence]` vs. `[conflict]` in output](#identify-divergence-vs-conflict-in-output)
-- [Resolve a `[conflict]` requirement](#resolve-a-conflict-requirement)
-  - [Option 1: Update the contradicting source and run `emery amend`](#option-1-update-the-contradicting-source-and-run-emery-amend)
+- [Divergence and conflict](#divergence-and-conflict)
+- [Resolve a conflict](#resolve-a-conflict)
+  - [Option 1: Correct the contradicting source](#option-1-correct-the-contradicting-source)
   - [Option 2: Assign distinct `rank` values in `emery.toml`](#option-2-assign-distinct-rank-values-in-emerytoml)
 - [See also](#see-also)
 
@@ -26,7 +26,7 @@ If you omit `rank` on a `[[source]]` entry, Emery uses the default rank for the 
 | `documentation` | `2` | `emery:documentation` |
 | `behaviour` | `3` | `emery:typescript`, `emery:python` |
 
-By default, an `intent` prompt (`rank = 1`) overrides `documentation` (`rank = 2`), which in turn overrides existing code (`behaviour`, `rank = 3`).
+By default, an `intent` prompt (`rank = 1`) overrides `documentation` (`rank = 2`), which in turn overrides existing code (`behaviour`, `rank = 3`). Every source of a run outranks the target's current documents, whatever its rank, so a change always revises what it matches.
 
 ---
 
@@ -54,65 +54,32 @@ Now `production-api` (`rank = 3`) outranks `legacy-wiki` (`rank = 4`).
 
 ---
 
-## Identify `[divergence]` vs. `[conflict]` in output
+## Divergence and conflict
 
-When sources disagree on a requirement, one of two statuses results:
+When sources disagree on a requirement, one of two things happens:
 
-- **`divergence` (one winner at the top rank):** One agreement class holds the unique highest authority rank. Emery uses that winning statement as the requirement body and records the overridden lower-ranked statement as a `Note:` in `emery show spec`:
+- **Divergence (one winner at the top rank):** One agreement class holds the unique highest authority rank. Emery proposes the winning statement; the losing sources are cited in the proposal's `citations`, and the scenarios follow the winner.
+- **Conflict (tie at the top rank):** Two or more disagreeing sources share the top rank (for example, two `documentation` sources both at `rank = 2`). Emery refuses to guess. The run stages nothing and fails with `proposal-unresolved`, naming every conflicted requirement with each competing statement, its sources, kind, and rank:
 
-  ```markdown
-  ### REQ-003: orders.timeout [divergence]
-
-  Status: divergence
-  Sources: intent, production-api (src/orders.ts#L42-L50)
-
-  The service cancels unpaid orders after 15 minutes.
-
-  Note: `production-api` (behaviour, rank 3) states: The service cancels unpaid orders after 30 minutes.
+  ```text
+  error proposal-unresolved: the sources leave the proposal unresolved, so nothing was staged:
+  - `greeting.behaviour` (REQ-001) is in conflict between sources tied at the top rank: docs (documentation, rank 2, `greeting.behaviour`): GET /greeting returns the static string 'hello, world'. | rfc (documentation, rank 2, `greeting.behaviour`): GET /greeting returns the static string 'howdy'.
+    hint: correct the named sources, or change a source's `rank` in `emery.toml`, then re-run `emery specify` with the same configuration
   ```
 
-- **`conflict` (tie at the top rank):** Two or more disagreeing sources share the exact same top authority rank (for example, two `documentation` sources both at `rank = 2`). Emery refuses to guess: it leaves the requirement statement empty, marks it `[conflict]`, and prints `Note: Operator reconciliation required.`:
-
-  ```markdown
-  ### REQ-001: greeting.behaviour [conflict]
-
-  Status: conflict
-  Sources: docs (docs/greeting.md#L1-L7), rfc (docs/rfc.md#L1-L5)
-
-  Note: `docs` (documentation, rank 2) states: GET /greeting returns the static string 'hello, world'.
-  Note: `rfc` (documentation, rank 2) states: GET /greeting returns the static string 'howdy'.
-  Note: Operator reconciliation required.
-  ```
-
-During `emery amend`, any conflicted requirement is also listed on the `conflicts:` summary line and under `## Conflict` in `emery show amendment`.
+The same refusal lists, at once, any claim that could revise or withdraw two standing records, and any scenario whose outcome no source evidences.
 
 ---
 
-## Resolve a `[conflict]` requirement
+## Resolve a conflict
 
-A `[conflict]` does not block `emery apply`—you can seal a conflicted specification into Git so the disagreement is visible in history. However, before running `emery build`, you should resolve the conflict so target adapters have an authoritative requirement statement.
+### Option 1: Correct the contradicting source
 
-### Option 1: Update the contradicting source and run `emery amend`
-
-If the specification is already sealed with a `[conflict]`:
-
-1. Edit the outdated source file so the sources agree (or remove the contradicting inline `--description`).
-2. Run `emery amend` (and `emery apply`):
-
-```bash
-emery amend
-emery show amendment
-# Under ## Changed:
-#   Before: [conflict] GET /greeting returns 'hello, world' | GET /greeting returns 'howdy'
-#   After: GET /greeting returns the static string 'hello, world'.
-emery apply
-```
-
-Emery matches the updated source claim against the standing `[conflict]` requirement, transitions it to `changed`, and restores its statement body.
+Edit the outdated source so the sources agree, or remove the contradicting inline `--description`, then run `emery specify` again with the same configuration.
 
 ### Option 2: Assign distinct `rank` values in `emery.toml`
 
-If both sources must remain as written (for example, an authoritative RFC vs. an older README, both read by `emery:documentation`), give the authoritative source a higher rank (lower integer) in `emery.toml`:
+If both sources must remain as written (for example, an authoritative RFC and an older README, both read by `emery:documentation`), give the authoritative source a higher rank (lower integer) in `emery.toml`:
 
 ```toml
 [[source]]
@@ -128,7 +95,7 @@ path = "docs/greeting.md"
 rank = 2
 ```
 
-Re-run `emery specify` (or `emery amend`). `rfc` (`rank = 1`) now wins over `docs` (`rank = 2`), turning the `[conflict]` into a resolved `[divergence]`.
+Run `emery specify` again. `rfc` (`rank = 1`) now wins over `docs` (`rank = 2`): a divergence, which Emery proposes.
 
 ---
 

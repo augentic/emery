@@ -111,9 +111,8 @@ All file writes performed by the SDK's `write_files` and `edit_files` tools and 
 
 ## 5. Pre-commit gates
 
-Even though the SDK's `write_files` and `edit_files` tools block prohibited paths, a build or verification turn also has access to a shell inside its worktree. To guarantee that shell commands cannot smuggle unauthorized changes or credentials into Git history, Emery runs two pre-commit gates (`build::gated` and `secrets::findings`) before every commit in `apply` and `build`:
+Even though the SDK's `write_files` and `edit_files` tools block prohibited paths, a build or verification turn also has access to a shell inside its worktree. To guarantee that shell commands cannot smuggle unauthorized changes or credentials into Git history, Emery runs two pre-commit gates (`build::gated` and `secrets::findings`) before every commit in `build`:
 
-- During `emery apply` (sealing `spec/`).
 - During `emery build` after `Task::Init` (`Initialise` commit).
 - During `emery build` after each slice's `Task::Build` and any AI merge resolution.
 - During `emery build` after each wave's `Task::Verify` (`Wave <k> verified` commit).
@@ -160,6 +159,6 @@ When any secret is detected, Emery refuses to commit, prints every offending `<p
 ## See also
 
 - [Wave-based builds and verification](wave-builds.md) — how slice worktrees and wave verifications run and commit.
-- [Revision lifecycle](revision-lifecycle.md) — how `spec/` is sealed and verified in the target repository.
+- [Revision lifecycle](revision-lifecycle.md) — how `spec/` in the target repository decides what is current.
 - [Adapters reference](../reference/adapters.md) — how `~/.emery/adapters` stores and resolves `.wasm` packages.
 - [Deployment profiles](../reference/deployment-profiles.md) — runtime host bindings, storage mounts, and environment configuration.

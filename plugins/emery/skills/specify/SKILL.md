@@ -1,14 +1,20 @@
 ---
 name: emery-specify
-description: Generate a specification by invoking `emery specify` over the named sources, stage it as a candidate for `emery apply`, and relay its output. Use whenever the operator wants to generate `spec.md` / `design.md` / `plan.md` for a new target.
+description: Propose a target's next specification and design by invoking `emery specify` over the named sources, stage the proposal for review, and relay its output. Use whenever the operator wants to start a new target or change an existing one from its sources.
 argument-hint: <adapter>
 ---
 
 # Specify Skill
 
-`emery specify` resolves the named source adapters (`namespace:name@version`), extracts their evidence, and stages the specification, design and build plan as one **candidate** in `.emery/storage`. [`/emery:apply`](../apply/SKILL.md) seals it; `--apply` drafts and seals in one run.
+`emery specify` resolves the named source adapters (`namespace:name@version`), extracts their evidence, and proposes the next `spec.json` and `design.json` for the target the `[target]` table names. It starts from what the target holds now:
 
-Repeat the sources on every invocation or keep them in an operator-owned `emery.toml`. Each run derives requirements from its sources alone, numbers them from `REQ-001`, and replaces the previous candidate. To start a named target, omit `repository` and use an absent or empty managed repository. An empty remote or project checkout cannot receive the first seal. To change an existing revision use [`/emery:amend`](../amend/SKILL.md).
+- a requirement or decision no claim touches is carried through byte for byte;
+- a matched requirement keeps its ID, and a new one takes an ID the target never held;
+- a `retire` claim withdraws the requirement it matches, or the decision its statement names (`ADR-NNN`).
+
+Both documents are staged whole for the target in `.emery/storage`, outside its repository, replacing the target's earlier proposal. Nothing is committed, and `emery build` does not read the proposal.
+
+A new target has no repository yet: omit `[target] repository`. A target holding grammar 10 documents, code with no `spec/` pair, or a `spec/` that is incomplete, malformed, or ambiguous is refused before any source is extracted.
 
 ## Invocation
 
@@ -22,33 +28,29 @@ brew install emery
 
 Then run `emery --version` and stop on failure.
 
-2. **Elicit every required input and pass it as a flag** — the CLI has no interactive prompt mode: no source at all — and no project-root `emery.toml` to discover — fails typed (`specify-source-required`). Gather conversationally: the source adapters to extract (each positional `<adapter>` is a workspace-backed source; each `--description <adapter>=<text>` is an inline source such as an operator directive). An adapter is an exact package reference with a version — `emery:typescript@0.13.0`, never `emery:typescript`, `typescript`, or a path; one without a version or a namespace fails typed (`adapter-reference`, exit 1) before anything loads, so ask for the version when the operator names none. An operator who keeps a config file selects it with `--config [<path>]`; omit the value only for the project-relative `emery.toml`, and a run naming no sources at all discovers that file on its own. Positional adapters and `--description` beside `--config` layer over the file: one named as a `[[source]]` is — by its adapter's package name — takes that entry's place whole, and any other is appended, so pass both when the operator wants one entry swapped for another adapter or a source added for the run and the rest kept as the file has them. Local paths must stay relative to the project and must not escape it. The `[target]` table of the same file names the repository the specification lives in; a run that knows one reads the current revision from it first, for the diff and for `--apply`, and an argv-only run knows none, so it stages and cannot seal.
+2. **Elicit every required input and pass it as a flag** — the CLI has no interactive prompt mode. Gather conversationally:
+   - the source adapters: each positional `<adapter>` is a workspace-backed source, and each `--description <adapter>=<text>` an inline one such as an operator directive. An adapter is an exact package reference with a version — `emery:typescript@0.13.0`, never `emery:typescript`, `typescript`, or a path (`adapter-reference`, exit 1) — so ask for the version when the operator names none;
+   - the target: the `[target]` table of the file the run reads (`--config [<path>]`), else of the project-root `emery.toml`. A change file that names only `[[source]]` tables inherits the project's target and none of its sources. A run with no target is refused (`build-target-required`).
+
+   Positional adapters and `--description` beside `--config` layer over the file: one with the name of a `[[source]]` entry takes that entry's place whole, and any other is appended. Local paths stay relative to the project.
 3. **Invoke**:
 
 ```bash
 emery specify <adapter>... [--description <adapter>=<text>]
 # or: emery specify --config [<path>]
 # or: emery specify <adapter>... --config [<path>]   # layered over the file's sources
-# or: emery specify --config [<path>] --apply        # stage and seal in one run, when the operator asks for it
 ```
 
-Specify dispatches model judgment and can take a while on large workspaces. Tracing follows the plugin rule's *Tracing and output* contract (a bare run is `info`; pass `-v` when the operator asks for debug). Pass `--apply` only when the operator asked to seal without reviewing first: it seals the candidate in the `[target]` repository as `/emery:apply` would, and a refused seal leaves the candidate staged for it.
-
-## Re-project
-
-After every successful run, write the staged candidate's Markdown projections beside the code for review:
-
-```bash
-emery show spec --staged > spec.md
-emery show design --staged > design.md
-emery show plan --staged > plan.md
-```
-
-Under `--apply` the candidate is the current revision once sealed, so drop `--staged`. Track all three files in version control. Never edit them by hand: they are projections of the staged candidate, and a hand edit is overwritten by the next run (change a source and re-run instead). Never edit `spec/` in the target repository either: its three documents are the sealed revision on the target's result branch, `emery/<name>`.
+Specify dispatches model judgment and can take a while on large workspaces. Tracing follows the plugin rule's *Tracing and output* contract (a bare run is `info`; pass `-v` when the operator asks for debug).
 
 ## Relay
 
-- Surface the CLI output verbatim — text names the staged candidate and the plan's shape (`  plan: 3 parts in 2 waves, widest 2`), and ends ``nothing sealed; `emery apply` seals it`` or, under `--apply`, `sealed revision <id> on emery/<name> at <commit>`; the waves themselves ride `--format json`.
-- Review is `spec.md` / `design.md` / `plan.md` as re-projected, or `emery show spec --staged` / `emery show design --staged` / `emery show plan --staged` directly — never read or edit `.emery/storage` state by hand.
-- Once the operator has reviewed the candidate, offer [`/emery:apply`](../apply/SKILL.md) to seal it: `emery build` reads the sealed revision alone and refuses while only the candidate stands (`spec-not-generated`, naming it).
-- On non-zero exit, surface the structured error and stop — never hand-roll spec documents. A `refused` failure means the loader rejected the request (an invalid or pre-compiled artifact, a `digest` the release does not resolve to, an export signature that does not match this binary's contract, or a release under a namespace the binary routes nowhere, which the hint says to fetch with `wkg get <reference> -o ~/.emery/adapters/`); relay the hint and let the operator decide. A `target-unmanaged`, `spec-legacy`, `spec-incomplete`, `spec-malformed`, `spec-unsupported`, `spec-ambiguous`, or `spec-mismatch` failure means the target is not new — code with no pair, a sealed grammar 10 revision, or a `spec/` that is incomplete, malformed, under another grammar, holds something beside the pair, or was edited by hand: relay the hint (for a sealed revision, [`/emery:amend`](../amend/SKILL.md) changes it; for a new specification, a new `[target] name`) and let the operator decide, never editing, moving, or deleting `spec/` through this skill. A `checkout-ahead` or `checkout-diverged` failure means the target's checkout holds commits its result branch lacks: relay the hint, which names both commits and the conditional `git update-ref` the operator runs once they have verified the commit, and never run it for them. An `amendment-pending` failure means an amendment is staged, which a specify never displaces: relay the hint (`emery show amendment` reviews it, `/emery:apply` seals it, `/emery:amend` replaces it) and let the operator decide. A `build-target-required` failure under `--apply` means the run knows no `[target]`: relay the hint and ask for the table. A `repository-required` or `base-not-sealed` failure means the `[target] repository = "."` checkout is no repository or has no commit: relay the hint and let the operator decide.
+- Surface the CLI output verbatim. It names the target, the base commit (`base: none, a new target` before any), and the proposal ID, or says the sources change nothing and nothing is staged.
+- Review is `emery show amendment --config [<path>]`, which prints both proposed documents whole with the base they were drafted over. Never read or edit `.emery/storage` state by hand, and never edit `spec/` in the target repository.
+- On non-zero exit, surface the structured error and stop — never hand-roll spec documents:
+  - `proposal-unresolved` lists everything the sources leave open: each conflict between sources tied at the top rank, with their statements and ranks; each claim that could revise or withdraw two records; and each scenario no source evidences an outcome for. Relay the list and the hint — correct a source, or change a source's `rank` — and let the operator decide. Nothing is staged, the earlier proposal included.
+  - `retire-unmatched` names a withdrawal of a requirement or decision the target does not hold: relay it.
+  - `target-unmanaged`, `spec-legacy`, `spec-incomplete`, `spec-malformed`, `spec-unsupported`, `spec-ambiguous`, or `spec-mismatch` means the target cannot be proposed for as it stands: relay the hint and let the operator decide, never editing, moving, or deleting `spec/` through this skill.
+  - `checkout-ahead` or `checkout-diverged` means the target's checkout holds commits its result branch lacks: relay the hint, which names both commits and the conditional `git update-ref` the operator runs once they have verified the commit, and never run it for them.
+  - `refused` means the loader rejected the adapter; relay the hint and let the operator decide.
+  - `build-target-required`, `repository-required`, or `base-not-sealed`: relay the hint and ask for what it names.

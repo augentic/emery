@@ -26,11 +26,6 @@ pub struct Design {
 }
 
 impl Design {
-    #[must_use]
-    pub fn section(&self, kind: SectionKind) -> Option<&Section> {
-        self.sections.iter().find(|section| section.kind == kind)
-    }
-
     // Returns the keys of the `Role::Data` types, in key order: the types a
     // build plan assigns to parts (`Role::Mechanism` is owned by none).
     #[must_use]
@@ -66,37 +61,6 @@ impl Design {
     #[must_use]
     pub fn signature(&self, key: &str) -> Option<&str> {
         self.type_block(key).map(|(signature, _)| signature)
-    }
-
-    // Returns this design less the type blocks `keys` name; a section left
-    // with no block goes with them.
-    #[must_use]
-    pub fn without_types(&self, keys: &BTreeSet<String>) -> Self {
-        let sections = self
-            .sections
-            .iter()
-            .filter_map(|section| {
-                let blocks: Vec<Block> = section
-                    .blocks
-                    .iter()
-                    .filter(|block| match block {
-                        Block::Type { key, .. } => !keys.contains(key),
-                        Block::Text(_) => true,
-                    })
-                    .cloned()
-                    .collect();
-                (!blocks.is_empty()).then_some(Section {
-                    kind: section.kind,
-                    blocks,
-                })
-            })
-            .collect();
-        Self {
-            emery: self.emery,
-            parent: self.parent.clone(),
-            preamble: self.preamble.clone(),
-            sections,
-        }
     }
 }
 
@@ -182,15 +146,6 @@ pub enum Role {
 /// Variants are declared in document order. [`AsRef::as_ref`] returns the
 /// kebab-case key used in structured data, while [`Display`] returns the
 /// Markdown heading.
-///
-/// # Examples
-///
-/// ```
-/// use emery_engine::specify::SectionKind;
-///
-/// assert_eq!(SectionKind::DomainModel.as_ref(), "domain-model");
-/// assert_eq!(SectionKind::DomainModel.to_string(), "Domain model");
-/// ```
 #[derive(
     Debug,
     Clone,
@@ -233,17 +188,4 @@ impl Display for SectionKind {
             Self::Observability => "Observability",
         })
     }
-}
-
-const CITATION: &str = "(from ";
-
-// Returns every source name cited as `(from <source>)` in `text`.
-//
-// The parenthesised text must be one token: a phrase such as `(from the
-// browser)` is prose, not a citation.
-pub fn citations(text: &str) -> impl Iterator<Item = &str> {
-    text.match_indices(CITATION).filter_map(|(at, _)| {
-        let (key, _) = text[at + CITATION.len()..].split_once(')')?;
-        (!key.is_empty() && !key.contains(char::is_whitespace)).then_some(key)
-    })
 }

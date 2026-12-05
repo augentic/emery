@@ -7,8 +7,7 @@
 
 # Tutorials
 
-- [Your first specification and build](tutorials/quickstart.md)
-- [Evolving a specification with `emery amend`](tutorials/amending-a-spec.md)
+- [Your first proposal](tutorials/quickstart.md)
 
 ---
 
@@ -16,8 +15,7 @@
 
 - [Configure local, inline, and remote Git sources](how-to/configure-sources.md)
 - [Set authority ranks and resolve source conflicts](how-to/resolve-conflicts.md)
-- [Retire requirements explicitly or by scope](how-to/retire-requirements.md)
-- [Merge specifications across Git branches](how-to/merge-branches.md)
+- [Retire requirements and decisions](how-to/retire-requirements.md)
 - [Install, pin, and vendor Wasm adapters](how-to/manage-adapters.md)
 - [Author a custom source or target adapter](how-to/author-an-adapter.md)
 
@@ -38,8 +36,6 @@
 - [Configuration (`emery.toml`)](reference/config.md)
 - [CLI reference](reference/cli/index.md)
   - [emery specify](reference/cli/specify.md)
-  - [emery amend](reference/cli/amend.md)
-  - [emery apply](reference/cli/apply.md)
   - [emery build](reference/cli/build.md)
   - [emery show](reference/cli/show.md)
   - [CLI output shapes](reference/cli-output-shapes.md)

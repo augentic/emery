@@ -1,16 +1,13 @@
-//! Defines stored revisions and their Markdown projections.
+//! Defines grammar 10 revisions, which `build` reads, and their Markdown projections.
 //!
 //! A [`Revision`] stores a typed specification, design, and plan as canonical
 //! JSON. Its content digest is the revision identifier. Markdown is rendered
-//! on demand and is never parsed back into revision data.
+//! on demand and is never parsed back into revision data. The record ids and
+//! the helpers that render them serve the grammar 11 pair as well.
 //!
 //! [`Document`] defines shared serialisation and rendering behaviour.
-//! [`Diff`] describes changes between revisions, and [`Amendment`] a change
-//! staged against the current one.
 
-mod amendment;
 mod design;
-mod diff;
 mod id;
 mod plan;
 mod spec;
@@ -19,23 +16,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
 
 use anyhow::Context;
-use omnia_sdk::{Error, server_error};
+use omnia_sdk::{Error, bad_request, server_error};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-pub use self::amendment::{
-    Amendment, AmendmentBase, BriefState, Change, ChangeClass, PartChange, PartClass,
-};
-pub use self::design::{Block, Design, Role, Section, SectionKind, TYPE, citations};
-use self::diff::BRIEF;
-pub use self::diff::{Changed, DesignDiff, Diff, Entry, PartEntry, PlanDiff, Retired, SpecDiff};
+pub use self::design::{Design, TYPE};
 pub use self::id::{AdrId, BadId, PartId, ReqId, SliceId, leads, stem, substem};
 pub use self::plan::{DEPENDS_ON, Part, Plan, REQUIREMENTS, TYPES, USES, Waves, ranks};
-pub use self::spec::{
-    Cited, HEADING, ID, Loser, MESSAGE, ROUTE, Requirement, Scenario, Spec, Status,
-};
+pub use self::spec::{Cited, HEADING, ID, MESSAGE, ROUTE, Requirement, Spec, Status};
 use self::spec::{NOTE, SOURCES, STATUS};
 
 // The revision grammar written and accepted by this engine.
@@ -56,7 +46,7 @@ pub trait Document: Serialize + DeserializeOwned + Display {
     const NAME: &'static str;
 
     // The grammar stamp is checked before the shape, so another grammar's
-    // document is reported as outdated rather than malformed.
+    // document is named as such rather than as malformed.
     fn from_json(bytes: &[u8]) -> Result<Self, Error> {
         let value: Value = serde_json::from_slice(bytes)
             .with_context(|| format!("`{}` is not JSON", Self::NAME))?;
@@ -64,12 +54,9 @@ pub trait Document: Serialize + DeserializeOwned + Display {
         // check the grammar stamp before the shape
         let stamp = &value["emery"];
         if *stamp != EMERY {
-            return Err(Error::bad_request(
-                "spec-outdated",
-                format!(
-                    "`{}` was written under emery grammar {stamp}; this engine reads {EMERY}",
-                    Self::NAME
-                ),
+            return Err(bad_request!(
+                "`{}` was written under emery grammar {stamp}; this engine reads {EMERY}",
+                Self::NAME
             ));
         }
 
@@ -77,22 +64,11 @@ pub trait Document: Serialize + DeserializeOwned + Display {
             .with_context(|| format!("`{}` is not a revision", Self::NAME))?)
     }
 
-    // Pretty-printed, in declaration order, with one trailing newline.
-    fn to_json(&self) -> Result<String, Error> {
-        let mut text = serde_json::to_string_pretty(self)
-            .with_context(|| format!("`{}` does not serialise", Self::NAME))?;
-        text.push('\n');
-        Ok(text)
-    }
-
     #[must_use]
     fn to_markdown(&self, id: &str) -> String {
         format!("---\nemery: {EMERY}\nrevision: {id}\n---\n\n{self}")
     }
 }
-
-// The three canonical JSON documents of a revision, `(name, body)` in digest order.
-pub type Documents = [(&'static str, String); 3];
 
 // The specification, design, and plan committed as one unit.
 #[derive(Debug, Clone)]
@@ -103,9 +79,6 @@ pub struct Revision {
 }
 
 impl Revision {
-    // The storage names of the three documents, in digest order.
-    pub const DOCUMENTS: [&str; 3] = [Spec::NAME, Design::NAME, Plan::NAME];
-
     // The content digest is checked before any document is deserialised.
     pub fn read(id: &str, spec: &[u8], design: &[u8], plan: &[u8]) -> Result<Self, Error> {
         if Self::identify(spec, design, plan) != id {
@@ -117,21 +90,6 @@ impl Revision {
             design: Design::from_json(design)?,
             plan: Plan::from_json(plan)?,
         })
-    }
-
-    // Serialises the three documents to canonical JSON, in digest order, with their content id.
-    pub fn documents(&self) -> Result<(String, Documents), Error> {
-        let documents = [
-            (Spec::NAME, self.spec.to_json()?),
-            (Design::NAME, self.design.to_json()?),
-            (Plan::NAME, self.plan.to_json()?),
-        ];
-        let id = Self::identify(
-            documents[0].1.as_bytes(),
-            documents[1].1.as_bytes(),
-            documents[2].1.as_bytes(),
-        );
-        Ok((id, documents))
     }
 
     // The content identifier of the three documents as stored.

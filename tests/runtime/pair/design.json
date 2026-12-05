@@ -1,4 +1,6 @@
 {
+  "emery": 10,
+  "parent": null,
   "preamble": [
     "Rebuild design for the greeting surface reconciled in `spec.md`."
   ],

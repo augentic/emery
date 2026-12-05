@@ -33,16 +33,14 @@ use crate::current::Current;
 use crate::files::{self, EntryKind};
 pub use crate::revision::{BadId, PartId, ReqId, SliceId, Waves};
 use crate::revision::{Design, Part, Spec};
-pub use crate::store::StagedKind;
 use crate::vcs::{BuildRepo, INTEGRATION, Integration, Message, StagedSlice, WorkingCopy};
 use crate::{RETRIES, describe, is_retryable, secrets, store, vcs};
 
 /// Builds every slice of the current plan through the target adapter `input` names.
 ///
-/// The revision is what is current for the target, read as
-/// [`apply`](crate::apply::apply) reads it: the tip of the result branch
-/// `emery/<target>` where it exists, else the commit the repository stands
-/// at. The slices already merged into that commit for the current revision
+/// The revision is what is current for the target: the tip of the result
+/// branch `emery/<target>` where it exists, else the commit the repository
+/// stands at. The slices already merged into that commit for the current revision
 /// are not built again, and neither are those the integration working copy
 /// holds merged over the branch's tip from a run that ended before their
 /// wave was verified: they are verified in their wave instead. A
@@ -72,7 +70,7 @@ use crate::{RETRIES, describe, is_retryable, secrets, store, vcs};
 ///
 /// - Returns [`omnia_sdk::ErrorKind::NotFound`]:
 ///   - with code `spec-not-generated`, when the target holds no sealed
-///     revision, naming a staged candidate where one stands;
+///     revision, naming a proposal staged for it where one stands;
 ///   - with code `revision-not-found`, when the repository the target names
 ///     does not exist or has no default branch, or what the run already
 ///     holds under the target's name was cloned or created under another
@@ -143,10 +141,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     };
     let revision_id = current.id.clone();
     let revision = &current.revision;
-    let candidate = store::staged_record()
-        .await?
-        .filter(|(id, _)| *id != revision_id)
-        .map(|(id, kind)| Candidate { id, kind });
+    let candidate = store::proposal_id(&input.name).await?.map(|id| Candidate { id });
 
     let Loaded {
         id: adapter,
@@ -257,8 +252,8 @@ pub struct BuildInput {
     /// A URL builds into a clone of it, from its default branch as the
     /// remote holds it. [`vcs::PROJECT`] builds into the project's own
     /// repository, from the sealed commit its checkout sits on. `None`
-    /// builds into the repository [`apply`](crate::apply::apply) created
-    /// under the name and keeps.
+    /// builds into the repository the engine created under the name and
+    /// keeps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
     /// How many slices of a wave are built at once.
@@ -288,11 +283,9 @@ pub struct BuildInput {
 pub struct BuildOutput {
     /// The identifier of the revision whose plan was built.
     pub revision: String,
-    /// What stands staged and not sealed, which the build did not read.
+    /// The proposal staged for the target, which the build did not read.
     ///
-    /// A revision candidate `emery apply` seals for the next build, or an
-    /// amendment `emery show amendment` reviews; `None` when nothing stands
-    /// or the candidate is the revision built.
+    /// `emery show amendment` reviews it; `None` when nothing is staged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub candidate: Option<Candidate>,
     /// The requirement budget per slice the schedule was cut under.
@@ -350,14 +343,12 @@ pub struct BuildOutput {
     pub branch: String,
 }
 
-/// What stands in the staging slot beside the revision a build read.
+/// The proposal staged for the target beside the revision a build read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Candidate {
-    /// The staged item's id.
+    /// The staged proposal's id.
     pub id: String,
-    /// Whether it is a revision candidate or an amendment.
-    pub kind: StagedKind,
 }
 
 /// The layout the adapter scaffolded into the tree before any slice, sealed as the `Initialise` commit.

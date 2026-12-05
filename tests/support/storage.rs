@@ -188,19 +188,27 @@ impl Storage {
     }
 }
 
-pub async fn staged(storage: &Storage) -> String {
-    staged_at(storage, STAGED_KEY).await
+// The record staged for `target`, `None` when nothing is.
+pub async fn staged(storage: &Storage, target: &str) -> Option<Value> {
+    staged_at(storage, &format!("{STAGED_KEY}.{target}")).await
 }
 
-async fn staged_at(storage: &Storage, key: &str) -> String {
-    let raw = storage.state(key).await.expect("staged record");
-    let record: Value = serde_json::from_slice(&raw).expect("staged record JSON");
-    assert_eq!(record["kind"], "revision", "{record}");
-    record["id"].as_str().expect("staged record id").to_owned()
+async fn staged_at(storage: &Storage, key: &str) -> Option<Value> {
+    let raw = storage.state(key).await?;
+    Some(serde_json::from_slice(&raw).expect("staged record JSON"))
 }
 
-pub async fn project_staged(storage: &Storage, project: &str) -> String {
-    staged_at(storage, &format!("{project}/{STAGED_KEY}")).await
+// The record staged for `target` in the project scoped as `project`.
+pub async fn project_staged(storage: &Storage, project: &str, target: &str) -> Option<Value> {
+    staged_at(storage, &format!("{project}/{STAGED_KEY}.{target}")).await
+}
+
+// One document of the proposal `id`, as staged.
+pub async fn staged_document(storage: &Storage, id: &str, name: &str) -> Vec<u8> {
+    storage
+        .object(STAGED_CONTAINER, &format!("{id}/{name}"))
+        .await
+        .unwrap_or_else(|| panic!("proposal `{id}` holds no `{name}`"))
 }
 
 pub async fn container_empty(storage: &Storage, container: &str) -> bool {

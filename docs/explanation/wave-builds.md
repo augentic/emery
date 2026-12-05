@@ -1,13 +1,12 @@
 # Wave-based builds and verification
 
-This page explains how Emery partitions a specification into logical build parts during `specify` and `amend`, cuts parts into budget-sized slices during `build`, executes slices concurrently in dependency waves using temporary Git worktrees, resolves merge conflicts, verifies each wave, and resumes interrupted runs. It is for developers and adapter authors who want to understand how `plan.json` turns into a `Schedule` during `emery build`.
+This page explains how a grammar 10 revision's logical build parts are cut into budget-sized slices during `build`, how Emery executes slices concurrently in dependency waves using temporary Git worktrees, resolves merge conflicts, verifies each wave, and resumes interrupted runs. It is for developers and adapter authors who want to understand how `plan.json` turns into a `Schedule` during `emery build`.
 
 ## Contents
 
 - [From specification to build plan (`Part`)](#from-specification-to-build-plan-part)
   - [Stems and the part floor](#stems-and-the-part-floor)
   - [Trigger grouping, data type ownership, and dependencies](#trigger-grouping-data-type-ownership-and-dependencies)
-  - [How `emery amend` updates a plan](#how-emery-amend-updates-a-plan)
 - [From build plan to schedule (`Schedule` and `--budget`)](#from-build-plan-to-schedule-schedule-and---budget)
   - [Choosing the requirement budget](#choosing-the-requirement-budget)
   - [Cutting parts into budgeted slices](#cutting-parts-into-budgeted-slices)
@@ -32,15 +31,14 @@ This page explains how Emery partitions a specification into logical build parts
 
 Emery separates **logical architecture** from **build-turn sizing**:
 
-- During [`emery specify`](../reference/cli/specify.md) and [`emery amend`](../reference/cli/amend.md), the sealed build plan (`plan.json`) organizes requirements and domain data types into logical domain **parts** (`PART-001`, `PART-002`, ...) with no requirement size cap. Because the plan carries no size limit, a sealed revision remains completely independent of the target adapter and the language model used at build time.
+- A grammar 10 revision's build plan (`plan.json`) organizes requirements and domain data types into logical domain **parts** (`PART-001`, `PART-002`, ...) with no requirement size cap. Because the plan carries no size limit, a revision remains independent of the target adapter and the language model used at build time. [`emery specify`](../reference/cli/specify.md) writes grammar 11 pairs, which carry no plan; building one is a later step of RFC 0001.
 - During [`emery build`](../reference/cli/build.md) (and [`emery show schedule`](../reference/cli/show.md)), deterministic engine code cuts any large part into budget-sized **slices** (`SLICE-001`, `SLICE-002`, ...) according to the run's requirement **budget**.
 
 ### Stems and the part floor
 
-Every requirement has a dotted subject identifier such as `orders.create` or `orders.items.add`. To prevent the planner from splitting cohesive domain logic across parts, Emery enforces a deterministic **floor** rule (`Floors::check`):
+Every requirement has a dotted subject identifier such as `orders.create` or `orders.items.add`. Every grammar 10 plan keeps cohesive domain logic in one part under a **floor** rule:
 
-- **Stem floor:** The first segment of a requirement's subject (such as `orders`) is its **stem**, and the entire stem is the floor. All requirements sharing a stem must be placed in the same part, regardless of how many requirements the stem contains. The planner may merge multiple stems into a single part when they cannot be built and verified independently, but it may never split a stem across parts.
-- **Single-floor shortcut:** If the entire specification has only one floor, Emery creates a single part (`PART-001`) automatically in code without making a model call.
+- **Stem floor:** The first segment of a requirement's subject (such as `orders`) is its **stem**, and the entire stem is the floor. All requirements sharing a stem are in the same part, regardless of how many requirements the stem contains. A part may hold several stems, but a stem is never split across parts.
 
 ### Trigger grouping, data type ownership, and dependencies
 
@@ -48,17 +46,7 @@ In addition to the stem floor, every build plan must satisfy three structural in
 
 1. **Shared triggers stay together:** All requirements reached through the same HTTP `Route:` or `Message:` trigger map to a single handler and must be placed in the same part, even when one of them carries a `start.*` subject (such as `start.health-ready-http` on `GET /health/ready`).
 2. **Exclusive data type ownership:** Every `data` type key in `design.json` must be owned by **exactly one** part—the part whose requirements create, read, or return that shape (`mechanism` types are owned by no part).
-3. **Engine-derived inter-part dependencies (`uses` and `depends-on`):** Parts never declare part-to-part dependencies directly. Instead, each part declares the `data` type keys it owns (`types`) and any `data` type keys its code compiles against without owning (`uses`), while runtime assumptions belong in the part's prose `brief`. The engine derives `depends-on` (`Types::depend`) from the owners of the types referenced in each owned type's signature and the owners of the keys in `uses`, and the slicing gate verifies that every `uses` key is owned by another part and that the derived edges form a directed acyclic graph (DAG).
-
-### How `emery amend` updates a plan
-
-When you run [`emery amend`](../reference/cli/amend.md), Emery updates the existing plan deterministically by code wherever possible:
-
-- Existing parts keep their `PART-NNN` IDs and names.
-- Retired requirements are removed from their parts; if a part becomes empty, it is removed and its owned types leave the design.
-- Added or restemmed requirements are placed automatically if their trigger or stem floor already belongs to an existing part. Because parts have no size cap, growing an existing stem never forces the planner to re-slice a domain.
-- Unowned data types are assigned automatically if only one part was touched and no stems are open, and `depends-on` edges are re-derived across all parts from `types` and `uses`.
-- Only when requirements fall under a brand-new stem or leave data type ownership ambiguous does Emery invoke a slicing turn (`PartAmend`) to place the open items and refresh touched part briefs.
+3. **Engine-derived inter-part dependencies (`uses` and `depends-on`):** Parts never declare part-to-part dependencies directly. Instead, each part declares the `data` type keys it owns (`types`) and any `data` type keys its code compiles against without owning (`uses`), while runtime assumptions belong in the part's prose `brief`. The engine derives `depends-on` from the owners of the types referenced in each owned type's signature and the owners of the keys in `uses`, and every `uses` key is owned by another part, with the derived edges forming a directed acyclic graph (DAG).
 
 ---
 
@@ -224,13 +212,13 @@ Because resume tracks committed `Requirements:` rather than fixed slice IDs, you
 - When you re-run at a **different budget** mid-part, `Schedule::new` keeps the part's already-committed requirements together as one resumed slice (`SLICE-NNN`) and packs only the part's remaining unbuilt requirements into fresh slices under the new budget. No requirement is ever built twice.
 
 > [!NOTE]
-> Resume applies only within the **same revision**. Sealing an amendment gives the specification a new revision ID but keeps the branch name `emery/<target>`. The next build builds the new revision over the existing tree.
+> Resume applies only within the **same revision**. A new revision on `emery/<target>` keeps the branch name, and the next build builds it over the existing tree.
 
 ---
 
 ## See also
 
-- [Revision lifecycle](revision-lifecycle.md) — how revisions are staged, sealed, and resolved through the result branch.
+- [Revision lifecycle](revision-lifecycle.md) — what decides what is current through the result branch.
 - [Security, sandboxing, and gates](security-and-sandbox.md) — how build workers, file writes, and commits are sandboxed and checked.
 - [`emery build` CLI reference](../reference/cli/build.md) — flags (`--budget`, `--jobs`), JSON output fields, and error codes for `emery build`.
 - [`emery show` CLI reference](../reference/cli/show.md) — previewing the build schedule with `emery show schedule [--budget <N>]`.

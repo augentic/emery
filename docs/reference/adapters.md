@@ -91,7 +91,7 @@ Every adapter is a `wasm32-wasip3` component implementing one of the two worlds 
 
 ### Source adapter contract (`emery:adapter/source`)
 
-Used by [`emery specify`](cli/specify.md) and [`emery amend`](cli/amend.md):
+Used by [`emery specify`](cli/specify.md):
 
 | Export | Purpose |
 | --- | --- |
@@ -129,7 +129,7 @@ See [Security, sandboxing, and gates](../explanation/security-and-sandbox.md#1-w
 | --- | --- | --- | --- |
 | Reference is missing namespace or `@<semver>` (or is a file path / `@latest`) | `adapter-reference` / `bad_request` | `1` | Use `namespace:name@version` syntax. |
 | Two different versions of the same package in one run, or one version pinned to two different digests | `bad_request` | `1` | Align all entries of that package to one version and digest in `emery.toml`. |
-| Component exports the wrong axis (for example, a source adapter passed to `emery build`) | `bad_request` | `1` | Pass a source adapter to `specify`/`amend` and a target adapter to `build`. |
+| Component exports the wrong axis (for example, a source adapter passed to `emery build`) | `bad_request` | `1` | Pass a source adapter to `specify` and a target adapter to `build`. |
 | Non-`emery` namespace missing from `~/.emery/adapters` (or wrong store filename) | `not-found` | `3` | Run `wkg get <reference> -o ~/.emery/adapters/` or copy the file to the exact `<namespace>_<name>@<version>.wasm` name. |
 | Stored or fetched bytes do not match `digest` in `emery.toml` | `refused` | `1` | Verify the `digest` value or replace the file in `~/.emery/adapters/`. |
 | Stored or fetched file is precompiled (`.cwasm`) or has a mismatched WIT signature | `invalid` | `3` | Replace with a raw `.wasm` component built against the current WIT contract. |

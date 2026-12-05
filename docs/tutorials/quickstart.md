@@ -1,17 +1,15 @@
-# Your first specification and build
+# Your first proposal
 
-This step-by-step tutorial walks you through setting up a new Emery project, extracting a specification from Markdown documentation, sealing that specification into Git, and building it with a target adapter. It is for developers using Emery for the first time.
+This step-by-step tutorial walks you through setting up a new Emery project, proposing a specification and design from Markdown documentation, reviewing the proposal, and changing it with a second source. It is for developers using Emery for the first time.
 
 ## Contents
 
 - [Prerequisites](#prerequisites)
 - [1. Prepare the mock adapters and scratch project](#1-prepare-the-mock-adapters-and-scratch-project)
 - [2. Configure `emery.toml`](#2-configure-emerytoml)
-- [3. Generate and review a candidate specification](#3-generate-and-review-a-candidate-specification)
-- [4. Seal the specification into Git (`emery apply`)](#4-seal-the-specification-into-git-emery-apply)
-- [5. Build the plan (`emery build`)](#5-build-the-plan-emery-build)
-- [6. Merge the verified build onto your branch](#6-merge-the-verified-build-onto-your-branch)
-- [Next steps](#next-steps)
+- [3. Propose and review](#3-propose-and-review)
+- [4. Change the proposal](#4-change-the-proposal)
+- [What is next](#what-is-next)
 
 ---
 
@@ -85,7 +83,7 @@ EOF
 
 ## 2. Configure `emery.toml`
 
-Create an `emery.toml` file in the root of your scratch project. This file tells Emery which source adapters to read from and which target to seal and build into:
+Create an `emery.toml` file in the root of your scratch project. This file tells Emery which source adapters to read from and which target the proposal is for:
 
 ```bash
 cat > emery.toml <<'EOF'
@@ -103,119 +101,60 @@ EOF
 Here:
 
 - `[[source]]` names the source `"docs"` and points `example:source@0.1.0` at `docs/`.
-- `[target]` names the target `greeting` and selects `example:target@0.1.0`. It names no `repository`, so Emery creates one of its own at `.emery/vcs/repos/greeting` on the first seal. The target is **new**: `emery specify` drafts only into a target whose repository is absent or has no commit.
+- `[target]` names the target `greeting` and selects `example:target@0.1.0`. It names no `repository`, so the target is **new**: Emery keeps a repository of its own for it at `.emery/vcs/repos/greeting`, which does not exist yet.
 
 The project directory itself needs no Git repository.
 
 ---
 
-## 3. Generate and review a candidate specification
+## 3. Propose and review
 
-Run [`emery specify`](../reference/cli/specify.md) to extract claims from `docs/` and synthesize a specification (`spec`), architectural design (`design`), and build plan (`plan`):
+Run [`emery specify`](../reference/cli/specify.md) to extract claims from `docs/` and propose the target's `spec.json` and `design.json`:
 
 ```bash
 "$emery" -v specify
 ```
 
-Emery prints the content-addressed ID of the staged candidate revision:
-
 ```text
-staged candidate <revision-id>
-  plan: 1 part in 1 wave, widest 1
-  nothing sealed; `emery apply` seals it
+proposal <proposal-id> staged for target greeting
+  base: none, a new target
+  `emery show amendment` reviews it
 ```
 
-At this stage, nothing has been committed to Git. The candidate sits in the local staging area (`.emery/storage/`). Review the staged Markdown projections using [`emery show --staged`](../reference/cli/show.md):
+Nothing is committed and no repository is created. The proposal sits in the local staging area (`.emery/storage/`), in the one slot the target `greeting` has. Review both documents with [`emery show amendment`](../reference/cli/show.md):
 
 ```bash
-"$emery" show spec --staged
-"$emery" show design --staged
-"$emery" show plan --staged
+"$emery" show amendment
+"$emery" --format json show amendment
 ```
 
-In `show spec --staged`, you will see `REQ-001` (`greeting.behaviour`) with `Status: agreed`, `Sources: docs (docs/greeting.md#L1-L7)`, the requirement statement, and its acceptance scenario.
+You will see `REQ-001` (`greeting.behaviour`) with its statement and its acceptance scenario, and a design with no decisions, since the documentation states none. The JSON adds `citations`: the source claim behind each record.
 
 ---
 
-## 4. Seal the specification into Git (`emery apply`)
+## 4. Change the proposal
 
-Once you are satisfied with the staged candidate, seal it into the target repository with [`emery apply`](../reference/cli/apply.md):
-
-```bash
-"$emery" apply
-```
-
-```text
-sealed revision <revision-id> on emery/greeting at <commit-sha>
-  repository ./.emery/vcs/repos/greeting
-```
-
-What just happened:
-
-1. Emery created the repository `.emery/vcs/repos/greeting` and committed `spec/spec.json`, `spec/design.json`, and `spec/plan.json` as its root commit.
-2. Emery pointed the target's **result branch**, `emery/greeting`, at that commit. The branch is named for the target, not the revision, and is the one thing that says what is current.
-3. Emery cleared the local staging area in `.emery/storage/`.
-
-Now bare `emery show` reads directly from the tip of the result branch:
+A change is a run with more sources. Put the change in a file of its own; it names no target, so it inherits the project's `greeting` and none of the project's sources:
 
 ```bash
-"$emery" show spec
-"$emery" show schedule
-git -C .emery/vcs/repos/greeting show --stat emery/greeting
+mkdir -p changes
+cat > changes/farewell.toml <<'EOF'
+[[source]]
+name = "intent"
+adapter = "example:source@0.1.0"
+description = "GET /farewell returns the static string 'bye'."
+EOF
+
+"$emery" -v specify --config changes/farewell.toml
+"$emery" show amendment --config changes/farewell.toml
 ```
+
+The new proposal replaces the first: each target holds one, and a run clears the target's earlier proposal before it reads any source, whatever its outcome. A proposal changes what the target holds, not an earlier proposal, so while `greeting` is still new this one holds the farewell alone. Once a target holds a specification, a run like this keeps every requirement no claim touches byte for byte, keeps the ID of every requirement it changes, and gives anything new an ID the target never held. If the sources disagree with no winner, the run names each disagreement and stages nothing (`proposal-unresolved`).
 
 ---
 
-## 5. Build the plan (`emery build`)
+## What is next
 
-Now run [`emery build`](../reference/cli/build.md) to execute the sealed build plan through `example:target@0.1.0`:
-
-```bash
-"$emery" -v build
-```
-
-```text
-built revision <revision-id>
-  plan: 1 part in 1 wave; budget 2 (adapter): 1 slice in 1 wave, widest 1
-  base <base-sha>
-  initialised <init-sha>, 1 file
-  wave 1: 1 slice verified at <head-sha>
-    SLICE-001 greeting: covered 1/1, written 2 files, merged <head-sha>
-  result branch emery/greeting at <head-sha>
-```
-
-During the build:
-
-1. **Initialization (`Task::Init`):** The target adapter scaffolded `build/README.md` in an integration worktree (`.emery/vcs/integration`), and Emery committed it as `Initialise`.
-2. **Slice build (`Task::Build`):** Emery created an isolated temporary Git worktree at `.emery/vcs/worktrees/SLICE-001`, where the adapter built `build/greeting/index.md` and `build/greeting/REQ-001.md` and merged them into the integration worktree.
-3. **Verification (`Task::Verify`):** The adapter verified the integrated tree and advanced the result branch `emery/greeting` to the verified commit.
-
-If you run `"$emery" build` a second time right away, Emery sees that `SLICE-001` is already merged on `emery/greeting` and finishes immediately without repeating any work.
-
----
-
-## 6. Take the verified build
-
-`emery build` commits onto `emery/greeting` without touching any working tree, so you inspect the commits first and then take them where you want them:
-
-```bash
-repo=.emery/vcs/repos/greeting
-
-# Inspect the commits created by apply and build
-git -C "$repo" log --oneline --first-parent emery/greeting
-git -C "$repo" show --stat emery/greeting
-
-# Take spec/ and build/ into a checkout of your own
-git clone --quiet --branch emery/greeting "$repo" greeting
-ls greeting/spec/ greeting/build/greeting/
-```
-
-Leave `.emery/vcs/repos/greeting` in place: it holds the result branch, and deleting it discards the revision and the build. Deleting `.emery/storage/` changes nothing about what is current.
-
----
-
-## Next steps
-
-- **Keep this scratch project open** and continue directly to the next tutorial: [Evolving a specification with `emery amend`](amending-a-spec.md).
+- A proposal is not built yet: [`emery build`](../reference/cli/build.md) builds a target's grammar 10 revision, and building a reviewed proposal is the next step of [RFC 0001](https://github.com/augentic/emery/blob/main/design/0001-amendment-first-builds.md).
 - Read [Revision lifecycle](../explanation/revision-lifecycle.md) to learn how `.emery/storage/` and the result branch interact.
 - Explore [Configure local, inline, and remote Git sources](../how-to/configure-sources.md) to connect real TypeScript, Python, or Markdown sources.

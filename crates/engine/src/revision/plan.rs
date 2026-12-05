@@ -9,7 +9,7 @@ use std::fmt::{self, Display, Formatter};
 
 use serde::{Deserialize, Serialize};
 
-use crate::revision::{self, ID, PartId, ReqId, Requirement, Spec};
+use crate::revision::{self, ID, PartId, ReqId};
 
 pub const REQUIREMENTS: &str = "Requirements:";
 pub const TYPES: &str = "Types:";
@@ -30,25 +30,6 @@ impl Plan {
     #[must_use]
     pub fn part(&self, id: PartId) -> Option<&Part> {
         self.parts.iter().find(|part| part.id == id)
-    }
-
-    // The ids a new part takes in an amendment of this plan, from the first
-    // above every id the plan holds: an id a part once held is never reused,
-    // a removed one included.
-    pub fn free_ids(&self) -> impl Iterator<Item = PartId> {
-        PartId::free_after(self.parts.iter().map(|part| part.id))
-    }
-
-    // Returns the unmerged parts whose in-plan dependencies are all in
-    // `merged`, in id order. An empty result with parts left unmerged
-    // means the rest wait on one another.
-    #[must_use]
-    pub fn ready(&self, merged: &BTreeSet<PartId>) -> Vec<&Part> {
-        self.parts
-            .iter()
-            .filter(|part| !merged.contains(&part.id))
-            .filter(|part| self.dependencies(part).all(|id| merged.contains(&id)))
-            .collect()
     }
 
     // The first wave holds every part that depends on nothing; each wave
@@ -215,12 +196,6 @@ pub struct Part {
 }
 
 impl Part {
-    // Whether `self` holds a requirement of `spec` that `matches`.
-    #[must_use]
-    pub fn holds(&self, spec: &Spec, matches: impl Fn(&Requirement) -> bool) -> bool {
-        self.requirements.iter().any(|id| spec.requirement(*id).is_some_and(&matches))
-    }
-
     // Writes the lists and the brief: everything after the `ID:` line, with
     // no trailing newline, so a projection under another heading renders
     // the part as `plan.md` does.

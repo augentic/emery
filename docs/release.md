@@ -158,7 +158,7 @@ cargo binstall --git https://github.com/augentic/emery emery@<version>
 cargo install --git https://github.com/augentic/emery --locked
 ```
 
-After publishing a new host release, update the `version` and `sha256` checksums in [`augentic/homebrew-tap`](https://github.com/augentic/homebrew-tap). Note that model-backed commands (`specify`, `amend`, `build`) also require `cursor-sdk-bridge` on `PATH` (from [cursor/sdk-bridge releases](https://github.com/cursor/sdk-bridge/releases)) and `CURSOR_API_KEY` (or a local `emery-dev` build).
+After publishing a new host release, update the `version` and `sha256` checksums in [`augentic/homebrew-tap`](https://github.com/augentic/homebrew-tap). Note that model-backed commands (`specify`, `build`) also require `cursor-sdk-bridge` on `PATH` (from [cursor/sdk-bridge releases](https://github.com/cursor/sdk-bridge/releases)) and `CURSOR_API_KEY` (or a local `emery-dev` build).
 
 ---
 

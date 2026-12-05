@@ -98,7 +98,7 @@ To run Emery in an air-gapped environment or cache adapters in CI:
    wkg get emery:omnia@0.39.0 -o ~/.emery/adapters/
    ```
 
-2. Because Emery always checks `~/.emery/adapters/` before making any network request, subsequent `emery specify`, `emery amend`, and `emery build` runs will load the cached `.wasm` files directly from disk.
+2. Because Emery always checks `~/.emery/adapters/` before making any network request, subsequent `emery specify` and `emery build` runs will load the cached `.wasm` files directly from disk.
 
 ---
 

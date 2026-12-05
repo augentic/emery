@@ -26,6 +26,7 @@ use test_programs::script::{
     sanitise_id,
 };
 
+use super::faults::{Faults, FaultyKeyValue};
 use super::guest::engine_guest;
 use super::prefix::{PrefixedBlobStore, PrefixedKeyValue};
 use super::storage::Storage;
@@ -170,6 +171,8 @@ pub struct Provider {
     pub vcs: VcsScript,
     pub files: super::files::Files,
     pub storage: Storage,
+    // Fails chosen keyvalue reads and deletes of every unscoped run.
+    pub faults: Faults,
     backends: Backends,
     project: Scratch,
     store: Scratch,
@@ -216,10 +219,12 @@ impl Provider {
             vcs,
             source,
             target,
+            faults,
             ..
         } = self;
         let mut next = Self::answering(answers);
         next.storage = storage;
+        next.faults = faults;
         next.backends = backends;
         next.source = source;
         next.target = target;
@@ -257,7 +262,7 @@ impl Provider {
                 .clone()
                 .model(model)
                 .vcs(self.vcs.clone())
-                .keyvalue(self.storage.keyvalue())
+                .keyvalue(FaultyKeyValue::new(self.faults.clone(), self.storage.keyvalue()))
                 .blobstore(self.storage.blobstore());
             captured.run(backends, link_stores).await.expect("emery runs")
         };
@@ -297,6 +302,7 @@ impl Provider {
             vcs,
             files,
             storage,
+            faults: Faults::default(),
             backends,
             project,
             store,
@@ -532,6 +538,9 @@ fn publish_adapters(store: &Scratch, registry: &Scratch, source: &Path, target: 
         "acme:code@1.0.0",
         "acme:api@1.0.0",
         "acme:intent@1.0.0",
+        "acme:design-note@1.0.0",
+        "acme:argv@1.0.0",
+        "acme:change@1.0.0",
         "acme:local@1.0.0",
         "acme:builder@1.0.0",
         "acme:builder@2.1.0",

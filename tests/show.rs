@@ -1,15 +1,15 @@
-//! Verifies `emery show` over amendments, schedules, what a staged amendment refuses, and a hand-merged `spec/`, over scripted storage.
+//! Verifies `emery show` over a target's proposal, schedules, a grammar 11 pair, and a hand-merged `spec/`, over scripted storage.
 
 #![cfg(not(target_arch = "wasm32"))]
 
 mod support;
 
+use emery_engine::STAGED_CONTAINER;
 use emery_engine::vcs::REVISION;
-use emery_engine::{STAGED_CONTAINER, STAGED_KEY};
 use omnia_sdk::command::USAGE_EXIT;
 use serde_json::{Value, json};
 use support::provider::{Provider, cli};
-use support::store::{seed, stage, stage_amendment};
+use support::store::{seed, slot, stage};
 use support::vcs::HEAD;
 use support::{cli_ok, fail};
 
@@ -20,9 +20,8 @@ const SOURCE: &str = "acme:source@1.0.0";
 const PROJECT_CONFIG: &str = "tests/build/project.toml";
 // A target naming no repository: absent, a new target, until the first seal.
 const CREATED_CONFIG: &str = "tests/build/created.toml";
-
-const AMENDMENT: &[u8] = include_bytes!("specify/6-amendment.json");
-const AMENDMENT_RENDERED: &str = include_str!("specify/6-amendment.md");
+// Both configs name the target for its adapter's package.
+const TARGET: &str = "builder";
 
 const SPEC: &[u8] = include_bytes!("build/spec.json");
 const DESIGN: &[u8] = include_bytes!("build/design.json");
@@ -30,6 +29,9 @@ const PLAN: &[u8] = include_bytes!("build/plan.json");
 // The grammar 11 pair the RFC 0001 journey seeds its target with.
 const PAIR_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
 const PAIR_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/design.json");
+// The pair the order-export change proposes.
+const PROPOSED_SPEC: &[u8] = include_bytes!("../design/order-export/proposed/spec.json");
+const PROPOSED_DESIGN: &[u8] = include_bytes!("../design/order-export/proposed/design.json");
 
 // The files a target's `spec/` holds, by name.
 type Files<'a> = &'a [(&'a str, &'a [u8])];
@@ -47,8 +49,7 @@ fn holding(files: Files) -> Provider {
 // stands: `show spec` and `show design` render each document under front
 // matter naming the grammar and the commit, the envelope carrying the typed
 // document, while the plan and the schedule, which a pair has none of, are
-// refused. `specify` passes the adoption gate and is refused before any
-// source is extracted, since drafting over a pair is not open yet.
+// refused.
 #[tokio::test]
 async fn pair_target() {
     let provider = holding(&[("spec.json", PAIR_SPEC), ("design.json", PAIR_DESIGN)]);
@@ -89,22 +90,7 @@ async fn pair_target() {
             "{envelope}"
         );
     }
-    let envelope = fail(
-        &provider,
-        &["emery", "specify", SOURCE, "--config", PROJECT_CONFIG],
-        1,
-        "bad_request",
-    )
-    .await;
-    assert!(
-        envelope["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("holds a grammar 11 specification pair")),
-        "{envelope}"
-    );
-    assert!(provider.source.calls().is_empty(), "no source is extracted over a pair");
-    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "nothing is staged");
-    assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
+    assert!(provider.vcs.messages().is_empty(), "nothing is committed");
 }
 
 // What a target's `spec/` holds beside or in place of a valid pair is
@@ -150,76 +136,73 @@ async fn pair_refused() {
     }
 }
 
-// A staged amendment renders as `amendment.md`: the front matter names its
-// id, the counts lead, and each class with entries follows in the fixed
-// order. The read touches no repository, and `--staged` changes nothing.
+// The proposal staged for a target renders both documents whole under
+// front matter naming it, the target, and the commit it was drafted over.
+// The envelope carries the same, each document typed, and the read touches
+// no repository.
 #[tokio::test]
 async fn show_amendment() {
     let provider = Provider::idle();
-    let id = stage_amendment(&provider.storage, AMENDMENT).await;
+    let id =
+        stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
 
-    let resp = cli_ok(&provider, &["emery", "show", "amendment"]).await;
-    assert_eq!(
-        String::from_utf8_lossy(&resp.stdout),
-        AMENDMENT_RENDERED.replace("<revision>", &id)
+    let resp = cli_ok(&provider, &["emery", "show", "amendment", "--config", PROJECT_CONFIG]).await;
+    let shown = String::from_utf8_lossy(&resp.stdout);
+    assert!(
+        shown.starts_with(&format!(
+            "---\nemery: 11\nproposal: {id}\ntarget: {TARGET}\nbase: {HEAD}\n---\n\n# Specification\n"
+        )),
+        "{shown}"
     );
-    assert!(provider.vcs.calls().is_empty(), "an amendment is read from the slot alone");
+    assert!(shown.contains("orders.export-json") && shown.contains("# Design\n"), "{shown}");
+    assert!(!shown.contains("orders.export-csv"), "the retired requirement is gone: {shown}");
+    assert!(provider.vcs.calls().is_empty(), "a proposal is read from the slot alone");
 
-    let staged = cli_ok(&provider, &["emery", "show", "amendment", "--staged"]).await;
-    assert_eq!(staged.stdout, resp.stdout, "`--staged` reads the same slot");
-
-    let resp = cli_ok(&provider, &["emery", "--format", "json", "show", "amendment"]).await;
+    let resp = cli_ok(
+        &provider,
+        &["emery", "--format", "json", "show", "amendment", "--config", PROJECT_CONFIG],
+    )
+    .await;
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    let document: Value = serde_json::from_slice(AMENDMENT).expect("the fixture is JSON");
-    assert_eq!(envelope["revision"], id, "the envelope names the amendment");
-    assert_eq!(envelope["document"], document, "the envelope carries the typed amendment");
+    assert_eq!(envelope["revision"], id, "the envelope names the proposal");
     assert_eq!(
-        envelope["body"],
-        AMENDMENT_RENDERED.replace("<revision>", &id),
-        "the envelope carries the projection"
+        envelope["document"],
+        json!({
+            "target": TARGET,
+            "base": {"commit": HEAD, "result": null},
+            "spec": serde_json::from_slice::<Value>(PROPOSED_SPEC).expect("JSON"),
+            "design": serde_json::from_slice::<Value>(PROPOSED_DESIGN).expect("JSON"),
+            "citations": {},
+        }),
+        "{envelope}"
     );
 }
 
-// `show amendment` reads the slot for an amendment alone: nothing staged, or
-// a revision candidate staged, is `nothing-staged`, hinted to `emery amend`.
+// `show amendment` reads the target's own slot: nothing staged for it, or a
+// proposal staged for another target only, is `nothing-staged`, and a run
+// naming no target is refused.
 #[tokio::test]
 async fn show_amendment_none() {
     let provider = Provider::idle();
-    let envelope = fail(&provider, &["emery", "show", "amendment"], 2, "nothing-staged").await;
-    assert_eq!(envelope["message"], "no amendment is staged", "{envelope}");
+    let argv = ["emery", "show", "amendment", "--config", PROJECT_CONFIG];
+    let envelope = fail(&provider, &argv, 2, "nothing-staged").await;
+    assert_eq!(envelope["message"], "no proposal is staged for target `builder`", "{envelope}");
     assert!(
-        envelope["hint"].as_str().is_some_and(|hint| hint.contains("emery amend")),
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("emery specify")),
         "{envelope}"
     );
 
-    stage(&provider.storage, SPEC, DESIGN, PLAN).await;
-    let envelope = fail(&provider, &["emery", "show", "amendment"], 2, "nothing-staged").await;
-    assert_eq!(envelope["message"], "no amendment is staged", "{envelope}");
+    stage(&provider.storage, "other", None, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    fail(&provider, &argv, 2, "nothing-staged").await;
+    fail(&provider, &["emery", "show", "amendment"], 1, "build-target-required").await;
 }
 
-// A staged amendment holds the slot: `specify` is refused before any
-// adapter loads, and a revision document asked of the slot names it, each
-// `amendment-pending` naming the amendment and leaving it staged; `apply`
-// seals it, which `tests/apply.rs` asserts.
+// A new target holds no revision to show, and says which proposal is staged
+// for it, hinted to review it.
 #[tokio::test]
-async fn amendment_pending() {
+async fn proposal_not_built() {
     let provider = Provider::idle();
-    let id = stage_amendment(&provider.storage, AMENDMENT).await;
-
-    let envelope = fail(&provider, &["emery", "specify", SOURCE], 1, "amendment-pending").await;
-    assert!(envelope["message"].as_str().is_some_and(|text| text.contains(&id)), "{envelope}");
-    assert!(
-        envelope["hint"].as_str().is_some_and(|hint| hint.contains("emery show amendment")),
-        "{envelope}"
-    );
-    assert!(provider.source.calls().is_empty(), "no source is extracted over a staged amendment");
-
-    let envelope =
-        fail(&provider, &["emery", "show", "spec", "--staged"], 1, "amendment-pending").await;
-    assert!(
-        envelope["hint"].as_str().is_some_and(|hint| hint.contains("emery show amendment")),
-        "{envelope}"
-    );
+    let id = stage(&provider.storage, TARGET, None, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
 
     let envelope = fail(
         &provider,
@@ -228,30 +211,23 @@ async fn amendment_pending() {
         "spec-not-generated",
     )
     .await;
+
     assert!(
         envelope["message"]
             .as_str()
-            .is_some_and(|text| text.contains(&format!("amendment `{id}` is staged"))),
+            .is_some_and(|text| text.contains(&format!("proposal `{id}` is staged and not built"))),
         "{envelope}"
     );
     assert!(
         envelope["hint"].as_str().is_some_and(|hint| hint.contains("emery show amendment")),
         "{envelope}"
     );
-
-    assert!(
-        provider.storage.object(STAGED_CONTAINER, &format!("{id}/amendment.json")).await.is_some(),
-        "the amendment stays staged"
-    );
-    provider.model.assert_exhausted();
 }
 
 // A grammar 10 `spec/` whose specification a hand merge of two branches
 // that each sealed one left conflicted reads as no revision, and is refused
 // rather than served: `show` fails `spec-mismatch` naming the commit and
-// what failed to read, hinted to restore the whole directory, and
-// `apply` over a candidate is refused the same before anything is written,
-// since the tree is the operator's to restore first.
+// what failed to read, hinted to restore the whole directory.
 #[tokio::test]
 async fn show_hand_merged() {
     let hand_merged = b"<<<<<<< a\n{\"emery\": 8}\n=======\n{\"emery\": 8}\n>>>>>>> b\n";
@@ -274,11 +250,6 @@ async fn show_hand_merged() {
             .is_some_and(|hint| hint.contains("git restore --source=<good-commit>")),
         "{envelope}"
     );
-
-    stage(&provider.storage, SPEC, DESIGN, PLAN).await;
-    fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "spec-mismatch").await;
-    assert!(provider.files.writes().is_empty(), "nothing is written");
-    assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
 }
 
 // A hand merge that kept one side's `spec.json` beside the other side's
@@ -315,37 +286,34 @@ async fn show_hand_mixed() {
             .is_some_and(|hint| hint.contains("git restore --source=<good-commit>")),
         "{envelope}"
     );
-
-    stage(&provider.storage, SPEC, DESIGN, PLAN).await;
-    fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "spec-mismatch").await;
-    assert!(provider.files.writes().is_empty(), "nothing is written");
-    assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
 }
 
-// An amendment whose stored bytes no longer hash to the id its record names
-// is corruption, so `show amendment` fails closed rather than rendering it.
+// A proposal whose stored documents no longer hash to the id its record
+// names is corruption, so `show amendment` fails closed rather than
+// rendering it; so is a record naming documents the container lacks.
 #[tokio::test]
-async fn corrupt_amendment() {
+async fn corrupt_proposal() {
+    let argv = ["emery", "show", "amendment", "--config", PROJECT_CONFIG];
     let provider = Provider::idle();
-    let id = stage_amendment(&provider.storage, AMENDMENT).await;
-    let tampered = String::from_utf8_lossy(AMENDMENT).replace("'hello'", "'hi'");
+    let id =
+        stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    let tampered = String::from_utf8_lossy(PROPOSED_SPEC).replace("as JSON", "as XML");
     provider
         .storage
-        .insert_object(STAGED_CONTAINER, &format!("{id}/amendment.json"), tampered.as_bytes())
+        .insert_object(STAGED_CONTAINER, &format!("{id}/spec.json"), tampered.as_bytes())
         .await;
+    let envelope = fail(&provider, &argv, 3, "server_error").await;
+    assert!(
+        envelope["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("does not hold the documents its id names")),
+        "{envelope}"
+    );
 
-    fail(&provider, &["emery", "show", "amendment"], 3, "server_error").await;
-
-    // a record naming an amendment the container lacks is corruption too
     let provider = Provider::idle();
-    let record = serde_json::json!({
-        "id": "0123456789abcdef",
-        "kind": "amendment",
-        "base": {"revision": "r", "commit": "c"},
-    })
-    .to_string();
-    provider.storage.insert_state(STAGED_KEY, record.as_bytes()).await;
-    fail(&provider, &["emery", "show", "amendment"], 3, "server_error").await;
+    let record = json!({"id": "0123456789abcdef", "binding": {"target": TARGET}}).to_string();
+    provider.storage.insert_state(&slot(TARGET), record.as_bytes()).await;
+    fail(&provider, &argv, 3, "server_error").await;
 }
 
 // `show schedule` cuts the sealed plan under the target adapter's metadata
@@ -516,20 +484,4 @@ async fn schedule_budget_flag() {
         cli(&provider, &["emery", "show", "schedule", "--config", PROJECT_CONFIG, "--budget", "0"])
             .await;
     assert_eq!(zero.exit, USAGE_EXIT);
-}
-
-// `show schedule --staged` is refused: a schedule cuts the sealed plan
-// `emery build` reads, never the staged candidate.
-#[tokio::test]
-async fn schedule_staged_flag() {
-    let provider = Provider::idle();
-    stage(&provider.storage, SPEC, DESIGN, PLAN).await;
-
-    let envelope =
-        fail(&provider, &["emery", "show", "schedule", "--staged"], 1, "bad_request").await;
-    assert!(
-        envelope["message"].as_str().is_some_and(|text| text.contains("emery show plan --staged")),
-        "{envelope}"
-    );
-    assert!(provider.vcs.calls().is_empty(), "refused before touching the repository");
 }

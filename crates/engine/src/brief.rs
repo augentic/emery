@@ -63,21 +63,31 @@ pub trait Brief: Display + Sync + Sized {
             .system(system)
             .schema(|schema| tightened = self.tighten(schema));
         tightened?;
-        let check = |answer: &Self::Answer| {
-            let mut review = Review::default();
-            self.verify(answer, &mut review);
-            review.verdict()
-        };
-
         // a failure of the transport or the backend's time, not of the
         // answer, is put once more, fresh, before the run is given up
         let mut attempt = 0;
         let answer = loop {
             attempt += 1;
+            let mut gaps = Vec::new();
             let outcome = question
-                .ask(self.to_string(), None, check)
+                .ask(self.to_string(), None, |answer| {
+                    let mut review = Review::default();
+                    self.verify(answer, &mut review);
+                    gaps = std::mem::take(&mut review.gaps);
+                    review.verdict()
+                })
                 .await
-                .and_then(|res| res.map_err(Error::from));
+                .and_then(|res| {
+                    res.map_err(|exhausted| {
+                        if !gaps.is_empty()
+                            && exhausted.budget == omnia_sdk::model::Budget::Responses
+                        {
+                            crate::specify::unresolved_refusal(&gaps)
+                        } else {
+                            Error::from(exhausted)
+                        }
+                    })
+                });
             match outcome {
                 Ok(answer) => break answer,
                 Err(error) if attempt < RETRIES && is_retryable(&error) => {
@@ -98,34 +108,37 @@ pub trait Brief: Display + Sync + Sized {
 
 static PROSE: &[emery_prose::Doc] = emery_prose::prose![
     "../prose/authority.md",
-    "../prose/claim-landing.md",
-    "../prose/design-format.md",
+    "../prose/decisions.md",
     "../prose/grouping.md",
     "../prose/merge.md",
-    "../prose/requirement-block.md",
-    "../prose/slicing.md",
-    "../prose/spec-format.md",
-    "../prose/synthesise.md",
-    "../prose/tags.md",
+    "../prose/scenarios.md",
 ];
 
 // The findings a brief records against one candidate.
 #[derive(Default)]
-pub struct Review(Findings);
+pub struct Review {
+    findings: Findings,
+    gaps: Vec<String>,
+}
 
 impl Review {
     // Each finding is a bullet: omnia joins them with newlines under
     // `## Findings`, so the list markup is the engine's.
     pub fn note(&mut self, finding: impl Display) {
-        self.0.push(format!("- {finding}"));
+        self.findings.push(format!("- {finding}"));
+    }
+
+    pub fn gap(&mut self, gap: String) {
+        self.note(&gap);
+        self.gaps.push(gap);
     }
 
     pub fn verdict(self) -> Result<(), Findings> {
-        if self.0.is_empty() {
+        if self.findings.is_empty() {
             return Ok(());
         }
-        tracing::debug!(findings = ?self.0, "candidate rejected");
-        Err(self.0)
+        tracing::debug!(findings = ?self.findings, "candidate rejected");
+        Err(self.findings)
     }
 
     // A paragraph may not be blank or open a line with a reserved marker,
@@ -143,12 +156,6 @@ impl Review {
                     "{label}: a paragraph line opens with the reserved marker `{marker}`"
                 ));
             }
-        }
-    }
-
-    pub fn paragraphs(&mut self, texts: &[String], label: impl Display) {
-        for text in texts {
-            self.paragraph(text, &label);
         }
     }
 
@@ -182,23 +189,14 @@ mod tests {
 
     use super::Brief as _;
     use crate::build::MergeBrief;
-    use crate::specify::{
-        DesignAmend, DesignBrief, GroupingBrief, PartAmend, PartBrief, SpecBrief,
-    };
+    use crate::specify::{DecisionBrief, GroupingBrief, SpecBrief};
 
     #[test]
     fn corpus() {
         let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("prose");
-        let prompts = [
-            GroupingBrief::PROSE,
-            SpecBrief::PROSE,
-            DesignBrief::PROSE,
-            DesignAmend::PROSE,
-            PartBrief::PROSE,
-            PartAmend::PROSE,
-            MergeBrief::PROSE,
-        ]
-        .concat();
+        let prompts =
+            [GroupingBrief::PROSE, SpecBrief::PROSE, DecisionBrief::PROSE, MergeBrief::PROSE]
+                .concat();
         let findings = emery_prose::check(super::PROSE, &tree, &prompts, &[]);
         assert!(findings.is_empty(), "{}", findings.join("\n"));
     }

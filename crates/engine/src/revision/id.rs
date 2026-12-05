@@ -139,13 +139,13 @@ numbered! {
     /// # Examples
     ///
     /// ```
-    /// use emery_engine::specify::PartId;
+    /// use emery_engine::build::PartId;
     ///
     /// let second = PartId::sequence().nth(1).expect("ids run on");
     /// assert_eq!(second.to_string(), "PART-002");
     /// assert_eq!("PART-002".parse::<PartId>()?, second);
     /// assert!("PART-2".parse::<PartId>().is_err());
-    /// # Ok::<(), emery_engine::specify::BadId>(())
+    /// # Ok::<(), emery_engine::build::BadId>(())
     /// ```
     PartId, "PART-"
 }
@@ -193,7 +193,7 @@ macro_rules! permanent {
     };
 }
 
-permanent!(ReqId, PartId);
+permanent!(ReqId, AdrId);
 
 pub fn stem(id: &str) -> &str {
     id.split_once('.').map_or(id, |(stem, _)| stem)

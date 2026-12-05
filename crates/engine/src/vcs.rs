@@ -17,7 +17,8 @@ use omnia_sdk::{Error, ErrorKind, bad_gateway, bad_request, server_error};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use crate::revision::{Amendment, ChangeClass, PartChange, PartClass, PartId, ReqId, SliceId};
+use crate::files;
+use crate::revision::{AdrId, PartId, ReqId, SliceId};
 
 /// The directory beneath the project root that holds every clone and working copy.
 pub const ROOT: &str = ".emery/vcs";
@@ -25,8 +26,12 @@ pub const ROOT: &str = ".emery/vcs";
 /// The working copy a build integrates its slices in.
 pub const INTEGRATION: &str = "./.emery/vcs/integration";
 
-/// The working copy a revision is read from and sealed in.
+/// The working copy what is current for a target is read from.
 pub const REVISION: &str = "./.emery/vcs/revision";
+
+// The working copy each commit of a target's history is read from, for the
+// ids its `spec/` held.
+const HISTORY: &str = "./.emery/vcs/history";
 
 /// The directory beneath the project root that holds the working copy each slice builds in.
 pub const WORKTREES: &str = "./.emery/vcs/worktrees";
@@ -235,12 +240,11 @@ impl fmt::Display for Message {
     }
 }
 
-/// The message a revision is sealed under in the repository its specification lives in.
+/// The message a grammar 10 revision was sealed under in the repository its specification lives in.
 ///
 /// The first line is `Revision <id>`; the trailers tie the commit to the
-/// revision, the revision it amends, the commit it was sealed over, and,
-/// for a sealed amendment, what it changed against its parent, so a later
-/// run reads back from the history which revision a tree holds.
+/// revision, the revision it amends, and the commit it was sealed over, so a
+/// build reads back from the history where a revision's slices begin.
 /// [`Display`](fmt::Display) writes it and [`parse`](RevisionMessage::parse)
 /// reads it back. [`Message::parse`] passes it over, since its first word
 /// is no slice id.
@@ -252,17 +256,13 @@ pub struct RevisionMessage {
     pub parent: Option<String>,
     /// The commit the revision was sealed over; `None` for a repository's root commit.
     pub base: Option<String>,
-    /// What the revision changed against its parent; `None` unless it was
-    /// sealed from an amendment.
-    pub summary: Option<Summary>,
 }
 
 impl RevisionMessage {
     /// Reads a message back from a commit's text; `None` when a seal did not write it.
     ///
     /// The first line and the `Revision:` trailer must agree; `Parent:` and
-    /// `Base:` are read where present, and the summary trailers where any of
-    /// them is, each then well formed, so a commit of any other shape in the
+    /// `Base:` are read where present, so a commit of any other shape in the
     /// history is passed over. A trailer of any other name is.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
@@ -275,11 +275,6 @@ impl RevisionMessage {
         if *trailers.get("Revision")? != revision {
             return None;
         }
-        let summary = if Summary::KEYS.iter().any(|key| trailers.contains_key(key)) {
-            Some(Summary::parse(&trailers)?)
-        } else {
-            None
-        };
         Some(Self {
             revision: revision.to_owned(),
             parent: trailers
@@ -288,7 +283,6 @@ impl RevisionMessage {
                 .filter(|parent| !parent.is_empty())
                 .map(str::to_owned),
             base: trailers.get("Base").copied().filter(|base| !base.is_empty()).map(str::to_owned),
-            summary,
         })
     }
 }
@@ -302,113 +296,54 @@ impl fmt::Display for RevisionMessage {
         if let Some(base) = &self.base {
             write!(f, "\nBase: {base}")?;
         }
-        if let Some(summary) = &self.summary {
-            write!(f, "\n{summary}")?;
-        }
         Ok(())
     }
 }
 
-/// What a sealed amendment changed against the revision it amends, as its commit's trailers carry it.
+/// The highest requirement and decision ids a target's `spec/` ever held, by kind.
 ///
-/// `Added:`, `Changed:`, and `Retired:` count the requirements under each
-/// class; `Parts:` lists the parts the plan adds, changes, or removes as
-/// `PART-002 orders changed`, and is left out when there are none.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Summary {
-    /// Requirements the parent does not hold, stated by the change.
-    pub added: usize,
-    /// Requirements of the parent restated by the change, their ids kept.
-    pub changed: usize,
-    /// Requirements of the parent the change withdraws.
-    pub retired: usize,
-    /// The parts the plan adds, changes, or removes against the parent's, in id order.
-    pub parts: Vec<PartSummary>,
+/// A new record takes an id above these, so an id a retired record held is
+/// never given to another.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Used {
+    /// The highest requirement id; `None` when no commit held one.
+    pub requirement: Option<ReqId>,
+    /// The highest decision id; `None` when no commit held one.
+    pub decision: Option<AdrId>,
 }
 
-impl Summary {
-    const KEYS: [&str; 4] = ["Added", "Changed", "Retired", "Parts"];
-
-    /// Summarises what `amendment` changes against its base.
-    #[must_use]
-    pub fn of(amendment: &Amendment) -> Self {
-        Self {
-            added: amendment.count(ChangeClass::Added),
-            changed: amendment.count(ChangeClass::Changed),
-            retired: amendment.count(ChangeClass::Retired),
-            parts: amendment.parts.iter().map(PartSummary::from).collect(),
-        }
-    }
-
-    // The summary the trailers carry; `None` when a count is missing or
-    // malformed, or a part entry is not `<id> <name> <class>`.
-    fn parse(trailers: &BTreeMap<&str, &str>) -> Option<Self> {
-        let count = |key: &str| trailers.get(key)?.parse::<usize>().ok();
-        let parts = match trailers.get("Parts") {
-            Some(listed) => listed
-                .split(", ")
-                .map(|entry| {
-                    let mut words = entry.split_whitespace();
-                    let (id, name, class) = (words.next()?, words.next()?, words.next()?);
-                    if words.next().is_some() || !is_kebab(name) {
-                        return None;
-                    }
-                    Some(PartSummary {
-                        id: id.parse().ok()?,
-                        name: name.to_owned(),
-                        class: class.parse().ok()?,
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?,
-            None => Vec::new(),
-        };
-        Some(Self {
-            added: count("Added")?,
-            changed: count("Changed")?,
-            retired: count("Retired")?,
-            parts,
-        })
-    }
-}
-
-impl fmt::Display for Summary {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Added: {}\nChanged: {}\nRetired: {}", self.added, self.changed, self.retired)?;
-        if !self.parts.is_empty() {
-            let listed: Vec<String> = self.parts.iter().map(ToString::to_string).collect();
-            write!(f, "\nParts: {}", listed.join(", "))?;
+impl Used {
+    // Folds the ids the documents at `at` hold: either document of
+    // either grammar, read leniently, since history is not held to today's
+    // rules and an id is all this reads.
+    fn read(&mut self, at: &str, commit: &str) -> Result<(), Error> {
+        for (name, records) in [("spec.json", "requirements"), ("design.json", "decisions")] {
+            let Some(bytes) = files::read_optional(at, &format!("{SPECIFICATION}/{name}"))? else {
+                continue;
+            };
+            let Ok(document) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                tracing::warn!(
+                    commit,
+                    name,
+                    "a document of the history is not JSON; its ids are not read"
+                );
+                continue;
+            };
+            let ids = document
+                .get(records)
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|record| record.get("id")?.as_str());
+            for id in ids {
+                if let Ok(id) = id.parse::<ReqId>() {
+                    self.requirement = self.requirement.max(Some(id));
+                } else if let Ok(id) = id.parse::<AdrId>() {
+                    self.decision = self.decision.max(Some(id));
+                }
+            }
         }
         Ok(())
-    }
-}
-
-/// One part of a [`Summary`], as the `Parts:` trailer names it.
-///
-/// A [`PartChange`] less whose brief the part carries, which the
-/// amendment's review reads and the history keeps nothing of.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PartSummary {
-    /// The part's identifier.
-    pub id: PartId,
-    /// The part's name.
-    pub name: String,
-    /// What the amendment did to the part.
-    pub class: PartClass,
-}
-
-impl From<&PartChange> for PartSummary {
-    fn from(change: &PartChange) -> Self {
-        Self {
-            id: change.id,
-            name: change.name.clone(),
-            class: change.class,
-        }
-    }
-}
-
-impl fmt::Display for PartSummary {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {} {}", self.id, self.name, self.class)
     }
 }
 
@@ -1024,6 +959,76 @@ impl BuildRepo {
             .is_ancestor(ancestor.to_owned(), descendant.to_owned())
             .await
             .map_err(|error| self.subject().refusal(error))
+    }
+
+    /// The highest ids `spec/` held at any commit `tip` reaches through any parent, `tip` itself excepted.
+    ///
+    /// The caller reads `tip`, which it resolved already. Each other commit
+    /// is read in a working copy of its own, removed once read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`omnia_sdk::ErrorKind::NotFound`] with code `revision-not-found` when the
+    /// repository holds no `tip`, and [`omnia_sdk::ErrorKind::ServerError`] when the
+    /// capability fails otherwise.
+    pub async fn used(&self, tip: &str) -> Result<Used, Error> {
+        let workspace = self.open().await?;
+
+        // every commit `tip` reaches, a first-parent stride at a time as
+        // `merged_over` reads them; a line stops at a commit another logged,
+        // and a root, which no stride logs, is taken alone
+        let mut seen = BTreeSet::new();
+        let mut commits = Vec::new();
+        let mut pending = vec![tip.to_owned()];
+        'history: while let Some(at) = pending.pop() {
+            if seen.contains(&at) {
+                continue;
+            }
+            let Some(below) = self.beneath(&workspace, &at).await? else {
+                seen.insert(at.clone());
+                commits.push(at);
+                continue;
+            };
+            let entries = workspace
+                .log_all(&at, Some(&below))
+                .await
+                .map_err(|error| self.subject().refusal(error))?;
+            if entries.is_empty() {
+                return Err(server_error!(
+                    "{} read no commit from `{at}` back to `{below}`",
+                    self.path()
+                ));
+            }
+            for entry in entries {
+                if !seen.insert(entry.id.clone()) {
+                    continue 'history;
+                }
+                for n in 2.. {
+                    let parent = workspace
+                        .resolve(format!("{}^{n}", entry.id))
+                        .await
+                        .map_err(|error| self.subject().refusal(error))?;
+                    let Some(parent) = parent else { break };
+                    pending.push(parent);
+                }
+                commits.push(entry.id);
+            }
+            pending.push(below);
+        }
+        commits.retain(|commit| commit != tip);
+
+        // what each held
+        let mut used = Used::default();
+        for commit in &commits {
+            let copy = WorkingCopy::cut(&self.path(), HISTORY, commit).await?;
+            let read = used.read(copy.path(), commit);
+            copy.remove().await?;
+            read.map_err(|e| {
+                server_error!("at historical commit `{commit}`: {}", e.description())
+            })?;
+        }
+        tracing::debug!(commits = commits.len(), ?used, "history read for the ids it held");
+        Ok(used)
     }
 
     // The first-parent ancestor of `commit` at most `STRIDE` commits below
