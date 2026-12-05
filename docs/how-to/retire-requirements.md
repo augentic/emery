@@ -44,7 +44,7 @@ emery specify --config changes/retire-csv.toml
 emery show amendment
 ```
 
-The change file inherits the project's `[target]`. The proposal leaves `REQ-001` out, and every other requirement stands as it was. The JSON of `emery show amendment` cites the `retire` claim under `REQ-001`.
+The change file inherits the project's `[target]`. The proposal leaves `REQ-001` out, and every other requirement stands as it was. `emery show spec` still reads the committed specification.
 
 > [!NOTE]
 > If one source withdraws a behaviour *and* restates it under the same claim ID, Emery reads the restatement and passes the withdrawal over, never a self-conflict.

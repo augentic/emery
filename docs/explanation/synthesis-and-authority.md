@@ -16,7 +16,6 @@ This page explains how Emery extracts claims from your sources, groups them into
   - [Why specifications stay technology-neutral](#why-specifications-stay-technology-neutral)
   - [How the `Lexicon` gate works](#how-the-lexicon-gate-works)
   - [How concrete technologies reach the design](#how-concrete-technologies-reach-the-design)
-  - [Data types vs. mechanism types](#data-types-vs-mechanism-types)
 - [5. Deterministic triggers](#5-deterministic-triggers)
 - [See also](#see-also)
 
@@ -50,11 +49,9 @@ Every source adapter returns an `Evidence` document containing a list of typed c
 | `requirement` | All source adapters | Observable system behaviour, stated by role (`statement`) under a dotted subject ID (`orders.create`). | `spec.json` requirements |
 | `criterion` | All source adapters | Concrete acceptance condition (`criterion`) paired with a `statement` under a requirement subject. | `spec.json` scenarios |
 | `retire` | Prose adapters (`intent`, `documentation`) | Explicit withdrawal of an existing behaviour, or of a design decision its statement names (`ADR-001`) (`statement` required). | Retires a requirement, or withdraws a decision |
-| `contract` | Code adapters (survey pass) | Deterministic inbound trigger (`route` for HTTP or `message` for topic subscriptions). | Requirement `trigger` (`Route:` / `Message:`) and `design.json` APIs section |
-| `decision` | Prose adapters (`intent`, `documentation`) | Architectural or technology prescription (such as an ADR (Architecture Decision Record) or operator note naming a database or broker). | `design.json` (`## APIs and integrations` and informed sections) |
-| `type` | Code adapters (AST parser) | Exported data structure, class, or table-initialized constant copied verbatim from source code. | `design.json` (`## Domain model`) |
-| `call` | Code adapters | Outbound call to an external package or upstream dependency (`callee`, `synopsis`). | `design.json` (`## APIs and integrations`) |
-| `excerpt` | Code adapters | Significant implementation mechanism or algorithm excerpt (`synopsis`). | `design.json` (`## Technical logic`) |
+| `contract` | Code adapters (survey pass) | Deterministic inbound trigger (`route` for HTTP or `message` for topic subscriptions). | Requirement `trigger` |
+| `decision` | Prose adapters (`intent`, `documentation`) | A source-backed architectural or technology choice. | A decision in `design.json` |
+| `type`, `call`, `excerpt` | Code adapters | Observed data structures, outbound calls and implementation details. | Supporting evidence, not design decisions |
 
 ---
 
@@ -63,8 +60,8 @@ Every source adapter returns an `Evidence` document containing a list of typed c
 Once all sources finish extracting, Emery groups `requirement` claims that describe the same behaviour:
 
 - **Exact ID match:** Claims from different sources with byte-identical subject IDs (for example, `orders.cancel`) are pre-merged automatically by code.
-- **Cross-source semantic grouping:** When two or more sources are present, a schema-gated grouping turn matches claims that describe the same behaviour using different wording. During grouping, source authority ranks are withheld from the model so grouping decisions are purely semantic.
-- **Within-source separation:** Two distinct `requirement` claims from the *same* source are never merged unless they share the exact same ID.
+- **Semantic grouping:** When identity or agreement needs judgment, a grouping turn can match claims describing the same behaviour under different subjects, even across stems within one source. Source ranks do not decide whether two claims mean the same thing.
+- **Within-source separation:** Distinct IDs under the same stem from one source stay distinct, even if the grouping turn would merge them.
 
 Within each group, the grouping step also partitions claims into **agreement classes**—sets of claims whose statements agree with one another versus those that state something different.
 
@@ -73,7 +70,7 @@ Within each group, the grouping step also partitions claims into **agreement cla
 Against an existing pair, Emery includes the target's current requirements under the reserved source name `baseline`:
 
 - Each standing requirement enters as one baseline contributor carrying its own `REQ-NNN`, so a claim is matched to a record by ID, never to the first requirement sharing a subject. A withdrawal that could match two standing records is refused with `proposal-unresolved`, naming their IDs.
-- A claim that matches a standing requirement keeps its `REQ-NNN`. Its statement, subject, and trigger are the claims', and its scenarios are drafted anew; a `criterion` alone redrafts the scenarios and keeps the statement.
+- A matched requirement keeps its `REQ-NNN` and its standing scenarios unless a source supports replacing them. A `criterion` alone can update its scenarios without changing its statement or trigger.
 - A claim that matches no standing requirement is added under a new ID, above the highest that kind held anywhere in the target's history.
 - Two standing requirements are never merged into one group, and a `retire` claim that matches no standing record is refused with `retire-unmatched`.
 - A requirement no claim touches is carried through byte for byte.
@@ -151,7 +148,7 @@ A requirement's inbound **trigger**—how external callers reach the behaviour�
 - **HTTP routes (`Trigger::Http`):** Normalized to uppercase HTTP method and `{param}` path syntax (for example, `POST /orders/{id}/cancel`), stored in `spec.json` as `{"http": {"method", "path"}}`.
 - **Messages (`Trigger::Message`):** A single trimmed topic or event name subscribed by a handler (for example, `orders.placed`), stored in `spec.json` as `{"message": "orders.placed"}`.
 
-The source adapter's parser extracts these registrations into `contract` claims. During requirement grouping, the engine binds each `contract` claim to matching requirements by ID prefix (or by overlapping file and line anchor). A trigger a standing requirement holds is kept unless a claim of the run binds another.
+The source adapter's parser extracts these registrations into `contract` claims. When a source states a requirement, the engine looks for its registration by ID prefix first, then by overlapping file and line anchor. Without a new registration, a matched requirement keeps its standing trigger.
 
 ---
 

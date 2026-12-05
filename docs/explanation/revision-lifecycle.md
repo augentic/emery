@@ -31,7 +31,7 @@ Emery keeps proposed specifications apart from current ones:
 
 ## Proposals (`.emery/storage`)
 
-A proposal holds both documents of the next pair, whole, under the proposal's ID, beside a record naming it. Review it with `emery show amendment`, whose JSON also carries the source claims behind each record the proposal touched.
+A proposal holds both documents of the next pair, whole, with the source claims behind each touched record stored alongside them. Review the staged proposal with `emery show amendment`.
 
 ### One slot per target
 
@@ -81,7 +81,7 @@ The repository's head is compared with the branch's tip:
 | A descendant of the tip (it holds commits the tip lacks) | `checkout-ahead` |
 | Neither (each holds commits the other lacks) | `checkout-diverged` |
 
-`emery show` always reads the tip. `specify` and `build` refuse an ahead or diverged checkout before anything loads, and nothing is changed. The refusal names both refs and both commits.
+When the result branch exists, the current-document views read its tip; `show amendment` reads the target's staged proposal instead. `specify` and `build` refuse an ahead or diverged checkout before anything loads, and nothing is changed. The refusal names both refs and both commits.
 
 ### Selecting your own commit
 

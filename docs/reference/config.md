@@ -66,7 +66,7 @@ Each `[[source]]` entry configures one input for [`emery specify`](cli/specify.m
 | Key | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `adapter` | String (`namespace:name@version`) | Yes | — | Exact WebAssembly adapter package reference (see [Adapters](adapters.md)). |
-| `name` | String (kebab-case) | No | Adapter package name | Unique identifier cited in specification requirements (`Sources:`). Must not be `baseline`, the name the target's current documents contribute under. |
+| `name` | String (kebab-case) | No | Adapter package name | Source identifier used in citations and diagnostics. Must not be `baseline`, the name the target's current documents contribute under. |
 | `path` | String (relative path) | No | `"."` | Relative directory or file path for workspace-backed sources. Resolved relative to the directory containing the config file (or relative to the repository root when `repository` is set). Cannot be combined with `description`. |
 | `description` | String | No | — | Inline text passed directly to the adapter (equivalent to `--description`). Cannot be combined with `path` or `repository`. |
 | `repository` | String (Git URL) | No | — | Remote or local Git repository URL to clone/fetch under `.emery/vcs/repos/<key>`. Requires `revision`. Cannot be combined with `description`. |

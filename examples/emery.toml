@@ -23,9 +23,10 @@
 # URL to build into a clone of, from its default branch; "." for the
 # project's own repository, from its sealed head; omitted, a repository the
 # engine creates under that name and keeps. The target's one result branch,
-# `emery/<name>`, stands in that repository; nothing is pushed. `emery
-# specify` bootstraps a new target only: a repository absent or with no
-# commit.
+# `emery/<name>`, stands in that repository; nothing is pushed. `specify`
+# proposes over the current grammar 11 pair, or starts empty for a new
+# managed target. `build` needs a committed grammar 10 revision; it does
+# not build that proposal.
 #
 # The `emery` namespace is fetched from augentic.io; any other namespace is
 # put in the store by hand, `wkg get <reference> -o ~/.emery/adapters/` or a
@@ -38,9 +39,8 @@ name = "docs"
 adapter = "example:source@0.1.0"
 path = "docs/"
 
-# Live journey: the mock target component, `example_target@0.1.0.wasm` in the
-# store, building into the repository the engine creates for the target
-# `greeting`, its result branch `emery/greeting`.
+# The tutorial stages a proposal for the new target `greeting`. No repository
+# or result branch is created by specifying it.
 [target]
 name = "greeting"
 adapter = "example:target@0.1.0"

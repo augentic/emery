@@ -30,9 +30,8 @@ use crate::vcs::TargetRef;
 /// whatever the checkout holds beyond it. The spec and design of a grammar
 /// 11 pair are shown as well as a grammar 10 revision's; the plan and
 /// schedule are a grammar 10 revision's alone. The
-/// [`Amendment`](Artifact::Amendment) is the proposal `specify` staged for
-/// the target: both proposed documents whole, with the target and the
-/// commit it was drafted over. The [`Schedule`](Artifact::Schedule) cuts the
+/// [`Amendment`](Artifact::Amendment) reads the proposal `specify` staged for
+/// the target. The [`Schedule`](Artifact::Schedule) cuts the
 /// current revision's plan into slices under [`ShowInput::budget`], the
 /// target adapter's metadata, or
 /// [`DEFAULT_BUDGET`](crate::build::DEFAULT_BUDGET), with no model turn.
@@ -201,9 +200,7 @@ pub enum Artifact {
     Plan,
     /// The build schedule, rendered as `schedule.md`.
     Schedule,
-    /// The proposal staged for the target: both proposed documents whole.
-    ///
-    /// Read from the target's staging slot alone: a proposal is never current.
+    /// The proposal staged for the target, not its current specification.
     Amendment,
 }
 

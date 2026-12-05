@@ -9,7 +9,7 @@ This directory contains [`emery.wit`](emery.wit), the WebAssembly Interface Type
 - **`types` interface:** Shared primitives used by both adapter axes:
   - `adapter-id`: The string identifier routing a call to a registered adapter guest (such as `emery:intent`).
   - `error`: The operation error variant (`invalid-request(string)` when an adapter rejects its input, or `internal(string)` when an adapter fails internally).
-- **`source` interface and `source-adapter` world:** The contract for source adapters (`emery specify` and `emery amend`):
+- **`source` interface and `source-adapter` world:** The contract for source adapters (`emery specify`):
   - `metadata(id) -> adapter-metadata`: Returns the adapter's minimum `emery-version` and its `source-kind` (`intent`, `documentation`, or `behaviour`).
   - `extract(id, input) -> result<evidence, error>`: Reads a `workspace` path or inline `value` and returns `evidence` (a list of typed `claim` records with optional `backing` and JSON-encoded `extras`).
 - **`target` interface and `target-adapter` world:** The contract for target adapters (`emery build`):

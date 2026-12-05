@@ -253,10 +253,8 @@ const SHOW_DESC: &str = "Print an artifact of a target's current revision, or th
     alone, `schedule` cutting its plan into build slices under `--budget`, the `[target] \
     budget`, or the target adapter's default, with no model turn. `amendment` prints the \
     proposal `emery specify` staged for the target, inheriting the project's target when \
-    the named file has none: both proposed documents whole, with \
-    the commit it was drafted over (`nothing-staged` when there is none). Text output \
-    contains only the artifact body. `--format json` also includes the id of what was read \
-    and the typed document.";
+    the named file has none. If that target has no proposal, the command returns \
+    `nothing-staged`. Text output contains only the artifact body.";
 
 #[derive(Debug, Subcommand)]
 enum Verb {
@@ -377,9 +375,7 @@ fn artifacts() -> impl TypedValueParser<Value = Artifact> {
             Artifact::Design => "The rebuild design artifact.",
             Artifact::Plan => "The build plan artifact.",
             Artifact::Schedule => "The budgeted build schedule cut from the plan.",
-            Artifact::Amendment => {
-                "The proposal staged for the target: both proposed documents whole."
-            }
+            Artifact::Amendment => "Review the proposal staged for the selected target.",
         };
         PossibleValue::new(artifact.as_ref()).help(help)
     }))
@@ -424,7 +420,9 @@ impl Invoked {
             "spec-mismatch" => {
                 "on a branch you own, restore the whole directory from a known-good revision (`git restore --source=<good-commit> --staged --worktree -- spec/`), commit the repair, and select that commit"
             }
-            "nothing-staged" => "run `emery specify <adapter>...` to propose a change first",
+            "nothing-staged" => {
+                "run `emery specify` with your sources and the configuration for this target"
+            }
             "proposal-stale" => {
                 "another run moved the target after this one read it; re-run the command, which \
                  reads the target where it now stands"
@@ -491,12 +489,10 @@ impl Invoked {
 
     // The description says whether a proposal stands staged for the target.
     fn not_generated_hint(description: &str) -> &'static str {
-        if description.contains(": `.` has no commit") {
-            Self::NEW_TARGET_HINT
-        } else if description.contains("proposal `") {
-            "review the staged proposal with `emery show amendment`; `emery build` builds a grammar 10 revision"
+        if description.contains("proposal `") {
+            "review the proposal with `emery show amendment` using its target configuration; `emery build` needs a committed grammar 10 revision"
         } else {
-            "run `emery specify <adapter>...` to propose a specification first"
+            "select a target with a committed specification to read, or a committed grammar 10 revision to build"
         }
     }
 

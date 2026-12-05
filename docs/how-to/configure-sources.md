@@ -29,7 +29,7 @@ adapter = "emery:typescript@0.39.0"
 path = "services/orders/src"
 ```
 
-- `name` is the identifier cited in requirement `Sources:` lines. If you omit `name`, it defaults to the adapter's package name (`documentation`, `typescript`).
+- `name` identifies the source in proposal citations and diagnostics. If you omit `name`, it defaults to the adapter's package name (`documentation`, `typescript`).
 - If you run two `[[source]]` entries using the same adapter package, give at least one of them a distinct `name` so source names remain unique.
 - `path` must be relative and cannot escape above the directory containing `emery.toml` (`..` is rejected).
 
@@ -84,13 +84,13 @@ Both `repository` and `revision` are required together—setting one without the
 
 ## Combine CLI flags with `emery.toml` (`--config`)
 
-When you pass positional `<adapter>` arguments or `--description` flags on the command line, Emery disables automatic `emery.toml` discovery unless you also pass `--config`:
+When you name sources on the command line, Emery still discovers the project's `[target]`. It does not use the project's `[[source]]` entries unless you also pass `--config`:
 
 ```bash
-# Reads ONLY the CLI argument (ignores emery.toml completely):
+# Read only this source, for the target in emery.toml:
 emery specify emery:typescript@0.39.0
 
-# Layers the CLI description over the [[source]] and [target] entries in emery.toml:
+# Layer the CLI source over the sources in emery.toml, keeping the file's target:
 emery specify --config --description "emery:intent@0.39.0=Add rate limiting."
 ```
 
@@ -113,7 +113,7 @@ To change a target, you often want to run only the sources that changed rather t
 [[source]]
 name = "cancel-rfc"
 adapter = "emery:documentation@0.39.0"
-path = "docs/rfcs/014-cancel-order.md"
+path = "014-cancel-order.md"  # beside changes/cancel-order.toml
 ```
 
 Then run:

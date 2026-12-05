@@ -35,11 +35,11 @@ emery show amendment                 # read the proposal emery specify staged fo
 
 `emery show` renders a read-only Markdown projection of one of five artifacts for the target the `[target]` table of `--config [<path>]` (or the project-root `emery.toml`) names. A run naming no target is refused with `build-target-required`.
 
-- **`spec`:** The technology-neutral behavioural specification (`# Specification`), listing each requirement's ID, subject, status (`agreed`, `divergence`, `conflict`), inbound trigger (`Route:` or `Message:`), source citations, statement body, loser notes, and acceptance scenarios.
-- **`design`:** The architectural design (`# Design`), including `## Overview`, `## Domain model` (`Type: <key>` and `Type: <key> (mechanism)` blocks), `## APIs and integrations` (where concrete technologies from `call` and `decision` claims appear), and other informed sections.
+- **`spec`:** Current behavioural requirements: their IDs, subjects, statements, known triggers and scenarios. A grammar 10 revision also carries requirement status and source notes.
+- **`design`:** Current design decisions and their requirement links for a grammar 11 pair, or the design sections of a grammar 10 revision.
 - **`plan`:** The dependency-ordered build plan (`# Plan`), listing each `## Part: <name>` block with its `ID:`, `Requirements:`, `Types:`, `Uses:`, `Depends on:`, and prose brief.
 - **`schedule`:** The deterministic build schedule (`# Schedule`) cut from the current revision's plan under the resolved requirement budget, listing the budget and its source, the build waves, any over-budget slice IDs, and each `## Slice: <name>` block with its `ID:`, `Part:`, `Wave:`, `Requirements:`, and owned `Types:`.
-- **`amendment`:** The proposal [`emery specify`](specify.md) staged for the target: both proposed documents whole.
+- **`amendment`:** The proposal [`emery specify`](specify.md) staged for the target.
 
 ### Reading what is current
 
@@ -58,21 +58,7 @@ emery show amendment                 # read the proposal emery specify staged fo
 
 Use the review command printed by `emery specify`. With `--config changes.toml`, both commands use the target in `changes.toml`, or the project target if that file names only sources. Review does not run any sources.
 
-`emery show amendment` reads the proposal staged for the target from `.emery/storage/`, never another target's, and touches no repository. Its Markdown projection is front matter naming the proposal, the target, and the commit it was drafted over (`none` for a new target), then the proposed specification and design whole:
-
-```markdown
----
-emery: 11
-proposal: 2c9f41d0…
-target: shop
-base: 9f8e7d6c…
----
-
-# Specification
-…
-```
-
-The JSON `document` carries the `target`, the `base` (`{ commit, result }`), the typed `spec` and `design`, and `citations`: the source claims behind each record the proposal adds, changes, or retires, by record ID. A citation explains a change; it binds nothing. A stored document that no longer matches the proposal's ID is refused rather than shown.
+Only that target's proposal is eligible. If nothing is staged for it, the command fails with `nothing-staged`, even if another target has a proposal. Review does not change what is current.
 
 ### Output behaviour and front matter
 
@@ -104,13 +90,13 @@ revision: 9f8e7d6c…
 
 ## JSON output
 
-When `--format json` is passed, `emery show` writes a single JSON object to `stdout` (see [CLI output shapes](../cli-output-shapes.md#emery-show-specdesignplanscheduleamendment) for complete schemas):
+For the current `spec`, `design`, `plan`, or `schedule`, `--format json` writes a single JSON object to `stdout` (see [CLI output shapes](../cli-output-shapes.md#emery-show-specdesignplanscheduleamendment)):
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `revision` | `string` | The SHA-256 ID of a grammar 10 revision, the commit a grammar 11 pair was read at, or the proposal's ID (`amendment`). |
+| `revision` | `string` | The SHA-256 ID of a grammar 10 revision or the commit a grammar 11 pair was read at. |
 | `body` | `string` | Complete Markdown projection (identical to `text` mode output). |
-| `document` | `object` | The underlying typed JSON document (`Spec`, `Design`, `Plan`, or `Schedule`), or the proposal (`amendment`). |
+| `document` | `object` | The underlying typed JSON document (`Spec`, `Design`, `Plan`, or `Schedule`). |
 
 ---
 
@@ -133,4 +119,4 @@ When `--format json` is passed, `emery show` writes a single JSON object to `std
 
 - [`emery specify`](specify.md) — stage the proposal `emery show amendment` reads.
 - [`emery build`](build.md) — build what is current for the target.
-- [CLI output shapes](../cli-output-shapes.md#emery-show-specdesignplanscheduleamendment) — full JSON schemas for `Spec`, `Design`, `Plan`, `Schedule`, and the proposal.
+- [CLI output shapes](../cli-output-shapes.md#emery-show-specdesignplanscheduleamendment) — the documents read from the current revision or pair.

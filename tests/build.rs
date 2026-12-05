@@ -1607,8 +1607,7 @@ async fn build_proposal_staged() {
         String::from_utf8_lossy(&resp.stdout),
         format!(
             "built revision {id}\n  plan: 2 parts in 2 waves; budget 12 (adapter): 2 slices in 2 \
-             waves, widest 1\n  proposal {proposal} is staged and not built; `emery show \
-             amendment` reviews it\n  base {HEAD}\n  resumed: SLICE-001, SLICE-002\n  result \
+             waves, widest 1\n  proposal {proposal} is staged and not built\n  base {HEAD}\n  resumed: SLICE-001, SLICE-002\n  result \
              branch {BRANCH} at {LABELLED}\n"
         ),
     );
@@ -2359,8 +2358,8 @@ async fn build_no_revision() {
         ),
     );
     assert!(
-        envelope["hint"].as_str().is_some_and(|hint| hint.contains("emery specify")),
-        "the hint names the way out: {envelope}"
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("grammar 10")),
+        "a proposal cannot supply the missing build revision: {envelope}"
     );
     let proposal =
         stage(&provider.storage, "builder", None, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
