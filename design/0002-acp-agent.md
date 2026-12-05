@@ -1,0 +1,135 @@
+# RFC 0002: Make Emery a coding agent for Omnia apps
+
+**Status: proposal, not the released CLI.** Emery becomes an [Agent Client Protocol](https://agentclientprotocol.com) (ACP) coding agent. An editor starts `emery acp` and hosts it in a thread of its own, as it hosts any other agent. It is **an agent for one job**: changing an Omnia app and its specification together, by [RFC 0001](0001-amendment-first-builds.md)'s rules. It is not a general-purpose coding agent. It gains no chat loop, no tool set and no context management. The command line stays: the agent and the CLI are two transports over one engine.
+
+This assumes RFC 0001's two commands ([#425](https://github.com/augentic/emery/issues/425)). Zed is the first client; nothing here is specific to it.
+
+## What kind of agent
+
+| A general coding agent | Emery |
+| --- | --- |
+| Takes any request. | Takes an intent: what the app should do differently. |
+| Edits the working tree as it goes. | Proposes the next specification and design, then builds code, tests and both documents into one commit. |
+| Decides for itself when it is finished. | Finishes when verification of that exact commit passes. |
+| Keeps its state in the conversation. | Keeps its state in staging and Git. A thread can be closed and nothing is lost. |
+| Knows many stacks loosely. | Builds through one target adapter. For an Omnia app that is the first-party `omnia` adapter. |
+
+It declines the rest: answering general questions, making ad-hoc edits, running commands for the operator, and using tools the editor offers.
+
+## The operator's thread
+
+One entry in the editor's settings registers the agent. In Zed:
+
+```json
+{
+  "agent_servers": {
+    "Emery": { "type": "custom", "command": "emery", "args": ["acp"] }
+  }
+}
+```
+
+In a configured project, the operator opens an Emery thread and types what should change:
+
+> Retire CSV order export. Keep JSON export and its authorization.
+
+1. **Propose.** The agent runs `specify` with that text as the intent. It replies with the target, the base commit, the short diff, and whether anything is ready to build.
+2. **Ask.** If something is ready, the editor shows a permission prompt: **Build** or **Not now**.
+3. **Build.** On **Build**, the agent runs `build` and shows its stages as a checklist. It ends with the repository, the result ref, the base and result commits, the verification outcomes and the files that changed. It says the checkout did not move.
+
+```mermaid
+sequenceDiagram
+    participant O as Operator
+    participant Z as Editor
+    participant E as Emery
+
+    O->>Z: types an intent
+    Z->>E: session/prompt
+    Note over E: specify
+    E->>Z: agent message with the short diff
+    E->>Z: session/request_permission
+    Z->>O: Build or Not now
+    O-->>Z: Build
+    Z-->>E: allowed
+    Note over E: build and verify
+    E->>Z: checklist and tool call updates
+    E-->>Z: turn ends
+```
+
+Three slash commands cover the rest: `/build` builds the staged proposal, and `/show spec`, `/show design` and `/show amendment` print the documents `emery show` prints. Text that does not start with a command is an intent. A new intent replaces a proposal that has not been built, and the reply says so.
+
+## How the thread maps to the engine
+
+| ACP | Emery |
+| --- | --- |
+| `initialize` | Protocol version 1. Prompts carry text and resource links, the baseline every agent must accept. No session loading and no authentication methods. |
+| `session/new` with `cwd` | The project the session works on. It must be the directory the agent was started in (see the limits below). MCP servers the editor offers are ignored. |
+| `session/prompt`, plain text | `specify` with the text as its intent, then the permission request when something is ready to build. |
+| `session/prompt`, `/build` | `build`, with no prompt. Typing the command is the consent, as it is in a terminal. |
+| `session/prompt`, `/show <document>` | `show`. The Markdown projection is the reply. |
+| `session/request_permission` | **Build** (`allow_once`) or **Not now** (`reject_once`), over a pending tool call that names the proposal. |
+| `session/update`: `plan` | The build's stages as a checklist. |
+| `session/update`: `tool_call`, `tool_call_update` | The build itself: pending while the prompt is open, in progress while it runs, then completed with the result or failed with the verification outcomes. |
+| `session/cancel` | Drops the running operation. The turn ends `cancelled`. |
+
+A refusal with a recovery code is an ordinary outcome, not a protocol error. The agent replies with the code, the message and the hint, and the turn ends normally. A JSON-RPC error is kept for a broken request.
+
+## The prompt is not approval state
+
+RFC 0001 cut `apply` and any stored approval: `specify` proposes, `build` implements. The prompt keeps that. **Nothing is stored.** The answer decides one thing: whether this turn goes on to build.
+
+- **Not now** leaves the proposal staged, exactly as `emery specify` leaves it. `/build` builds it later, and a new intent replaces it ([#454](https://github.com/augentic/emery/issues/454)).
+- `emery build` in a terminal never asks. The engine does not change.
+- There is no "always build" option in the first version.
+
+## One binary, one engine, two transports
+
+`acp` is a verb of the one binary, served by the engine guest. It is a loop that reads JSON-RPC from stdin and writes it to stdout, and it calls the same `specify`, `build` and `show` operations the CLI verbs call. It lives in a new crate beside `crates/cli`.
+
+- **No second contract.** The agent reads the engine's typed outputs and errors. It does not parse the CLI's envelopes.
+- **No change to what a run can reach.** The mount, the grants, the adapter store, the storage and the model backend are the ones `src/main.rs` compiles in today. Model credentials come from the environment the editor passes, never from a project file. A missing key is reported on the first intent.
+- **No Omnia change expected.** `export!` accepts a plain async entry beside the buffered router, the host passes stdin through and writes stdout as it arrives, and WASI 0.3 exposes both as streams. This is from reading Omnia 0.38.1, not from running it.
+
+Three limits follow from running in the guest:
+
+- **One project per process.** A run's one mount is the directory the binary was started in. Zed starts an agent in the project's first root and names a directory for each session. A session for any other directory, such as a second root or a thread in another Git worktree, is refused with a message that says why.
+- **The loop must listen while a run is in flight.** A cancel or a permission answer arrives on stdin during a build. The engine already runs concurrent work in the guest, but reading stdin beside it is unproven. It is the first experiment.
+- **A trap ends the agent, not one command.** The rule that production code never panics now protects a whole thread.
+
+## Progress is an engine contract
+
+Today a run reports progress as tracing and its result at the end. The engine instead reports each stage to its caller as it starts and ends: resolving the target, reading sources, staging the proposal, checking the base, implementing, committing the candidate, each verification check with its outcome, and advancing the result ref.
+
+The transport decides what to do with a stage. The CLI logs it, as it logs `info` lines today. The agent sends it as the checklist and as tool call updates. Both run in the same process as the engine, so nothing has to be carried between processes.
+
+One thing stays invisible: what the model worker does inside an implement or verify turn. The model interface returns only the answer. Showing the worker's reads, edits and commands in the thread, for which ACP has subagent sessions, needs a change to that interface in Omnia.
+
+## Decisions needed
+
+1. **How does the built code reach the checkout?** An operator expects a coding agent to leave code where they are looking. RFC 0001 leaves the result on a ref and never moves the checkout.
+   - **Show it.** The thread shows the changed files as diffs between the base and result commits, and the commands that take the result. The operator takes it.
+   - **Offer it.** After a verified build, a second prompt offers to fast-forward the checkout to the result. It is refused when the tree is dirty or the move is not a fast-forward.
+   - Recommendation: show it first. That changes no invariant and tells us whether the gap matters in practice. Offering it is a new operation that writes the checkout, and deserves its own RFC.
+2. **What does the first thread in an Omnia project need?** Today a project names its target adapter by exact reference in `emery.toml`, and nothing defaults.
+   - **Require the file.** With none, the thread replies with the hint and stops.
+   - **Offer to write it.** Behind a prompt, the agent writes an `emery.toml` naming the first-party `omnia` and `intent` adapters at versions this binary knows.
+   - Recommendation: require the file first. Offering to write it is what makes Emery feel like an agent *for Omnia*, but it puts adapter versions in the binary and adds a write to the project. Decide it once the thread works.
+
+## Later
+
+- **Asking instead of refusing.** When sources conflict or required information is missing, RFC 0001 refuses the proposal and reports the competing statements. A thread could ask the operator which one stands, with ACP's elicitation, and run again with the answer as an intent under the same authority rules. This is the interaction that most separates Emery from a general agent, so it should be designed on purpose.
+- **Showing the worker**, as above.
+- **Session settings and history.** The model as a session option, a review-before-build switch, and listing or loading earlier threads.
+- **Mentioned files as sources.** A file the operator mentions is not yet a source for the run.
+- **The ACP registry, proxy chains and protocol version 2.** The registry is curated and requires an authentication method. Proxy chains are unstable. Version 2 is in preview; Zed tries it behind a flag and falls back to version 1.
+- **Another model backend.** Emery keeps the Cursor backend. Driving other agents as the worker, over ACP, is separate work in Omnia.
+
+The planned skills ([#431](https://github.com/augentic/emery/issues/431)) are unaffected. They serve the editor's own agent; this is an agent of Emery's own.
+
+## Rollout and evidence
+
+This lands after [#425](https://github.com/augentic/emery/issues/425).
+
+1. **Can the guest hold the conversation?** Build the smallest `emery acp`: it answers `initialize` and `session/new`, runs `/show spec`, and ends a slow turn `cancelled` when the cancel arrives mid-run. If reading stdin beside a running operation does not work in the guest, stop: the verb then needs a host-side hook in Omnia, and this section is rewritten.
+2. **Does the engine report its stages?** Add the stage records and have the CLI log them. Its output and exit codes do not change.
+3. **Does the thread run the order-export journey?** Drive `emery acp` over stdio with a scripted client against the [order-export fixture](order-export/README.md). The proposal summary matches the CLI's. **Not now** builds nothing and leaves the proposal staged. **Build** produces the same verified result as `emery build`. `/build` after **Not now** builds it. A second intent replaces the first. A cancel during the build leaves the result ref where it was.
+4. **Does a real editor agree?** Run the experimental [ACP test kit](https://github.com/agentclientprotocol/acp-tck), then the same journey by hand in Zed with its ACP log open.
