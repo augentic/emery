@@ -483,7 +483,9 @@ async fn criterion_only() {
          "when": "the operator requests an order export",
          "then": "the request is denied with a 403 response and no orders"}]}]}"#;
     let unsupported = answer.replace("orders.export-permission.denied", "orders.other");
-    let mut provider = holding(&[&unsupported, answer], PAIR_SPEC, PAIR_DESIGN);
+    let mut base = parsed(PAIR_SPEC);
+    base["requirements"][0]["subject"] = json!("orders");
+    let mut provider = holding(&[&unsupported, answer], base.to_string().as_bytes(), PAIR_DESIGN);
     provider.source.evidence.insert(
         "docs".to_owned(),
         Ok(evidence(vec![criterion(
@@ -495,8 +497,8 @@ async fn criterion_only() {
     cli_ok(&provider, &argv(&over_pair(&["docs"]))).await;
 
     let (_, spec, design) = proposal(&provider).await;
-    let (base, spec) = (parsed(PAIR_SPEC), parsed(&spec));
-    assert_eq!(spec["requirements"][0], base["requirements"][0], "REQ-001 is the base's");
+    let spec = parsed(&spec);
+    assert_eq!(spec["requirements"][0], base["requirements"][0], "the ancestor is untouched");
     assert_eq!(spec["requirements"][1], base["requirements"][1], "REQ-002 is the base's");
     let changed = &spec["requirements"][2];
     assert_eq!(changed["id"], "REQ-003");

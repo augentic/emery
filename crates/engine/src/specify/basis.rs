@@ -106,13 +106,10 @@ impl<'a> GroupingBrief<'a> {
                         true
                     }
                     ClaimKind::Criterion => {
-                        criteria.push(Criterion {
-                            id,
-                            cited: Cited {
-                                source: extract.source.clone(),
-                                claim: id.to_owned(),
-                                path: claim.path.clone(),
-                            },
+                        criteria.push(Cited {
+                            source: extract.source.clone(),
+                            claim: id.to_owned(),
+                            path: claim.path.clone(),
                         });
                         continue;
                     }
@@ -144,6 +141,8 @@ impl<'a> GroupingBrief<'a> {
         // count the sources that contribute a requirement claim
         let sources = contributors.iter().map(|claim| claim.source).collect::<BTreeSet<_>>().len();
         let baseline = Grouping::baseline(&contributors);
+        let criteria =
+            criteria.into_iter().filter_map(|c| Criterion::bind(c, &contributors)).collect();
 
         Ok(Self {
             contributors,
@@ -454,8 +453,20 @@ fn withdrawal(extract: &Extract, claim: &Claim, base: Option<&Spec>) -> Result<W
 
 // A criterion claim of the run: the subject id it covers, and its citation.
 struct Criterion<'a> {
-    id: &'a str,
+    subject: &'a str,
     cited: Cited,
+}
+
+impl<'a> Criterion<'a> {
+    // The closest requirement owns the criterion, not every ancestor sharing its prefix.
+    fn bind(cited: Cited, contributors: &[Contributor<'a>]) -> Option<Self> {
+        let subject = contributors
+            .iter()
+            .map(|c| c.id)
+            .filter(|id| revision::leads(id, &cited.claim))
+            .max_by_key(|id| id.len())?;
+        Some(Self { subject, cited })
+    }
 }
 
 // A `contract` claim carrying a trigger: what binds it to a requirement is
@@ -663,11 +674,11 @@ impl<'a> Basis<'a> {
         }
         classes.sort_by_key(|class| class[0].order());
 
-        // covered by a criterion at the claim id or a dotted child of it
+        // criteria bound to any contributor in this group
         let criteria: Vec<Cited> = criteria
             .iter()
             .filter(|criterion| {
-                classes.iter().flatten().any(|member| revision::leads(member.id, criterion.id))
+                classes.iter().flatten().any(|member| member.id == criterion.subject)
             })
             .map(|criterion| criterion.cited.clone())
             .collect();
