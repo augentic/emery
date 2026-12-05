@@ -1006,6 +1006,21 @@ impl BuildRepo {
             .map_err(|error| self.subject().refusal(error))
     }
 
+    /// Whether `commit` is a root commit of the repository, one with no parent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`omnia_sdk::ErrorKind::ServerError`] when the capability fails.
+    pub async fn is_root(&self, commit: &str) -> Result<bool, Error> {
+        let parent = self
+            .open()
+            .await?
+            .resolve(format!("{commit}~1"))
+            .await
+            .map_err(|error| self.subject().refusal(error))?;
+        Ok(parent.is_none())
+    }
+
     /// Points the local branch `name` at `commit`, only while it stands at `expected`, `None` for absent.
     ///
     /// No working copy moves with the branch. A branch another run moved

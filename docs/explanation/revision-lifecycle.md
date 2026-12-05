@@ -136,9 +136,9 @@ A grammar 10 revision is never adopted as a pair, however Emery sealed it, built
 
 Running [`emery apply`](../reference/cli/apply.md) (or passing `--apply` to `specify` or `amend`) promotes the currently staged candidate or amendment into the target repository:
 
-1. **Resolves the target and checks the binding:** Emery reads what is current as above, refuses an ahead or diverged checkout, and refuses `proposal-stale` unless the target stands as it did when the item was staged.
+1. **Resolves the target and checks the binding:** Emery reads what is current as above, at the seal itself (under `--apply`, after drafting), refuses an ahead or diverged checkout, and refuses `proposal-stale` unless the target stands as it did when the item was staged.
 2. **Selects the base commit:**
-   - A **candidate** bootstraps a new target, with no base: the engine creates the repository and seals the root commit.
+   - A **candidate** bootstraps a new target, with no base: the engine creates the repository and seals the root commit, only while the repository still has none.
    - An **amendment** starts from the commit its base revision was read at, which must still be current.
 3. **Writes `spec/`:** in a temporary worktree at `.emery/vcs/revision` over the base, or in the checkout of a repository created now.
 4. **Runs the secret gate:** Emery scans the three JSON documents for accidentally embedded credentials ([Security and sandboxing](security-and-sandbox.md#the-secret-gate-secret-detected)) before creating a commit.

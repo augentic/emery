@@ -140,18 +140,15 @@ impl Binding {
         Err(self.stale(current, kind, id))
     }
 
-    // `proposal-stale` unless `current` reads the target, whose commit holds
-    // the item's revision, as an interrupted seal of this item leaves it:
-    // the same target, its result branch where it stood when the item was
-    // staged or already moved to that commit, as a seal that failed only
-    // to clear the slot leaves it.
-    fn resumes(&self, current: &Current, kind: StagedKind, id: &str) -> Result<(), Error> {
-        let now = Self::of(current);
-        let moved_here = now.result.is_some() && now.result == now.commit;
-        if self.target == now.target && (self.result == now.result || moved_here) {
-            return Ok(());
-        }
-        Err(self.stale(current, kind, id))
+    // Whether the item was drafted for the target `current` reads.
+    fn names(&self, current: &Current) -> bool {
+        self.target == current.target
+    }
+
+    // Whether the item was drafted for the target `current` reads while it
+    // was new, with no commit and no result branch.
+    fn new_for(&self, current: &Current) -> bool {
+        self.names(current) && self.commit.is_none() && self.result.is_none()
     }
 
     fn stale(&self, current: &Current, kind: StagedKind, id: &str) -> Error {
@@ -340,22 +337,35 @@ impl Sealing {
     // with no parent as the result branch's first commit. Refused where it
     // was drafted for another target or the target has moved since, and
     // where the target is not new. A target already holding the candidate
-    // at the commit read, as a seal interrupted before the branch moved
-    // leaves it, seals nothing and the branch moves there, still only onto
-    // the target the candidate was drafted for.
-    pub fn candidate(staged: Staged, current: &Current) -> Result<Self, Error> {
+    // seals nothing more, only for the target it was drafted for:
+    // - at the tip of the result branch, the branch stays where it stands;
+    // - at the head with no result branch, only where the head is a seal of
+    //   it interrupted before the branch moved, and the branch moves there.
+    //   That is a root commit of the created repository: only a seal
+    //   commits in that checkout, and only over no commit, so no other head
+    //   holding the same documents is adopted.
+    pub async fn candidate(
+        staged: Staged, current: &Current, repo: &BuildRepo,
+    ) -> Result<Self, Error> {
         if let Base::Legacy(legacy) = &current.base
             && legacy.id == staged.id
         {
-            if let Some(binding) = &staged.binding {
-                binding.resumes(current, StagedKind::Revision, &staged.id)?;
+            let binding = staged.binding.as_ref();
+            let held = if current.result.is_some() {
+                binding.is_none_or(|binding| binding.names(current))
+            } else {
+                binding.is_none_or(|binding| binding.new_for(current))
+                    && repo.is_created()
+                    && repo.is_root(&legacy.commit).await?
+            };
+            if held {
+                return Ok(Self {
+                    revision: staged.revision,
+                    parent: None,
+                    over: Some(legacy.commit.clone()),
+                    summary: None,
+                });
             }
-            return Ok(Self {
-                revision: staged.revision,
-                parent: None,
-                over: Some(legacy.commit.clone()),
-                summary: None,
-            });
         }
         if let Some(binding) = &staged.binding {
             binding.holds(current, StagedKind::Revision, &staged.id)?;
@@ -375,9 +385,11 @@ impl Sealing {
     // `proposal-stale` unless `current` reads the target as the amendment
     // was prepared against, that base current at that commit, so a
     // revision sealed since is never displaced by a change prepared against
-    // the one before it. A target whose commit already holds the amended
-    // revision, as a seal interrupted after its commit leaves it, seals
-    // nothing and the branch moves there.
+    // the one before it. A result branch whose tip already holds the
+    // amended revision, as a seal interrupted after its branch moved leaves
+    // it, seals nothing more and stays where it stands. A head holding it
+    // with no result branch is no seal of this amendment's, which commits
+    // in a working copy of its own.
     pub fn amendment(staged: StagedAmendment, current: &Current) -> Result<Self, Error> {
         let StagedAmendment {
             id,
@@ -393,10 +405,9 @@ impl Sealing {
         let base = amendment.base;
         if let Base::Legacy(legacy) = &current.base
             && legacy.id == revision.documents()?.0
+            && current.result.is_some()
+            && binding.as_ref().is_none_or(|binding| binding.names(current))
         {
-            if let Some(binding) = &binding {
-                binding.resumes(current, StagedKind::Amendment, &id)?;
-            }
             return Ok(Self {
                 revision,
                 parent: Some(base.revision),
@@ -587,10 +598,10 @@ pub async fn clear() -> Result<(), Error> {
 // Seals `sealing` in `repo` over what `current` read: the three documents
 // written under `spec/` in a working copy cut at the commit the sealing
 // lands over, else, for a repository the engine creates, in the repository
-// created now as its root commit; what they changed held to the secret gate
-// and sealed under a `RevisionMessage` carrying the sealing's parent and
-// summary; the result branch moved to the commit; the staged item cleared;
-// the copy removed. A revision the repository already holds seals nothing,
+// created now as its root commit, only while it still has none; what they
+// changed held to the secret gate and sealed under a `RevisionMessage`
+// carrying the sealing's parent and summary; the result branch moved to the
+// commit; the staged item cleared; the copy removed. A revision the repository already holds seals nothing,
 // and the branch moves to the commit that holds it.
 pub async fn commit(
     repo: &BuildRepo, sealing: Sealing, current: &Current,
@@ -612,6 +623,20 @@ pub async fn commit(
         Some(at) => (WorkingCopy::cut(&repo.path(), REVISION, at).await?, true),
         None if repo.is_created() => {
             repo.init().await?;
+
+            // HACK: the capability cannot commit only while a repository has
+            // no commit, so the head is read again just before the root seal
+            // lands in the checkout
+            if let Some(head) = repo.head().await? {
+                return Err(Error::bad_request(
+                    "proposal-stale",
+                    format!(
+                        "`{}` stands at commit `{head}`, though this run read it with no commit; \
+                         nothing was sealed",
+                        repo.path()
+                    ),
+                ));
+            }
             (WorkingCopy::checkout(&repo.path()), false)
         }
         None => {

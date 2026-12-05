@@ -14,7 +14,7 @@ use omnia_wasi_vcs::{Change, ChangeKind, Entry, Error, Merged, Rule, Strategy};
 use serde_json::{Value, json};
 use support::provider::{Provider, Rendezvous, builder_digest, cli};
 use support::store::{seed, stage, stage_amendment};
-use support::vcs::HEAD;
+use support::vcs::{HEAD, entry};
 use support::{cli_ok, fail};
 
 const MERGE_MD: &str = include_str!("../crates/engine/prose/merge.md");
@@ -117,13 +117,6 @@ fn conflicted(paths: &[&str]) -> Merged {
     Merged {
         commit: None,
         conflicts: paths.iter().map(ToString::to_string).collect(),
-    }
-}
-
-fn entry(id: &str, message: &str) -> Entry {
-    Entry {
-        id: id.to_owned(),
-        message: message.to_owned(),
     }
 }
 

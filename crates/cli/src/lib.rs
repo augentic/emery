@@ -519,8 +519,8 @@ impl Invoked {
             }
             "nothing-staged" => "run `emery specify <adapter>...` to stage a candidate first",
             "proposal-stale" if error.description().contains("though this run read it") => {
-                "another run moved the result branch; re-run the command, which reads the target \
-                 where the branch now stands"
+                "another run moved the target after this one read it; re-run the command, which \
+                 reads the target where it now stands"
             }
             "proposal-stale" if error.description().starts_with("amendment") => {
                 "re-run `emery amend <adapter>...` against the current revision, then `emery apply`"

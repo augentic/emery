@@ -34,13 +34,18 @@ emery apply --repository <url|.>     # overrides [target] repository
 When sealing, Emery:
 
 1. Resolves the target repository (`"."` for the project repository, a clone of a Git URL at `.emery/vcs/repos/<name>`, or an engine-created repository at `.emery/vcs/repos/<name>` when `repository` is omitted).
-2. Resolves what is current for the target, as [`emery specify`](specify.md#a-target-is-new-or-refused) does, and refuses a checkout holding commits the result branch lacks (`checkout-ahead`, `checkout-diverged`).
+2. Resolves what is current for the target, as [`emery specify`](specify.md#a-target-is-new-or-refused) does, and refuses a checkout holding commits the result branch lacks (`checkout-ahead`, `checkout-diverged`). Under `--apply` on `specify` or `amend`, this is read again at the seal, after drafting, rather than taken from the run's first read.
 3. Checks that the target stands as it did when the item was staged: the same target, the same commit, the result branch where it was (`proposal-stale` otherwise).
-4. Creates a temporary Git worktree at `.emery/vcs/revision` starting from the base commit, or, for a repository the engine creates, creates it and seals in its checkout.
+4. Creates a temporary Git worktree at `.emery/vcs/revision` starting from the base commit, or, for a repository the engine creates, creates it and seals in its checkout, only while it still has no commit (`proposal-stale` otherwise).
 5. Writes `spec/spec.json`, `spec/design.json`, and `spec/plan.json` and scans them with the [secret gate](../../explanation/security-and-sandbox.md#the-secret-gate-secret-detected).
 6. Commits the three files with a structured `Revision <id>` message, moves the local branch `emery/<target>` to that commit, removes the temporary worktree, and clears the staging area.
 
-Sealing never modifies your checked-out working tree or moves your active branch. If the commit read already holds the staged revision byte for byte, `emery apply` seals no new commit, moves the result branch onto that commit, and clears the staging area.
+Sealing never modifies your checked-out working tree or moves your active branch.
+
+A seal interrupted part way can be run again:
+
+- If the result branch's tip already holds the staged revision byte for byte, `emery apply` seals nothing, leaves the branch where it stands, and clears the staging area.
+- With no result branch, a head holding the revision is adopted only where it is a candidate's root commit in a repository the engine created, left by a seal that stopped before moving the branch. `emery apply` points the branch at it and clears the staging area. Any other head is a target that is not new.
 
 For a conceptual walkthrough of target repository modes, commit trailers, and revision resolution, see [Revision lifecycle](../../explanation/revision-lifecycle.md#how-emery-apply-seals-a-revision).
 

@@ -66,6 +66,9 @@ pub struct VcsScript {
     branches: Arc<Mutex<BTreeMap<(String, String), String>>>,
     project: Arc<Mutex<Option<PathBuf>>>,
     inited: Arc<Mutex<BTreeSet<String>>>,
+    // the repositories `init` created that no commit has landed in, whose
+    // head is unborn
+    unborn: Arc<Mutex<BTreeSet<String>>>,
     files: Arc<Mutex<Option<Files>>>,
 }
 
@@ -80,14 +83,21 @@ impl VcsScript {
 
     pub fn mark_ready(&self, repo: &str) {
         self.inited.lock().expect("inited").insert(repo.to_owned());
+        if self.occupy(repo) {
+            self.cut.lock().expect("cut").entry(repo.to_owned()).or_insert_with(|| HEAD.to_owned());
+        }
+    }
+
+    // Lays down the directory `repo` lives at, so the host opens it and the
+    // scripted heads answer what it holds; whether a project is bound.
+    pub fn occupy(&self, repo: &str) -> bool {
         let root = self.project.lock().expect("project").clone();
         let Some(root) = root.as_ref() else {
-            return;
+            return false;
         };
         let rel = repo.strip_prefix("./").unwrap_or(repo);
-        let path = root.join(rel);
-        fs::create_dir_all(&path).expect("created repository directory");
-        self.cut.lock().expect("cut").entry(repo.to_owned()).or_insert_with(|| HEAD.to_owned());
+        fs::create_dir_all(root.join(rel)).expect("created repository directory");
+        true
     }
 
     pub fn calls(&self) -> Vec<String> {
@@ -157,7 +167,11 @@ impl VcsClient for VcsScript {
         let key = self.place_key(&at);
         self.record(format!("head {key}"));
         let inited = self.inited.lock().expect("inited").contains(&key);
-        let answer = if inited {
+        let unborn = self.unborn.lock().expect("unborn").contains(&key);
+        let answer = if unborn {
+            self.heads.take(&key);
+            Err(Error::NotFound("HEAD".to_owned()))
+        } else if inited {
             match self.heads.take(&key) {
                 Some(Ok(head)) => Ok(head),
                 _ => Ok(HEAD.to_owned()),
@@ -182,6 +196,7 @@ impl VcsClient for VcsScript {
         });
         if matches!(&answer, Ok(Some(_))) {
             self.forget(&key);
+            self.unborn.lock().expect("unborn").remove(&key);
         }
         async move { answer.map_err(Into::into) }.boxed()
     }
@@ -218,6 +233,9 @@ impl VcsClient for VcsScript {
         self.record(format!("init {key}"));
         let answer = self.inits.take(&key).unwrap_or(Ok(()));
         if answer.is_ok() {
+            if !self.inited.lock().expect("inited").contains(&key) {
+                self.unborn.lock().expect("unborn").insert(key.clone());
+            }
             self.mark_ready(&key);
         }
         async move { answer.map_err(Into::into) }.boxed()
@@ -312,6 +330,14 @@ impl VcsClient for VcsScript {
         let key = self.place_key(&repo);
         let call = format!("pushed `{label}` to `{remote}` from `{key}`");
         async move { panic!("the engine never pushes, yet {call}") }.boxed()
+    }
+}
+
+// A commit as `log` answers it.
+pub fn entry(id: &str, message: &str) -> Entry {
+    Entry {
+        id: id.to_owned(),
+        message: message.to_owned(),
     }
 }
 

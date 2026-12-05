@@ -28,10 +28,12 @@ use crate::vcs::{BuildRepo, TargetRef};
 /// parent and what it changed the message's
 /// [`Summary`](crate::vcs::Summary). Either seals only while the target
 /// stands as it did when the item was staged. The result branch then points
-/// at the seal. A repository the engine creates ([`BuildRepo::Target`] with
-/// no URL) is created on the first seal, which is its root commit. A
-/// revision the repository already holds seals nothing, and the branch
-/// moves to the commit holding it. The checkout is never touched.
+/// at the seal. What is current is read at the seal itself, so a target
+/// that moved after the item was staged, or while it was drafted, is
+/// `proposal-stale`. A repository the engine creates ([`BuildRepo::Target`]
+/// with no URL) is created on the first seal, which is its root commit. A
+/// result branch whose tip already holds the revision seals nothing and
+/// stays where it stands. The checkout is never touched.
 ///
 /// # Errors
 ///
@@ -44,7 +46,9 @@ use crate::vcs::{BuildRepo, TargetRef};
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`]:
 ///   - with code `proposal-stale`, when the item was staged for another
 ///     target, or the target has moved since, or the amendment's base is
-///     no longer current at its commit; the item stays staged;
+///     no longer current at its commit, or another run moved the result
+///     branch or gave the created repository a commit during the seal; the
+///     item stays staged;
 ///   - with code `checkout-ahead` or `checkout-diverged`, when the
 ///     repository's head holds commits the result branch lacks;
 ///   - the refusals of what the target holds that
@@ -63,26 +67,27 @@ use crate::vcs::{BuildRepo, TargetRef};
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage or version control fails,
 ///   or the candidate no longer matches its identifier.
 pub async fn apply(input: ApplyInput) -> Result<ApplyOutput, Error> {
-    let repo = input.target.repo()?;
-    let current = Current::resolve(&repo, &input.target.name).await?;
-    current.modifiable()?;
-    seal(&repo, &current).await
+    seal(&input.target.repo()?, &input.target.name).await
 }
 
-// Seals whatever is staged over what `current` read of `repo`; the one
-// sealing step `apply`, `specify --apply`, and `amend --apply` share.
-pub(crate) async fn seal(repo: &BuildRepo, current: &Current) -> Result<ApplyOutput, Error> {
+// Seals whatever is staged over what is current for `target` in `repo`; the
+// one sealing step `apply`, `specify --apply`, and `amend --apply` share.
+// What is current is read here, never taken from a run's earlier read, so
+// a target that moved while an item was drafted is held against its binding.
+pub(crate) async fn seal(repo: &BuildRepo, target: &str) -> Result<ApplyOutput, Error> {
+    let current = Current::resolve(repo, target).await?;
+    current.modifiable()?;
     let (kind, amendment, sealing) =
         match store::staged_item().await?.ok_or_else(store::nothing_staged)? {
             StagedItem::Revision(staged) => {
-                (StagedKind::Revision, None, Sealing::candidate(staged, current)?)
+                (StagedKind::Revision, None, Sealing::candidate(staged, &current, repo).await?)
             }
             StagedItem::Amendment(staged) => {
                 let id = staged.id.clone();
-                (StagedKind::Amendment, Some(id), Sealing::amendment(staged, current)?)
+                (StagedKind::Amendment, Some(id), Sealing::amendment(staged, &current)?)
             }
         };
-    let sealed = store::commit(repo, sealing, current).await?;
+    let sealed = store::commit(repo, sealing, &current).await?;
     tracing::info!(
         revision = %sealed.id,
         parent = sealed.parent.as_deref().unwrap_or("none"),

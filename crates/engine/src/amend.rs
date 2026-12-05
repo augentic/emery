@@ -244,7 +244,7 @@ async fn stage(
         parts = amendment.parts.len(),
         "staged"
     );
-    let applied = if apply { Some(apply::seal(repo, current).await?) } else { None };
+    let applied = if apply { Some(apply::seal(repo, &current.target).await?) } else { None };
     Ok((Some(id), applied))
 }
 

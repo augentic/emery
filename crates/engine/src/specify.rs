@@ -62,8 +62,8 @@ use crate::{Rank, apply, preopen_path, store, vcs};
 /// whose repository is absent or has no commit, and the candidate is bound
 /// to it as it stood; any other target is refused there. A run naming no
 /// target reads no repository. Under [`SpecifyInput::apply`] the candidate
-/// is staged first and sealed in the same run over what was read, so a
-/// seal that fails leaves it staged.
+/// is staged first and sealed in the same run, only while the target still
+/// stands as it was read, so a seal that fails leaves it staged.
 ///
 /// # Errors
 ///
@@ -114,8 +114,8 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
     store::no_amendment().await?;
 
     // what is current for the target, read before any load so a target the
-    // draft may not bootstrap is refused unspent, and the seal lands over
-    // what was read
+    // draft may not bootstrap is refused unspent, and the candidate is bound
+    // to what was read
     let located = match &input.target {
         Some(target) => {
             let repo = target.repo()?;
@@ -154,7 +154,7 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
     let revision = store::stage(&candidate, binding).await?;
     tracing::info!(candidate = %revision, parts = candidate.plan.parts.len(), "staged");
     let applied = match (input.apply, located) {
-        (true, Some((repo, current))) => Some(apply::seal(&repo, &current).await?),
+        (true, Some((repo, current))) => Some(apply::seal(&repo, &current.target).await?),
         _ => None,
     };
 

@@ -718,6 +718,64 @@ async fn specify_staged() {
     assert!(shown.stdout.contains("## Part: farewell"), "{}", shown.stdout);
 }
 
+// The candidate a `specify` run naming its sources on the command line
+// stages, so bound to no target, by id.
+async fn unbound(roots: &Roots, backends: &Bundle) -> String {
+    let model = specifying();
+    let run = roots.run(&["specify", SOURCE], backends, &model).await;
+    assert_ok(&run);
+    model.assert_exhausted();
+    revision_of(&run)
+}
+
+// A seal that stopped before its branch moved leaves the created
+// repository's head at the candidate's root commit with no result branch:
+// `apply` of that candidate again seals nothing and points the branch
+// there. A head holding the same documents over a parent is no such seal,
+// and is refused as a target that is not new, no branch created.
+#[tokio::test]
+async fn apply_resumed() {
+    let roots = Roots::new();
+    roots.stored(SOURCE, MOCK_SOURCE);
+    let backends = roots.backends().await;
+    let candidate = unbound(&roots, &backends).await;
+    roots.targeted();
+    assert_ok(&roots.run_idle(&["apply"], &backends).await);
+    let repo = roots.repo();
+    let sealed = roots.git.result(&repo);
+
+    // the branch gone, as before the seal's move; the same candidate staged
+    roots.git.run(&repo, &["branch", "-D", BRANCH]);
+    assert_eq!(unbound(&roots, &backends).await, candidate, "the same candidate");
+
+    let run = roots.run_idle(&["apply"], &backends).await;
+
+    assert_ok(&run);
+    assert_eq!(roots.git.result(&repo), sealed, "the branch points at the root seal");
+    assert_eq!(roots.git.run(&repo, &["rev-list", "--count", "--all"]), "1", "nothing sealed");
+    assert_eq!(
+        run.stdout,
+        format!(
+            "sealed revision {candidate} on {BRANCH} at {}\n  repository ./{TARGET_REPO}\n  diff \
+             vs {candidate}: none (byte-stable)\n",
+            &sealed[..8]
+        )
+    );
+
+    // the head the same documents over a parent, with no branch
+    let forged = roots.git.forged(&repo, Some(&sealed), "Copy the specification");
+    roots.git.run(&repo, &["reset", "--quiet", "--hard", &forged]);
+    roots.git.run(&repo, &["branch", "-D", BRANCH]);
+    assert_eq!(unbound(&roots, &backends).await, candidate, "the same candidate");
+
+    let run = roots.run_idle(&["--format", "json", "apply"], &backends).await;
+
+    refused(&run, 1, "spec-legacy");
+    assert_eq!(roots.git.branches(&repo), ["main".to_owned()], "no branch is created");
+    let run = roots.run_idle(&["--format", "json", "show", "spec", "--staged"], &backends).await;
+    assert_ok(&run);
+}
+
 // `apply`, and `specify --apply`, need the repository the specification
 // lives in: with no `[target]` both are refused before anything loads or
 // is staged, and the hint names the table.

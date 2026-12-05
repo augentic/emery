@@ -220,11 +220,21 @@ async fn proposal_stale() {
     assert_eq!(staged(&provider.storage).await, candidate, "the candidate stays staged");
 }
 
+// The root commit a seal of `candidate` over a new target makes.
+fn root_seal(candidate: &str) -> String {
+    RevisionMessage {
+        revision: candidate.to_owned(),
+        parent: None,
+        base: None,
+        summary: None,
+    }
+    .to_string()
+}
+
 // A seal interrupted after its commit and before its branch moved leaves
-// the created repository holding the candidate with no branch: `apply`
-// again finds the revision at the head, seals nothing more, and moves the
-// branch to the commit holding it, but only for the target the candidate
-// was drafted for while it was new.
+// the created repository's head at the candidate's root seal with no
+// branch: `apply` again seals nothing more and moves the branch there, but
+// only for the target the candidate was drafted for while it was new.
 #[tokio::test]
 async fn seal_interrupted() {
     let provider = Provider::idle();
@@ -237,6 +247,7 @@ async fn seal_interrupted() {
 
     assert_eq!(resp.exit, 4, "{}", String::from_utf8_lossy(&resp.stderr));
     assert_eq!(staged(&provider.storage).await, candidate, "the candidate stands staged");
+    assert_eq!(provider.vcs.messages(), [root_seal(&candidate)], "the root seal was committed");
 
     // the head now holds what the interrupted seal committed; a candidate
     // drafted for another target is no resumed seal of this one
@@ -255,6 +266,7 @@ async fn seal_interrupted() {
 
     // drafted for this target while it was new, the seal resumes
     bind(&provider.storage, "builder", None, None).await;
+    provider.vcs.resolves.script(TARGET_REPO, Err(Error::NotFound(format!("{HEAD}~1"))));
     provider.vcs.commits.script(REVISION, Ok(None));
     let resp = cli_ok(&provider, &["emery", "apply", "--config", &config]).await;
     assert_eq!(
@@ -273,29 +285,146 @@ async fn seal_interrupted() {
 }
 
 // A seal that moved its branch and failed only to clear the slot leaves
-// the branch already at the commit holding the candidate: `apply` again
-// seals nothing, the branch stays there, and the slot clears.
+// the result branch's tip holding the candidate, whether it stands at the
+// seal or a build has moved it on since: `apply` again seals nothing, the
+// branch stays where it stands, and the slot clears. A candidate drafted
+// for another target is refused.
 #[tokio::test]
 async fn seal_cleared_interrupted() {
+    for tip in [HEAD, MOVED] {
+        let provider = Provider::idle();
+        let config = created(&provider);
+        let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
+        bind(&provider.storage, "builder", None, None).await;
+        provider.vcs.mark_ready(TARGET_REPO);
+        seed(&provider.files, SPEC, DESIGN, PLAN);
+        provider.vcs.labelleds.script(TARGET_REPO, Ok(tip.to_owned()));
+        provider.vcs.commits.script(REVISION, Ok(None));
+
+        let resp = cli_ok(&provider, &["emery", "apply", "--config", &config]).await;
+
+        assert_eq!(
+            String::from_utf8_lossy(&resp.stdout),
+            format!(
+                "sealed revision {candidate} on {BRANCH} at {}\n  repository {TARGET_REPO}\n  \
+                 diff vs {candidate}: none (byte-stable)\n",
+                &tip[..8]
+            )
+        );
+        assert_eq!(
+            sealed_branch(&provider),
+            Some((TARGET_REPO.to_owned(), BRANCH.to_owned(), tip.to_owned())),
+            "{tip}: the branch stays where it stands"
+        );
+        assert!(provider.storage.state(STAGED_KEY).await.is_none(), "{tip}: the slot is cleared");
+    }
+
+    // drafted for another target
     let provider = Provider::idle();
     let config = created(&provider);
     let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
-    bind(&provider.storage, "builder", None, None).await;
+    bind(&provider.storage, "shop", None, None).await;
     provider.vcs.mark_ready(TARGET_REPO);
     seed(&provider.files, SPEC, DESIGN, PLAN);
     provider.vcs.labelleds.script(TARGET_REPO, Ok(HEAD.to_owned()));
-    provider.vcs.commits.script(REVISION, Ok(None));
+    fail(&provider, &["emery", "apply", "--config", &config], 1, "proposal-stale").await;
+    assert_eq!(sealed_branch(&provider), None, "no branch moves");
+    assert_eq!(staged(&provider.storage).await, candidate, "the candidate stays staged");
+}
 
-    let resp = cli_ok(&provider, &["emery", "apply", "--config", &config]).await;
+// A head holding the candidate with no result branch is adopted only as a
+// root seal of it in the created repository. A head there with a parent,
+// or the project checkout's head, is a target that is not new: a bound
+// candidate is `proposal-stale`, an unbound one `spec-legacy`, no branch
+// moves, and it stays staged. The root seal resumes, bound or not.
+#[tokio::test]
+async fn head_holds_candidate() {
+    for bound in [true, false] {
+        let provider = Provider::idle();
+        let config = created(&provider);
+        provider.vcs.heads.clear(TARGET_REPO);
+        let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
+        if bound {
+            bind(&provider.storage, "builder", None, None).await;
+        }
+        provider.vcs.mark_ready(TARGET_REPO);
+        seed(&provider.files, SPEC, DESIGN, PLAN);
+        let code = if bound { "proposal-stale" } else { "spec-legacy" };
+
+        fail(&provider, &["emery", "apply", "--config", &config], 1, code).await;
+
+        assert_eq!(sealed_branch(&provider), None, "bound {bound}: no branch moves");
+        assert!(provider.vcs.messages().is_empty(), "bound {bound}: nothing is sealed");
+        assert_eq!(staged(&provider.storage).await, candidate, "bound {bound}: staged");
+        provider.vcs.assert_exhausted();
+    }
+
+    // the project checkout, whose history no seal of a new target began
+    let provider = Provider::idle();
+    let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
+    seed(&provider.files, SPEC, DESIGN, PLAN);
+    fail(&provider, &["emery", "apply", "--config", PROJECT_CONFIG], 1, "spec-legacy").await;
+    assert_eq!(sealed_branch(&provider), None, "the project: no branch moves");
+    assert!(
+        !provider.vcs.calls().iter().any(|call| call.starts_with("resolve ")),
+        "the project's history is never read: {:?}",
+        provider.vcs.calls()
+    );
+    assert_eq!(staged(&provider.storage).await, candidate, "the project: staged");
+
+    // a root seal of the candidate, staged with no target
+    let provider = Provider::idle();
+    let config = created(&provider);
+    stage(&provider.storage, SPEC, DESIGN, PLAN).await;
+    provider.vcs.mark_ready(TARGET_REPO);
+    seed(&provider.files, SPEC, DESIGN, PLAN);
+    provider.vcs.resolves.script(TARGET_REPO, Err(Error::NotFound(format!("{HEAD}~1"))));
+    provider.vcs.commits.script(REVISION, Ok(None));
+    cli_ok(&provider, &["emery", "apply", "--config", &config]).await;
+    assert_eq!(
+        sealed_branch(&provider),
+        Some((TARGET_REPO.to_owned(), BRANCH.to_owned(), HEAD.to_owned())),
+        "the branch moves to the root seal"
+    );
+    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the slot is cleared");
+}
+
+// Another run that creates the repository and seals into it after this
+// seal read it with no commit leaves the head where it stands: the root
+// seal is refused `proposal-stale` before anything is written to the
+// checkout, and the candidate stays staged.
+#[tokio::test]
+async fn created_meanwhile() {
+    let provider = Provider::idle();
+    let config = created(&provider);
+    provider.vcs.heads.clear(TARGET_REPO);
+    provider.vcs.occupy(TARGET_REPO);
+    provider.vcs.heads.script(TARGET_REPO, Err(Error::NotARepository));
+    provider.vcs.heads.script(TARGET_REPO, Ok(MOVED.to_owned()));
+    provider.vcs.heads.script(TARGET_REPO, Ok(MOVED.to_owned()));
+    provider.vcs.inits.script(TARGET_REPO, Err(Error::Exists(TARGET_REPO.to_owned())));
+    let candidate = stage(&provider.storage, SPEC, DESIGN, PLAN).await;
+
+    let envelope =
+        fail(&provider, &["emery", "apply", "--config", &config], 1, "proposal-stale").await;
 
     assert_eq!(
-        String::from_utf8_lossy(&resp.stdout),
+        envelope["message"],
         format!(
-            "sealed revision {candidate} on {BRANCH} at 9f8e7d6c\n  repository {TARGET_REPO}\n  \
-             diff vs {candidate}: none (byte-stable)\n"
-        )
+            "`{TARGET_REPO}` stands at commit `{MOVED}`, though this run read it with no commit; \
+             nothing was sealed"
+        ),
+        "{envelope}"
     );
-    assert!(provider.storage.state(STAGED_KEY).await.is_none(), "the staged slot is cleared");
+    assert!(
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("another run moved")),
+        "{envelope}"
+    );
+    assert!(provider.files.writes().is_empty(), "nothing is written to the checkout");
+    assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
+    assert_eq!(sealed_branch(&provider), None, "no branch moves");
+    assert_eq!(staged(&provider.storage).await, candidate, "the candidate stays staged");
+    provider.vcs.assert_exhausted();
 }
 
 // A result branch another run moved after this run read it is left where
@@ -860,6 +989,45 @@ async fn specify_apply() {
         "{envelope}"
     );
     assert_eq!(provider.source.calls().len(), 1, "no source is extracted the second time");
+}
+
+// A target that gains a commit while the candidate is drafted is no longer
+// the new target the candidate is bound to: `specify --apply` stages it,
+// the seal reads the target again and refuses `proposal-stale`, nothing is
+// sealed, and the candidate stays staged.
+#[tokio::test]
+async fn moved_while_drafting() {
+    let provider = Provider::answering([SPEC_ANSWER, DESIGN_ANSWER]);
+    let config = created(&provider);
+    provider.vcs.heads.clear(TARGET_REPO);
+    provider.vcs.occupy(TARGET_REPO);
+    provider.vcs.heads.script(TARGET_REPO, Err(Error::NotARepository));
+    provider.vcs.heads.script(TARGET_REPO, Ok(MOVED.to_owned()));
+    provider.vcs.heads.script(TARGET_REPO, Ok(MOVED.to_owned()));
+
+    let resp = cli(
+        &provider,
+        &["emery", "--format", "json", "specify", SOURCE, "--apply", "--config", &config],
+    )
+    .await;
+
+    assert_eq!(resp.exit, 1, "{}", String::from_utf8_lossy(&resp.stderr));
+    let envelope: Value =
+        serde_json::from_slice(support::envelope_bytes(&resp.stderr)).expect("one envelope");
+    assert_eq!(envelope["error"], "proposal-stale", "{envelope}");
+
+    assert!(
+        envelope["message"].as_str().is_some_and(|message| message.ends_with(&format!(
+            "was drafted for target `builder` with no commit, no result branch, and the target \
+             now stands as target `builder` at commit `{MOVED}`, no result branch"
+        ))),
+        "{envelope}"
+    );
+    assert!(provider.vcs.messages().is_empty(), "nothing is sealed");
+    assert_eq!(sealed_branch(&provider), None, "no branch moves");
+    assert!(provider.storage.state(STAGED_KEY).await.is_some(), "the candidate stays staged");
+    provider.model.assert_exhausted();
+    provider.vcs.assert_exhausted();
 }
 
 // `--apply` with no source is refused as a bare `specify` is, before any
