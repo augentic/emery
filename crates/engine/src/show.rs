@@ -9,7 +9,7 @@ use std::fmt::{self, Display, Formatter};
 use std::num::NonZeroUsize;
 
 use anyhow::Context as _;
-use omnia_sdk::{Error, bad_request};
+use omnia_sdk::{Error, bad_request, server_error};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use strum::{AsRefStr, EnumString, VariantArray};
@@ -17,7 +17,7 @@ use strum::{AsRefStr, EnumString, VariantArray};
 use crate::adapter::AdapterRef;
 pub use crate::build::{BudgetSource, ScheduledSlice};
 use crate::current::{Base, Current};
-use crate::pair::{self, Pair};
+use crate::pair::{self, Changes, Pair};
 use crate::revision::{self, Document, ID, REQUIREMENTS, Revision, TYPES};
 pub use crate::revision::{SliceId, Waves};
 use crate::store::{self, Proposal};
@@ -31,7 +31,10 @@ use crate::vcs::TargetRef;
 /// 11 pair are shown as well as a grammar 10 revision's; the plan and
 /// schedule are a grammar 10 revision's alone. The
 /// [`Amendment`](Artifact::Amendment) reads the proposal `specify` staged for
-/// the target. The [`Schedule`](Artifact::Schedule) cuts the
+/// the target and compares it by record id with the pair at the commit it
+/// was drafted over, however the result branch has moved since; a proposal
+/// for a new target is compared with an empty pair. The
+/// [`Schedule`](Artifact::Schedule) cuts the
 /// current revision's plan into slices under [`ShowInput::budget`], the
 /// target adapter's metadata, or
 /// [`DEFAULT_BUDGET`](crate::build::DEFAULT_BUDGET), with no model turn.
@@ -40,8 +43,10 @@ use crate::vcs::TargetRef;
 ///
 /// - Returns [`omnia_sdk::ErrorKind::NotFound`] with code `spec-not-generated` when the
 ///   target holds no specification, naming a proposal staged for it where
-///   one stands, and with code `nothing-staged` when the amendment is asked
-///   for and no proposal is staged for the target.
+///   one stands, with code `nothing-staged` when the amendment is asked
+///   for and no proposal is staged for the target, and with code
+///   `revision-not-found` when the target repository no longer holds the
+///   commit the proposal was drafted over, naming that commit.
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code `build-target-required` when
 ///   no target names the repository, when the plan or the schedule is asked
 ///   of a grammar 11 pair, and the refusals of what the target holds that
@@ -56,7 +61,8 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
                 .await?
                 .ok_or_else(|| store::nothing_staged(&target.name))?;
             tracing::debug!(proposal = %proposal.id, "proposal read");
-            ShowOutput::proposal(&proposal)
+            let base = baseline(target, &proposal).await?;
+            ShowOutput::proposal(&proposal, &Changes::between(&base, &proposal.pair))
         }
         Artifact::Spec => match input.read().await? {
             Read::Revision(id, revision) => ShowOutput::new(&revision.spec, id),
@@ -158,6 +164,38 @@ impl ShowInput {
         };
         tracing::debug!(artifact = self.artifact.as_ref(), "documents read");
         Ok(read)
+    }
+}
+
+/// Marks the description of a failure to read the commit a staged proposal was drafted over.
+///
+/// [`show`] raises it for the [`Amendment`](Artifact::Amendment) when the
+/// target repository no longer holds that commit, under code
+/// `revision-not-found`, and a caller can key its recovery hint on it.
+pub const PROPOSAL_BASE: &str = "was drafted over commit";
+
+// The pair `proposal` was drafted over: an empty one for a new target, else
+// what its base commit holds. A commit's tree never changes, so the review
+// reads the same base the drafting did, and never the result branch's tip.
+async fn baseline(target: &TargetRef, proposal: &Proposal) -> Result<Pair, Error> {
+    let Some(commit) = proposal.binding.commit() else {
+        return Ok(Pair::empty());
+    };
+    let unread = |why: &str| {
+        format!(
+            "proposal `{}` {PROPOSAL_BASE} `{commit}`, which cannot be read: {why}",
+            proposal.id
+        )
+    };
+    match Base::at(&target.repo()?, commit)
+        .await
+        .map_err(|error| crate::describe(&error, unread))?
+    {
+        Base::Pair(pair) => Ok(pair),
+        Base::New | Base::Unmanaged | Base::Legacy(_) => Err(server_error!(
+            "proposal `{}` {PROPOSAL_BASE} `{commit}`, which holds no grammar 11 pair",
+            proposal.id
+        )),
     }
 }
 
@@ -305,14 +343,15 @@ impl ShowOutput {
     }
 
     // The proposal staged for a target: front matter naming it, the target,
-    // and the commit it was drafted over, then both documents. The JSON
-    // carries the same with each document typed, and the claims that
-    // explain each record the proposal touched.
-    fn proposal(proposal: &Proposal) -> Result<Self, Error> {
+    // and the commit it was drafted over, then `changes`, then both proposed
+    // documents whole. The JSON carries the same typed, and the claims that
+    // explain each record `changes` lists.
+    fn proposal(proposal: &Proposal, changes: &Changes) -> Result<Self, Error> {
         let binding = &proposal.binding;
         let document = json!({
             "target": binding.target(),
             "base": { "commit": binding.commit(), "result": binding.result() },
+            "changes": serde_json::to_value(changes).context("the change list does not serialise")?,
             "spec": serde_json::to_value(&proposal.pair.spec).context("the proposed spec does not serialise")?,
             "design": serde_json::to_value(&proposal.pair.design).context("the proposed design does not serialise")?,
             "citations": proposal.citations,
@@ -320,7 +359,7 @@ impl ShowOutput {
         let commit = binding.commit().unwrap_or("none");
         Ok(Self {
             body: format!(
-                "---\nemery: {}\nproposal: {}\ntarget: {}\nbase: {commit}\n---\n\n{}\n{}",
+                "---\nemery: {}\nproposal: {}\ntarget: {}\nbase: {commit}\n---\n\n{changes}\n{}\n{}",
                 pair::EMERY,
                 proposal.id,
                 binding.target(),

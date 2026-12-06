@@ -44,37 +44,78 @@ fn permission(spec: &[u8]) -> &str {
 }
 
 impl Repo {
-    // Today's show envelope classifies requirements by statement; #421 owns
-    // classifying ADRs. The complete proposed pair must already be exact.
+    // The review lists exactly what the first proposal changes in the seed,
+    // each record whole as each side holds it, and carries the complete
+    // proposed pair. The fixture's proposed pair is the oracle, never input.
     pub fn review(&self, output: &str) {
         let doc = &json(output.as_bytes())["document"];
         assert_eq!(doc["base"]["commit"], self.seed, "review of the seed commit");
-        let base = json(&self.file(&self.seed, "spec/spec.json"));
-        let proposed = json(FIRST_SPEC);
-        let edits = doc["changes"].as_array().expect("requirement changes");
-        assert_eq!(edits.len(), 3, "every seed requirement is accounted for: {edits:?}");
-        for (id, class) in
-            [("REQ-001", "retired"), ("REQ-002", "changed"), ("REQ-003", "unchanged")]
-        {
-            let edit = edits
-                .iter()
-                .find(|edit| edit["id"] == id)
-                .unwrap_or_else(|| panic!("missing {id}: {doc}"));
-            let before = by_id(&base["requirements"], id).expect("seed requirement");
-            let after = by_id(&proposed["requirements"], id);
-            assert_eq!(edit["class"], class, "{id}");
-            assert_eq!(edit["subject"], before["subject"], "{id} subject");
-            assert_eq!(edit["before"], before["statement"], "{id} before");
-            assert_eq!(
-                edit.get("after"),
-                Some(after.map_or(&Value::Null, |r| &r["statement"])),
-                "{id} after"
+        let seed_spec = json(&self.file(&self.seed, "spec/spec.json"));
+        let seed_design = json(&self.file(&self.seed, "spec/design.json"));
+        let (spec, design) = (json(FIRST_SPEC), json(FIRST_DESIGN.as_bytes()));
+        let record = |document: &Value, key: &str, id: &str| {
+            by_id(&document[key], id).cloned().unwrap_or_else(|| panic!("no {id} in {document}"))
+        };
+
+        let changes = doc["changes"].as_array().expect("the change list");
+        let listed: Vec<(&str, &str)> = changes
+            .iter()
+            .map(|change| {
+                (change["operation"].as_str().unwrap_or(""), change["id"].as_str().unwrap_or(""))
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [("retire", "REQ-001"), ("change", "REQ-002"), ("change", "ADR-001")],
+            "three operations, REQ-003 among none: {doc}"
+        );
+
+        // the retired route and its successful download, which the proposal no longer states
+        let csv = &changes[0];
+        assert_eq!(csv["old"], record(&seed_spec, "requirements", "REQ-001"));
+        assert!(csv.get("new").is_none(), "{csv}");
+        assert_eq!(
+            csv["old"]["trigger"],
+            json!({"http": {"method": "GET", "path": "/orders/export/csv"}})
+        );
+        assert_eq!(csv["old"]["scenarios"][0]["then"], "they receive their visible orders as CSV");
+
+        // the JSON behaviour before and after, its count for two orders and for none
+        let export = &changes[1];
+        assert_eq!(export["old"], record(&seed_spec, "requirements", "REQ-002"));
+        assert_eq!(export["new"], record(&spec, "requirements", "REQ-002"));
+        let outcomes: Vec<&Value> = export["new"]["scenarios"]
+            .as_array()
+            .expect("scenarios")
+            .iter()
+            .map(|s| &s["then"])
+            .collect();
+        for count in ["reports a count of 2", "reports a count of 0"] {
+            assert!(
+                outcomes.iter().any(|then| then.as_str().is_some_and(|t| t.contains(count))),
+                "{outcomes:?}"
             );
         }
-        assert_eq!(doc["spec"], proposed, "the complete proposed specification");
+
+        // the response decision, its integer count named
+        let response = &changes[2];
+        assert_eq!(response["old"], record(&seed_design, "decisions", "ADR-001"));
+        assert_eq!(response["new"], record(&design, "decisions", "ADR-001"));
+        assert!(
+            response["new"]["decision"]
+                .as_str()
+                .is_some_and(|text| text.contains("integer orderCount")),
+            "{response}"
+        );
+
         assert_eq!(
-            doc["design"],
-            json(FIRST_DESIGN.as_bytes()),
+            record(&doc["spec"], "requirements", "REQ-003"),
+            record(&seed_spec, "requirements", "REQ-003"),
+            "the permission rule stands in the proposed pair, unchanged"
+        );
+        assert_eq!(doc["spec"], spec, "the complete proposed specification");
+        assert_eq!(
+            doc["design"], design,
             "the complete proposed design: ADR-001 revised, nothing added"
         );
     }

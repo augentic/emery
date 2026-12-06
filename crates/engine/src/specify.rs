@@ -31,13 +31,14 @@ pub(crate) use self::basis::GroupingBrief;
 #[cfg(test)]
 pub(crate) use self::decisions::DecisionBrief;
 use self::decisions::{Intents, Listed};
-use self::reconcile::{Change, ChangeSet, Class};
+use self::reconcile::{ChangeSet, Class};
 pub use self::spec::SPEC_CHUNK;
 pub(crate) use self::spec::SpecBrief;
 use crate::adapter::{AdapterRef, Loaded, SourceAdapters};
 use crate::brief::Brief;
 use crate::current::Current;
-use crate::pair::{self, Pair, Requirement, Scenario, Spec};
+use crate::pair::{self, Changes, Pair, Requirement, Scenario, Spec};
+pub use crate::pair::{Change, Operation, Summary};
 use crate::revision::Cited;
 pub use crate::revision::{BadId, ReqId};
 use crate::store::{self, Binding, Citations};
@@ -75,9 +76,11 @@ use crate::{Rank, preopen_path, vcs};
 ///
 /// Silence retires nothing, except under a behaviour source configured with
 /// `scope = "whole"`, for the stems its requirement claims cover. The
-/// proposed pair is validated and staged whole, both documents written even
-/// when one is unchanged, bound to the target and the commit it was drafted
-/// over. A proposal equal to the base stages nothing.
+/// proposed pair is validated and compared with the base by record id. When
+/// it adds, changes, or retires a record, it is staged whole, both documents
+/// written even when one is unchanged, bound to the target and the commit it
+/// was drafted over. Otherwise nothing is staged: reordering records alone is
+/// no change. [`SpecifyOutput::changes`] names each operation either way.
 ///
 /// # Errors
 ///
@@ -159,9 +162,13 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
     } = Bound::extract_all(&bound, adapters).await?;
     let empty = Pair::empty();
     let base = held.unwrap_or(&empty);
-    let Drafted { pair, citations } = draft(base, held.is_none(), &extracts, used).await?;
+    let Drafted { pair, mut citations } = draft(base, held.is_none(), &extracts, used).await?;
 
-    let proposal = if pair == *base {
+    // a citation explains a record the proposal changes, and no other: a
+    // redraft can reproduce its base
+    let changes = Changes::between(base, &pair).summary();
+    citations.retain(|id, _| changes.names(id));
+    let proposal = if changes.0.is_empty() {
         tracing::info!(target = %target.name, "the sources change nothing; nothing is staged");
         None
     } else {
@@ -173,6 +180,7 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
         base: binding.commit().map(str::to_owned),
         result: binding.result().map(str::to_owned),
         proposal,
+        changes,
         repositories,
     })
 }
@@ -255,7 +263,9 @@ async fn draft(
 // The requirements the proposed specification states, which a decision
 // may govern: each kept one as the base states it, each drafted one as the
 // claims do.
-fn listed(changes: &[Change<'_>], drafted: &BTreeMap<ReqId, &basis::Basis<'_>>) -> Vec<Listed> {
+fn listed(
+    changes: &[reconcile::Change<'_>], drafted: &BTreeMap<ReqId, &basis::Basis<'_>>,
+) -> Vec<Listed> {
     changes
         .iter()
         .filter_map(|change| match change.class {
@@ -287,7 +297,7 @@ impl Proposed {
     // takes the scenarios `drafts` hold under its id. A scenario stating no
     // evidenced outcome is a gap, added to `unresolved`.
     fn of(
-        changes: &[Change<'_>], drafted: &BTreeMap<ReqId, &basis::Basis<'_>>,
+        changes: &[reconcile::Change<'_>], drafted: &BTreeMap<ReqId, &basis::Basis<'_>>,
         mut drafts: BTreeMap<ReqId, Vec<Scenario>>, unresolved: &mut Vec<String>,
     ) -> Result<Self, Error> {
         let mut proposed = Self {
@@ -511,6 +521,8 @@ pub struct SpecifyOutput {
     /// The id of the staged proposal; absent when the sources change nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proposal: Option<String>,
+    /// Each record the proposal adds, changes, or retires against the base; empty when nothing is staged.
+    pub changes: Summary,
     /// The sources read from a repository, in declaration order, each at the
     /// commit its revision resolved to.
     #[serde(skip_serializing_if = "Vec::is_empty")]

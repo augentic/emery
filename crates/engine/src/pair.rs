@@ -9,7 +9,11 @@
 //! - Markdown is a `Display` projection and is never parsed back.
 //! - `specify` stages the proposed pair; `show spec` and `show design` read
 //!   the pair a target holds.
+//! - [`Changes`] is what a proposed pair adds, changes, or retires against
+//!   the pair it was drafted over; `specify` stages a proposal only when it
+//!   is not empty, and `show amendment` renders it.
 
+mod change;
 mod design;
 mod spec;
 
@@ -24,6 +28,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+pub use self::change::{Change, Changes, Operation, Summary};
 pub use self::design::{Decision, Design};
 pub use self::spec::{Requirement, Scenario, Spec};
 use crate::revision::{AdrId, ReqId};

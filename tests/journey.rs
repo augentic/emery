@@ -182,9 +182,11 @@ impl Journey {
                 &self.repo.seed,
             )
             .await;
-        for id in ["REQ-001", "REQ-002", "ADR-001"] {
-            assert!(run.stdout.contains(id), "A1: missing {id} in summary: {}", run.stdout);
-        }
+        assert!(
+            run.stdout.contains("\n  3 changes: retire REQ-001, change REQ-002, change ADR-001\n"),
+            "A1: the summary names each operation by id: {}",
+            run.stdout
+        );
         let review = self
             .invoke(
                 "A2 review",

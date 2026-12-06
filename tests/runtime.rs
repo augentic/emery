@@ -528,8 +528,8 @@ async fn specify_stored() {
     assert_eq!(
         run.stdout,
         format!(
-            "proposal {proposal} staged for target target\n  base: none, a new target\n  `emery \
-             show amendment` reviews it\n"
+            "proposal {proposal} staged for target target\n  base: none, a new target\n  1 change: \
+             add REQ-001\n  `emery show amendment` reviews it\n"
         )
     );
     assert_eq!(roots.stored_files(), [stored_name(SOURCE)], "the store is read, never written");
@@ -648,6 +648,7 @@ async fn propose_over_pair() {
     let summary: Value = serde_json::from_str(&run.stdout).expect("proposal summary");
     assert_eq!(summary["base"], head, "{summary}");
     assert!(summary["result"].is_null(), "no result branch yet: {summary}");
+    assert_eq!(summary["changes"], serde_json::json!([{"operation": "add", "id": "REQ-006"}]));
     let proposal = summary["proposal"].as_str().expect("staged proposal");
     let container =
         backends.blobstore.get_container(emery_engine::STAGED_CONTAINER.to_owned()).await.unwrap();
@@ -664,6 +665,78 @@ async fn propose_over_pair() {
     assert_eq!(roots.git.head(project), head, "nothing is committed");
     assert_eq!(roots.git.branches(project), ["main", "side"], "no branch is created");
     assert!(!project.join(".emery/vcs/history").exists(), "the history's copy is removed");
+}
+
+// A proposal is reviewed against the commit it was drafted over. Moving the
+// result branch onto another pair changes nothing the review lists; once
+// that commit is pruned from the repository, the review is refused naming
+// it, and never compared with the branch's tip instead.
+#[tokio::test]
+async fn amendment_pinned_base() {
+    let roots = Roots::new();
+    roots.stored(SOURCE, MOCK_SOURCE);
+    let backends = roots.backends().await;
+    roots.checkout_targeted();
+    let project = roots.project.path();
+    let pair = |requirements: &[(u32, &str)]| {
+        roots.project.write(".gitignore", ".emery/\n");
+        roots.project.write("spec/spec.json", pair_spec(requirements));
+        roots.project.write("spec/design.json", PAIR_DESIGN);
+    };
+    pair(&[(1, "greeting.behaviour")]);
+    let base = roots.git.seal(project, "the pair");
+
+    let model = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
+    let run =
+        roots.run(&["--format", "json", "specify", SOURCE, "--config"], &backends, &model).await;
+    assert_ok(&run);
+    model.assert_exhausted();
+    let summary: Value = serde_json::from_str(&run.stdout).expect("proposal summary");
+    assert_eq!(summary["changes"], serde_json::json!([{"operation": "add", "id": "REQ-002"}]));
+    let proposal = summary["proposal"].as_str().expect("staged proposal").to_owned();
+
+    // the result branch moves onto a pair that also states a farewell
+    pair(&[(1, "greeting.behaviour"), (3, "farewell.behaviour")]);
+    let moved = roots.git.seal(project, "a farewell");
+    roots.git.run(project, &["branch", BRANCH, &moved]);
+    let review = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
+    assert_ok(&review);
+    let document = &serde_json::from_str::<Value>(&review.stdout).expect("review")["document"];
+    assert_eq!(document["base"]["commit"], base, "{document}");
+    assert_eq!(
+        document["changes"],
+        serde_json::json!([
+            {"operation": "add", "id": "REQ-002", "new": document["spec"]["requirements"][1]}
+        ]),
+        "compared with the base commit, not with the farewell the branch now holds"
+    );
+
+    // the base commit is rewritten away and pruned
+    roots.git.run(project, &["switch", "--quiet", "--orphan", "rewritten"]);
+    roots.checkout_targeted();
+    pair(&[(1, "greeting.behaviour"), (3, "farewell.behaviour")]);
+    let tip = roots.git.seal(project, "rewritten");
+    roots.git.run(project, &["branch", "--force", BRANCH, &tip]);
+    roots.git.run(project, &["branch", "--delete", "--force", "main"]);
+    roots.git.run(project, &["reflog", "expire", "--expire=now", "--all"]);
+    roots.git.run(project, &["gc", "--quiet", "--prune=now"]);
+    assert!(
+        !roots
+            .git
+            .output(project, &["cat-file", "-e", &format!("{base}^{{commit}}")])
+            .status
+            .success(),
+        "the base commit is gone"
+    );
+
+    let run = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
+    let envelope = refused(&run, 2, "revision-not-found");
+    assert_message(
+        &envelope,
+        &format!("proposal `{proposal}` was drafted over commit `{base}`, which cannot be read"),
+    );
+    assert_hint(&envelope, "run `emery specify` again");
+    assert_ok(&roots.run_idle(&["show", "spec"], &backends).await);
 }
 
 // Once the result branch exists its tip is current, wherever the checkout

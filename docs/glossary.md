@@ -45,7 +45,7 @@ A grammar 10 specification bundle of three JSON documents (`spec.json`, `design.
 
 ### Proposal
 
-The next pair [`emery specify`](reference/cli/specify.md) proposes for a target: both documents whole, staged under `.emery/storage/` outside the target's repository and bound to the target and the commit they were drafted over. Each target has one slot; a run clears the target's earlier proposal before it reads any source, so only the latest run's proposal is ever ready. Its ID is a SHA-256 over the target, the base commit, and both documents. Review it with [`emery show amendment`](reference/cli/show.md#reviewing-a-proposal-emery-show-amendment). Nothing commits it yet.
+The next pair [`emery specify`](reference/cli/specify.md) proposes for a target: both documents whole, staged under `.emery/storage/` outside the target's repository and bound to the target and the commit they were drafted over. Each target has one slot; a run clears the target's earlier proposal before it reads any source, so only the latest run's proposal is ever ready. Its ID is a SHA-256 over the target, the base commit, and both documents. Its changes are derived, never stored: each requirement and decision it adds, changes, or retires against the pair at its base commit, matched by ID. A run whose sources change no record stages nothing. Review it with [`emery show amendment`](reference/cli/show.md#reviewing-a-proposal-emery-show-amendment). Nothing commits it yet.
 
 ### Result branch
 

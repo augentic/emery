@@ -31,7 +31,7 @@ Emery keeps proposed specifications apart from current ones:
 
 ## Proposals (`.emery/storage`)
 
-A proposal holds both documents of the next pair, whole, with the source claims behind each touched record stored alongside them. Review the staged proposal with `emery show amendment`.
+A proposal holds both documents of the next pair, whole, with the source claims behind each record it adds, changes, or retires stored alongside them. Review the staged proposal with `emery show amendment`.
 
 ### One slot per target
 

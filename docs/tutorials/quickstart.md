@@ -117,16 +117,17 @@ Run [`emery specify`](../reference/cli/specify.md) to extract claims from `docs/
 ```text
 proposal <proposal-id> staged for target greeting
   base: none, a new target
+  1 change: add REQ-001
   `emery show amendment` reviews it
 ```
 
-Nothing is committed and no repository is created. The proposal sits in the local staging area (`.emery/storage/`), in the one slot the target `greeting` has. Use the review command printed by `specify`:
+The third line lists each requirement or decision the proposal adds, changes, or retires. A new target starts empty, so everything is an addition. Nothing is committed and no repository is created. The proposal sits in the local staging area (`.emery/storage/`), in the one slot the target `greeting` has. Use the review command printed by `specify`:
 
 ```bash
 "$emery" show amendment
 ```
 
-Check that the proposed greeting matches `docs/greeting.md`: requesting `/greeting` should return `hello`.
+The review opens with a `# Changes` section showing each added record in full, followed by the complete proposed specification and design. Check that the proposed greeting matches `docs/greeting.md`: requesting `/greeting` should return `hello`.
 
 ---
 

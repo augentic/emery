@@ -268,7 +268,10 @@ async fn separate_decision_citations() {
     let mut provider = holding(&[draft], PAIR_SPEC, two_decisions().to_string().as_bytes());
     source(&mut provider, "docs", vec![decision("Return orderCount.")]);
     source(&mut provider, "wiki", vec![decision("Encode events as UTF-8.")]);
-    run(&provider, &["docs", "wiki"]).await;
+    let resp = cli_ok(&provider, &argv(&over_pair(&["docs", "wiki"]))).await;
+    provider.model.assert_exhausted();
+    // ADR-002 governs no requirement: a cross-cutting edit alone is a change
+    assert_changes(&resp.stdout, "2 changes: change ADR-001, change ADR-002");
     let (_, spec, design) = proposal(&provider).await;
     assert_eq!(spec, PAIR_SPEC);
     assert_eq!(parsed(&design)["decisions"][0]["decision"], "Return orderCount.");

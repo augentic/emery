@@ -7,6 +7,7 @@ mod support;
 use emery_engine::STAGED_CONTAINER;
 use emery_engine::vcs::REVISION;
 use omnia_sdk::command::USAGE_EXIT;
+use omnia_wasi_vcs::Error;
 use serde_json::{Value, json};
 use support::provider::{Provider, cli};
 use support::store::{seed, slot, stage};
@@ -33,8 +34,109 @@ const PAIR_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/d
 const PROPOSED_SPEC: &[u8] = include_bytes!("../design/order-export/proposed/spec.json");
 const PROPOSED_DESIGN: &[u8] = include_bytes!("../design/order-export/proposed/design.json");
 
+// The order-export change list as `show amendment` renders it.
+const ORDER_CHANGES: &str = "# Changes
+
+3 changes: retire REQ-001, change REQ-002, change ADR-001
+
+## Retire REQ-001
+
+### Requirement: orders.export-csv
+
+ID: REQ-001
+Route: GET /orders/export/csv
+
+An authorized operator can download their visible orders as CSV.
+
+#### Scenario 1
+
+- **GIVEN** an operator has export permission
+- **WHEN** the operator downloads the CSV export
+- **THEN** they receive their visible orders as CSV
+
+## Change REQ-002
+
+**Before**
+
+### Requirement: orders.export-json
+
+ID: REQ-002
+Route: GET /orders/export/json
+
+An authorized operator can download their visible orders as JSON.
+
+#### Scenario 1
+
+- **GIVEN** an operator has export permission
+- **WHEN** the operator downloads the JSON export
+- **THEN** they receive their visible orders as JSON
+
+**After**
+
+### Requirement: orders.export-json
+
+ID: REQ-002
+Route: GET /orders/export/json
+
+An authorized operator can download their visible orders as JSON and see how many were included.
+
+#### Scenario 1
+
+- **GIVEN** an operator has export permission
+- **WHEN** the operator downloads the JSON export
+- **THEN** they receive their visible orders as JSON
+
+#### Scenario 2
+
+- **GIVEN** an operator has export permission
+- **GIVEN** two orders are visible to them
+- **WHEN** the operator downloads the JSON export
+- **THEN** it contains those two orders and reports a count of 2
+
+#### Scenario 3
+
+- **GIVEN** an operator has export permission
+- **GIVEN** no orders are visible to them
+- **WHEN** the operator downloads the JSON export
+- **THEN** it contains no orders and reports a count of 0
+
+## Change ADR-001
+
+**Before**
+
+### ADR-001: JSON order export response
+
+Requirements: [REQ-002]
+
+#### Context
+
+Clients consume the orders included in a single export.
+
+#### Decision
+
+Return a JSON object with an orders array.
+
+**After**
+
+### ADR-001: JSON order export response
+
+Requirements: [REQ-002]
+
+#### Context
+
+Clients consume the orders included in a single export.
+
+#### Decision
+
+Return a JSON object with an orders array and an integer orderCount alongside it. Set orderCount to the number of entries in that array.
+";
+
 // The files a target's `spec/` holds, by name.
 type Files<'a> = &'a [(&'a str, &'a [u8])];
+
+fn parsed(bytes: &[u8]) -> Value {
+    serde_json::from_slice(bytes).expect("JSON")
+}
 
 // A target whose head holds `files` under `spec/` and no result branch.
 fn holding(files: Files) -> Provider {
@@ -155,6 +257,132 @@ async fn show_amendment() {
         let shown = String::from_utf8_lossy(&response.stdout);
         assert!(shown.contains(own) && !shown.contains(other), "{shown}");
     }
+}
+
+// The order-export proposal is reviewed against the commit it was drafted
+// over: CSV retired with its old route and scenario, JSON changed with its
+// count scenarios, and ADR-001 revised, while the permission rule, which
+// the change leaves alone, appears only in the complete proposed pair. The
+// Markdown renders the same list the JSON carries.
+#[tokio::test]
+async fn amendment_changes() {
+    let provider = holding(&[("spec.json", PAIR_SPEC), ("design.json", PAIR_DESIGN)]);
+    let id =
+        stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+
+    let resp = cli_ok(
+        &provider,
+        &["emery", "--format", "json", "show", "amendment", "--config", PROJECT_CONFIG],
+    )
+    .await;
+
+    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
+    let document = &envelope["document"];
+    let (base_spec, base_design) = (parsed(PAIR_SPEC), parsed(PAIR_DESIGN));
+    let (spec, design) = (parsed(PROPOSED_SPEC), parsed(PROPOSED_DESIGN));
+    assert_eq!(
+        document["changes"],
+        json!([
+            {"operation": "retire", "id": "REQ-001", "old": base_spec["requirements"][0]},
+            {"operation": "change", "id": "REQ-002",
+             "old": base_spec["requirements"][1], "new": spec["requirements"][0]},
+            {"operation": "change", "id": "ADR-001",
+             "old": base_design["decisions"][0], "new": design["decisions"][0]},
+        ]),
+        "{envelope}"
+    );
+    let changes = &document["changes"];
+    assert_eq!(
+        changes[0]["old"]["trigger"],
+        json!({"http": {"method": "GET", "path": "/orders/export/csv"}})
+    );
+    assert_eq!(
+        changes[0]["old"]["scenarios"][0]["then"],
+        "they receive their visible orders as CSV"
+    );
+    let counts: Vec<&Value> = changes[1]["new"]["scenarios"]
+        .as_array()
+        .expect("scenarios")
+        .iter()
+        .map(|s| &s["then"])
+        .collect();
+    assert!(
+        counts.contains(&&json!("it contains those two orders and reports a count of 2")),
+        "{counts:?}"
+    );
+    assert!(
+        counts.contains(&&json!("it contains no orders and reports a count of 0")),
+        "{counts:?}"
+    );
+    assert_eq!(document["spec"], spec, "REQ-003 stands in the complete proposed pair");
+    assert_eq!(document["design"], design);
+    assert_eq!(document["base"], json!({"commit": HEAD, "result": null}), "{envelope}");
+
+    let calls = provider.vcs.calls();
+    assert!(
+        calls.contains(&format!("add . {REVISION} {HEAD}")),
+        "read at the pinned commit: {calls:?}"
+    );
+    // opening a working copy reads its head; the branch read is what would
+    // find a later commit, and `amendment_pinned_base` in `tests/runtime.rs`
+    // moves the branch under real Git
+    assert!(
+        !calls.iter().any(|call| call.starts_with("labelled ")),
+        "the review never reads where the result branch stands now: {calls:?}"
+    );
+    let cuts: Vec<&String> = calls.iter().filter(|call| call.starts_with("add ")).collect();
+    assert_eq!(cuts, [&format!("add . {REVISION} {HEAD}")], "one read, at the pin");
+
+    let resp = cli_ok(&provider, &["emery", "show", "amendment", "--config", PROJECT_CONFIG]).await;
+    let shown = String::from_utf8_lossy(&resp.stdout);
+    let expected = format!(
+        "---\nemery: 11\nproposal: {id}\ntarget: {TARGET}\nbase: {HEAD}\n---\n\n{ORDER_CHANGES}\n# Specification\n"
+    );
+    assert!(shown.starts_with(&expected), "expected:\n{expected}\nshown:\n{shown}");
+    assert!(shown.contains("\n# Design\n"), "{shown}");
+    assert_eq!(envelope["body"], *shown, "the JSON body is the text output");
+}
+
+// Once the target repository no longer holds the commit a proposal was
+// drafted over, the review is refused naming that commit, with no fallback
+// to where the repository stands now.
+#[tokio::test]
+async fn amendment_base_unavailable() {
+    let provider = holding(&[("spec.json", PAIR_SPEC), ("design.json", PAIR_DESIGN)]);
+    let id =
+        stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    provider.vcs.adds.script(REVISION, Err(Error::NotFound(HEAD.to_owned())));
+
+    let envelope = fail(
+        &provider,
+        &["emery", "show", "amendment", "--config", PROJECT_CONFIG],
+        2,
+        "revision-not-found",
+    )
+    .await;
+
+    let message = envelope["message"].as_str().expect("a message");
+    assert!(
+        message.starts_with(&format!(
+            "proposal `{id}` was drafted over commit `{HEAD}`, which cannot be read: "
+        )),
+        "{envelope}"
+    );
+    assert!(
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("run `emery specify` again")),
+        "{envelope}"
+    );
+    let calls = provider.vcs.calls();
+    assert!(
+        !calls.iter().any(|call| call.starts_with("labelled ")),
+        "the result branch is not read in its place: {calls:?}"
+    );
+    assert_eq!(
+        calls.iter().filter(|call| call.starts_with("add ")).count(),
+        1,
+        "no other commit is cut in its place: {calls:?}"
+    );
+    provider.vcs.assert_exhausted();
 }
 
 // `show amendment` reads the target's own slot: nothing staged for it, or a
