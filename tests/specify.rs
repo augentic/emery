@@ -180,6 +180,23 @@ async fn citations(provider: &Provider, record: &str) -> Vec<String> {
         .collect()
 }
 
+// The summary line a `specify` run's text output states its changes in.
+fn assert_changes(stdout: &[u8], line: &str) {
+    let stdout = String::from_utf8_lossy(stdout);
+    assert!(stdout.contains(&format!("\n  {line}\n")), "expected `{line}` in:\n{stdout}");
+}
+
+// The change list `show amendment` reviews for the project target.
+async fn reviewed(provider: &Provider) -> Value {
+    let resp = cli_ok(
+        provider,
+        &["emery", "--format", "json", "show", "amendment", "--config", PROJECT_CONFIG],
+    )
+    .await;
+    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
+    envelope["document"]["changes"].clone()
+}
+
 fn assert_message(envelope: &Value, fragment: &str) {
     let message = envelope["message"].as_str().unwrap_or("");
     assert!(message.contains(fragment), "expected `{fragment}` in: {envelope}");
@@ -228,7 +245,8 @@ async fn bootstrap() {
     assert_eq!(
         summary,
         format!(
-            "proposal {id} staged for target {TARGET}\n  base: none, a new target\n  `{review}` reviews it\n"
+            "proposal {id} staged for target {TARGET}\n  base: none, a new target\n  1 change: add \
+             REQ-001\n  `{review}` reviews it\n"
         )
     );
     assert_eq!(citations(&provider, "REQ-001").await, ["source:greeting.behaviour"]);
@@ -332,7 +350,11 @@ async fn order_export() {
     assert_eq!(String::from_utf8_lossy(&design), String::from_utf8_lossy(PROPOSED_DESIGN));
     let stdout = String::from_utf8_lossy(&resp.stdout);
     assert!(
-        stdout.contains(&format!("  base {} (emery/{TARGET} not created yet)\n", &HEAD[..8])),
+        stdout.contains(&format!(
+            "  base {} (emery/{TARGET} not created yet)\n  3 changes: retire REQ-001, change \
+             REQ-002, change ADR-001\n",
+            &HEAD[..8]
+        )),
         "{stdout}"
     );
     assert_eq!(citations(&provider, "REQ-001").await, ["intent:orders.export-csv"]);
@@ -361,11 +383,12 @@ async fn decision_only() {
         )])),
     );
 
-    cli_ok(&provider, &argv(&over_pair(&["design-note"]))).await;
+    let resp = cli_ok(&provider, &argv(&over_pair(&["design-note"]))).await;
 
     let (_, spec, design) = proposal(&provider).await;
     assert_eq!(spec, PAIR_SPEC, "the specification is the base's");
     assert_eq!(design, PROPOSED_DESIGN, "the decision is revised under ADR-001");
+    assert_changes(&resp.stdout, "1 change: change ADR-001");
     provider.model.assert_exhausted();
 }
 
@@ -402,10 +425,20 @@ async fn retired_to_empty() {
             retire("orders.export-permission", "Retire the export permission."),
         ])),
     );
-    cli_ok(&provider, &argv(&over_pair(&["intent"]))).await;
+    let resp = cli_ok(&provider, &argv(&over_pair(&["intent"]))).await;
     let (_, spec, design) = proposal(&provider).await;
     assert_eq!(String::from_utf8_lossy(&spec), "{\n  \"emery\": 11,\n  \"requirements\": []\n}\n");
     assert_eq!(String::from_utf8_lossy(&design), EMPTY_DESIGN);
+    assert_changes(
+        &resp.stdout,
+        "4 changes: retire REQ-001, retire REQ-002, retire REQ-003, retire ADR-001",
+    );
+    let changes = reviewed(&provider).await;
+    let base = parsed(PAIR_SPEC);
+    assert_eq!(
+        changes[2],
+        json!({"operation": "retire", "id": "REQ-003", "old": base["requirements"][2]})
+    );
     provider.model.assert_exhausted();
 }
 
@@ -484,10 +517,17 @@ async fn criterion_only() {
         )])),
     );
 
-    cli_ok(&provider, &argv(&over_pair(&["docs"]))).await;
+    let resp = cli_ok(&provider, &argv(&over_pair(&["docs"]))).await;
 
     let (_, spec, design) = proposal(&provider).await;
     let spec = parsed(&spec);
+    assert_changes(&resp.stdout, "1 change: change REQ-003");
+    assert_eq!(
+        reviewed(&provider).await,
+        json!([{"operation": "change", "id": "REQ-003",
+                "old": base["requirements"][2], "new": spec["requirements"][2]}]),
+        "the scenario-only edit, its statement the same on both sides"
+    );
     assert_eq!(spec["requirements"][0], base["requirements"][0], "the ancestor is untouched");
     assert_eq!(spec["requirements"][1], base["requirements"][1], "REQ-002 is the base's");
     let changed = &spec["requirements"][2];
@@ -503,6 +543,76 @@ async fn criterion_only() {
         citations(&provider, "REQ-003").await,
         ["docs:orders.export-permission.denied"],
         "the criterion explains the change"
+    );
+    provider.model.assert_exhausted();
+}
+
+// A reworded statement whose scenarios stand as they were is still a
+// change, listed with the record whole on both sides.
+#[tokio::test]
+async fn editorial_statement() {
+    let answer = r#"{"requirements": [{"subject": "orders.export-permission", "scenarios": [
+        {"given": ["an operator does not have export permission"],
+         "when": "the operator requests an order export",
+         "then": "the request is denied without disclosing any orders"}]}]}"#;
+    let reworded = "Only an operator holding export permission may download an order export.";
+    let mut provider = holding(&[answer], PAIR_SPEC, PAIR_DESIGN);
+    provider.source.evidence.insert(
+        "docs".to_owned(),
+        Ok(evidence(vec![requirement("orders.export-permission", reworded)])),
+    );
+
+    let resp = cli_ok(&provider, &argv(&over_pair(&["docs"]))).await;
+
+    assert_changes(&resp.stdout, "1 change: change REQ-003");
+    let base = parsed(PAIR_SPEC)["requirements"][2].clone();
+    let mut new = base.clone();
+    new["statement"] = json!(reworded);
+    assert_eq!(
+        reviewed(&provider).await,
+        json!([{"operation": "change", "id": "REQ-003", "old": base, "new": new}])
+    );
+    provider.model.assert_exhausted();
+}
+
+// A criterion whose redraft reproduces its requirement's standing scenario
+// changes nothing there, so the review cites only the decision the change
+// revises, not the requirement the criterion covered.
+#[tokio::test]
+async fn citations_follow_changes() {
+    let restated = r#"{"requirements": [{"subject": "orders.export-permission", "scenarios": [
+        {"given": ["an operator does not have export permission"],
+         "when": "the operator requests an order export",
+         "then": "the request is denied without disclosing any orders"}]}]}"#;
+    let mut base = parsed(PAIR_SPEC);
+    base["requirements"][0]["subject"] = json!("orders");
+    let mut provider =
+        holding(&[restated, ORDER_DECISION], base.to_string().as_bytes(), PAIR_DESIGN);
+    provider.source.evidence.insert(
+        "docs".to_owned(),
+        Ok(evidence(vec![criterion(
+            "orders.export-permission.denied",
+            "A denied request discloses no orders.",
+        )])),
+    );
+    provider.source.evidence.insert(
+        "design-note".to_owned(),
+        Ok(evidence(vec![decision(
+            "Return the count as an integer named orderCount alongside orders.",
+        )])),
+    );
+
+    let resp = cli_ok(&provider, &argv(&over_pair(&["docs", "design-note"]))).await;
+
+    assert_changes(&resp.stdout, "1 change: change ADR-001");
+    let (record, spec, _) = proposal(&provider).await;
+    assert_eq!(parsed(&spec), base, "the redraft reproduced the specification");
+    let id = record["id"].as_str().expect("a proposal id");
+    let cited = parsed(&staged_document(&provider.storage, id, "citations.json").await);
+    assert_eq!(
+        cited.as_object().map(|records| records.keys().collect::<Vec<_>>()),
+        Some(vec![&"ADR-001".to_owned()]),
+        "{cited}"
     );
     provider.model.assert_exhausted();
 }
@@ -545,7 +655,7 @@ async fn whole_scope() {
         String::from_utf8_lossy(&resp.stdout),
         format!(
             "nothing staged for target {TARGET}: the sources change nothing\n  base {} (emery/{TARGET} \
-             not created yet)\n  nothing is ready to build\n",
+             not created yet)\n  0 changes\n  nothing is ready to build\n",
             &HEAD[..8]
         )
     );

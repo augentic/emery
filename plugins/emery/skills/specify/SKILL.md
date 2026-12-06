@@ -45,7 +45,7 @@ Specify dispatches model judgment and can take a while on large workspaces. Trac
 
 ## Relay
 
-- Surface the CLI output verbatim. It names the target, the base commit (`base: none, a new target` before any), and the proposal ID, or says the sources change nothing and nothing is staged.
+- Surface the CLI output verbatim. It names the target, the base commit (`base: none, a new target` before any), each requirement or decision the proposal adds, changes, or retires by ID (`3 changes: retire REQ-001, change REQ-002, change ADR-001`), and the proposal ID, or says the sources change nothing (`0 changes`) and nothing is staged. `emery show amendment` shows each listed record whole, old and new.
 - Offer the review command printed by `emery specify`; preserve its `--config` argument so `emery show amendment` reads the same target's proposal. Never read or edit `.emery/storage` state by hand, and never edit `spec/` in the target repository.
 - On non-zero exit, surface the structured error and stop — never hand-roll spec documents:
   - `proposal-unresolved` lists everything the sources leave open: each conflict between sources tied at the top rank, with their statements and ranks; each claim that could revise or withdraw two records; and each scenario no source evidences an outcome for. Relay the list and the hint — correct a source, or change a source's `rank` — and let the operator decide. Nothing is staged, the earlier proposal included.

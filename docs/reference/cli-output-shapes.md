@@ -87,7 +87,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `spec-rewritten` | `1` | `build` | A build or verification step modified files under root-level `spec/`. |
 | `spec-not-generated` | `2` | `build`, `show` | The target is new: its repository is absent or has no commit. The message names a proposal staged for it. |
 | `nothing-staged` | `2` | `show amendment` | No proposal is staged for the target. |
-| `revision-not-found` | `2` | `specify`, `build`, `show` | Remote Git repository URL or `revision` ref could not be found. |
+| `revision-not-found` | `2` | `specify`, `build`, `show` | Remote Git repository URL or `revision` ref could not be found, or (`show amendment`) the target repository no longer holds the commit the proposal was drafted over, which the message names. |
 
 ---
 
@@ -142,6 +142,11 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
   "base": "9f8e7d6c…",
   "result": "9f8e7d6c…",
   "proposal": "2c9f41d0…",
+  "changes": [
+    { "operation": "retire", "id": "REQ-001" },
+    { "operation": "change", "id": "REQ-002" },
+    { "operation": "change", "id": "ADR-001" }
+  ],
   "repositories": [
     { "source": "upstream-api", "repository": "https://github.com/acme/api.git", "revision": "v2.3.0", "commit": "4e5f6a7b…" }
   ]
@@ -155,6 +160,7 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | `base` | `string` | Optional | The commit the proposal was drafted over. Omitted for a new target with no commit. |
 | `result` | `string` | Optional | Where the result branch stood. Omitted before the branch exists. |
 | `proposal` | `string` | Optional | The staged proposal's ID: a SHA-256 over the target, the base commit, and both documents. Omitted when the sources change nothing and nothing is staged. |
+| `changes` | `{ operation, id }[]` | Always | Each record the proposal adds, changes, or retires against the base, compared by ID: `operation` is `add`, `change`, or `retire`, and `id` is `REQ-NNN` or `ADR-NNN`. Requirements come first, then decisions, each in ID order. Empty when nothing is staged. |
 | `repositories` | `object[]` | Optional | Remote Git sources read (`{ source, repository, revision, commit }`). Omitted when empty. |
 
 ---
@@ -264,7 +270,36 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 
 ### `emery show <spec|design|plan|schedule|amendment>`
 
-`show amendment` reads the proposal staged for the selected target, or fails with `nothing-staged`. The following schemas describe **current** documents and schedules, not the proposal review.
+`show amendment` reads the proposal staged for the selected target, or fails with `nothing-staged`, and compares it with the pair at the commit it was drafted over:
+
+```json
+{
+  "revision": "2c9f41d0…",
+  "body": "---\nemery: 11\nproposal: 2c9f41d0…\ntarget: shop\nbase: 9f8e7d6c…\n---\n\n# Changes\n\n3 changes: retire REQ-001, change REQ-002, change ADR-001\n…",
+  "document": {
+    "target": "shop",
+    "base": { "commit": "9f8e7d6c…", "result": null },
+    "changes": [
+      { "operation": "retire", "id": "REQ-001", "old": { "id": "REQ-001", "subject": "orders.export-csv", "…": "…" } },
+      { "operation": "change", "id": "REQ-002", "old": { "…": "…" }, "new": { "…": "…" } },
+      { "operation": "change", "id": "ADR-001", "old": { "…": "…" }, "new": { "…": "…" } }
+    ],
+    "spec": { "emery": 11, "requirements": ["…"] },
+    "design": { "emery": 11, "decisions": ["…"] },
+    "citations": { "REQ-001": [{ "source": "intent", "claim": "orders.export-csv", "path": null }] }
+  }
+}
+```
+
+| `document` field | Type | Description |
+| --- | --- | --- |
+| `target` | `string` | The target the proposal is for. |
+| `base` | `{ commit, result }` | The commit the proposal was drafted over (`null` for a new target) and where the result branch stood (`null` before it existed). |
+| `changes` | `object[]` | One entry per record added, changed, or retired: `operation` (`add`, `change`, `retire`), `id`, `old` (the grammar 11 record at the base commit; absent for `add`), and `new` (the proposed record; absent for `retire`). Requirements come first, then decisions, each in ID order. |
+| `spec`, `design` | `object` | The complete proposed documents, as staged. |
+| `citations` | `object` | The source claims that explain each record in `changes`, by record ID, and no other record. They explain; they bind nothing. |
+
+The following schemas describe **current** documents and schedules, not the proposal review.
 
 ```json
 {

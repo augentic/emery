@@ -82,7 +82,7 @@ The run is refused and nothing is staged when the sources leave the proposal unr
 
 Correct the named sources, or change a source's `rank`, and run `emery specify` again. A withdrawal that matches no standing requirement or decision is `retire-unmatched`.
 
-A run whose proposal equals the base stages nothing and says nothing is ready to build.
+The proposed pair is compared with the base by record ID: each requirement or decision only the proposal holds is an `add`, each both hold differently a `change`, and each only the base holds a `retire`. A record both hold equal is no change, and neither is reordering records. The summary names every operation by ID. A run with no operations stages nothing and says nothing is ready to build; the target's earlier proposal stays cleared.
 
 This is the CLI command invoked by the [`/emery:specify`](../../../plugins/emery/skills/specify/SKILL.md) Cursor skill.
 
@@ -141,6 +141,7 @@ When `--format json` is passed, `emery specify` writes a single JSON object to `
 | `base` | `string` | When the target has a commit | The commit the proposal was drafted over. |
 | `result` | `string` | When the result branch exists | Where the result branch stood. |
 | `proposal` | `string` | When something is staged | The staged proposal's ID: a SHA-256 over the target, the base, and both documents. |
+| `changes` | `object[]` | Always | Each record the proposal adds, changes, or retires (`{ operation, id }`, `operation` being `add`, `change`, or `retire`): requirements, then decisions, each in ID order. Empty when nothing is staged. |
 | `repositories` | `object[]` | When at least one source uses `repository` | Resolved Git commits for remote sources (`{ source, repository, revision, commit }`). |
 
 ---
@@ -150,11 +151,12 @@ When `--format json` is passed, `emery specify` writes a single JSON object to `
 ```text
 proposal 2c9f41d0… staged for target shop
   base 9f8e7d6c on emery/shop
+  3 changes: retire REQ-001, change REQ-002, change ADR-001
   upstream-api read from https://github.com/acme/api.git at v2.3.0: 4e5f6a7b…
-  `emery show amendment` reviews it
+  `emery show amendment --config changes/csv.toml` reviews it
 ```
 
-A new target reads `  base: none, a new target`; a target with no result branch yet reads `  base <commit8> (emery/<target> not created yet)`. A run that changes nothing reads `nothing staged for target <target>: the sources change nothing` and ends `  nothing is ready to build`.
+A new target reads `  base: none, a new target`; a target with no result branch yet reads `  base <commit8> (emery/<target> not created yet)`. The review command carries the run's `--config` when it named a file other than `emery.toml`. A run that changes nothing reads `nothing staged for target <target>: the sources change nothing`, then `  0 changes`, and ends `  nothing is ready to build`.
 
 ---
 

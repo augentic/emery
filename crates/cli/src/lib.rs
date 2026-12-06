@@ -20,7 +20,7 @@ use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 use emery_engine::build::{BuildInput, BuildOutput, build};
 use emery_engine::is_retryable;
-use emery_engine::show::{Artifact, ShowInput, ShowOutput, show};
+use emery_engine::show::{Artifact, PROPOSAL_BASE, ShowInput, ShowOutput, show};
 use emery_engine::specify::{SpecifyInput, SpecifyOutput, specify};
 use omnia_sdk::command::{Format, Render, Response, Shell, Verbosity, completions};
 use omnia_sdk::{Error, Handlers, Router};
@@ -440,6 +440,9 @@ impl Invoked {
             "base-not-sealed" => Self::unsealed_hint(error.description()),
             "revision-not-found" if error.description().ends_with("has no `origin/HEAD`") => {
                 "check that the remote has a default branch with a commit; for a new specification omit `repository` from `[target]`"
+            }
+            "revision-not-found" if error.description().contains(PROPOSAL_BASE) => {
+                "the target repository no longer holds the commit the proposal was drafted over; run `emery specify` again to propose against what is current"
             }
             "revision-not-found" => {
                 "check `repository` and `revision` in `emery.toml`, or remove `.emery/vcs/repos/<name>` if the URL changed"

@@ -103,11 +103,7 @@ impl Current {
             return Ok(current);
         };
 
-        // what the commit holds
-        let copy = WorkingCopy::cut(&repo.path(), REVISION, &commit).await?;
-        let base = classify(copy.path(), &commit);
-        copy.remove().await?;
-        current.base = base?;
+        current.base = Base::at(repo, &commit).await?;
         current.commit = Some(commit);
         tracing::info!(
             target = %current.target,
@@ -216,6 +212,16 @@ impl Current {
 }
 
 impl Base {
+    // What `commit` of `repo` holds under `spec/`, read in a working copy of
+    // its own and removed once read, whatever any branch names now. Refuses
+    // what `classify` refuses.
+    pub async fn at(repo: &BuildRepo, commit: &str) -> Result<Self, Error> {
+        let copy = WorkingCopy::cut(&repo.path(), REVISION, commit).await?;
+        let base = classify(copy.path(), commit);
+        copy.remove().await?;
+        base
+    }
+
     const fn noun(&self) -> &'static str {
         match self {
             Self::New => "new",

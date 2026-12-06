@@ -60,6 +60,10 @@ Use the review command printed by `emery specify`. With `--config changes.toml`,
 
 Only that target's proposal is eligible. If nothing is staged for it, the command fails with `nothing-staged`, even if another target has a proposal. Review does not change what is current.
 
+The review compares the proposal with the pair at the commit it was drafted over, matching requirements and decisions by ID. That commit is read even after the result branch moves, so the same proposal always shows the same changes. A proposal for a new target is compared with an empty pair. If the target repository no longer holds that commit, the review fails with `revision-not-found`, naming it; it is never compared with a later commit instead.
+
+The Markdown opens with front matter naming the proposal, the target, and the base commit. A `# Changes` section follows: the summary line `emery specify` printed, then one `##` section per operation. `## Add <ID>` shows the new record, `## Retire <ID>` the old one, and `## Change <ID>` both, under **Before** and **After**. Each record sits one level below its section: a requirement as `emery show spec` renders it (`### Requirement:`), a decision as `### ADR-NNN:` with its context and decision under `####`. The complete proposed `# Specification` and `# Design` follow for reference.
+
 ### Output behaviour and front matter
 
 In default `text` mode, `emery show` writes **only** the Markdown document to `stdout` with no status prefix line, so you can redirect it cleanly to a file (`emery show spec > spec.md`).
@@ -98,6 +102,8 @@ For the current `spec`, `design`, `plan`, or `schedule`, `--format json` writes 
 | `body` | `string` | Complete Markdown projection (identical to `text` mode output). |
 | `document` | `object` | The underlying typed JSON document (`Spec`, `Design`, `Plan`, or `Schedule`). |
 
+For `amendment`, `revision` is the proposal ID and `document` holds `target`, `base` (`{ commit, result }`), `changes`, the complete proposed `spec` and `design`, and `citations`, the source claims behind each record in `changes`. Each entry of `changes` is `{ operation, id, old, new }`: `old` is the record as the base commit holds it (absent for an `add`), and `new` the record as proposed (absent for a `retire`). Requirements come first, then decisions, each in ID order.
+
 ---
 
 ## Errors and recovery
@@ -108,6 +114,7 @@ For the current `spec`, `design`, `plan`, or `schedule`, `--format json` writes 
 | `spec-not-generated` | `2` | The target repository is absent or has no commit; the message names a proposal staged for it. | Review a staged proposal with `emery show amendment`. |
 | `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
 | `nothing-staged` | `2` | `emery show amendment` was run with no proposal staged for the target. | Run `emery specify` first. |
+| `revision-not-found` | `2` | `emery show amendment`: the target repository no longer holds the commit the proposal was drafted over, which the message names. Otherwise, the target `repository` URL could not be found. | Run `emery specify` again to propose against what is current; otherwise check `repository` in `emery.toml`. |
 | `spec-mismatch` | `1` | Grammar 10 documents at the target's commit were edited by hand or have unresolved merge conflicts. | Keep one line's `spec/` whole (`git checkout <branch> -- spec/`) on a branch you own, then select that commit. |
 | `spec-incomplete` / `spec-malformed` / `spec-unsupported` / `spec-ambiguous` | `1` | The target's `spec/` holds one pair document alone, a broken record, another grammar, or something beside the pair. | Fix what the message names on a branch you own, then select that commit. |
 | `bad_request` | `1` | `plan` or `schedule` was asked of a grammar 11 pair, which has none. | Use `emery show spec` or `emery show design`. |

@@ -38,6 +38,7 @@ impl SpecifyOutput {
             }
             (None, _) => writeln!(w, "  base: none, a new target")?,
         }
+        writeln!(w, "  {}", self.changes)?;
         repositories(&self.repositories, w)?;
         if self.proposal.is_some() {
             writeln!(w, "  `{review}` reviews it")

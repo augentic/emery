@@ -45,10 +45,27 @@ impl Decision {
     }
 }
 
+impl Decision {
+    // The decision one heading level below its place in a design, for a
+    // section that holds it: `### ADR-NNN: title`, then `#### Context`.
+    pub fn nested(&self) -> impl Display + '_ {
+        fmt::from_fn(|f| self.write(f, 3))
+    }
+
+    fn write(&self, f: &mut Formatter<'_>, level: usize) -> fmt::Result {
+        let (heading, section) = ("#".repeat(level), "#".repeat(level + 1));
+        write!(f, "{heading} {}: {}\n\n", self.id, self.title)?;
+        revision::write_list(f, REQUIREMENTS, &self.requirements)?;
+        write!(
+            f,
+            "\n\n{section} Context\n\n{}\n\n{section} Decision\n\n{}",
+            self.context, self.decision
+        )
+    }
+}
+
 impl Display for Decision {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "## {}: {}\n\n", self.id, self.title)?;
-        revision::write_list(f, REQUIREMENTS, &self.requirements)?;
-        write!(f, "\n\n### Context\n\n{}\n\n### Decision\n\n{}", self.context, self.decision)
+        self.write(f, 2)
     }
 }
