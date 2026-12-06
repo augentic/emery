@@ -2,7 +2,7 @@
 
 **Status: proposal, not the released CLI.** Emery becomes an [Agent Client Protocol](https://agentclientprotocol.com) (ACP) coding agent. An editor starts `emery acp` and hosts it in a thread of its own, as it hosts any other agent. It is **an agent for one job**: changing an Omnia app and its specification together, by [RFC 0001](0001-amendment-first-builds.md)'s rules. It is not a general-purpose coding agent. It gains no chat loop, no tool set and no context management. The command line stays: the agent and the CLI are two transports over one engine.
 
-This assumes RFC 0001's two commands ([#425](https://github.com/augentic/emery/issues/425)). Zed is the first client; nothing here is specific to it.
+The dedicated agent assumes RFC 0001's two commands ([#425](https://github.com/augentic/emery/issues/425)). Zed is its first client. [Using Emery from Delta](#using-emery-from-delta) need not depend on that agent: the choice is who receives the operator's turn first.
 
 ## What kind of agent
 
@@ -16,9 +16,25 @@ This assumes RFC 0001's two commands ([#425](https://github.com/augentic/emery/i
 
 It declines the rest: answering general questions, making ad-hoc edits, running commands for the operator, and using tools the editor offers.
 
+## Using Emery from Delta
+
+Delta can supply thread context to Emery and show its results without speaking ACP on either side. That is different from placing Emery between Delta's composer and Delta's own agent so it can intercept a command. In Delta 0.31.2, [the ACP client supports Claude Agent, not custom agent commands](https://delta.dev/docs/agents/claude-agent#limitations). The Delta CLI can message a thread's agent, but exposes no documented ACP endpoint for that agent. A `Delta → Emery → Delta` ACP route is therefore not a deployment option for this version.
+
+| Who receives the turn? | How an Emery command runs | When to choose it |
+| --- | --- | --- |
+| **Emery, through a Delta CLI plugin** | The [native companion](../docs/how-to/review-in-delta.md), `emery-delta`, takes an explicit invocation, checks the thread and its checkouts, runs the local `emery show amendment` and records the result in the thread. | The checkout is local and the operator wants a shared record. No ACP host is required. A handoff to a Delta agent is separate work. |
+| **Delta's agent, with skills or MCP tools** | A [skill](https://delta.dev/docs/agents/skills) tells the agent how to invoke the local CLI. An [MCP server](https://delta.dev/docs/agents/mcp) could instead offer typed operations such as `emery_show_amendment` and `emery_build`. | The operator wants to ask for Emery work in an ordinary Delta conversation. The agent chooses or follows the tool call; neither mechanism intercepts the prompt. Delta supports remote HTTPS MCP servers, not local stdio servers. A service must identify the repository and revision and have access to the corresponding Emery state; it does not inherit the thread's checkout. |
+| **An ACP router, before a general agent** | In a client that can launch a custom ACP agent, a wrapper handles `/emery …` in code and forwards other prompts to a downstream ACP agent. | The command must run without a model interpreting it, and ordinary conversation must still work in the same session. This is not the dedicated `emery acp` mode below, where plain text is an Emery intent. |
+
+**First Delta experiment: the CLI plugin.** With an amendment already staged, invoke the companion for `show amendment` in the selected project checkout. Have it run `emery show amendment --format json` and record the target's amendment or recovery error using the [CLI output contract](../docs/reference/cli-output-shapes.md). This proves checkout selection and result delivery with today's CLI, without starting a build or waiting for RFC 0001. The companion belongs outside the engine guest: it needs to run the two CLIs, not extract evidence or implement build tasks as a Wasm adapter.
+
+The [Delta plugin contract](https://delta.dev/docs/cli/build-a-plugin) separates observing, recording and asking an agent to act. `delta thread watch` supplies context; `delta thread append` records activity but does not execute it. If a workflow needs a Delta agent's answer, explicitly hand the question to a separate worker thread with `delta thread send --from <emery-thread> <worker-thread>`. Reconnecting a watch must not re-run a command from its snapshot. Check that reconnecting after the experiment neither invokes Emery again nor duplicates its recorded result.
+
+If interception is the requirement, test the router instead: `/emery show amendment` must reach Emery exactly once and never reach the downstream agent; an ordinary question and its permission requests and cancellation must pass through without Emery treating the question as an intent. One wrapper suffices for that experiment. The [ACP conductor](https://agentclientprotocol.github.io/rust-sdk/conductor.html) is an option if multiple independent proxies later need to compose. Neither routing commands nor recording their results replaces the model worker inside `specify` or `build`.
+
 ## The operator's thread
 
-One entry in the editor's settings registers the agent. In Zed:
+For the dedicated agent, one entry in the editor's settings registers Emery. In Zed:
 
 ```json
 {
@@ -127,7 +143,7 @@ The planned skills ([#431](https://github.com/augentic/emery/issues/431)) are un
 
 ## Rollout and evidence
 
-This lands after [#425](https://github.com/augentic/emery/issues/425).
+The dedicated ACP agent lands after [#425](https://github.com/augentic/emery/issues/425). Its checks are independent of the Delta CLI plugin experiment above.
 
 1. **Can the guest hold the conversation?** Build the smallest `emery acp`: it answers `initialize` and `session/new`, runs `/show spec`, and ends a slow turn `cancelled` when the cancel arrives mid-run. If reading stdin beside a running operation does not work in the guest, stop: the verb then needs a host-side hook in Omnia, and this section is rewritten.
 2. **Does the engine report its stages?** Add the stage records and have the CLI log them. Its output and exit codes do not change.
