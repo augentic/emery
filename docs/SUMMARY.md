@@ -16,7 +16,6 @@
 - [Configure local, inline, and remote Git sources](how-to/configure-sources.md)
 - [Set authority ranks and resolve source conflicts](how-to/resolve-conflicts.md)
 - [Retire requirements and decisions](how-to/retire-requirements.md)
-- [Review a staged amendment in Delta](how-to/review-in-delta.md)
 - [Install, pin, and vendor Wasm adapters](how-to/manage-adapters.md)
 - [Author a custom source or target adapter](how-to/author-an-adapter.md)
 
