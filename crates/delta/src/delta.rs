@@ -58,13 +58,9 @@ impl<'a> Delta<'a> {
         Ok(())
     }
 
-    pub async fn check_binding(&self, binding: &Binding) -> Result<()> {
+    pub async fn contains(&self, binding: &Binding) -> Result<bool> {
         let status = Status::get(self.selector, self.id).await?;
-        ensure!(
-            status.thread_id == self.thread && status.contains(binding)?,
-            "selected checkout is no longer bound to this worktree in the destination thread"
-        );
-        Ok(())
+        Ok(status.thread_id == self.thread && status.contains(binding)?)
     }
 
     pub async fn append(&self, line: &str) -> Result<Delivery> {

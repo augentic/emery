@@ -101,6 +101,16 @@ fn lost_receipt() {
 }
 
 #[test]
+fn interrupted_before_send() {
+    let case = Case::new();
+    assert!(case.invoke(SHOW, "unavailable-after-read", 1).contains("resume"));
+    assert!(!case.path("appends").exists());
+    case.invoke(&["resume"], "normal", 0);
+    assert_eq!(case.result()["update"]["content"][0]["text"], "review for first");
+    assert_eq!(fs::read_to_string(case.path("calls")).unwrap(), "first\n");
+}
+
+#[test]
 fn rebound_before_resume() {
     let case = Case::new();
     case.invoke(SHOW, "lost", 1);

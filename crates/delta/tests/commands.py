@@ -32,6 +32,7 @@ if Path(sys.argv[0]).name == "emery":
         print("tracing line {not an envelope}", file=sys.stderr)
         print(json.dumps({"error": "nothing-staged", "message": "no proposal",
                           "hint": "run specify", "exit-code": 2}, indent=2), file=sys.stderr)
+        print("runtime stopped {after the envelope}", file=sys.stderr)
         sys.exit(2)
     if scenario in ("takeover", "detached-during-read"):
         signal.pause()
@@ -56,9 +57,10 @@ producer = dict(source="emery-delta", external_id=external, next_sequence=2 if p
 checkouts = ["first", "second"] if scenario == "multiple" else ["second" if scenario == "wrong-path" else "first"]
 if verb == "status":
     replaced = scenario == "replaced" or (scenario == "rebound-after-read" and (root / "calls").exists())
+    unavailable = scenario == "no-checkouts" or (scenario == "unavailable-after-read" and (root / "calls").exists())
     emit(operation="status", thread_id="canonical", producer=producer,
          access={"state": "local_only" if scenario == "denied" else "granted"},
-         worktrees={"status": "unavailable"} if scenario == "no-checkouts" else {"status": "available", "items": [
+         worktrees={"status": "unavailable"} if unavailable else {"status": "available", "items": [
              {"reference": "replacement" if replaced else c, "checkouts": [
                  {"directory": str(root / c), "state": "attached", "active": True}]}
              for c in checkouts]})

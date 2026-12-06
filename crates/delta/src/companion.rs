@@ -74,7 +74,10 @@ pub async fn run() -> Result<ExitCode> {
     } else {
         let (exit, text) = watch
             .guard(async {
-                delta.check_binding(&binding).await?;
+                ensure!(
+                    delta.contains(&binding).await?,
+                    "selected checkout is no longer bound to this worktree"
+                );
                 review(&binding.directory).await
             })
             .await?;
@@ -82,11 +85,13 @@ pub async fn run() -> Result<ExitCode> {
         outbox.save(&saved)?;
         saved
     };
-    if let Err(error) = watch.guard(delta.check_binding(&binding)).await {
-        if !resuming {
-            outbox.clear()?;
-        }
-        return Err(error);
+    let bound = watch
+        .guard(delta.contains(&binding))
+        .await
+        .context("delivery paused; run `emery-delta resume --thread <thread>`")?;
+    if !bound {
+        outbox.clear()?;
+        bail!("selected checkout is no longer bound to this worktree; review was not sent");
     }
     let delivery = delta
         .append(&saved.line)
@@ -130,7 +135,10 @@ async fn review(cwd: &Path) -> Result<(u8, String)> {
     let refusal: Refusal = stderr
         .match_indices('{')
         .rev()
-        .find_map(|(i, _)| serde_json::from_str::<Refusal>(&stderr[i..]).ok())
+        .filter(|&(i, _)| i == 0 || stderr.as_bytes()[i - 1] == b'\n')
+        .find_map(|(i, _)| {
+            Refusal::deserialize(&mut serde_json::Deserializer::from_str(&stderr[i..])).ok()
+        })
         .context(
             "Emery failed without a recovery envelope; run the command locally for diagnostics",
         )?;
