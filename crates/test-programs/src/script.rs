@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use emery_adapter::source::{Backing, Claim, ClaimKind, Evidence, SourceInput};
-use emery_adapter::target::{Outcome, Report, Slice, Task, Verdict};
+use emery_adapter::target::{Assignment, Check, Outcome, Report, Status, Task, Verdict};
 use omnia_sdk::{Error, ErrorKind};
 use serde::{Deserialize, Serialize};
 
@@ -27,14 +27,14 @@ pub const MOUNT: &str = ".emery/script";
 pub const STATE: &str = "state.json";
 /// Directory holding one JSON file per recorded adapter dispatch beneath [`MOUNT`].
 pub const CALLS_DIR: &str = "calls";
-/// Directory holding per-slice failure-queue slot markers beneath [`MOUNT`].
+/// Directory holding build failure-queue slot markers beneath [`MOUNT`].
 pub const FAILURES_DIR: &str = "failures";
-/// Directory holding wave verify-queue slot markers beneath [`MOUNT`].
+/// Directory holding verify-queue slot markers beneath [`MOUNT`].
 pub const VERIFIES_DIR: &str = "verifies";
 /// Directory guests mark so parallel barriers can rendezvous.
 pub const ARRIVED: &str = "arrived";
 
-/// Maps a source or slice identifier onto a filesystem-safe path component.
+/// Maps a source identifier onto a filesystem-safe path component.
 #[must_use]
 pub fn sanitise_id(id: &str) -> String {
     id.chars()
@@ -46,7 +46,7 @@ pub fn sanitise_id(id: &str) -> String {
         .collect()
 }
 
-/// One rendezvous barrier: every `expected` source or slice id must arrive before any proceeds.
+/// One rendezvous barrier: every `expected` source id must arrive before any proceeds.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct RendezvousScript {
     /// Ids that must all be dispatched before any waiting dispatch continues.
@@ -103,18 +103,20 @@ pub struct TargetScriptState {
     /// Files a successful build dispatch writes inside its lent workspace.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub writes: BTreeMap<String, String>,
-    /// Build outcomes keyed by slice id.
+    /// Files a verify dispatch writes inside its lent workspace, as a
+    /// verifier that changes what it judges would.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub verify_writes: BTreeMap<String, String>,
+    /// The build's outcome; `None` reports every obligation covered.
     #[serde(default)]
-    pub reports: BTreeMap<String, ReportScript>,
-    /// Failures queued per slice id, each consumed before that slice's report.
+    pub report: Option<ReportScript>,
+    /// Failures queued for the build, one consumed per attempt before its report.
     #[serde(default)]
-    pub failures: BTreeMap<String, Vec<ScriptError>>,
-    /// Verify outcomes, consumed in wave order.
+    pub failures: Vec<ScriptError>,
+    /// Verify outcomes, one consumed per attempt; past the end, a verdict
+    /// passing every check the assignment needs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verdicts: Vec<VerdictScript>,
-    /// Optional parallel-dispatch barrier over slice ids.
-    #[serde(default)]
-    pub rendezvous: Option<RendezvousScript>,
 }
 
 /// Serialisable mirror of [`ErrorKind`].
@@ -202,14 +204,14 @@ pub enum ScriptCall {
         /// Workspace root path.
         workspace: String,
     },
-    /// A target `run` dispatch for a slice build.
+    /// A target `run` dispatch for a build.
     TargetBuild {
         /// Adapter guest id.
         id: String,
         /// Workspace root path.
         workspace: String,
-        /// The slice as the engine lowered it for the target.
-        slice: Box<Slice>,
+        /// The assignment the engine put.
+        assignment: Box<Assignment>,
     },
     /// A target `run` dispatch for verification.
     TargetVerify {
@@ -217,6 +219,8 @@ pub enum ScriptCall {
         id: String,
         /// Workspace root path.
         workspace: String,
+        /// The assignment the engine put.
+        assignment: Box<Assignment>,
     },
 }
 
@@ -259,15 +263,14 @@ impl TargetScriptState {
     pub fn run_at(&self, task: &Task, attempt: usize) -> Result<Outcome, Error> {
         match task {
             Task::Init => Ok(Outcome::Initialised),
-            Task::Build(slice) => {
-                if let Some(err) = self.failures.get(&slice.id).and_then(|queue| queue.get(attempt))
-                {
+            Task::Build(assignment) => {
+                if let Some(err) = self.failures.get(attempt) {
                     return Err(err.clone().into());
                 }
-                let outcome = self.reports.get(&slice.id).cloned().unwrap_or_else(|| {
+                let outcome = self.report.clone().unwrap_or_else(|| {
                     ReportScript::Ok(Report {
-                        covered: slice.requirements.iter().map(|r| r.id.clone()).collect(),
-                        written: vec![format!("src/{}.rs", slice.name)],
+                        covered: assignment.obligations().map(str::to_owned).collect(),
+                        written: Vec::new(),
                     })
                 });
                 match outcome {
@@ -275,17 +278,36 @@ impl TargetScriptState {
                     ReportScript::Err(err) => Err(err.into()),
                 }
             }
-            Task::Verify => {
+            Task::Verify(assignment) => {
                 let outcome = self
                     .verdicts
                     .get(attempt)
                     .cloned()
-                    .unwrap_or_else(|| VerdictScript::Ok(Verdict::passed()));
+                    .unwrap_or_else(|| VerdictScript::Ok(passing(assignment)));
                 match outcome {
                     VerdictScript::Ok(verdict) => Ok(Outcome::Verified(verdict)),
                     VerdictScript::Err(err) => Err(err.into()),
                 }
             }
         }
+    }
+}
+
+/// Returns a verdict with one passing check of each record or scenario `assignment` needs judged.
+#[must_use]
+pub fn passing(assignment: &Assignment) -> Verdict {
+    Verdict {
+        checks: assignment
+            .judged()
+            .into_iter()
+            .map(|judged| Check {
+                name: format!("scripted check of {judged}"),
+                obligation: judged.id.to_owned(),
+                scenario: judged.scenario,
+                command: "scripted".to_owned(),
+                status: Status::Passed,
+                output: "ok".to_owned(),
+            })
+            .collect(),
     }
 }

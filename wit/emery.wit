@@ -161,59 +161,24 @@ world source-adapter {
 interface target {
   use types.{ adapter-id, error };
 
-  /// How a merge resolves a conflict at a path a `merge-rule` matches,
-  /// before the conflict is reported.
-  enum merge-strategy {
-    /// Both sides' lines kept, each once: declaration and import lists.
-    union,
-    /// The integrated tree's side kept whole, for the build to regenerate:
-    /// lockfiles.
-    ours,
-    /// The slice's side kept whole.
-    theirs,
-  }
-
-  /// One rule for merging a slice into the integrated tree: a glob over
-  /// root-relative paths and the strategy for the paths it matches. The
-  /// first rule that matches applies.
-  record merge-rule {
-    /// The glob, over paths relative to the tree root.
-    paths: string,
-    /// How a conflict at a matching path is resolved.
-    strategy: merge-strategy,
-  }
-
   /// What a target adapter declares about itself, as compiled-in
-  /// constants: the host version requirement, its merge rules, and its
-  /// default requirement budget per slice.
+  /// constants: the host version requirement.
   record target-metadata {
     /// The minimum `emery` version this adapter needs, as an exact semver
     /// like Cargo's `rust-version`. The host refuses the adapter when the
     /// running binary is older. Absent means no minimum.
     emery-version: option<string>,
-    /// The rules the engine merges every slice under, since the adapter
-    /// alone knows which files its builds regenerate and which they
-    /// extend. Empty leaves every conflict unresolved.
-    merge-rules: list<merge-rule>,
-    /// The default requirement budget per slice for this adapter's layout,
-    /// when neither `--budget` nor `[target] budget` sets one. Absent uses
-    /// the engine's default.
-    budget: option<u32>,
   }
 
-  /// One acceptance scenario of a requirement, as the specification
-  /// drafts it.
+  /// One observable scenario of a requirement: its conditions, the
+  /// action, and the outcome.
   record scenario {
-    /// The scenario's heading.
-    name: string,
     /// The `GIVEN` conditions, one each; may be empty.
     given: list<string>,
-    /// The `WHEN` trigger.
+    /// The `WHEN` action.
     when: string,
-    /// The `THEN` outcome, `[unknown]` where the sources evidence none.
+    /// The `THEN` outcome.
     then: string,
-    /// The further `AND` outcomes, one each; may be empty.
-    and: list<string>,
   }
 
   /// An HTTP route: a method, uppercase, and a path template led by `/`
@@ -235,99 +200,134 @@ interface target {
     message(string),
   }
 
-  /// One requirement the slice builds, typed beside its rendering in
-  /// `spec`, so an adapter reads its parts without parsing the Markdown.
+  /// One requirement of a specification: behaviour a caller can rely on.
   record requirement {
-    /// The stable requirement identifier, `REQ-001`. A report's `covered`
-    /// is held to these.
+    /// The stable requirement identifier, `REQ-001`.
     id: string,
-    /// The dotted subject, `orders.pay`, whose first segment is the stem.
+    /// The dotted subject, `orders.pay`.
     subject: string,
-    /// The statement's paragraphs, in order; empty for a requirement in
-    /// conflict.
-    statement: list<string>,
-    /// The acceptance scenarios, in the specification's order.
-    scenarios: list<scenario>,
-    /// What reaches the requirement, where the source's surface registered
-    /// it; the specification's `Route:` or `Message:` line.
+    /// The statement.
+    statement: string,
+    /// What reaches the requirement, where a source's surface registered
+    /// it.
     trigger: option<trigger>,
+    /// The observable scenarios, in the specification's order. A check
+    /// names one by its 1-based position.
+    scenarios: list<scenario>,
   }
 
-  /// One design type the slice owns: a data shape its code reads or
-  /// produces, as the design carries it.
-  record design-type {
-    /// The type's key, as the plan entry names it.
-    key: string,
-    /// The source's signature, verbatim.
-    signature: string,
-  }
-
-  /// One slice of the build schedule, cut from one part of the plan. A
-  /// target is value-in; it never reads the revision store.
-  record slice {
-    /// The slice's stable identifier, `SLICE-001`.
+  /// One decision of a design: a technical commitment the code respects.
+  record decision {
+    /// The stable decision identifier, `ADR-001`.
     id: string,
-    /// The part's stable identifier, `PART-001`.
-    part: string,
-    /// The part's drafted kebab-case name, which names the logical module
-    /// and labels the build.
-    name: string,
-    /// The 1-based position of this slice within its part's cut (`1`..=`count`).
-    index: u32,
-    /// How many slices the part was cut into under the build's budget.
-    count: u32,
-    /// The commit the lent tree sits on: the integrated head the slice
-    /// builds over, so a worker elsewhere can materialise the same tree.
-    base: string,
-    /// The requirements the slice builds, typed, each one `spec` renders.
-    /// A report's `covered` is held to their ids, so neither side reads
-    /// them back out of the Markdown.
+    /// The decision's title.
+    title: string,
+    /// The requirements it governs; empty for a cross-cutting decision.
+    requirements: list<string>,
+    /// Why the decision is needed.
+    context: string,
+    /// The choice.
+    decision: string,
+  }
+
+  /// A requirement or a decision, as one side of a proposal holds it.
+  variant item {
+    requirement(requirement),
+    decision(decision),
+  }
+
+  /// One record a proposal adds, changes, or retires. The record as the
+  /// proposal holds it is the assignment's, under the same id.
+  variant operation {
+    /// The proposal states a record its base lacks: the record's id,
+    /// `REQ-NNN` or `ADR-NNN`.
+    add(string),
+    /// The proposal states the record differently from its base: the
+    /// record as the base holds it.
+    change(item),
+    /// The base states a record the proposal withdraws: the record as
+    /// the base holds it.
+    retire(item),
+  }
+
+  /// What a build and its verification are held to: the operations of
+  /// one proposal, the records to keep, and the proposed pair whole.
+  record assignment {
+    /// The proposal's id.
+    proposal: string,
+    /// The commit the proposal was drafted over, which the lent tree
+    /// sits on; absent for a new target.
+    base: option<string>,
+    /// What the proposal adds, changes, or retires: requirements, then
+    /// decisions, each in id order.
+    operations: list<operation>,
+    /// The ids of the proposed records no operation names that a
+    /// target's first build keeps standing: every one on a first build
+    /// over an existing pair, none once a result exists. Each kept
+    /// requirement is judged too.
+    keep: list<string>,
+    /// The proposed specification's requirements, for reference.
     requirements: list<requirement>,
-    /// The design types the slice owns, each one `design` renders.
-    types: list<design-type>,
-    /// The part's brief from the plan: the paragraphs a builder reads
-    /// before taking it up.
-    brief: list<string>,
-    /// The specification cut to the slice: its preamble and the slice's
-    /// requirements, as `emery show spec` renders them.
-    spec: string,
-    /// The whole design, as `emery show design` renders it.
-    design: string,
-    /// The part's entry in the plan: the requirements it builds, the design
-    /// types it owns, the parts built before it, and its brief.
-    plan: string,
+    /// The proposed design's decisions, for reference.
+    decisions: list<decision>,
   }
 
   /// What a build reports beyond the tree it wrote.
   record report {
-    /// The requirement ids the build implemented, each one of the slice's.
-    /// A requirement left out is uncovered; the report never says why.
+    /// The ids of the assignment's records the build satisfied, each an
+    /// operation's or a kept record's. One left out is uncovered; the
+    /// report never says why, and it is never a verdict.
     covered: list<string>,
     /// The files the build wrote or changed, as `/`-separated paths
     /// relative to the workspace root.
     written: list<string>,
   }
 
-  /// What a verification of the integrated tree found.
+  /// How one check ended, as its run showed.
+  enum status {
+    /// The check ran and passed.
+    passed,
+    /// The check ran and failed.
+    failed,
+    /// The check did not run.
+    skipped,
+  }
+
+  /// One check a verification ran, or meant to run, against one record.
+  record check {
+    /// What the check is, for a person to read.
+    name: string,
+    /// The id of the record it judges, `REQ-NNN` or `ADR-NNN`.
+    obligation: string,
+    /// The 1-based scenario of that requirement it exercises, absent
+    /// when it exercises none in particular. A retired requirement's
+    /// scenarios are its old record's.
+    scenario: option<u32>,
+    /// The command run.
+    command: string,
+    status: status,
+    /// The tail of the command's output.
+    output: string,
+  }
+
+  /// What a verification of the tree found: one result per check. The
+  /// engine derives whether it passed from these alone.
   record verdict {
-    /// Whether every check passed. Agrees with `failures`: `true` with
-    /// none, `false` with at least one.
-    passed: bool,
-    /// Each check that failed, named with the tail of its output.
-    failures: list<string>,
+    checks: list<check>,
   }
 
   /// What the engine asks a target adapter to do in the lent tree.
   variant task {
-    /// Scaffold the layout's initial files the tree lacks; a held file stands.
-    /// Put once per tree the build lands in, before any slice, with no
-    /// model turn expected: the engine seals what it finds as `Initialise`.
+    /// Scaffold the layout's initial files the tree lacks; a held file
+    /// stands. Put once before a new target's first build, with no model
+    /// turn expected.
     init,
-    /// Build one slice of the plan into the tree.
-    build(slice),
-    /// Run the checks over the integrated tree once a wave has merged into
-    /// it, repair what they find, and answer a verdict.
-    verify,
+    /// Implement the assignment in the tree: code and tests, never
+    /// `spec/`.
+    build(assignment),
+    /// Run the checks the assignment needs over the tree the build left,
+    /// without changing it, and answer one result per check.
+    verify(assignment),
   }
 
   /// The answer to a task: `initialised` to `init`, `built` to `build`,
@@ -343,12 +343,13 @@ interface target {
   /// constants: no model call, no filesystem access.
   metadata: func(id: adapter-id) -> target-metadata;
 
-  /// Runs `task` in the writable tree at `workspace`, the one judgment
-  /// operation. `workspace` is the deployment-local path of the tree root,
-  /// which the adapter lends to its model for a build or a verify and
-  /// scaffolds its layout into for an init. Returns `invalid-request` when the
-  /// adapter refuses its input and `internal` when it fails on its own
-  /// account.
+  /// Runs `task` in the tree at `workspace`, the one judgment operation.
+  /// `workspace` is the deployment-local path of the tree root, which the
+  /// adapter lends to its model for a build or a verify and scaffolds its
+  /// layout into for an init. A verify must leave the tree as it found
+  /// it; the engine refuses a verdict when it does not. Returns
+  /// `invalid-request` when the adapter refuses its input and `internal`
+  /// when it fails on its own account.
   run: async func(id: adapter-id, workspace: string, task: task) -> result<outcome, error>;
 }
 

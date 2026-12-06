@@ -144,10 +144,7 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
     let repo = target.repo()?;
     let current = Current::resolve(&repo, &target.name).await?;
     current.modifiable()?;
-    let held = current.pair()?;
-    if held.is_none() {
-        repo.require_root_seal()?;
-    }
+    let held = current.start(&repo)?;
 
     // all arguments and the base are valid; even a failed history read supersedes the old proposal
     store::invalidate(&target.name).await?;

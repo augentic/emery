@@ -13,7 +13,7 @@ This page explains Emery's security model, including Write XOR Execute (W^X) sep
   - [Target adapter worker grants](#target-adapter-worker-grants)
   - [Platform differences: macOS vs. Linux](#platform-differences-macos-vs-linux)
 - [4. Safe file operations and symlink protection](#4-safe-file-operations-and-symlink-protection)
-- [5. Pre-commit gates](#5-pre-commit-gates)
+- [5. Build gates](#5-build-gates)
   - [The specification guard (`spec-rewritten`)](#the-specification-guard-spec-rewritten)
   - [The secret gate (`secret-detected`)](#the-secret-gate-secret-detected)
 - [See also](#see-also)
@@ -28,7 +28,7 @@ Because Emery executes third-party or language-specific adapters and invokes lan
 2. **WebAssembly (Wasm) component sandbox:** Both the engine and all adapters run as WASI (WebAssembly System Interface) guests with no ambient host filesystem, network, or process access.
 3. **Kernel worker confinement:** Every language-model worker process runs inside an OS kernel sandbox (Seatbelt on macOS, Landlock and seccomp on Linux) with a private `HOME` directory and a loopback network proxy.
 4. **No-follow path validation (`beneath` and `standing`):** File tools reject path traversal, reserved directories (`.git`, `.emery`, `spec`), and symbolic links along any write path.
-5. **Pre-commit gates (`spec-rewritten` and `secret-detected`):** Before Emery commits any change from initialization, slice builds, merge resolutions, or wave verifications, it verifies that `spec/` was not touched and scans all modified paths and symlink targets for credentials.
+5. **Build gates (`spec-rewritten` and `secret-detected`) and a read-only verification:** Before Emery verifies what an initialisation or a build wrote, it checks that `spec/` was not touched and scans all modified paths and symlink targets for credentials; a verification that changed the tree it judged is refused.
 
 ---
 
@@ -58,7 +58,7 @@ A build turn can edit files inside its worktree, including `emery.toml`. To ensu
 The Emery engine and every source or target adapter are compiled to `wasm32-wasip3` components:
 
 - **No ambient host access:** Guests cannot spawn processes, open network sockets, or read environment variables unless explicitly provided through typed WIT interfaces.
-- **Host-mediated Git (`omnia:vcs`):** Guests never hold Git credentials, host filesystem paths, or `git` subprocesses. The engine passes deployment-local relative paths (such as `.`, `.emery/vcs/repos/<name>`, or `.emery/vcs/worktrees/<slice>`) to the `omnia:vcs` host capability, which resolves them against the project mount and invokes `git` on the host.
+- **Host-mediated Git (`omnia:vcs`):** Guests never hold Git credentials, host filesystem paths, or `git` subprocesses. The engine passes deployment-local relative paths (such as `.`, `.emery/vcs/repos/<name>`, or `.emery/vcs/worktrees/<target>.<n>`) to the `omnia:vcs` host capability, which resolves them against the project mount and invokes `git` on the host.
 
 ---
 
@@ -70,8 +70,8 @@ When the Cursor model backend (`omnia-cursor`) spawns a `cursor-sdk-bridge` work
 
 Inside the kernel boundary, a model worker is restricted to the minimum surface needed for its turn:
 
-- **Shell roots:** The runtime compiles in `shell_roots = [".emery/vcs/worktrees", ".emery/vcs/integration"]` (`CURSOR_SHELL_ROOTS` in the environment is ignored). Only turns lent a directory beneath those two roots—namely `Task::Build` and `Task::Verify`—receive the `shell` tool. Source extraction and survey turns are lent read-only views outside those roots and have no shell or write tools.
-- **Writable paths:** During a build or verify turn, the worker can write **only** to the lent worktree (`.emery/vcs/worktrees/<slice>` or `.emery/vcs/integration`) and to a private per-turn scratch directory that replaces `HOME` and `TMPDIR`. Your checked-out project files are never lent to a build worker.
+- **Shell roots:** The runtime compiles in `shell_roots = [".emery/vcs/worktrees"]` (`CURSOR_SHELL_ROOTS` in the environment is ignored). Only turns lent a directory beneath that root—namely `Task::Build` and `Task::Verify`—receive the `shell` tool. Source extraction and survey turns are lent read-only views outside those roots and have no shell or write tools.
+- **Writable paths:** During a build or verify turn, the worker can write **only** to the lent tree (`.emery/vcs/worktrees/<target>.<n>`, the tree the build claimed) and to a private per-turn scratch directory that replaces `HOME` and `TMPDIR`. A verify turn carries no write tool, and what its shell changes in the tree refuses its verdict. Your checked-out project files are never lent to a build worker.
 - **Isolated `HOME` and environment:** Because `HOME` points to an empty private scratch directory, tools executed by the worker cannot read your personal `~/.ssh`, `~/.aws`, `~/.npmrc`, `~/.gitconfig`, or `~/.cargo/credentials.toml`, and operator environment variables are stripped except for those explicitly declared in the adapter's worker grant.
 - **Loopback egress proxy:** Direct outbound network connections are blocked or routed through a per-worker loopback HTTP `CONNECT` proxy that permits only Cursor's relay hosts plus the exact registry hostnames declared in the target adapter's worker grant.
 
@@ -96,7 +96,7 @@ Operators deploying on Linux should note three differences between macOS Seatbel
 
 1. **Cooperative TCP egress:** Landlock filters TCP by port rather than destination hostname, so hostname filtering on Linux relies on standard proxy environment variables (`HTTPS_PROXY`), which `cargo`, `npm`, `pip`, `git`, and `curl` honour.
 2. **`/proc` visibility:** `/proc` remains readable inside the Linux sandbox, meaning environment variables of other processes running under the same OS user ID may be visible.
-3. **Subdirectory exclusions:** macOS Seatbelt can deny `.git` and `.emery` subdirectories inside a writable mount, whereas Landlock grants access at the mount root and relies on Emery's pre-commit gates to catch unauthorized writes.
+3. **Subdirectory exclusions:** macOS Seatbelt can deny `.git` and `.emery` subdirectories inside a writable mount, whereas Landlock grants access at the mount root and relies on Emery's build gates to catch unauthorized writes.
 
 ---
 
@@ -109,17 +109,18 @@ All file writes performed by the SDK's `write_files` and `edit_files` tools and 
 
 ---
 
-## 5. Pre-commit gates
+## 5. Build gates
 
-Even though the SDK's `write_files` and `edit_files` tools block prohibited paths, a build or verification turn also has access to a shell inside its worktree. To guarantee that shell commands cannot smuggle unauthorized changes or credentials into Git history, Emery runs two pre-commit gates (`build::gated` and `secrets::findings`) before every commit in `build`:
+Even though the SDK's `write_files` and `edit_files` tools block prohibited paths, a build turn also has access to a shell inside its tree. To guarantee that shell commands cannot smuggle unauthorized changes or credentials into a result, Emery runs two gates (`build::gated` and `secrets::findings`) over what each step wrote, before anything is verified:
 
-- During `emery build` after `Task::Init` (`Initialise` commit).
-- During `emery build` after each slice's `Task::Build` and any AI merge resolution.
-- During `emery build` after each wave's `Task::Verify` (`Wave <k> verified` commit).
+- During `emery build` after `Task::Init`, for a new target.
+- During `emery build` after `Task::Build`.
+
+The verification then runs over the same tree with no write tool. Emery records the bytes the build left at each path it changed, and refuses the verdict (`verify-failed`) when the verification changed one of them or a file the base tracks.
 
 ### The specification guard (`spec-rewritten`)
 
-Before reading any file contents during a build, Emery checks the list of modified, added, or deleted paths in the worktree (`vcs::pending`). If any changed path falls under the root-level `spec/` directory (`BadPath::Specification`), Emery aborts the commit and fails with `spec-rewritten` (exit code `1`), listing every offending path. The worktree is left intact for inspection, and nothing is committed.
+Before reading any file contents during a build, Emery checks the list of modified, added, or deleted paths in the worktree (`vcs::pending`). If any changed path falls under the root-level `spec/` directory (`BadPath::Specification`), Emery stops before verifying and fails with `spec-rewritten` (exit code `1`), listing every offending path. The tree is left intact for inspection.
 
 ### The secret gate (`secret-detected`)
 
@@ -152,13 +153,13 @@ For all other added or modified files (and symlink targets), Emery scans the raw
 | `AIza` + 35+ token characters | Prefix + run | `a Google API key` |
 | `glpat-` + 20+ token characters | Prefix + run | `a GitLab token` |
 
-When any secret is detected, Emery refuses to commit, prints every offending `<path>: <what>`, and leaves the worktree on disk so you can inspect and remove the credential.
+When any secret is detected, Emery stops before verifying, prints every offending `<path>: <what>`, and leaves the worktree on disk so you can inspect and remove the credential.
 
 ---
 
 ## See also
 
-- [Wave-based builds and verification](wave-builds.md) — how slice worktrees and wave verifications run and commit.
+- [Building and verifying a proposal](builds.md) — where a build and its read-only verification run.
 - [Revision lifecycle](revision-lifecycle.md) — how `spec/` in the target repository decides what is current.
 - [Adapters reference](../reference/adapters.md) — how `~/.emery/adapters` stores and resolves `.wasm` packages.
 - [Deployment profiles](../reference/deployment-profiles.md) — runtime host bindings, storage mounts, and environment configuration.

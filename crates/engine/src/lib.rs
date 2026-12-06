@@ -4,8 +4,8 @@
 //! current specification and design under authority rank, and stages the
 //! proposed pair for that target. [`show`] renders any one document of what
 //! is current for a target, or the proposal staged for it. [`build`] builds
-//! every slice of a target's current grammar 10 plan through a target
-//! adapter in dependency waves.
+//! the proposal staged for a target through a target adapter, and verifies
+//! the tree the build leaves without changing it.
 //!
 //! Command-line parsing and presentation are handled outside this crate.
 
@@ -33,9 +33,9 @@ pub use omnia_sdk::ErrorKind;
 use omnia_sdk::{Error, bad_request};
 pub use store::{STAGED_CONTAINER, STAGED_KEY, target_required};
 
-// How many times a question to the model, a slice's build, or a wave's
-// verification is put when it fails upstream or runs out of the backend's
-// time: the first failure is put once more, the second is the run's.
+// How many times a question to the model, a build, or a verification is
+// put when it fails upstream or runs out of the backend's time: the first
+// failure is put once more, the second is the run's.
 const RETRIES: usize = 2;
 
 // The heading the backend's correction turn opens with, which a question
@@ -49,7 +49,7 @@ const REJECTED: &str = "## Previous answer (rejected)";
 /// the same tree starts from what the first left. A question refused on a
 /// rejected candidate is not, since its description carries that candidate,
 /// whose text may spell a timeout of its own. The engine reads this once per
-/// retried dispatch and brief, and the CLI once more to hint at the resume.
+/// retried dispatch and brief, and the CLI once more to hint at a re-run.
 #[must_use]
 pub fn is_retryable(error: &Error) -> bool {
     match error.kind() {

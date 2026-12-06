@@ -53,9 +53,8 @@ Every positional `<adapter>` and `--description <adapter>=<text>` flag on the co
 
 ### Target layering (`build`)
 
-1. **Positional `<adapter>` (`emery build <adapter> --config`):** Replaces `[target] adapter` and clears `[target] digest`, while preserving `[target] name`, `[target] repository`, and `[target] budget` from the file.
-2. **`--repository <url|.>` (`emery build`):** Replaces `[target] repository`, while preserving `[target] name`, `[target] adapter`, `[target] digest`, and `[target] budget`.
-3. **`--budget <N>` (`emery build`):** Replaces `[target] budget`, while preserving all other `[target]` fields.
+1. **Positional `<adapter>` (`emery build <adapter> --config`):** Replaces `[target] adapter` and clears `[target] digest`, while preserving `[target] name` and `[target] repository` from the file.
+2. **`--repository <url|.>` (`emery build`):** Replaces `[target] repository`, while preserving `[target] name`, `[target] adapter`, and `[target] digest`.
 
 ---
 
@@ -106,15 +105,14 @@ The single `[target]` table names the target [`emery specify`](cli/specify.md) p
 | `adapter` | String (`namespace:name@version`) | Yes | — | Exact WebAssembly target adapter package reference (see [Adapters](adapters.md)). |
 | `name` | String (kebab-case) | No | Adapter package name | Name of the directory under `.emery/vcs/repos/<name>` when using a cloned or engine-managed target repository. |
 | `digest` | String (`sha256:<64-hex>`) | No | — | Pins the target adapter `.wasm` binary to an exact SHA-256 content hash. |
-| `repository` | String (`"."` or Git URL) | No | Omitted (managed repo) | Target Git repository whose `spec/` is current and where builds are committed. |
-| `budget` | Positive integer (`>= 1`) | No | Adapter metadata default (`12`) | Maximum number of requirements per build slice during `emery build` (overridden by `--budget` / `EMERY_BUDGET`). |
+| `repository` | String (`"."` or Git URL) | No | Omitted (managed repo) | Target Git repository whose `spec/` is current and from which a build's working copy is cut. |
 
 ### Target repository modes
 
 | `repository` value | Target repository location | Behaviour |
 | --- | --- | --- |
-| `"."` | Project root directory | Reads what is current from, and commits builds onto, the result branch `emery/<target>` in your project's own Git repository. Requires `.` to be a Git repository. A project of code is no new target for `emery specify` (`target-unmanaged`). |
-| `"<url>"` | `.emery/vcs/repos/<name>` | Clones `<url>` on first use and fetches `origin/HEAD` on subsequent runs. Builds onto `emery/<target>` inside the clone. Never pushes automatically, and never reads the origin's branch of that name. |
+| `"."` | Project root directory | Reads what is current from the result branch `emery/<target>` in your project's own Git repository, or its head before the branch exists; a build cuts its working copy there. Requires `.` to be a Git repository. A project of code is no new target for `emery specify` (`target-unmanaged`). |
+| `"<url>"` | `.emery/vcs/repos/<name>` | Clones `<url>` on first use and fetches `origin/HEAD` on subsequent runs. The result branch `emery/<target>` is the clone's own. Never pushes, and never reads the origin's branch of that name. |
 | Omitted | `.emery/vcs/repos/<name>` | A local Git repository Emery keeps at `.emery/vcs/repos/<name>`. While it is absent or has no commit, the target is new. Your project directory does not need to be a Git repository. |
 
 See [Revision lifecycle](../explanation/revision-lifecycle.md#target-repository-modes) for details on how Emery manages target repositories.

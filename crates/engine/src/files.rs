@@ -5,10 +5,10 @@
 //! reads what it is about to seal through these functions alone, and writes
 //! through them alone.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use emery_adapter::{standing, write_whole};
+use emery_adapter::{make_dirs, standing, write_whole};
 use omnia_sdk::{Error, server_error};
 
 /// One entry of a directory a build lists.
@@ -45,13 +45,23 @@ pub fn read(at: &str, path: &str) -> Result<Vec<u8>, Error> {
 }
 
 pub(crate) fn read_optional(at: &str, path: &str) -> Result<Option<Vec<u8>>, Error> {
+    Ok(read_entry(at, path)?.map(|(_, bytes)| bytes))
+}
+
+// What a commit would carry at `path` beneath `at`: whether a file or a link
+// stands there, and its bytes, a link's being the target it names; `None`
+// where nothing does. Anything else standing there is refused, as `read`
+// refuses it.
+pub(crate) fn read_entry(at: &str, path: &str) -> Result<Option<(EntryKind, Vec<u8>)>, Error> {
     let full = Path::new(at).join(path);
     let failure = |error| server_error!("reading `{path}` under `{at}`: {error}");
-    match fs::symlink_metadata(&full) {
-        Ok(metadata) => carried(&full, metadata.file_type()).map(Some).map_err(failure),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(failure(error)),
-    }
+    let kind = match fs::symlink_metadata(&full) {
+        Ok(metadata) => metadata.file_type(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failure(error)),
+    };
+    let entry = if kind.is_symlink() { EntryKind::Link } else { EntryKind::File };
+    carried(&full, kind).map(|bytes| Some((entry, bytes))).map_err(failure)
 }
 
 /// Lists what the directory at `path` beneath `at` holds.
@@ -75,6 +85,42 @@ pub fn list(at: &str, path: &str) -> Result<Vec<Entry>, Error> {
 pub fn write(at: &str, path: &str, bytes: &[u8]) -> Result<(), Error> {
     written(Path::new(at), path, bytes)
         .map_err(|error| server_error!("writing `{path}` under `{at}`: {error}"))
+}
+
+// Claims a directory of its own beneath `parent` for one run: `<stem>.<n>`
+// for the lowest `n` nothing stands at. The directories of `parent` are made
+// or found one at a time, a link anywhere on the way refused, and the claim
+// is one `create_dir`, so two runs never claim one directory and nothing
+// standing is ever removed to make room.
+pub(crate) fn claim(parent: &str, stem: &str) -> Result<String, Error> {
+    let relative = parent.strip_prefix("./").unwrap_or(parent);
+    make_dirs(Path::new("."), relative)
+        .map_err(|error| server_error!("making `{parent}`: {error}"))?;
+    for n in 1..=u32::MAX {
+        let at = format!("{parent}/{stem}.{n}");
+        match fs::create_dir(&at) {
+            Ok(()) => return Ok(at),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(server_error!("claiming `{at}`: {error}")),
+        }
+    }
+    Err(server_error!("every name for `{stem}` beneath `{parent}` is claimed"))
+}
+
+// Removes the directory `at` a run claimed, and everything beneath it,
+// following no link: each directory on the way to it, and `at` itself, must
+// be a directory, and a link beneath it is removed as a link.
+pub(crate) fn remove_tree(at: &str) -> Result<(), Error> {
+    let failure = |error: io::Error| server_error!("removing `{at}`: {error}");
+    let mut walked = PathBuf::from(".");
+    for segment in at.split('/').filter(|segment| !segment.is_empty() && *segment != ".") {
+        walked.push(segment);
+        if !fs::symlink_metadata(&walked).map_err(failure)?.file_type().is_dir() {
+            let refusal = format!("`{}` is not a directory", walked.display());
+            return Err(failure(io::Error::other(refusal)));
+        }
+    }
+    fs::remove_dir_all(at).map_err(failure)
 }
 
 fn written(root: &Path, path: &str, bytes: &[u8]) -> io::Result<()> {

@@ -1,7 +1,7 @@
 //! Defines the identifiers a revision's records carry.
 //!
-//! [`ReqId`] numbers requirements, [`PartId`] plan parts, [`SliceId`]
-//! build slices, and [`AdrId`] design decisions. Each is assigned from one
+//! [`ReqId`] numbers requirements, [`PartId`] grammar 10 plan parts, and
+//! [`AdrId`] design decisions. Each is assigned from one
 //! in the order the engine fixes, rendered behind its own prefix, and stored
 //! as that rendering. A requirement's subject is a dotted claim id, and its
 //! stem is the first segment.
@@ -13,7 +13,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-/// The error of parsing a requirement, part, or slice id outside its grammar.
+/// The error of parsing a requirement, part, or decision id outside its grammar.
 ///
 /// An id is well formed exactly when it renders back to itself: the prefix,
 /// then a positive number padded to at least three digits.
@@ -130,44 +130,9 @@ numbered! {
     ReqId, "REQ-"
 }
 
+// A grammar 10 plan part identifier rendered as `PART-NNN`.
 numbered! {
-    /// A part identifier rendered as `PART-NNN`.
-    ///
-    /// Parsing accepts positive numbers in canonical form, padded to at least
-    /// three digits.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use emery_engine::build::PartId;
-    ///
-    /// let second = PartId::sequence().nth(1).expect("ids run on");
-    /// assert_eq!(second.to_string(), "PART-002");
-    /// assert_eq!("PART-002".parse::<PartId>()?, second);
-    /// assert!("PART-2".parse::<PartId>().is_err());
-    /// # Ok::<(), emery_engine::build::BadId>(())
-    /// ```
     PartId, "PART-"
-}
-
-numbered! {
-    /// A slice identifier rendered as `SLICE-NNN`.
-    ///
-    /// Parsing accepts positive numbers in canonical form, padded to at least
-    /// three digits.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use emery_engine::build::SliceId;
-    ///
-    /// let second = SliceId::sequence().nth(1).expect("ids run on");
-    /// assert_eq!(second.to_string(), "SLICE-002");
-    /// assert_eq!("SLICE-002".parse::<SliceId>()?, second);
-    /// assert!("SLICE-2".parse::<SliceId>().is_err());
-    /// # Ok::<(), emery_engine::build::BadId>(())
-    /// ```
-    SliceId, "SLICE-"
 }
 
 // A design decision identifier rendered as `ADR-NNN`, under the grammar 11
@@ -197,11 +162,6 @@ permanent!(ReqId, AdrId);
 
 pub fn stem(id: &str) -> &str {
     id.split_once('.').map_or(id, |(stem, _)| stem)
-}
-
-// The first two segments of a dotted id; an id of fewer is whole.
-pub fn substem(id: &str) -> &str {
-    id.match_indices('.').nth(1).map_or(id, |(end, _)| &id[..end])
 }
 
 // Whether `id` is `prefix` or a dotted child of it (`<prefix>.*`).

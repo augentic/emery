@@ -62,8 +62,6 @@ impl History {
     }
 }
 
-pub type Merge = (String, Vec<Rule>);
-
 #[derive(Clone, Debug, Default)]
 pub struct Queue<T>(Arc<Mutex<Queued<T>>>);
 
@@ -95,7 +93,6 @@ pub struct VcsScript {
     pub descends: Queue<bool>,
     pub logs: Queue<Vec<Entry>>,
     pub commits: Queue<Option<String>>,
-    pub merges: Queue<Merged>,
     pub fetches: Queue<()>,
     pub inits: Queue<()>,
     pub clones: Queue<()>,
@@ -105,7 +102,6 @@ pub struct VcsScript {
     history: Arc<Mutex<BTreeMap<String, History>>>,
     pub calls: Arc<Mutex<Vec<String>>>,
     pub messages: Arc<Mutex<Vec<String>>>,
-    pub merged: Arc<Mutex<Vec<Merge>>>,
     cut: Arc<Mutex<BTreeMap<String, String>>>,
     // the commit each branch stands at, by repository and name, as the
     // engine last moved it or a scripted read last answered it
@@ -181,10 +177,6 @@ impl VcsScript {
         self.messages.lock().expect("messages").clone()
     }
 
-    pub fn merged(&self) -> Vec<Merge> {
-        self.merged.lock().expect("merged").clone()
-    }
-
     pub fn assert_exhausted(&self) {
         let left: Vec<String> = [
             ("pending", self.pending.drained()),
@@ -194,7 +186,6 @@ impl VcsScript {
             ("descends", self.descends.drained()),
             ("log", self.logs.drained()),
             ("commit", self.commits.drained()),
-            ("merge", self.merges.drained()),
             ("fetch", self.fetches.drained()),
             ("init", self.inits.drained()),
             ("clone", self.clones.drained()),
@@ -297,23 +288,11 @@ impl VcsClient for VcsScript {
     }
 
     fn merge(
-        &self, at: Place, revision: String, message: String, policy: Vec<Rule>,
+        &self, at: Place, revision: String, _message: String, _policy: Vec<Rule>,
     ) -> FutureResult<Merged> {
         let key = self.place_key(&at);
-        let first = message.lines().next().unwrap_or_default().to_owned();
-        self.record(format!("merge {key} {revision} {first}"));
-        self.merged.lock().expect("merged").push((message, policy));
-        let answer = self.merges.take(&key).unwrap_or_else(|| {
-            let word = first.split_whitespace().next().unwrap_or_default();
-            Ok(Merged {
-                commit: Some(format!("m:{word}")),
-                conflicts: Vec::new(),
-            })
-        });
-        if matches!(&answer, Ok(merged) if merged.commit.is_some()) {
-            self.forget(&key);
-        }
-        async move { answer.map_err(Into::into) }.boxed()
+        async move { panic!("the engine never merges, yet merged `{revision}` into `{key}`") }
+            .boxed()
     }
 
     fn log(&self, repo: Place, revision: String, base: String) -> FutureResult<Vec<Entry>> {
@@ -349,7 +328,7 @@ impl VcsClient for VcsScript {
         self.record(format!("add {repo_key} {at_key} {revision}"));
         let answer = self.adds.take(&at_key).unwrap_or(Ok(()));
         if answer.is_ok() {
-            let replant = at_key.contains("integration") || at_key.contains("worktrees");
+            let replant = at_key.contains("worktrees");
             self.cut.lock().expect("cut").insert(at_key.clone(), revision);
             if replant && let Some(files) = self.files.lock().expect("files").as_ref() {
                 files.replant(&at_key);
@@ -364,7 +343,7 @@ impl VcsClient for VcsScript {
         let answer = self.removes.take(&key).unwrap_or(Ok(()));
         self.forget(&key);
         if answer.is_ok()
-            && (key.contains("integration") || key.contains("worktrees"))
+            && key.contains("worktrees")
             && let Some(files) = self.files.lock().expect("files").as_ref()
         {
             files.purge(&key);

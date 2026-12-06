@@ -4,7 +4,7 @@
 [License: MIT OR Apache-2.0](#license)
 [Docs](https://emery.augentic.io/)
 
-Emery proposes specifications and design decisions from intent, documentation, and existing code. Its build command works separately on targets with a committed grammar 10 plan.
+Emery proposes specifications and design decisions from intent, documentation, and existing code, then builds and verifies the proposal through a target adapter.
 
 ## Contents
 
@@ -35,14 +35,14 @@ Nothing is committed. To replace the proposal, run `emery specify` with the new 
 | Command | Purpose |
 | --- | --- |
 | `emery specify <adapter>...` | Proposes a target's next `spec.json` and `design.json` from its sources: requirements and decisions matched by record and ranked by authority, only what the sources support changed, both documents staged for the target. The target comes from the file read or the project's `emery.toml`; a new target omits `[target] repository`. |
-| `emery build [<adapter>]` | Cuts a grammar 10 revision's plan parts into budget-sized slices (`--budget`), builds them in dependency waves inside isolated Git worktrees, verifies each integrated wave, and advances the result branch `emery/<target>`. |
-| `emery show <spec\|design\|plan\|schedule\|amendment>` | Renders what is current for the target, the build schedule (`schedule`), or the proposal staged for it (`amendment`) as Markdown or JSON (`--format json`). |
+| `emery build [<adapter>]` | Builds the proposal staged for the target in a working copy cut at its base, assigning the adapter what the proposal adds, changes, and retires, then verifies the result without changing it. It commits nothing and moves no branch yet. |
+| `emery show <spec\|design\|plan\|amendment>` | Renders what is current for the target, or the proposal staged for it (`amendment`), as Markdown or JSON (`--format json`). |
 | `emery completions <shell>` | Prints shell auto-completion scripts for `bash`, `elvish`, `fish`, `powershell`, or `zsh`. |
 
 In Cursor, the [`plugins/emery`](plugins/emery/README.md) plugin wraps the core workflow:
 
 - `/emery:specify` runs `emery specify` and offers its review command.
-- `/emery:build` runs `emery build` and reports the result branch `emery/<target>` it moved.
+- `/emery:build` runs `emery build` and reports the proposal it built and the checks that verified it.
 
 ## Installation
 

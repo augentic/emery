@@ -1,29 +1,19 @@
 //! Minimal example target adapter.
 //!
-//! Initialises the workspace with `build/README.md`, builds slices and
-//! verifies waves through [`emery_sdk::target`], and union-merges
-//! `build/*/index.md`.
+//! Initialises the workspace with `build/README.md`, then builds each
+//! assignment and verifies it through [`emery_sdk::target`].
 
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::path::Path;
 
-use emery_sdk::target::{InitContext, MergeRule, Metadata, Outcome, TargetAdapter, Task};
+use emery_sdk::target::{InitContext, Outcome, TargetAdapter, Task};
 use emery_sdk::{Doc, Error, server_error};
 
 /// The adapter implementation.
 pub struct Adapter;
 
 impl TargetAdapter for Adapter {
-    fn metadata() -> Metadata {
-        Metadata {
-            // two slices that list requirements in one index keep both lists
-            rules: vec![MergeRule::union("build/*/index.md")],
-            budget: Some(2),
-            ..Metadata::default()
-        }
-    }
-
     async fn run(task: Task) -> Result<Outcome, Error> {
         match task {
             Task::Init(ctx) => init(&ctx).map(|()| Outcome::Initialised),
@@ -40,12 +30,12 @@ impl TargetAdapter for Adapter {
 /// The build prompt and the verify prompt embedded in the adapter.
 pub static PROSE: &[Doc] = emery_sdk::prose!["prose/build.md", "prose/verify.md"];
 
-// The layout's one root file, scaffolded when the repository is initialised
-// and found by every slice.
+// The layout's one root file, scaffolded when a new target is initialised
+// and found by every build.
 const FILES: &[(&str, &str)] = &[(
     "build/README.md",
-    "# Build\n\nOne directory per slice, each with an `index.md` naming the requirements it \
-     implements and one file per requirement.\n",
+    "# Build\n\nAn `index.md` naming the requirements the tree implements, and one file per \
+     requirement.\n",
 )];
 
 // Scaffolds each file of the layout the tree lacks; one the tree holds stands.

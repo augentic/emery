@@ -25,7 +25,7 @@ Emery keeps proposed specifications apart from current ones:
 1. **Proposals (`.emery/storage/`):** At most one per target: the pair [`emery specify`](../reference/cli/specify.md) last proposed for it, awaiting review.
 2. **What is current (`spec/` on the result branch `emery/<target>`):** The target's specification, as JSON documents under `spec/` in its repository.
 
-`emery specify` reads what is current and writes only a proposal; it never writes the target's repository. [`emery build`](../reference/cli/build.md) and bare [`emery show`](../reference/cli/show.md) read what is current alone. Nothing in `.emery/storage/` ever decides what is current, so deleting it loses at most the proposals staged there.
+`emery specify` reads what is current and writes only a proposal; it never writes the target's repository. [`emery build`](../reference/cli/build.md) builds that proposal over what is current, in a working copy of its own, and writes neither. Bare [`emery show`](../reference/cli/show.md) reads what is current alone. Nothing in `.emery/storage/` ever decides what is current, so deleting it loses at most the proposals staged there.
 
 ---
 
@@ -49,7 +49,7 @@ A proposal records the target it was drafted for as Emery read it: the target's 
 
 A target's specification lives inside the Git repository the `[target]` table in `emery.toml` names. Emery supports three target repository modes:
 
-| `[target] repository` | Where the specification and builds live | Base commit rules |
+| `[target] repository` | Where the specification lives | Base commit rules |
 | --- | --- | --- |
 | `"."` | Directly inside your current project's Git repository. | The directory must be a Git repository (`repository-required`). During `emery build`, the working tree outside `.emery/` must also have no uncommitted changes. A project of code is no new target (`target-unmanaged`), and a project with no commit is refused (`base-not-sealed`). |
 | `"<url>"` | In a Git clone managed by Emery at `.emery/vcs/repos/<name>`. | Cloned on first use and fetched on subsequent runs. The head is the remote's default branch (`origin/HEAD`). |
@@ -61,7 +61,7 @@ Here `<name>` is `[target] name` in `emery.toml`, or the target adapter's packag
 
 ## The result branch
 
-Every target has exactly one **result branch**, `emery/<target>`: a local branch in the target's repository, named for the target rather than for any revision. `emery build` moves it onto each verified wave, only from where that run read it: a branch another run moved in between is left where it stands (`proposal-stale`). Emery never pushes it.
+Every target has exactly one **result branch**, `emery/<target>`: a local branch in the target's repository, named for the target rather than for any revision. No verb moves it yet: `emery build` verifies a proposal without publishing it, and the operator moves the branch onto a commit they have verified. A proposal drafted before the branch moved is stale (`proposal-stale`). Emery never pushes it.
 
 What is **current** for a target is decided by that branch alone:
 
@@ -107,7 +107,7 @@ Emery reads the `spec/` directory of the commit that is current, and nothing els
 | No commit in an engine-managed repository | A new target | Proposes additions alone. |
 | No commit in the project checkout (`repository = "."`) | No base | Refuses `base-not-sealed`; omit `repository` to make the target new. |
 | No `spec/` entry | Code Emery does not manage | Refuses `target-unmanaged`. |
-| `spec.json` and `design.json` stamped grammar 10, with `plan.json` | A grammar 10 revision | Refuses `spec-legacy`. `build` and `show` still read it. |
+| `spec.json` and `design.json` stamped grammar 10, with `plan.json` | A grammar 10 revision | Refuses `spec-legacy`, as `build` does. `show` still reads it. |
 | `spec.json` and `design.json` stamped grammar 11, nothing else | A grammar 11 pair | Proposes changes to it. |
 | One pair document alone | Incomplete | Refuses `spec-incomplete`. |
 | A pair document that does not read, or breaks the pair's record or link rules | Malformed | Refuses `spec-malformed`. |
@@ -133,4 +133,4 @@ Requirements (`REQ-NNN`) and decisions (`ADR-NNN`) are records with stable IDs. 
 
 - [Glossary](../glossary.md) — definitions of pairs, revisions, proposals, and the result branch.
 - [Synthesis, authority, and the technology boundary](synthesis-and-authority.md) — how `emery specify` turns source claims into a proposal.
-- [Wave-based builds and verification](wave-builds.md) — how `emery build` turns a revision on `emery/<target>` into verified commits.
+- [Building and verifying a proposal](builds.md) — how `emery build` builds and verifies the proposal staged for a target.

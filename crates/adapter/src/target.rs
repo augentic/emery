@@ -2,7 +2,8 @@
 //!
 //! The engine guest invokes a target through [`metadata`] and [`run`],
 //! running a [`Task`] and validating the returned [`Outcome`] with
-//! [`Report::findings`] or [`Verdict::findings`].
+//! [`Report::findings`] or [`Verdict::findings`], and judging a verdict with
+//! [`Verdict::unmet`].
 //!
 //! On WebAssembly targets, `export` contains the guest interface implemented
 //! by an adapter.
@@ -16,12 +17,12 @@ mod verdict;
 #[cfg(target_arch = "wasm32")]
 pub use bindings::export;
 pub use capability::{
-    DesignType, MergeRule, MergeStrategy, Outcome, Requirement, Scenario, Slice, TargetMetadata,
-    Task,
+    Action, Assignment, Decision, Item, Judged, Operation, Outcome, Requirement, Scenario,
+    TargetMetadata, Task,
 };
 use omnia_sdk::Error;
 pub use report::Report;
-pub use verdict::Verdict;
+pub use verdict::{Check, Status, Verdict};
 
 /// Returns the metadata the adapter registered as `id` declares.
 ///

@@ -1,86 +1,101 @@
-//! Tests `target::verify` verdict gating and workspace repairs.
+//! Tests `target::verify` verdict gating and its read-only lend.
 
 #![cfg(not(target_arch = "wasm32"))]
 
 mod support;
 
-use emery_sdk::target::Grant;
+use emery_sdk::target::{Grant, Status};
 use omnia_test::host::{Scratch, ScriptedModel, scratch};
 use omnia_test::{Seen, SeenFormat, SeenWorker};
+use support::build_fixtures::{assignment, order_export};
 use support::harness::{DriverRun, verify};
 use test_programs::protocol::{VERIFY_WORKSPACE, VerifyCheck, VerifyOutcome, VerifyScenario};
 
-const PASSED: &str = r#"{"passed":true,"failures":[]}"#;
+// One passing check per scenario `assignment()` adds.
+const PASSED: &str = r#"{"checks":[
+    {"name":"create","obligation":"REQ-001","scenario":1,"command":"cargo test create","status":"passed","output":"ok"},
+    {"name":"list","obligation":"REQ-002","scenario":1,"command":"cargo test list","status":"passed","output":"ok"}]}"#;
+
+// A check of a record outside `assignment()`, beside the passing ones.
+const STRAY: &str = r#"{"checks":[
+    {"name":"stray","obligation":"REQ-009","command":"cargo test","status":"passed","output":""}]}"#;
+
+// The same checks, the second failed.
+const FAILED: &str = r#"{"checks":[
+    {"name":"create","obligation":"REQ-001","scenario":1,"command":"cargo test create","status":"passed","output":"ok"},
+    {"name":"list","obligation":"REQ-002","scenario":1,"command":"cargo test list","status":"failed","output":"1 failed"}]}"#;
 
 async fn ask(model: &ScriptedModel, project: &Scratch) -> DriverRun<VerifyOutcome> {
-    verify(project, &VerifyScenario::default(), model.clone()).await
+    verify(project, &VerifyScenario::new(assignment()), model.clone()).await
 }
 
 async fn ask_as(
     model: &ScriptedModel, project: &Scratch, grants: impl Into<Vec<Grant>>,
 ) -> DriverRun<VerifyOutcome> {
-    verify(project, &VerifyScenario::default().with_grants(grants), model.clone()).await
+    verify(project, &VerifyScenario::new(assignment()).with_grants(grants), model.clone()).await
 }
 
 async fn ask_checked(
     model: &ScriptedModel, project: &Scratch, check: VerifyCheck,
 ) -> DriverRun<VerifyOutcome> {
-    verify(project, &VerifyScenario::default().with_check(check), model.clone()).await
+    verify(project, &VerifyScenario::new(assignment()).with_check(check), model.clone()).await
 }
 
-// The turn carries the verify prompt as its system, lends the integrated
-// tree writable, offers `write_files` beside the reference tools, and is
-// steered by the verdict schema.
+// The turn carries the verify prompt as its system, lends the tree the build
+// left with the shell, offers the reference tools alone, and is steered by
+// the verdict schema; the brief names every record a check must judge.
 #[tokio::test]
 async fn request_shape() {
     let project = scratch();
     let model = ScriptedModel::answering([PASSED]);
 
     let verdict = ask(&model, &project).await.verdict();
-    assert!(verdict.passed);
-    assert_eq!(verdict.failures, Vec::<String>::new());
+    assert_eq!(verdict.checks.len(), 2);
+    assert!(verdict.unmet(&assignment()).is_empty(), "the verdict passes");
 
     let seen = model.seen();
     assert_eq!(seen.len(), 1);
     let request = &seen[0];
     assert_eq!(request.system.as_deref(), Some("VERIFY"));
-    assert_eq!(request.workspace.as_deref(), Some(""), "the integrated tree is lent");
-    assert_eq!(model.lent(), [Some(project.path().to_path_buf())], "the integrated tree is lent");
+    assert_eq!(request.workspace.as_deref(), Some(""), "the tree is lent");
+    assert_eq!(model.lent(), [Some(project.path().to_path_buf())], "the tree is lent");
     assert_eq!(request.worker, None, "no grants put no worker grant");
-    assert_eq!(
-        request.tools,
-        ["list_docs", "read_doc", "write_files", "edit_files"],
-        "a verify turn repairs through the build's tools"
-    );
+    assert_eq!(request.tools, ["list_docs", "read_doc"], "a verify turn carries no write tool");
     assert!(request.check, "acceptance is the check");
     let SeenFormat::Schema { name, schema } = &request.format else {
         panic!("the verdict is steered by schema");
     };
     assert_eq!(name, "verify");
     let schema: serde_json::Value = serde_json::from_str(schema).expect("schema parses");
-    assert!(schema.pointer("/properties/passed").is_some(), "{schema}");
-    assert!(schema.pointer("/properties/failures").is_some(), "{schema}");
+    assert!(schema.pointer("/properties/checks").is_some(), "{schema}");
+    assert!(schema.pointer("/properties/passed").is_none(), "no pass of its own: {schema}");
 
     let user = &request.messages[0];
     assert!(
         user.starts_with(
-            "Verify the integrated project tree, bound to adapter `target:probe`.\n\n\
-             `$WORKSPACE` is the tree every slice of the wave has merged into, lent writable \
-             with the shell"
+            "Verify proposal `5e1fproposal`, bound to adapter `target:probe`.\n\n`$WORKSPACE` is \
+             the tree the build left, lent with the shell for the checks to run in."
         ),
         "{user}"
     );
     assert!(
         user.contains(
-            "Where a check fails, repair the tree through this call's two tools alone, then run \
-             the checks again: `write_files` writes one or more files beneath `$WORKSPACE` per \
-             call"
+            "You cannot change it: this call has no tool that writes it, and the engine refuses \
+             the verdict"
         ),
         "{user}"
     );
-    assert!(user.contains("A repair within a file is an `edit_files` call."), "{user}");
     assert!(
-        user.contains("`failures` names each check that still failed, with the tail of its output"),
+        user.contains(
+            "Each of these needs at least one check: `REQ-001` scenario 1, `REQ-002` scenario 1."
+        ),
+        "{user}"
+    );
+    assert!(user.contains("## Operations\n\n### Add `REQ-001`"), "{user}");
+    assert!(
+        user.contains(
+            "`skipped` for a check you did not run; a check you did not run is never `passed`"
+        ),
         "{user}"
     );
     let host_root = project.path().to_str().expect("UTF-8 scratch root");
@@ -88,15 +103,14 @@ async fn request_shape() {
         !user.contains(VERIFY_WORKSPACE) && !user.contains(host_root),
         "the lend carries the root, not the brief: {user}"
     );
-    assert!(user.ends_with("rather than what the tree should hold."), "{user}");
+    assert!(user.ends_with("Report what ran rather than what the tree should hold."), "{user}");
     model.assert_exhausted();
 }
 
-// A repair lands beneath the lent tree through `write_files`, as a build's
-// write does, and the verdict stands as answered: what the repair left in
-// the tree is the caller's to seal.
+// A write the model attempts names a tool the request never declared, so
+// the turn ends refused and the tree stands as it was.
 #[tokio::test]
-async fn repair_by_write() {
+async fn write_refused() {
     let project = scratch();
     project.write("src/orders.rs", "pub struct Order\n");
     let model = ScriptedModel::answering([PASSED]).calling(
@@ -107,105 +121,91 @@ async fn repair_by_write() {
         )],
     );
 
-    let verdict = ask(&model, &project).await.verdict();
-    assert!(verdict.passed);
-    assert_eq!(
-        std::fs::read_to_string(project.path().join("src/orders.rs")).expect("repaired"),
-        "pub struct Order;\n"
-    );
+    let error = ask(&model, &project).await.error();
 
-    let exchanges = model.exchanges();
-    assert_eq!(exchanges.len(), 2, "the repair, then the check");
+    assert!(error.description().contains("write_files"), "{error}");
     assert_eq!(
-        exchanges[0].outcome.as_deref(),
-        Ok(r#"{"written":[{"bytes":18,"path":"src/orders.rs"}]}"#)
+        std::fs::read_to_string(project.path().join("src/orders.rs")).expect("held"),
+        "pub struct Order\n",
+        "nothing the turn called wrote the tree"
     );
-    assert_eq!(exchanges[1].tool, "check");
-    assert_eq!(exchanges[1].outcome, Ok(String::new()));
-    model.assert_exhausted();
 }
 
-// A repair within a file lands through `edit_files` as a build's edit does,
-// the rest of the file as it was, and a whole-file rewrite that would halve
-// the file is refused as a build's is.
+// A verdict whose checks failed, were skipped, or leave a record unjudged
+// passes the gate as answered, since the gate holds a result's shape and
+// never asks the model for a result it did not report; what it leaves unmet
+// is the caller's to judge.
 #[tokio::test]
-async fn repair_by_edit() {
+async fn unmet_verdict() {
     let project = scratch();
-    let before = "pub struct Order;\npub fn total(&token: &str) {}\npub struct Line;\n";
-    project.write("src/orders.rs", before);
-    let model = ScriptedModel::answering([PASSED]).calling(
-        0,
-        [
-            (
-                "write_files",
-                r#"{"files":[{"path":"src/orders.rs","content":"pub struct Order;\n"}]}"#,
-            ),
-            (
-                "edit_files",
-                r#"{"edits":[{"path":"src/orders.rs","find":"&token","replace":"token"}]}"#,
-            ),
-        ],
-    );
+    let model = ScriptedModel::answering([r#"{"checks":[
+        {"name":"create","obligation":"REQ-001","scenario":1,"command":"cargo test create","status":"skipped","output":""}]}"#]);
 
     let verdict = ask(&model, &project).await.verdict();
-    assert!(verdict.passed);
     assert_eq!(
-        std::fs::read_to_string(project.path().join("src/orders.rs")).expect("repaired"),
-        "pub struct Order;\npub fn total(token: &str) {}\npub struct Line;\n"
+        verdict.unmet(&assignment()),
+        ["- `REQ-001` scenario 1: `create` was skipped", "- `REQ-002` scenario 1 has no check"]
     );
-
-    let exchanges = model.exchanges();
-    assert_eq!(exchanges.len(), 3, "the refused rewrite, the edit, then the check");
-    assert_eq!(
-        exchanges[0].outcome,
-        Err("write_files: nothing written: `src/orders.rs` would shrink from 65 to 18 bytes; a \
-             file is replaced whole, so send the whole file, use `edit_files` for a change \
-             within it, or set `shrink: true` if that is meant"
-            .to_owned())
-    );
-    assert_eq!(
-        exchanges[1].outcome.as_deref(),
-        Ok(r#"{"edited":[{"bytes":64,"path":"src/orders.rs"}]}"#)
-    );
-    assert_eq!(exchanges[2].tool, "check");
+    assert_eq!(model.exchanges().len(), 1, "no correction is put");
     model.assert_exhausted();
 }
 
-// A verdict that failed is an answer the gate accepts, since `passed` agrees
-// with its failures; what a failed wave means is the caller's.
-#[tokio::test]
-async fn failed_verdict() {
-    let project = scratch();
-    let model =
-        ScriptedModel::answering([r#"{"passed":false,"failures":["cargo test: 2 failed"]}"#]);
-
-    let verdict = ask(&model, &project).await.verdict();
-    assert!(!verdict.passed);
-    assert_eq!(verdict.failures, ["cargo test: 2 failed"]);
-    model.assert_exhausted();
-}
-
-// `passed` disagreeing with `failures` is a finding either way, returned for
-// correction, and the corrected verdict is accepted.
+// Every malformed result is a finding, returned together for correction,
+// and the corrected verdict is accepted: a record outside the assignment, a
+// scenario the record does not hold, a scenario of a decision, and a check
+// with no name or command.
 #[tokio::test]
 async fn gate_findings() {
     let project = scratch();
     let model = ScriptedModel::answering([
-        r#"{"passed":true,"failures":["cargo test: 1 failed"]}"#,
-        r#"{"passed":false,"failures":[]}"#,
-        r#"{"passed":false,"failures":["cargo test: 1 failed"]}"#,
+        r#"{"checks":[
+            {"name":"stray","obligation":"REQ-009","command":"cargo test","status":"passed","output":""},
+            {"name":"create","obligation":"REQ-001","scenario":2,"command":"cargo test","status":"passed","output":""},
+            {"name":"","obligation":"REQ-002","scenario":1,"command":" ","status":"passed","output":""}]}"#,
+        PASSED,
     ]);
 
     let verdict = ask(&model, &project).await.verdict();
-    assert!(!verdict.passed);
+    assert!(verdict.unmet(&assignment()).is_empty(), "the verdict passes");
 
     let exchanges = model.exchanges();
-    assert_eq!(exchanges.len(), 3, "two refused checks, then the accepted one");
-    let correction = exchanges[0].outcome.as_ref().expect_err("passed with failures");
-    assert!(correction.contains("- `passed` is true, yet 1 failure is listed"), "{correction}");
-    let correction = exchanges[1].outcome.as_ref().expect_err("failed with none named");
-    assert!(correction.contains("- `passed` is false, yet no failure is listed"), "{correction}");
-    assert_eq!(exchanges[2].outcome, Ok(String::new()));
+    let correction = exchanges[0].outcome.as_ref().expect_err("the first verdict is refused");
+    for finding in [
+        "- check `stray` judges `REQ-009`, which is not one of the assignment's records; they \
+         are REQ-001, REQ-002",
+        "- check `create` names scenario 2, but `REQ-001` holds 1 numbered from 1",
+        "- check 3 has no `name`",
+        "- check 3 names no `command`",
+    ] {
+        assert!(correction.contains(finding), "{finding}: {correction}");
+    }
+    assert_eq!(exchanges[1].outcome, Ok(String::new()), "the corrected verdict is accepted");
+    model.assert_exhausted();
+}
+
+// The order-export verdict is held to its retirement as a whole, the
+// scenarios of the changed requirement, the changed decision, and the kept
+// rule; a retired requirement's scenario numbers its old record's.
+#[tokio::test]
+async fn order_export_verdict() {
+    let project = scratch();
+    let model = ScriptedModel::answering([r#"{"checks":[
+        {"name":"csv gone","obligation":"REQ-001","scenario":1,"command":"curl /orders/export/csv","status":"passed","output":"404"},
+        {"name":"two","obligation":"REQ-002","scenario":1,"command":"npm test -- two","status":"passed","output":"ok"},
+        {"name":"none","obligation":"REQ-002","scenario":2,"command":"npm test -- none","status":"passed","output":"ok"},
+        {"name":"integer","obligation":"ADR-001","command":"npm test -- count","status":"passed","output":"ok"}]}"#]);
+    let scenario = VerifyScenario::new(order_export());
+
+    let verdict = verify(&project, &scenario, model.clone()).await.verdict();
+    assert_eq!(verdict.unmet(&order_export()), ["- `REQ-003` has no check"]);
+    let user = &model.seen()[0].messages[0];
+    assert!(
+        user.contains(
+            "Each of these needs at least one check: `REQ-001`, `REQ-002` scenario 1, `REQ-002` \
+             scenario 2, `ADR-001`, `REQ-003`."
+        ),
+        "{user}"
+    );
     model.assert_exhausted();
 }
 
@@ -248,7 +248,7 @@ async fn doc_refs() {
 }
 
 // The adapter's grants ride the verify turn as they ride a build's: the
-// checks run the same toolchain over the integrated tree.
+// checks run the same toolchain over the tree the build left.
 #[tokio::test]
 async fn worker_grant() {
     let grants =
@@ -282,7 +282,7 @@ async fn missing_prompt() {
     let scenario = VerifyScenario {
         adapter_id: "target:mute".to_owned(),
         omit_verify_prompt: true,
-        ..VerifyScenario::default()
+        ..VerifyScenario::new(assignment())
     };
 
     let error = verify(&project, &scenario, model.clone()).await.error();
@@ -341,38 +341,52 @@ async fn empty_worker_grant() {
     model.assert_exhausted();
 }
 
-// The adapter's check reads the tree as the repairs left it: a passing
-// verdict over a tree that breaks the adapter's rule is refused with the
-// finding, and the candidate after the repair is accepted.
+// The adapter's check reads the accepted verdict once, beside the tree: a
+// tree that breaks the adapter's rule refuses the call naming the finding,
+// which is never put to the model. The one correction is the gate's, for a
+// malformed result alone.
 #[tokio::test]
-async fn check_findings() {
+async fn check_refuses() {
     let project = scratch();
     project.write("Cargo.toml", "[workspace]\nmembers = []\n");
-    let model = ScriptedModel::answering([PASSED, PASSED]).calling(
-        1,
-        [(
-            "edit_files",
-            r#"{"edits":[{"path":"Cargo.toml","find":"members = []","replace":"members = [\"crates/*\"]"}]}"#,
-        )],
-    );
+    let model = ScriptedModel::answering([STRAY, PASSED]);
 
-    let outcome = ask_checked(&model, &project, VerifyCheck::MembersList).await.outcome();
+    let error = ask_checked(&model, &project, VerifyCheck::MembersList).await.error();
 
-    assert!(outcome.verdict.passed);
-    assert_eq!(outcome.checks, 2, "the check saw each candidate");
-    let exchanges = model.exchanges();
-    let correction = exchanges[0].outcome.as_ref().expect_err("the first verdict is refused");
+    assert_eq!(error.code(), "bad_request", "{error}");
     assert!(
-        correction.contains("- `Cargo.toml` lacks the members list; put it back"),
-        "{correction}"
+        error.description().contains(
+            "the adapter's checks refuse the tree the verdict judged:\n- `Cargo.toml` lacks the \
+             members list"
+        ),
+        "{error}"
     );
-    assert_eq!(exchanges[1].tool, "edit_files", "the repair follows the correction");
-    assert_eq!(exchanges[2].outcome, Ok(String::new()), "the repaired tree passes");
+    let exchanges = model.exchanges();
+    assert_eq!(exchanges.len(), 2, "the gate's correction, then the accepted verdict");
+    let correction = exchanges[0].outcome.as_ref().expect_err("the stray check is refused");
+    assert!(correction.contains("judges `REQ-009`"), "{correction}");
+    assert!(!correction.contains("Cargo.toml"), "the adapter's rule is no correction");
+    assert_eq!(exchanges[1].outcome, Ok(String::new()), "the well-formed verdict is accepted");
     model.assert_exhausted();
 }
 
-// A check that fails ends the turn with the adapter's error, one candidate
-// seen and no correction put.
+// A tree the adapter's rule passes leaves the verdict as answered: a failed
+// check stands for the caller to judge, the check reading it once.
+#[tokio::test]
+async fn check_passes() {
+    let project = scratch();
+    project.write("Cargo.toml", "[workspace]\nmembers = []\n");
+    let model = ScriptedModel::answering([FAILED]);
+
+    let outcome = ask_checked(&model, &project, VerifyCheck::MembersList).await.outcome();
+
+    assert_eq!(outcome.verdict.checks[1].status, Status::Failed);
+    assert_eq!(outcome.checks, 1, "the check reads the accepted verdict once");
+    model.assert_exhausted();
+}
+
+// A check that fails ends the call with the adapter's error, one candidate
+// accepted and no correction put.
 #[tokio::test]
 async fn check_error() {
     let project = scratch();

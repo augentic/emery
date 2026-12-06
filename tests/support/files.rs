@@ -11,7 +11,6 @@ use omnia_test::host::Scratch;
 type BytesSnapshot = BTreeMap<String, Vec<u8>>;
 
 const REVISION_DIR: &str = ".emery/vcs/revision";
-const INTEGRATION: &str = "./.emery/vcs/integration";
 
 type Preserved = BTreeMap<String, BTreeMap<String, Vec<u8>>>;
 
@@ -171,6 +170,11 @@ impl Files {
         }
     }
 
+    // Whether anything stands at the working copy `at`.
+    pub fn stands(&self, at: &str) -> bool {
+        self.resolve(at, "").exists()
+    }
+
     pub fn read_at(&self, working_copy: &str, path: &str) -> Vec<u8> {
         let file = self.resolve(working_copy, path);
         std::fs::read(&file)
@@ -239,12 +243,9 @@ fn walk_snapshot(base: &Path, at: &Path, snap: &mut BytesSnapshot) {
 }
 
 fn working_copy_at(rel: &str) -> Option<String> {
-    if rel == ".emery/vcs/integration" || rel.starts_with(".emery/vcs/integration/") {
-        return Some(INTEGRATION.to_owned());
-    }
     if let Some(suffix) = rel.strip_prefix(".emery/vcs/worktrees/") {
-        let slice = suffix.split('/').next()?;
-        return Some(format!("./.emery/vcs/worktrees/{slice}"));
+        let tree = suffix.split('/').next()?;
+        return Some(format!("./.emery/vcs/worktrees/{tree}"));
     }
     None
 }

@@ -5,15 +5,15 @@
 //! [`Outcome`]:
 //!
 //! - [`Task::Init`] scaffolds the layout's initial files without a model turn.
-//! - [`Task::Build`] runs [`build`] to implement one [`Slice`] and return a
-//!   validated [`Report`].
-//! - [`Task::Verify`] runs [`verify`] to check and repair the integrated tree
-//!   and return a validated [`Verdict`].
+//! - [`Task::Build`] runs [`build`] to implement one [`Assignment`] and return
+//!   a validated [`Report`].
+//! - [`Task::Verify`] runs [`verify`] to check the tree the build left,
+//!   without changing it, and return a validated [`Verdict`].
 //!
 //! # Examples
 //!
 //! This adapter initialises every repository with one manifest, builds every
-//! slice, and verifies every wave through the SDK's turns, holding each
+//! assignment, and verifies every build through the SDK's turns, holding each
 //! report to one rule of its layout's own:
 //!
 //! ```
@@ -38,7 +38,6 @@
 //!                     .read(["~/.rustup", "~/.cargo/bin"])
 //!                     .env([("RUSTUP_HOME", "~/.rustup")]),
 //!             ],
-//!             ..Metadata::default()
 //!         }
 //!     }
 //!
@@ -72,11 +71,11 @@
 //! pub static PROSE: &[Doc] = &[
 //!     Doc {
 //!         path: "build.md",
-//!         body: "Implement each requirement as a Rust module under `src/`.",
+//!         body: "Implement each operation as a Rust module under `crates/`.",
 //!     },
 //!     Doc {
 //!         path: "verify.md",
-//!         body: "Run `cargo test` in `$WORKSPACE`.",
+//!         body: "Run `cargo test` in `$WORKSPACE`, one check per scenario.",
 //!     },
 //! ];
 //!
@@ -85,7 +84,7 @@
 //! # fn main() {}
 //! ```
 
-mod design;
+mod assignment;
 mod write;
 
 use std::fmt::{self, Display, Formatter};
@@ -95,22 +94,22 @@ use std::path::Path;
 #[doc(inline)]
 pub use emery_adapter::target::export;
 pub use emery_adapter::target::{
-    DesignType, MergeRule, MergeStrategy, Outcome, Report, Requirement, Scenario, Slice,
-    TargetMetadata, Verdict,
+    Action, Assignment, Check, Decision, Item, Operation, Outcome, Report, Requirement, Scenario,
+    Status, TargetMetadata, Verdict,
 };
 use emery_prose::Doc;
 use omnia_sdk::model::{Question, WorkerGrant};
-use omnia_sdk::{Error, server_error};
+use omnia_sdk::{Error, bad_request, server_error};
 use serde::{Deserialize, Serialize};
 
 use self::write::{Writer, Written};
-use crate::{BUILD, VERIFY, prompt, quoted, reference, unique};
+use crate::{BUILD, VERIFY, prompt, reference, unique};
 
 /// Host dispatch to a loaded target adapter through [`emery_adapter::target`].
 ///
 /// [`Task`](capability::Task) is the task the engine passes to
-/// [`run`](capability::run), `init`, `build(slice)`, or `verify`, each
-/// answered by the [`Outcome`] of its kind.
+/// [`run`](capability::run), `init`, `build(assignment)`, or
+/// `verify(assignment)`, each answered by the [`Outcome`] of its kind.
 pub mod capability {
     pub use emery_adapter::target::{Task, metadata, run};
 }
@@ -266,34 +265,16 @@ fn is_variable_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// Configuration a target adapter declares for merge rules, worker grants,
-/// and its default slice budget.
+/// Configuration a target adapter declares: the worker grants its turns carry.
 ///
-/// Returned by [`TargetAdapter::metadata`]. [`export_target!`](crate::export_target)
-/// exposes [`rules`](Self::rules) and [`budget`](Self::budget) through the
-/// component's `metadata` export, and [`build`] and [`verify`] attach
-/// [`grants`](Self::grants) to every turn. The default declares no rules,
-/// no grants, and no budget.
+/// Returned by [`TargetAdapter::metadata`]. [`build`] and [`verify`] attach
+/// [`grants`](Self::grants) to every turn. The default declares no grants.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Metadata {
-    /// Merge rules applied when integrating each slice into the tree.
-    ///
-    /// The first rule matching a conflicting path applies; paths matched by no
-    /// rule are resolved by the engine through a merge turn.
-    pub rules: Vec<MergeRule>,
     /// Toolchain access granted to the model's worker in [`build`] and
     /// [`verify`] turns, one [`Grant`] per program the prompts run.
     pub grants: Vec<Grant>,
-    /// Default requirement budget per slice when neither `--budget` nor
-    /// `[target] budget` sets one.
-    pub budget: Option<u32>,
-}
-
-impl From<Metadata> for TargetMetadata {
-    fn from(metadata: Metadata) -> Self {
-        self::metadata(metadata.rules, metadata.budget)
-    }
 }
 
 /// The adapter addressed and the tree it initialises.
@@ -321,7 +302,7 @@ impl InitContext {
     }
 }
 
-/// The adapter addressed, the slice it builds, and the tree it builds into.
+/// The adapter addressed, the assignment it builds, and the tree it builds into.
 ///
 /// [`build`] takes it; each turn reaches the host model through Omnia's
 /// `model` interface.
@@ -329,8 +310,8 @@ impl InitContext {
 pub struct BuildContext {
     /// The identifier used to address the adapter.
     pub adapter_id: String,
-    /// The [`Slice`] to build.
-    pub slice: Slice,
+    /// The [`Assignment`] to build.
+    pub assignment: Assignment,
     /// The deployment-local path of the tree root, which the turn lends to
     /// the model and writes beneath through `write_files` and `edit_files`.
     /// The deployment's grant decides whether it may be written.
@@ -339,19 +320,21 @@ pub struct BuildContext {
     /// [`Metadata::grants`].
     pub grants: Vec<Grant>,
     /// What the adapter's own code scaffolded into the workspace for the
-    /// slice before the turn, where it scaffolded anything. The host lifts
+    /// build before the turn, where it scaffolded anything. The host lifts
     /// the context with `None`; an adapter that scaffolds a skeleton sets it
     /// through [`with_scaffold`](Self::with_scaffold).
     pub scaffold: Option<Scaffold>,
 }
 
 impl BuildContext {
-    /// Returns a build context for `adapter_id` building `slice` in `workspace`.
+    /// Returns a build context for `adapter_id` building `assignment` in `workspace`.
     #[must_use]
-    pub fn new(adapter_id: impl Into<String>, workspace: impl Into<String>, slice: Slice) -> Self {
+    pub fn new(
+        adapter_id: impl Into<String>, workspace: impl Into<String>, assignment: Assignment,
+    ) -> Self {
         Self {
             adapter_id: adapter_id.into(),
-            slice,
+            assignment,
             workspace: workspace.into(),
             grants: Vec::new(),
             scaffold: None,
@@ -376,30 +359,23 @@ impl BuildContext {
 /// Files and prompt context an adapter scaffolds into the workspace before a [`build`] turn.
 ///
 /// Attach a scaffold to [`BuildContext`] with [`BuildContext::with_scaffold`]
-/// when the adapter generates skeleton files from the typed [`Slice`] for the
-/// model to fill in place.
+/// when the adapter generates skeleton files from the typed [`Assignment`]
+/// for the model to fill in place.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Scaffold {
-    /// Markdown rendered after the design under `What the adapter scaffolded
-    /// for this slice before this turn:`.
+    /// Markdown rendered after the assignment under `What the adapter
+    /// scaffolded for this build before this turn:`.
     ///
     /// Names the scaffolded files and the markers to fill. An empty string
     /// omits the section.
     pub brief: String,
-    /// Reference passages appended verbatim after the scaffold section.
-    ///
-    /// Ignored when cutting the design to the slice, so types mentioned only
-    /// in quoted examples are not retained. An empty string appends nothing.
+    /// Reference passages appended verbatim after the scaffold section. An
+    /// empty string appends nothing.
     pub passages: String,
     /// Guarded files that `write_files` may not delete or overwrite without
     /// their [`Guarded::keeps`] tokens.
     pub files: Vec<Guarded>,
-    /// Keys of design `Type:` blocks already laid into the scaffolded files.
-    ///
-    /// [`build`] replaces each matching data-type block in the brief's design
-    /// with a pointer to the scaffold section.
-    pub types: Vec<String>,
 }
 
 impl Scaffold {
@@ -483,8 +459,7 @@ impl Marker {
         }
     }
 }
-
-/// The adapter addressed and the integrated tree it verifies.
+/// The adapter addressed, the assignment it judges, and the tree it judges.
 ///
 /// [`verify`] takes it; each turn reaches the host model through Omnia's
 /// `model` interface.
@@ -492,9 +467,12 @@ impl Marker {
 pub struct VerifyContext {
     /// The identifier used to address the adapter.
     pub adapter_id: String,
-    /// The deployment-local path of the integrated tree's root, which the
-    /// turn lends to the model for its checks to run in and repairs beneath
-    /// through `write_files` and `edit_files`.
+    /// The [`Assignment`] the build was held to, which the checks judge.
+    pub assignment: Assignment,
+    /// The deployment-local path of the tree the build left, which the turn
+    /// lends to the model for its checks to run in. The turn carries no tool
+    /// that writes it, and the engine refuses a verdict over a tree the turn
+    /// changed.
     pub workspace: String,
     /// What the model's worker reaches beyond the tree, the adapter's
     /// [`Metadata::grants`].
@@ -502,11 +480,14 @@ pub struct VerifyContext {
 }
 
 impl VerifyContext {
-    /// Returns a verification context for `adapter_id` in `workspace`.
+    /// Returns a verification context for `adapter_id` judging `assignment` in `workspace`.
     #[must_use]
-    pub fn new(adapter_id: impl Into<String>, workspace: impl Into<String>) -> Self {
+    pub fn new(
+        adapter_id: impl Into<String>, workspace: impl Into<String>, assignment: Assignment,
+    ) -> Self {
         Self {
             adapter_id: adapter_id.into(),
+            assignment,
             workspace: workspace.into(),
             grants: Vec::new(),
         }
@@ -528,26 +509,14 @@ impl VerifyContext {
 /// - [`Build`](Self::Build) answers [`Outcome::Built`].
 /// - [`Verify`](Self::Verify) answers [`Outcome::Verified`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::large_enum_variant,
-        reason = "a task is built once per dispatch and handed to TargetAdapter::run by value; \
-                  the slice's documents dominate its size on the heap, so boxing the context \
-                  saves nothing"
-    )
-)]
 pub enum Task {
     /// Scaffold the layout's initial files the tree lacks, a held file left
-    /// as it stands. Put once per repository a build lands in, before any
-    /// slice; the engine seals what the tree then holds as its
-    /// `Initialise` commit.
+    /// as it stands. Put once before a new target's first build.
     Init(InitContext),
-    /// Build one slice of the plan into the tree, through
-    /// [`build`](fn@build).
+    /// Implement the assignment in the tree, through [`build`](fn@build).
     Build(BuildContext),
-    /// Run the checks over the integrated tree, repair what they find, and
-    /// answer a verdict, through [`verify`](fn@verify).
+    /// Run the checks the assignment needs over the tree the build left,
+    /// without changing it, through [`verify`](fn@verify).
     Verify(VerifyContext),
 }
 
@@ -557,13 +526,11 @@ pub enum Task {
 /// [`export_target!`](crate::export_target), which exports the
 /// `target-adapter` world over it.
 pub trait TargetAdapter {
-    /// Returns what the adapter declares about itself: the rules it merges
-    /// under, the grants its worker carries, and its default slice budget.
+    /// Returns what the adapter declares about itself: the grants its worker carries.
     ///
     /// Answered without model calls or filesystem access. [`Metadata::default`]
-    /// by default, for an adapter that merges under no rule, whose turns run
-    /// nothing that reaches beyond the tree, and that leaves the slice budget
-    /// to the engine.
+    /// by default, for an adapter whose turns run nothing that reaches beyond
+    /// the tree.
     #[must_use]
     fn metadata() -> Metadata {
         Metadata::default()
@@ -583,42 +550,37 @@ pub trait TargetAdapter {
     fn run(task: Task) -> impl Future<Output = Result<Outcome, Error>>;
 }
 
-/// Returns the `metadata` answer for a target adapter merging under `rules`
-/// with a default slice `budget`.
+/// Returns the `metadata` answer for a target adapter.
 ///
 /// [`export_target!`](crate::export_target) answers the component's
-/// `metadata` with it over the adapter's [`Metadata::rules`] and
-/// [`Metadata::budget`]. The engine merges every slice under the rules first
-/// and resolves what they leave with the model, and cuts each part of the
-/// plan to `budget` requirements when neither `--budget` nor `[target] budget`
-/// sets one. The `emery-version` pin is this SDK's own version, identifying
-/// the contract the adapter compiled against. Build a [`TargetMetadata`]
-/// directly only when the adapter must loosen or tighten that pin.
+/// `metadata` with it. The `emery-version` pin is this SDK's own version,
+/// identifying the contract the adapter compiled against. Build a
+/// [`TargetMetadata`] directly only when the adapter must loosen or tighten
+/// that pin.
 #[must_use]
-pub fn metadata(rules: impl Into<Vec<MergeRule>>, budget: Option<u32>) -> TargetMetadata {
+pub fn metadata() -> TargetMetadata {
     TargetMetadata {
         emery_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-        merge_rules: rules.into(),
-        budget,
     }
 }
 
-/// Builds the slice of `ctx` into its workspace through one gated model turn.
+/// Builds the assignment of `ctx` into its workspace through one gated model turn.
 ///
 /// `docs` must contain `build.md`, which becomes the system prompt. The brief
-/// carries the slice's plan entry, its specification cut, the design cut to the
-/// slice (omitting data types owned by other slices that the slice's text does
-/// not mention), and any [`Scaffold`] set on `ctx`. The workspace is lent with
-/// the [`Grant::union`] of `ctx`'s [`grants`](BuildContext::grants).
+/// carries the assignment's operations, each with the record as the base
+/// held it, the records to keep, the proposed pair as reference, and any
+/// [`Scaffold`] set on `ctx`. The workspace is lent with the [`Grant::union`]
+/// of `ctx`'s [`grants`](BuildContext::grants).
 ///
 /// The turn serves `docs` through `list_docs` and `read_doc`, and modifies the
 /// workspace through two tools:
 ///
 /// - `write_files` creates or replaces files whole at paths
-///   [`beneath`](crate::beneath) accepts (following no symlink) and removes
-///   files listed in `delete`. It refuses writes that empty an existing file or
-///   halve its size without `shrink: true`, and refuses writes or deletions
-///   that violate a [`Guarded`] file in [`Scaffold::files`].
+///   [`beneath`](crate::beneath) accepts (following no symlink, and never
+///   under `spec/`) and removes files listed in `delete`. It refuses writes
+///   that empty an existing file or halve its size without `shrink: true`,
+///   and refuses writes or deletions that violate a [`Guarded`] file in
+///   [`Scaffold::files`].
 /// - `edit_files` replaces the single occurrence of each edit's `find` string
 ///   in an existing file.
 ///
@@ -627,8 +589,8 @@ pub fn metadata(rules: impl Into<Vec<MergeRule>>, budget: Option<u32>) -> Target
 ///
 /// Each candidate [`Report`] must pass three checks before the turn completes:
 ///
-/// - [`Report::findings`] verifies that `covered` names only the slice's
-///   requirements and `written` contains valid root-relative paths.
+/// - [`Report::findings`] verifies that `covered` names only the assignment's
+///   records and `written` contains valid root-relative paths.
 /// - Every `written` path must name a regular file in the workspace.
 /// - `check` runs the adapter's own validation over the candidate report and
 ///   workspace; pass `|_| Ok(Vec::new())` when none is needed.
@@ -654,16 +616,15 @@ pub async fn build(
     ctx: &BuildContext, docs: &[Doc],
     mut check: impl FnMut(&Report) -> Result<Vec<String>, Error> + Send,
 ) -> Result<Report, Error> {
-    let slice = &ctx.slice;
-    let id = &slice.id;
+    let assignment = &ctx.assignment;
     let root = Path::new(&ctx.workspace);
     let scaffolded = ctx.scaffold.as_ref().map_or(&[][..], |scaffold| scaffold.files.as_slice());
-    let writer = Writer::new(&ctx.workspace, id).guarding(scaffolded);
+    let writer = Writer::new(&ctx.workspace, BUILD_TURN).guarding(scaffolded);
     let written = writer.written();
     let mut tools = reference::tools();
     tools.extend(writer.tools());
     let question = granted(
-        Question::<Report>::new(&format!("build-{id}"))
+        Question::<Report>::new(BUILD_TURN)
             .system(prompt(docs, BUILD)?)
             .tools(tools)
             .workspace(&ctx.workspace),
@@ -671,111 +632,24 @@ pub async fn build(
     )?;
     let brief = Brief {
         adapter_id: &ctx.adapter_id,
-        slice,
+        assignment,
         scaffold: ctx.scaffold.as_ref(),
     };
 
     tracing::info!(
-        slice = %id,
-        part = %slice.part,
-        name = %slice.name,
-        index = slice.index,
-        count = slice.count,
-        requirements = slice.requirements.len(),
+        proposal = %assignment.proposal,
+        operations = assignment.operations.len(),
+        keep = assignment.keep.len(),
         scaffold = ctx.scaffold.is_some(),
         scaffolded = scaffolded.len(),
         "building"
     );
-    let tools = writer.serve(reference::serve(docs, &[], id, None));
+    let tools = writer.serve(reference::serve(docs, &[], BUILD_TURN, None));
     let mut failed = None;
     let report = question
         .ask(brief.to_string(), Some(tools), |answer| {
-            let mut findings = answer.findings(slice);
+            let mut findings = answer.findings(assignment);
             findings.extend(Written::findings(root, answer));
-            match check(answer) {
-                Ok(more) => findings.extend(more),
-                Err(error) => {
-                    stash(&mut failed, error);
-                    return Ok(());
-                }
-            }
-            if findings.is_empty() {
-                return Ok(());
-            }
-            tracing::debug!(slice = %id, ?findings, "candidate rejected");
-            Err(findings)
-        })
-        .await?
-        .map_err(Error::from)?;
-    if let Some(error) = failed {
-        return Err(error);
-    }
-    let mut report = report;
-    written.fill(root, &mut report);
-
-    let uncovered = report.uncovered(slice);
-    tracing::info!(
-        slice = %id,
-        covered = report.covered.len(),
-        uncovered = uncovered.len(),
-        written = report.written.len(),
-        "built"
-    );
-    tracing::debug!(slice = %id, ?uncovered, written = ?report.written, "the build's report");
-
-    Ok(report)
-}
-
-const VERIFY_TURN: &str = "verify";
-
-/// Verifies the integrated tree of `ctx` through one gated model turn.
-///
-/// `docs` must contain `verify.md`, which becomes the system prompt. The turn
-/// lends `ctx.workspace` with the [`Grant::union`] of `ctx`'s
-/// [`grants`](VerifyContext::grants), serves `docs` through `list_docs` and
-/// `read_doc`, and provides `write_files` and `edit_files` so the model can
-/// run the prompt's checks in its shell and repair any failures in place.
-///
-/// Each candidate [`Verdict`] is checked with [`Verdict::findings`] and passed
-/// to `check` (use `|_| Ok(Vec::new())` when the adapter has no extra rules).
-/// Findings are returned to the model for correction until a candidate passes
-/// or the round limit is reached. A verdict with `passed: false` is returned
-/// as `Ok`, leaving the caller to handle the failed wave and any repairs left
-/// in the workspace.
-///
-/// # Errors
-///
-/// - Returns [`ErrorKind::BadRequest`](crate::ErrorKind::BadRequest) when the model rejects the request or
-///   produces no valid verdict within the round limit or time budget.
-/// - Returns [`ErrorKind::ServerError`](crate::ErrorKind::ServerError) before any turn when `docs` lacks
-///   `verify.md` or `ctx`'s [`grants`](VerifyContext::grants) have
-///   [`findings`](Grant::findings).
-/// - Returns [`ErrorKind::BadGateway`](crate::ErrorKind::BadGateway) when a model tool or transport fails.
-/// - Returns the [`Error`] returned by `check`, ending the turn immediately.
-pub async fn verify(
-    ctx: &VerifyContext, docs: &[Doc],
-    mut check: impl FnMut(&Verdict) -> Result<Vec<String>, Error> + Send,
-) -> Result<Verdict, Error> {
-    let writer = Writer::new(&ctx.workspace, VERIFY_TURN);
-    let mut tools = reference::tools();
-    tools.extend(writer.tools());
-    let question = granted(
-        Question::<Verdict>::new(VERIFY_TURN)
-            .system(prompt(docs, VERIFY)?)
-            .tools(tools)
-            .workspace(&ctx.workspace),
-        &ctx.grants,
-    )?;
-    let brief = VerifyBrief {
-        adapter_id: &ctx.adapter_id,
-    };
-
-    tracing::info!("verifying");
-    let tools = writer.serve(reference::serve(docs, &[], VERIFY_TURN, None));
-    let mut failed = None;
-    let verdict = question
-        .ask(brief.to_string(), Some(tools), |answer| {
-            let mut findings = answer.findings();
             match check(answer) {
                 Ok(more) => findings.extend(more),
                 Err(error) => {
@@ -794,9 +668,98 @@ pub async fn verify(
     if let Some(error) = failed {
         return Err(error);
     }
+    let mut report = report;
+    written.fill(root, &mut report);
 
-    tracing::info!(passed = verdict.passed, failures = verdict.failures.len(), "verified");
-    tracing::debug!(failures = ?verdict.failures, "the verdict");
+    let uncovered = report.uncovered(assignment);
+    tracing::info!(
+        covered = report.covered.len(),
+        uncovered = uncovered.len(),
+        written = report.written.len(),
+        "built"
+    );
+    tracing::debug!(?uncovered, written = ?report.written, "the build's report");
+
+    Ok(report)
+}
+
+const BUILD_TURN: &str = "build";
+const VERIFY_TURN: &str = "verify";
+
+/// Verifies the tree of `ctx` against its assignment through one gated model turn, without changing it.
+///
+/// `docs` must contain `verify.md`, which becomes the system prompt. The turn
+/// lends `ctx.workspace` with the [`Grant::union`] of `ctx`'s
+/// [`grants`](VerifyContext::grants) so the model can run the prompt's checks
+/// in its shell, and serves `docs` through `list_docs` and `read_doc`. It
+/// carries no tool that writes the tree. The brief names every record the
+/// assignment needs judged, and asks for one [`Check`] per check, a check
+/// that did not run reported as [`Status::Skipped`].
+///
+/// Each candidate [`Verdict`] is held to [`Verdict::findings`], whose findings
+/// are returned to the model for correction until a candidate passes or the
+/// round limit is reached. That gate holds only the shape of each result: a
+/// missing, failed, or skipped check is no finding, and is the caller's to
+/// judge with [`Verdict::unmet`], since a model asked for a result it did not
+/// report would be pushed to invent one.
+///
+/// `check` then reads the accepted verdict once, beside the tree, for the
+/// adapter's own rules (use `|_| Ok(Vec::new())` when it has none). What it
+/// finds is never put to the model, which could not change the tree to
+/// answer it: any finding ends the call refused, one line each.
+///
+/// # Errors
+///
+/// - Returns [`ErrorKind::BadRequest`](crate::ErrorKind::BadRequest) when the model rejects the request or
+///   produces no valid verdict within the round limit or time budget, or
+///   when `check` answers any finding.
+/// - Returns [`ErrorKind::ServerError`](crate::ErrorKind::ServerError) before any turn when `docs` lacks
+///   `verify.md` or `ctx`'s [`grants`](VerifyContext::grants) have
+///   [`findings`](Grant::findings).
+/// - Returns [`ErrorKind::BadGateway`](crate::ErrorKind::BadGateway) when a model tool or transport fails.
+/// - Returns the [`Error`] returned by `check`.
+pub async fn verify(
+    ctx: &VerifyContext, docs: &[Doc], check: impl FnOnce(&Verdict) -> Result<Vec<String>, Error>,
+) -> Result<Verdict, Error> {
+    let assignment = &ctx.assignment;
+    let question = granted(
+        Question::<Verdict>::new(VERIFY_TURN)
+            .system(prompt(docs, VERIFY)?)
+            .tools(reference::tools())
+            .workspace(&ctx.workspace),
+        &ctx.grants,
+    )?;
+    let brief = VerifyBrief {
+        adapter_id: &ctx.adapter_id,
+        assignment,
+    };
+
+    tracing::info!(proposal = %assignment.proposal, "verifying");
+    let tools = reference::serve(docs, &[], VERIFY_TURN, None);
+    let verdict = question
+        .ask(brief.to_string(), Some(tools), |answer| {
+            let findings = answer.findings(assignment);
+            if findings.is_empty() {
+                return Ok(());
+            }
+            tracing::debug!(?findings, "candidate rejected");
+            Err(findings)
+        })
+        .await?
+        .map_err(Error::from)?;
+
+    // the adapter's own rules, over the accepted verdict and the tree
+    let refusals = check(&verdict)?;
+    if !refusals.is_empty() {
+        return Err(bad_request!(
+            "the adapter's checks refuse the tree the verdict judged:\n{}",
+            refusals.join("\n")
+        ));
+    }
+
+    let unmet = verdict.unmet(assignment);
+    tracing::info!(checks = verdict.checks.len(), unmet = unmet.len(), "verified");
+    tracing::debug!(?unmet, "what the verdict leaves unmet");
 
     Ok(verdict)
 }
@@ -815,13 +778,17 @@ pub async fn call<A: TargetAdapter>(
             |outcome| matches!(outcome, Outcome::Initialised),
             Task::Init(InitContext::new(id, workspace)),
         ),
-        emery_adapter::target::Task::Build(slice) => (
+        emery_adapter::target::Task::Build(assignment) => (
             |outcome| matches!(outcome, Outcome::Built(_)),
-            Task::Build(BuildContext::new(id, workspace, slice).with_grants(A::metadata().grants)),
+            Task::Build(
+                BuildContext::new(id, workspace, assignment).with_grants(A::metadata().grants),
+            ),
         ),
-        emery_adapter::target::Task::Verify => (
+        emery_adapter::target::Task::Verify(assignment) => (
             |outcome| matches!(outcome, Outcome::Verified(_)),
-            Task::Verify(VerifyContext::new(id, workspace).with_grants(A::metadata().grants)),
+            Task::Verify(
+                VerifyContext::new(id, workspace, assignment).with_grants(A::metadata().grants),
+            ),
         ),
     };
     let outcome = A::run(task).await?;
@@ -875,42 +842,27 @@ const TOOLS_RULE: &str = "`write_files` writes one or more files beneath `$WORKS
 // names it.
 struct Brief<'a> {
     adapter_id: &'a str,
-    slice: &'a Slice,
+    assignment: &'a Assignment,
     scaffold: Option<&'a Scaffold>,
 }
 
 impl Display for Brief<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let slice = self.slice;
+        let assignment = self.assignment;
         write!(
             f,
-            "Build slice {index} of {count} of part `{name}` ({part}) as {id}, bound to adapter \
-             `{adapter}`.\n\n\
+            "Build proposal `{proposal}`, bound to adapter `{adapter}`.\n\n\
              `$WORKSPACE` is the project tree, lent writable: the root of every file you can \
-             read, and the root every `written` path is relative to. The tree sits on commit \
-             `{base}`, the integrated head this slice builds over. Write through this call's \
-             two tools alone: {TOOLS_RULE} Write the files you have ready together in one \
-             `write_files` call, and make a change within a file through `edit_files`. Build \
-             the slice into the tree as the prompt describes, and change nothing outside \
-             it.\n\n",
-            index = slice.index,
-            count = slice.count,
-            name = slice.name,
-            part = slice.part,
-            id = slice.id,
+             read, and the root every `written` path is relative to. {base} Write through this \
+             call's two tools alone: {TOOLS_RULE} Write the files you have ready together in one \
+             `write_files` call, and make a change within a file through `edit_files`. Change \
+             code and tests as the prompt describes, never `spec/`, which the engine writes, and \
+             change nothing the assignment does not ask for.\n\n",
+            proposal = assignment.proposal,
             adapter = self.adapter_id,
-            base = slice.base,
+            base = assignment::base(assignment),
         )?;
-
-        write!(
-            f,
-            "The slice's entry in the plan:\n\n{plan}\n\n\
-             The specification, cut to the slice's requirements:\n\n{spec}\n\n\
-             The design, cut to this slice:\n\n{design}\n\n",
-            plan = slice.plan.trim_end(),
-            spec = slice.spec.trim_end(),
-            design = design::cut(slice, self.scaffold),
-        )?;
+        write!(f, "{}\n\n", assignment::work(assignment))?;
 
         // what the adapter scaffolded before the turn, where it scaffolded
         // anything, and what it quotes for the turn
@@ -918,13 +870,13 @@ impl Display for Brief<'_> {
             if let Some(brief) = scaffold.section() {
                 write!(
                     f,
-                    "What the adapter scaffolded for this slice before this turn:\n\n{brief}\n\n"
+                    "What the adapter scaffolded for this build before this turn:\n\n{brief}\n\n"
                 )?;
             }
             if !scaffold.files.is_empty() {
                 write!(
                     f,
-                    "The {count} the adapter scaffolded for this slice {are} filled in place: \
+                    "The {count} the adapter scaffolded for this build {are} filled in place: \
                      change {one} through `edit_files`, or send the whole file through \
                      `write_files` with every marker and name the skeleton holds still in it; \
                      an entry that drops one is refused whole naming what it dropped, as a \
@@ -948,20 +900,21 @@ impl Display for Brief<'_> {
             }
         }
 
-        // the requirements and the report rules
+        // the records and the report rules
         write!(
             f,
-            "Implement every requirement the specification above holds — {ids} — and no \
-             other.\n\n\
+            "Implement every operation above{kept} — {ids} — and nothing else.\n\n\
              The prompt's references are available through this call's `read_doc` tool \
              (`list_docs` enumerates them); load referenced bodies on demand.\n\n\
              Answer with one JSON object matching the report schema: `covered` lists each of \
-             those requirement ids the tree now implements, once each and no other id; \
-             `written` lists the files the tools wrote, once each, as a `/`-separated path \
-             relative to `$WORKSPACE`, and only a file the tree now holds; a file you wrote and \
-             leave out is added for you. Leave a requirement out of `covered` rather than \
-             claim what the tree does not hold.",
-            ids = quoted(slice.requirements.iter().map(|requirement| &requirement.id)),
+             those ids the tree now satisfies, once each and no other id; `written` lists the \
+             files the tools wrote, once each, as a `/`-separated path relative to \
+             `$WORKSPACE`, and only a file the tree now holds; a file you wrote and leave out is \
+             added for you. Leave an id out of `covered` rather than claim what the tree does \
+             not hold. The report is never taken as a verdict: a separate verification judges \
+             the tree.",
+            kept = if assignment.keep.is_empty() { "" } else { " and keep every kept record" },
+            ids = quoted_or_none(assignment.obligations()),
         )
     }
 }
@@ -970,27 +923,45 @@ impl Display for Brief<'_> {
 // never names it.
 struct VerifyBrief<'a> {
     adapter_id: &'a str,
+    assignment: &'a Assignment,
 }
 
 impl Display for VerifyBrief<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let assignment = self.assignment;
         write!(
             f,
-            "Verify the integrated project tree, bound to adapter `{adapter}`.\n\n\
-             `$WORKSPACE` is the tree every slice of the wave has merged into, lent writable \
-             with the shell: run the checks the prompt names in it and read what they print. \
-             Where a check fails, repair the tree through this call's two tools alone, then \
-             run the checks again: {TOOLS_RULE} A repair within a file is an `edit_files` \
-             call. Keep each repair to what the failure shows and the prompt allows, and \
-             change nothing a passing check covers. What you write, and what the checks leave \
-             behind, is sealed as the wave's own commit.\n\n\
-             The prompt's references are available through this call's `read_doc` tool \
-             (`list_docs` enumerates them); load referenced bodies on demand.\n\n\
-             Answer with one JSON object matching the verdict schema: `passed` is true when \
-             every check passed on its last run and false otherwise; `failures` names each \
-             check that still failed, with the tail of its output, and is empty when `passed` \
-             is true. Report what the checks found rather than what the tree should hold.",
+            "Verify proposal `{proposal}`, bound to adapter `{adapter}`.\n\n\
+             `$WORKSPACE` is the tree the build left, lent with the shell for the checks to run \
+             in. {base} You cannot change it: this call has no tool that writes it, and the \
+             engine refuses the verdict when any file the build left, or any file the commit \
+             tracks, differs after this turn. What the checks write beyond those, such as build \
+             output, is discarded with the tree. A needed repair is not yours to make: report \
+             the check as failed.\n\n\
+             Run the checks the prompt names, and probe each record below as its scenarios \
+             state it. {}\n\n",
+            assignment::judged(assignment),
+            proposal = assignment.proposal,
             adapter = self.adapter_id,
+            base = assignment::base(assignment),
+        )?;
+        write!(f, "{}\n\n", assignment::work(assignment))?;
+        f.write_str(
+            "The prompt's references are available through this call's `read_doc` tool \
+             (`list_docs` enumerates them); load referenced bodies on demand.\n\n\
+             Answer with one JSON object matching the verdict schema: `checks` lists every check \
+             you ran or meant to run. Each names the record it judges as `obligation`, the \
+             1-based `scenario` of that requirement it exercises where it exercises one, the \
+             `command` run, its `status`, and the tail of its `output`. `status` is `passed` or \
+             `failed` as the command's own outcome showed, and `skipped` for a check you did \
+             not run; a check you did not run is never `passed`. Report what ran rather than \
+             what the tree should hold.",
         )
     }
+}
+
+// Each id in backticks, comma-separated, or `none` for no id.
+fn quoted_or_none<'a>(ids: impl Iterator<Item = &'a str>) -> String {
+    let ids: Vec<&str> = ids.collect();
+    if ids.is_empty() { "none".to_owned() } else { crate::quoted(ids) }
 }

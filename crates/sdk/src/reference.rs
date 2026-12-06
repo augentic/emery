@@ -64,8 +64,8 @@ struct ReadDoc {
 // either table, so a followed link never fails.
 //
 // Each call is reported at DEBUG with its arguments as the model sent them,
-// under the turn's `subject` — the source name, the slice id of a build, or
-// `verify` — and, for a mining turn, its `seam`.
+// under the turn's `subject` — the source name, `build`, or `verify` — and,
+// for a mining turn, its `seam`.
 pub fn serve(docs: &[Doc], imports: &[Doc], subject: &str, seam: Option<usize>) -> Tools {
     let docs = docs.to_vec();
     let imports = imports.to_vec();

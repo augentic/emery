@@ -437,7 +437,7 @@ impl Written {
         self.lock().remove(file);
     }
 
-    // The rule the slice cannot hold a report to alone: a `written` path
+    // The rule the assignment cannot hold a report to alone: a `written` path
     // names a regular file under the lent tree, reached through no link. A
     // path the grammar refused is left to that finding.
     pub fn findings(root: &Path, report: &Report) -> Vec<String> {

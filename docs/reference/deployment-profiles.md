@@ -68,12 +68,11 @@ All local state created by Emery inside your project directory sits under `.emer
 | --- | --- | --- |
 | `.emery/storage/` | Persistent cache | Holds at most one proposal per target, with the base it is bound to. Deleting it loses at most the proposals. |
 | `.emery/vcs/repos/<key>` | Persistent cache | Bare/cached Git clones for remote `[[source]] repository` URLs (keyed by normalized URL hash). |
-| `.emery/vcs/repos/<name>` | Persistent repo | Target Git repository when `[target] repository` is a URL clone or omitted (engine-managed repo). When omitted, this directory holds the target's specification and built branches—do not delete it unless you want to discard them. |
+| `.emery/vcs/repos/<name>` | Persistent repo | Target Git repository when `[target] repository` is a URL clone or omitted (engine-managed repo). When omitted, this directory holds the target's specification and its result branch—do not delete it unless you want to discard them. |
 | `.emery/vcs/revision` | Ephemeral worktree | Temporary Git worktree used to read `spec/` at the current commit. Removed immediately after use. |
 | `.emery/vcs/history` | Ephemeral worktree | Temporary Git worktree `specify` reads each earlier commit's `spec/` in, for the highest IDs the target's history held. Removed after each commit is read. |
 | `.emery/vcs/sources/<name>` | Ephemeral worktree | Temporary Git worktree checked out at `[[source]] revision` during `specify`. Removed as soon as extraction finishes. |
-| `.emery/vcs/worktrees/<slice>` | Ephemeral worktree | Isolated Git worktree for building one slice (`SLICE-NNN`). Removed on merge; kept on disk for inspection if the slice fails. |
-| `.emery/vcs/integration` | Wave worktree | Git worktree where slices in a wave are merged and verified. Removed when all waves pass; kept on disk if a wave fails so the next `emery build` can resume already-merged slices. |
+| `.emery/vcs/worktrees/<target>.<n>` | Ephemeral worktree or repository | The tree one build claims for itself, `n` the lowest free: a Git worktree of the target's repository cut at the proposal's base, or, for a new target, a throwaway Git repository. Removed by its own run when the verification passes; kept on disk for inspection when anything fails, and never removed or reused by another run. |
 
 ---
 
@@ -81,8 +80,8 @@ All local state created by Emery inside your project directory sits under `.emer
 
 Every model completion worker (`cursor-sdk-bridge` under the default `omnia-cursor` backend, or `sh -c` under `--features genai`) runs inside an OS kernel sandbox (`omnia-confine`: Seatbelt on macOS, Landlock + seccomp on Linux).
 
-1. **Compiled-in shell roots:** `src/main.rs` compiles in `shell_roots: [".emery/vcs/worktrees", ".emery/vcs/integration"]` (`CURSOR_SHELL_ROOTS` in the environment is ignored). Only `Task::Build` and `Task::Verify` turns run inside these directories and receive the `shell` tool; source extraction and survey turns have no shell or file-write tools.
-2. **Writable scope:** A worker can write only to its lent worktree and a private per-turn scratch directory that replaces `HOME` and `TMPDIR`.
+1. **Compiled-in shell roots:** `src/main.rs` compiles in `shell_roots: [".emery/vcs/worktrees"]` (`CURSOR_SHELL_ROOTS` in the environment is ignored). Only `Task::Build` and `Task::Verify` turns run inside this directory and receive the `shell` tool; source extraction and survey turns have no shell or file-write tools.
+2. **Writable scope:** A worker can write only to its lent worktree and a private per-turn scratch directory that replaces `HOME` and `TMPDIR`. A verify turn carries no write tool, and what its shell changes in the tree refuses its verdict.
 3. **Target adapter worker grants (`TargetAdapter::metadata().grants`):** Each target adapter declares the exact registry hosts, read-only `~/` toolchain paths, and environment variables its toolchain requires:
 
 | Target adapter | Egress hosts (via loopback proxy) | Read-only `~/` roots (granted if present on host) | Environment variables |
@@ -104,10 +103,8 @@ Any grant requesting a path outside `~/`, overlapping a credential directory (`~
 | `CURSOR_MODEL` | Backend default | Override the model slug used by `omnia-cursor`. |
 | `CURSOR_TIMEOUT_SECS` | Backend default | Wall-clock timeout in seconds for a single model turn. |
 | `CURSOR_INACTIVITY_SECS` | Backend default | Inactivity timeout in seconds for a model turn stream. |
-| `CURSOR_MAX_AGENTS` | `8` | Maximum concurrent model turns (caps wave parallelism alongside `--jobs`). |
+| `CURSOR_MAX_AGENTS` | `8` | Maximum concurrent model turns. |
 | `CURSOR_MAX_TOOL_CALLS` | `128` | Maximum guest tool calls (`write_files`, `edit_files`, `read_doc`, `list_docs`) per turn before failing with `budget-exhausted`. |
-| `EMERY_JOBS` | Unset (all ready slices) | Maximum concurrent slice builds per wave (equivalent to `emery build --jobs <N>`). |
-| `EMERY_BUDGET` | `[target] budget`, adapter default, or `12` | Maximum number of requirements per build slice (equivalent to `emery build --budget <N>` and `emery show schedule --budget <N>`). |
 | `EMERY_FORMAT` | `text` | Default CLI output format (`text` or `json`; equivalent to `--format`). |
 | `GIT_BINARY` | `git` (on `PATH`) | Path to the host `git` executable used by `omnia-git` (requires Git 2.5+). |
 | `RUST_LOG` | `info` | Tracing filter when neither `-v` nor `-q` is passed. |

@@ -13,11 +13,11 @@ This directory contains [`emery.wit`](emery.wit), the WebAssembly Interface Type
   - `metadata(id) -> adapter-metadata`: Returns the adapter's minimum `emery-version` and its `source-kind` (`intent`, `documentation`, or `behaviour`).
   - `extract(id, input) -> result<evidence, error>`: Reads a `workspace` path or inline `value` and returns `evidence` (a list of typed `claim` records with optional `backing` and JSON-encoded `extras`).
 - **`target` interface and `target-adapter` world:** The contract for target adapters (`emery build`):
-  - `metadata(id) -> target-metadata`: Returns the adapter's minimum `emery-version`, path-glob `merge-rules` (`union`, `ours`, or `theirs`), and optional default requirement `budget` per slice.
-  - `run(id, workspace, task) -> result<outcome, error>`: Executes one `task` in the writable `workspace` directory and returns the matching `outcome`:
-    - `init` → `initialised`: Deterministically scaffolds missing project layout files before the first slice builds.
-    - `build(slice)` → `built(report)`: Implements one `slice` (carrying its part's `part` ID, `name`, and `brief`, its 1-based `index` of `count`, typed `requirements` and `types`, and Markdown projections) and reports the `covered` requirement IDs and `written` file paths.
-    - `verify` → `verified(verdict)`: Runs checks and repairs across the integrated workspace after a wave merges, returning `passed` and any remaining `failures`.
+  - `metadata(id) -> target-metadata`: Returns the adapter's minimum `emery-version`.
+  - `run(id, workspace, task) -> result<outcome, error>`: Executes one `task` in the `workspace` directory and returns the matching `outcome`:
+    - `init` → `initialised`: Deterministically scaffolds missing project layout files before a new target's first build.
+    - `build(assignment)` → `built(report)`: Implements an `assignment` — the proposal and its `base` commit, each `operation` (`add` of a record by ID, or `change` or `retire` carrying the record as the base holds it), the `keep` IDs a first build keeps standing (each kept requirement judged too), and the proposed `requirements` and `decisions` whole — and reports the `covered` record IDs and `written` file paths. It never writes `spec/`.
+    - `verify(assignment)` → `verified(verdict)`: Runs the checks the assignment needs over the tree the build left, without changing it, and returns one `check` per check (`obligation`, optional 1-based `scenario`, `command`, `status` of `passed`, `failed`, or `skipped`, and `output`). The verdict carries no pass of its own: the engine decides it from the checks.
 
 ### Shared binding generation
 

@@ -25,7 +25,7 @@
 
 - [Revision lifecycle](explanation/revision-lifecycle.md)
 - [Synthesis, authority, and the technology boundary](explanation/synthesis-and-authority.md)
-- [Wave-based builds and verification](explanation/wave-builds.md)
+- [Building and verifying a proposal](explanation/builds.md)
 - [Security, sandboxing, and gates](explanation/security-and-sandbox.md)
 
 ---

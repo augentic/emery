@@ -12,7 +12,6 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::fmt;
-use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use anyhow::Context as _;
@@ -207,54 +206,51 @@ const SPECIFY_DESC: &str = "Propose the next spec.json and design.json for a tar
     whole for the target, outside its repository, for `emery show amendment` to review. A \
     run that changes nothing stages nothing.";
 
-const BUILD_DESC: &str = "Build the current grammar 10 plan through a target adapter.\n\n\
+const BUILD_DESC: &str = "Build the proposal staged for a target through a target adapter, and verify it.\n\n\
     Name the adapter, or use `--config [<path>]` (default: `emery.toml`) to read its \
     `[target]` table. With no adapter, Emery looks for `emery.toml` in the project root. \
     A command-line adapter layers over the config, taking the place of its `adapter` \
     under its `name` and dropping its `digest`; `--repository` takes the place of its \
     `repository`.\n\n\
-    The build lands as commits on the target's result branch `emery/<name>` in one \
-    repository, never in the checkout, the one `--repository` or the `[target] \
-    repository` names, which also holds the grammar 10 revision it builds: a URL, cloned \
-    under `.emery/vcs/repos/<name>` and built from its default branch; `.`, the project \
-    checkout, from its head, which must hold no pending change outside `.emery/`; or, \
-    with none named, the repository Emery keeps at `.emery/vcs/repos/<name>`. A target \
-    holding a grammar 11 pair is not built yet, and a proposal `emery specify` staged is \
-    never read. \
-    `<name>` is the `[target] name`, the adapter's package name when the config gives \
-    none. A build in which no slice is merged yet first has the adapter initialise the \
-    tree — scaffold the files of its layout the tree lacks, with no model turn — and \
-    seals them as the `Initialise` commit every slice builds over. Slices of this revision \
-    already merged into the selected commit are not built again, and neither are the slices \
-    `.emery/vcs/integration` holds merged over it from a run that ended before their wave \
-    was verified, which are verified instead. The rest go \
-    in waves: every slice whose dependencies are merged is built at once, up to `--jobs` \
-    concurrently, each in its own working copy under `.emery/vcs/worktrees/<id>` cut at \
-    the wave's head; what each changed is sealed as one commit and merged in id order into \
-    `.emery/vcs/integration` under the adapter's merge rules, a path the rules leave \
-    conflicted resolved with the model and merged in its place. The adapter then verifies \
-    the integrated tree, repairing what its checks find, and the result branch moves to \
-    it; the branch stands in the repository for the operator to read or push. A checkout \
-    holding commits the result branch lacks is refused before any slice is built \
-    (`checkout-ahead`, `checkout-diverged`). A build that fails \
-    upstream or runs out of the model's time is put once more in a fresh copy, a \
-    verification once more over the same one. A conflict the model cannot resolve ends the \
-    run (`merge-unresolved`), as a wave the adapter does not verify does (`verify-failed`), \
-    the result branch where the last verified wave left it and the integration working copy left \
-    for the next run to resume from. The adapter is an exact package reference, \
-    `namespace:name@version`, read from the store `~/.emery/adapters` and fetched through \
-    the `emery` namespace's registry when the store lacks it, as for `specify`.";
+    What is current is the tip of the target's result branch `emery/<name>` where it \
+    exists, else the commit the repository stands at: a URL's clone under \
+    `.emery/vcs/repos/<name>` at its default branch; `.`, the project checkout, at its \
+    head, which must hold no pending change outside `.emery/`; or, with none named, the \
+    repository Emery keeps at `.emery/vcs/repos/<name>`. A checkout holding commits the \
+    result branch lacks is refused (`checkout-ahead`, `checkout-diverged`). The build \
+    reads the proposal `emery specify` staged for the target (`nothing-staged` when there \
+    is none), drafted over that commit (`proposal-stale` when the target has moved since), \
+    and assigns the adapter its change list: each requirement and decision the proposal \
+    adds, changes, or retires, the record as the base held it beside each change and \
+    retirement, and the proposed pair whole as reference. On a target's first build over \
+    an existing pair, every record the change list leaves alone is kept, and the \
+    verification judges each kept requirement.\n\n\
+    Each run claims a tree of its own under `.emery/vcs/worktrees/<name>.<n>`, never \
+    removing one another run holds. The adapter builds there in a working copy cut at \
+    that commit; a new target, which has no commit, builds in a throwaway repository \
+    that the adapter first initialises, and only a repository Emery keeps starts one. \
+    After each task the tree must stand on the commit it was cut at. What the build \
+    changed may not touch `spec/` (`spec-rewritten`) or carry a credential \
+    (`secret-detected`). The adapter then verifies the same tree without \
+    changing it, reporting one result per check. Emery refuses a verification that \
+    changed a file the build left or a file the base tracks, and passes it only when no \
+    check failed or was skipped and every record the change list needs judged has a \
+    check (`verify-failed`). A build or a verification that fails upstream or runs out of \
+    the model's time is put once more. Nothing is committed, the result branch does not \
+    move, and the checkout is never touched; the tree is removed once verification \
+    passes, and left for inspection, named, when anything fails. The adapter is an exact \
+    package reference, `namespace:name@version`, read from the store `~/.emery/adapters` and \
+    fetched through the `emery` namespace's registry when the store lacks it, as for \
+    `specify`.";
 
 const SHOW_DESC: &str = "Print an artifact of a target's current revision, or the proposal staged for it.\n\n\
     The target is the `[target]` table of `--config [<path>]` (default: `emery.toml`). \
     What is current is read from its result branch `emery/<name>`, or, before the branch \
     exists, from the commit the repository stands at. `spec` and `design` read a grammar 11 \
-    pair there or a grammar 10 revision; `plan` and `schedule` read a grammar 10 revision \
-    alone, `schedule` cutting its plan into build slices under `--budget`, the `[target] \
-    budget`, or the target adapter's default, with no model turn. `amendment` prints the \
-    proposal `emery specify` staged for the target, inheriting the project's target when \
-    the named file has none. If that target has no proposal, the command returns \
-    `nothing-staged`. Text output contains only the artifact body.";
+    pair there or a grammar 10 revision; `plan` reads a grammar 10 revision alone. \
+    `amendment` prints the proposal `emery specify` staged for the target, inheriting the \
+    project's target when the named file has none. If that target has no proposal, the \
+    command returns `nothing-staged`. Text output contains only the artifact body.";
 
 #[derive(Debug, Subcommand)]
 enum Verb {
@@ -308,24 +304,18 @@ impl TryFrom<SpecifyArgs> for SpecifyInput {
 
 #[derive(Debug, clap::Args)]
 #[command(
-    about = "Build every slice of the current plan through a target adapter",
+    about = "Build the proposal staged for a target through a target adapter, and verify it",
     long_about = BUILD_DESC
 )]
 struct BuildArgs {
     /// The target adapter, an exact package reference `namespace:name@version`; over `--config`, it replaces the `[target] adapter`.
     adapter: Option<String>,
-    /// The repository the build lands in: a URL, cloned under .emery/vcs/repos/<name>, or `.` for the project checkout; over `--config`, it replaces the `[target] repository`.
+    /// The repository the target lives in: a URL, cloned under .emery/vcs/repos/<name>, or `.` for the project checkout; over `--config`, it replaces the `[target] repository`.
     #[arg(long, value_name = "URL|.")]
     repository: Option<String>,
     /// Operator-owned config; the omitted value selects emery.toml.
     #[arg(long, short = 'c', num_args = 0..=1, default_missing_value = config::CONFIG_FILE)]
     config: Option<PathBuf>,
-    /// How many slices of a wave to build at once; unset builds every slice of a wave at once, within the model backend's own agent cap.
-    #[arg(long, short = 'j', env = "EMERY_JOBS", value_name = "N")]
-    jobs: Option<NonZeroUsize>,
-    /// The maximum number of requirements per build slice; over `--config`, it replaces the `[target] budget`.
-    #[arg(long, short = 'b', env = "EMERY_BUDGET", value_name = "N")]
-    budget: Option<NonZeroUsize>,
 }
 
 impl TryFrom<BuildArgs> for BuildInput {
@@ -336,8 +326,6 @@ impl TryFrom<BuildArgs> for BuildInput {
             adapter: args.adapter,
             repository: args.repository,
             config: args.config,
-            jobs: args.jobs,
-            budget: args.budget,
         }
         .resolve()
     }
@@ -355,16 +343,13 @@ struct ShowArgs {
     /// Operator-owned config naming the target; the omitted value selects emery.toml.
     #[arg(long, short = 'c', num_args = 0..=1, default_missing_value = config::CONFIG_FILE)]
     config: Option<PathBuf>,
-    /// The maximum number of requirements per build slice for `schedule`; over `--config`, it replaces the `[target] budget`.
-    #[arg(long, short = 'b', env = "EMERY_BUDGET", value_name = "N")]
-    budget: Option<NonZeroUsize>,
 }
 
 impl TryFrom<ShowArgs> for ShowInput {
     type Error = Error;
 
     fn try_from(args: ShowArgs) -> Result<Self, Error> {
-        config::show(args.artifact, args.config.as_deref(), args.budget)
+        config::show(args.artifact, args.config.as_deref())
     }
 }
 
@@ -373,8 +358,7 @@ fn artifacts() -> impl TypedValueParser<Value = Artifact> {
         let help = match artifact {
             Artifact::Spec => "The behavioural specification artifact.",
             Artifact::Design => "The rebuild design artifact.",
-            Artifact::Plan => "The build plan artifact.",
-            Artifact::Schedule => "The budgeted build schedule cut from the plan.",
+            Artifact::Plan => "The grammar 10 build plan artifact.",
             Artifact::Amendment => "Review the proposal staged for the selected target.",
         };
         PossibleValue::new(artifact.as_ref()).help(help)
@@ -383,8 +367,8 @@ fn artifacts() -> impl TypedValueParser<Value = Artifact> {
 }
 
 // Flag and verb vocabulary stays at the CLI boundary. `Invoked::Build` tells a
-// build's upstream failure, or a turn of its the model's time budget ended,
-// which a re-run resumes, from a specify's, which a re-run starts over.
+// build's upstream failure, or a turn whose model time budget ran out, which a
+// re-run puts again from the same proposal, apart from a specify's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Invoked {
     Specify,
@@ -404,7 +388,7 @@ impl Invoked {
             "bad_gateway" | "unavailable" | "bad_request" | "exhausted"
                 if self == Self::Build && !is_adapter_error(error) && is_retryable(error) =>
             {
-                "re-run `emery build` to resume from the last verified wave"
+                "re-run `emery build`, which builds the same proposal from its base again"
             }
             "unsupported-version" => {
                 "update emery: `brew upgrade emery`, or `cargo install --git https://github.com/augentic/emery --locked`"
@@ -424,8 +408,7 @@ impl Invoked {
                 "run `emery specify` with your sources and the configuration for this target"
             }
             "proposal-stale" => {
-                "another run moved the target after this one read it; re-run the command, which \
-                 reads the target where it now stands"
+                "the target moved after the proposal was drafted; run `emery specify` again to propose against what is current"
             }
             "proposal-unresolved" => {
                 "correct the named sources, or change a source's `rank` in `emery.toml`, then re-run `emery specify` with the same configuration"
@@ -448,16 +431,13 @@ impl Invoked {
                 "check `repository` and `revision` in `emery.toml`, or remove `.emery/vcs/repos/<name>` if the URL changed"
             }
             "verify-failed" => {
-                "inspect `.emery/vcs/integration` and re-run `emery build`, or run `git bisect` on `emery/<target>`"
-            }
-            "merge-unresolved" => {
-                "re-run `emery build` to retry the slice, or add a merge rule in the target adapter"
+                "inspect the tree the message names under `.emery/vcs/worktrees/`, then re-run `emery build`; a needed repair is the build's to make, never the verification's"
             }
             "secret-detected" => {
-                "remove the credential from `.emery/vcs/worktrees/<slice>` or the sources and re-run"
+                "inspect the tree the message names under `.emery/vcs/worktrees/`, keep the credential out of what the build writes or of the sources, and re-run"
             }
             "spec-rewritten" => {
-                "remove changes to `spec/` in `.emery/vcs/worktrees/<slice>` and re-run `emery build`"
+                "the build may not write `spec/`; correct the target adapter or its prompt and re-run `emery build`"
             }
             "adapter-reference" => {
                 "an adapter is an exact package reference, `namespace:name@version`"
@@ -493,9 +473,9 @@ impl Invoked {
     // The description says whether a proposal stands staged for the target.
     fn not_generated_hint(description: &str) -> &'static str {
         if description.contains("proposal `") {
-            "review the proposal with `emery show amendment` using its target configuration; `emery build` needs a committed grammar 10 revision"
+            "review the proposal with `emery show amendment` using its target configuration"
         } else {
-            "select a target with a committed specification to read, or a committed grammar 10 revision to build"
+            "select a target with a committed specification to read"
         }
     }
 

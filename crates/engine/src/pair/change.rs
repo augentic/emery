@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
 
+use emery_adapter::target::{self, Item};
 use serde::Serialize;
 use serde::ser::{SerializeSeq as _, Serializer};
 
@@ -101,6 +102,18 @@ impl Changes {
                 .collect(),
         )
     }
+
+    // The same list as a target adapter is assigned it, each change and
+    // retirement carrying the record as the base held it.
+    pub fn operations(&self) -> Vec<target::Operation> {
+        self.requirements
+            .iter()
+            .map(|edit| edit.operation(|old| Item::Requirement(old.into())))
+            .chain(
+                self.decisions.iter().map(|edit| edit.operation(|old| Item::Decision(old.into()))),
+            )
+            .collect()
+    }
 }
 
 // One entry per edit, requirements first, each `{ operation, id, old, new }`
@@ -180,6 +193,16 @@ enum Edit<R> {
 }
 
 impl<R: Record> Edit<R> {
+    fn operation(&self, item: impl Fn(&R) -> Item) -> target::Operation {
+        match self {
+            Self::Add { new } => target::Operation::Add {
+                id: new.id().to_string(),
+            },
+            Self::Change { old, .. } => target::Operation::Change { old: item(old) },
+            Self::Retire { old } => target::Operation::Retire { old: item(old) },
+        }
+    }
+
     fn change(&self) -> Change {
         let (operation, record) = match self {
             Self::Add { new } => (Operation::Add, new),

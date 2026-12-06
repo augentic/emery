@@ -35,7 +35,7 @@ use omnia_sdk::{Error, bad_gateway, bad_request};
 use self::generated::emery::adapter::target as wit;
 use crate::source::types;
 use crate::target::{
-    DesignType, MergeRule, MergeStrategy, Outcome, Report, Requirement, Scenario, Slice,
+    Assignment, Check, Decision, Item, Operation, Outcome, Report, Requirement, Scenario, Status,
     TargetMetadata, Task, Verdict,
 };
 use crate::{Route, Trigger};
@@ -56,8 +56,7 @@ pub fn metadata(id: &str) -> TargetMetadata {
     wit::metadata(id).into()
 }
 
-// A failure names the adapter; the caller, which dispatches task by task,
-// names the slice or the wave.
+// A failure names the adapter; the caller names the task it put.
 pub async fn run(id: &str, workspace: &str, task: &Task) -> Result<Outcome, Error> {
     let outcome = wit::run(id.to_owned(), workspace.to_owned(), task.clone().into())
         .await
@@ -72,8 +71,6 @@ impl From<TargetMetadata> for wit::TargetMetadata {
     fn from(metadata: TargetMetadata) -> Self {
         Self {
             emery_version: metadata.emery_version,
-            merge_rules: metadata.merge_rules.into_iter().map(Into::into).collect(),
-            budget: metadata.budget,
         }
     }
 }
@@ -82,84 +79,70 @@ impl From<wit::TargetMetadata> for TargetMetadata {
     fn from(metadata: wit::TargetMetadata) -> Self {
         Self {
             emery_version: metadata.emery_version,
-            merge_rules: metadata.merge_rules.into_iter().map(Into::into).collect(),
-            budget: metadata.budget,
         }
     }
 }
 
-impl From<MergeRule> for wit::MergeRule {
-    fn from(rule: MergeRule) -> Self {
+impl From<Assignment> for wit::Assignment {
+    fn from(assignment: Assignment) -> Self {
         Self {
-            paths: rule.paths,
-            strategy: rule.strategy.into(),
+            proposal: assignment.proposal,
+            base: assignment.base,
+            operations: assignment.operations.into_iter().map(Into::into).collect(),
+            keep: assignment.keep,
+            requirements: assignment.requirements.into_iter().map(Into::into).collect(),
+            decisions: assignment.decisions.into_iter().map(Into::into).collect(),
         }
     }
 }
 
-impl From<wit::MergeRule> for MergeRule {
-    fn from(rule: wit::MergeRule) -> Self {
+impl From<wit::Assignment> for Assignment {
+    fn from(assignment: wit::Assignment) -> Self {
         Self {
-            paths: rule.paths,
-            strategy: rule.strategy.into(),
+            proposal: assignment.proposal,
+            base: assignment.base,
+            operations: assignment.operations.into_iter().map(Into::into).collect(),
+            keep: assignment.keep,
+            requirements: assignment.requirements.into_iter().map(Into::into).collect(),
+            decisions: assignment.decisions.into_iter().map(Into::into).collect(),
         }
     }
 }
 
-impl From<MergeStrategy> for wit::MergeStrategy {
-    fn from(strategy: MergeStrategy) -> Self {
-        match strategy {
-            MergeStrategy::Union => Self::Union,
-            MergeStrategy::Ours => Self::Ours,
-            MergeStrategy::Theirs => Self::Theirs,
+impl From<Operation> for wit::Operation {
+    fn from(operation: Operation) -> Self {
+        match operation {
+            Operation::Add { id } => Self::Add(id),
+            Operation::Change { old } => Self::Change(old.into()),
+            Operation::Retire { old } => Self::Retire(old.into()),
         }
     }
 }
 
-impl From<wit::MergeStrategy> for MergeStrategy {
-    fn from(strategy: wit::MergeStrategy) -> Self {
-        match strategy {
-            wit::MergeStrategy::Union => Self::Union,
-            wit::MergeStrategy::Ours => Self::Ours,
-            wit::MergeStrategy::Theirs => Self::Theirs,
+impl From<wit::Operation> for Operation {
+    fn from(operation: wit::Operation) -> Self {
+        match operation {
+            wit::Operation::Add(id) => Self::Add { id },
+            wit::Operation::Change(old) => Self::Change { old: old.into() },
+            wit::Operation::Retire(old) => Self::Retire { old: old.into() },
         }
     }
 }
 
-impl From<Slice> for wit::Slice {
-    fn from(slice: Slice) -> Self {
-        Self {
-            id: slice.id,
-            part: slice.part,
-            name: slice.name,
-            index: slice.index,
-            count: slice.count,
-            base: slice.base,
-            requirements: slice.requirements.into_iter().map(Into::into).collect(),
-            types: slice.types.into_iter().map(Into::into).collect(),
-            brief: slice.brief,
-            spec: slice.spec,
-            design: slice.design,
-            plan: slice.plan,
+impl From<Item> for wit::Item {
+    fn from(item: Item) -> Self {
+        match item {
+            Item::Requirement(requirement) => Self::Requirement(requirement.into()),
+            Item::Decision(decision) => Self::Decision(decision.into()),
         }
     }
 }
 
-impl From<wit::Slice> for Slice {
-    fn from(slice: wit::Slice) -> Self {
-        Self {
-            id: slice.id,
-            part: slice.part,
-            name: slice.name,
-            index: slice.index,
-            count: slice.count,
-            base: slice.base,
-            requirements: slice.requirements.into_iter().map(Into::into).collect(),
-            types: slice.types.into_iter().map(Into::into).collect(),
-            brief: slice.brief,
-            spec: slice.spec,
-            design: slice.design,
-            plan: slice.plan,
+impl From<wit::Item> for Item {
+    fn from(item: wit::Item) -> Self {
+        match item {
+            wit::Item::Requirement(requirement) => Self::Requirement(requirement.into()),
+            wit::Item::Decision(decision) => Self::Decision(decision.into()),
         }
     }
 }
@@ -170,8 +153,8 @@ impl From<Requirement> for wit::Requirement {
             id: requirement.id,
             subject: requirement.subject,
             statement: requirement.statement,
-            scenarios: requirement.scenarios.into_iter().map(Into::into).collect(),
             trigger: requirement.trigger.map(Into::into),
+            scenarios: requirement.scenarios.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -182,8 +165,32 @@ impl From<wit::Requirement> for Requirement {
             id: requirement.id,
             subject: requirement.subject,
             statement: requirement.statement,
-            scenarios: requirement.scenarios.into_iter().map(Into::into).collect(),
             trigger: requirement.trigger.map(Into::into),
+            scenarios: requirement.scenarios.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<Decision> for wit::Decision {
+    fn from(decision: Decision) -> Self {
+        Self {
+            id: decision.id,
+            title: decision.title,
+            requirements: decision.requirements,
+            context: decision.context,
+            decision: decision.decision,
+        }
+    }
+}
+
+impl From<wit::Decision> for Decision {
+    fn from(decision: wit::Decision) -> Self {
+        Self {
+            id: decision.id,
+            title: decision.title,
+            requirements: decision.requirements,
+            context: decision.context,
+            decision: decision.decision,
         }
     }
 }
@@ -227,11 +234,9 @@ impl From<wit::Route> for Route {
 impl From<Scenario> for wit::Scenario {
     fn from(scenario: Scenario) -> Self {
         Self {
-            name: scenario.name,
             given: scenario.given,
             when: scenario.when,
             then: scenario.then,
-            and: scenario.and,
         }
     }
 }
@@ -239,29 +244,9 @@ impl From<Scenario> for wit::Scenario {
 impl From<wit::Scenario> for Scenario {
     fn from(scenario: wit::Scenario) -> Self {
         Self {
-            name: scenario.name,
             given: scenario.given,
             when: scenario.when,
             then: scenario.then,
-            and: scenario.and,
-        }
-    }
-}
-
-impl From<DesignType> for wit::DesignType {
-    fn from(design_type: DesignType) -> Self {
-        Self {
-            key: design_type.key,
-            signature: design_type.signature,
-        }
-    }
-}
-
-impl From<wit::DesignType> for DesignType {
-    fn from(design_type: wit::DesignType) -> Self {
-        Self {
-            key: design_type.key,
-            signature: design_type.signature,
         }
     }
 }
@@ -269,8 +254,7 @@ impl From<wit::DesignType> for DesignType {
 impl From<Verdict> for wit::Verdict {
     fn from(verdict: Verdict) -> Self {
         Self {
-            passed: verdict.passed,
-            failures: verdict.failures,
+            checks: verdict.checks.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -278,8 +262,53 @@ impl From<Verdict> for wit::Verdict {
 impl From<wit::Verdict> for Verdict {
     fn from(verdict: wit::Verdict) -> Self {
         Self {
-            passed: verdict.passed,
-            failures: verdict.failures,
+            checks: verdict.checks.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<Check> for wit::Check {
+    fn from(check: Check) -> Self {
+        Self {
+            name: check.name,
+            obligation: check.obligation,
+            scenario: check.scenario,
+            command: check.command,
+            status: check.status.into(),
+            output: check.output,
+        }
+    }
+}
+
+impl From<wit::Check> for Check {
+    fn from(check: wit::Check) -> Self {
+        Self {
+            name: check.name,
+            obligation: check.obligation,
+            scenario: check.scenario,
+            command: check.command,
+            status: check.status.into(),
+            output: check.output,
+        }
+    }
+}
+
+impl From<Status> for wit::Status {
+    fn from(status: Status) -> Self {
+        match status {
+            Status::Passed => Self::Passed,
+            Status::Failed => Self::Failed,
+            Status::Skipped => Self::Skipped,
+        }
+    }
+}
+
+impl From<wit::Status> for Status {
+    fn from(status: wit::Status) -> Self {
+        match status {
+            wit::Status::Passed => Self::Passed,
+            wit::Status::Failed => Self::Failed,
+            wit::Status::Skipped => Self::Skipped,
         }
     }
 }
@@ -306,8 +335,8 @@ impl From<Task> for wit::Task {
     fn from(task: Task) -> Self {
         match task {
             Task::Init => Self::Init,
-            Task::Build(slice) => Self::Build(slice.into()),
-            Task::Verify => Self::Verify,
+            Task::Build(assignment) => Self::Build(assignment.into()),
+            Task::Verify(assignment) => Self::Verify(assignment.into()),
         }
     }
 }
@@ -316,8 +345,8 @@ impl From<wit::Task> for Task {
     fn from(task: wit::Task) -> Self {
         match task {
             wit::Task::Init => Self::Init,
-            wit::Task::Build(slice) => Self::Build(slice.into()),
-            wit::Task::Verify => Self::Verify,
+            wit::Task::Build(assignment) => Self::Build(assignment.into()),
+            wit::Task::Verify(assignment) => Self::Verify(assignment.into()),
         }
     }
 }

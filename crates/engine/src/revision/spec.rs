@@ -32,23 +32,6 @@ pub struct Spec {
     pub requirements: Vec<Requirement>,
 }
 
-impl Spec {
-    #[must_use]
-    pub fn requirement(&self, id: ReqId) -> Option<&Requirement> {
-        self.requirements.iter().find(|requirement| requirement.id == id)
-    }
-
-    // The preamble, then the requirements `ids` name in the specification's
-    // order, rendered as `Display` renders the whole.
-    #[must_use]
-    pub fn cut(&self, ids: &[ReqId]) -> String {
-        let requirements: Vec<&Requirement> =
-            self.requirements.iter().filter(|requirement| ids.contains(&requirement.id)).collect();
-        fmt::from_fn(|f| revision::write(f, "Specification", &self.preamble, &requirements))
-            .to_string()
-    }
-}
-
 impl revision::Document for Spec {
     const NAME: &'static str = "spec";
 }
@@ -80,48 +63,6 @@ pub struct Requirement {
 }
 
 impl Requirement {
-    // Returns the stem of the subject: the first segment of its dotted id,
-    // the part floor every requirement under it shares.
-    #[must_use]
-    pub fn stem(&self) -> &str {
-        revision::stem(&self.subject)
-    }
-
-    // Returns the sub-stem of the subject: the first two segments of its
-    // dotted id, the unit a part is cut along when it exceeds the build budget.
-    #[must_use]
-    pub fn substem(&self) -> &str {
-        revision::substem(&self.subject)
-    }
-
-    // Returns the requirement's statement: its `body` paragraphs
-    // joined, or `None` when it is in conflict.
-    #[must_use]
-    pub fn statement(&self) -> Option<String> {
-        match self.status {
-            Status::Conflict => None,
-            Status::Agreed | Status::Unknown | Status::Divergence => {
-                Some(self.body.join("\n\n")).filter(|body| !body.is_empty())
-            }
-        }
-    }
-
-    // Returns what the requirement states as a change reads it: its
-    // statement, or, in conflict, the competing statements joined as
-    // `[conflict] <a> | <b>`, so a conflicted requirement is one statement to
-    // match a claim against and one `Before:` to show.
-    #[must_use]
-    pub fn stated(&self) -> Option<String> {
-        match self.status {
-            Status::Conflict => (!self.losers.is_empty()).then(|| {
-                let competing: Vec<&str> =
-                    self.losers.iter().map(|loser| loser.statement.as_str()).collect();
-                format!("[{}] {}", Status::Conflict, competing.join(" | "))
-            }),
-            Status::Agreed | Status::Unknown | Status::Divergence => self.statement(),
-        }
-    }
-
     // Writes the requirement's `Loser` notes and, when in conflict, the
     // reconciliation note. Shared with `Amendment`'s rendering of a
     // conflicting entry, which notes the competing statements without the
@@ -136,16 +77,6 @@ impl Requirement {
             write!(f, "{separator}{NOTE} Operator reconciliation required.")?;
         }
         Ok(())
-    }
-
-    // Returns how many anchors this requirement and `other` cite in common:
-    // the pairs of their citations that overlap.
-    #[must_use]
-    pub fn shared_anchors(&self, other: &Self) -> usize {
-        self.sources
-            .iter()
-            .flat_map(|ours| other.sources.iter().filter(move |theirs| ours.overlaps(theirs)))
-            .count()
     }
 }
 
@@ -186,18 +117,6 @@ impl Display for Requirement {
             write!(f, "\n\n{scenario}")?;
         }
         Ok(())
-    }
-}
-
-impl From<&Requirement> for emery_adapter::target::Requirement {
-    fn from(requirement: &Requirement) -> Self {
-        Self {
-            id: requirement.id.to_string(),
-            subject: requirement.subject.clone(),
-            statement: requirement.body.clone(),
-            scenarios: requirement.scenarios.iter().map(Into::into).collect(),
-            trigger: requirement.trigger.clone(),
-        }
     }
 }
 
@@ -311,23 +230,6 @@ impl Scenario {
             .chain([("when", self.when.as_str()), ("then", self.then.as_str())])
             .chain(self.and.iter().map(|text| ("and", text.as_str())))
     }
-
-    // Returns the scenario with the whitespace around each line dropped.
-    //
-    // A revision stores lines in this form, so two drafts that differ only
-    // in padding commit as one revision.
-    #[must_use]
-    pub fn trimmed(self) -> Self {
-        let line = |text: String| text.trim().to_owned();
-        let lines = |texts: Vec<String>| texts.into_iter().map(line).collect();
-        Self {
-            name: line(self.name),
-            given: lines(self.given),
-            when: line(self.when),
-            then: line(self.then),
-            and: lines(self.and),
-        }
-    }
 }
 
 impl Display for Scenario {
@@ -337,18 +239,6 @@ impl Display for Scenario {
             write!(f, "\n- **{}** {text}", field.to_ascii_uppercase())?;
         }
         Ok(())
-    }
-}
-
-impl From<&Scenario> for emery_adapter::target::Scenario {
-    fn from(scenario: &Scenario) -> Self {
-        Self {
-            name: scenario.name.clone(),
-            given: scenario.given.clone(),
-            when: scenario.when.clone(),
-            then: scenario.then.clone(),
-            and: scenario.and.clone(),
-        }
     }
 }
 

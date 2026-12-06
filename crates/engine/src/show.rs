@@ -5,8 +5,7 @@
 //! is read from the target's result branch, a grammar 11 pair or a grammar
 //! 10 revision; the proposal from the engine's own storage, by target.
 
-use std::fmt::{self, Display, Formatter};
-use std::num::NonZeroUsize;
+use std::fmt::Display;
 
 use anyhow::Context as _;
 use omnia_sdk::{Error, bad_request, server_error};
@@ -14,12 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use strum::{AsRefStr, EnumString, VariantArray};
 
-use crate::adapter::AdapterRef;
-pub use crate::build::{BudgetSource, ScheduledSlice};
 use crate::current::{Base, Current};
 use crate::pair::{self, Changes, Pair};
-use crate::revision::{self, Document, ID, REQUIREMENTS, Revision, TYPES};
-pub use crate::revision::{SliceId, Waves};
+use crate::revision::{Document, Revision};
 use crate::store::{self, Proposal};
 use crate::vcs::TargetRef;
 
@@ -28,16 +24,12 @@ use crate::vcs::TargetRef;
 /// What is current for [`ShowInput::target`] is the tip of the target's
 /// result branch where it exists, else the commit the repository stands at,
 /// whatever the checkout holds beyond it. The spec and design of a grammar
-/// 11 pair are shown as well as a grammar 10 revision's; the plan and
-/// schedule are a grammar 10 revision's alone. The
-/// [`Amendment`](Artifact::Amendment) reads the proposal `specify` staged for
-/// the target and compares it by record id with the pair at the commit it
-/// was drafted over, however the result branch has moved since; a proposal
-/// for a new target is compared with an empty pair. The
-/// [`Schedule`](Artifact::Schedule) cuts the
-/// current revision's plan into slices under [`ShowInput::budget`], the
-/// target adapter's metadata, or
-/// [`DEFAULT_BUDGET`](crate::build::DEFAULT_BUDGET), with no model turn.
+/// 11 pair are shown as well as a grammar 10 revision's; the plan is a
+/// grammar 10 revision's alone. The [`Amendment`](Artifact::Amendment) reads
+/// the proposal `specify` staged for the target and compares it by record id
+/// with the pair at the commit it was drafted over, however the result branch
+/// has moved since; a proposal for a new target is compared with an empty
+/// pair.
 ///
 /// # Errors
 ///
@@ -48,8 +40,8 @@ use crate::vcs::TargetRef;
 ///   `revision-not-found` when the target repository no longer holds the
 ///   commit the proposal was drafted over, naming that commit.
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code `build-target-required` when
-///   no target names the repository, when the plan or the schedule is asked
-///   of a grammar 11 pair, and the refusals of what the target holds that
+///   no target names the repository, when the plan is asked of a grammar 11
+///   pair, and the refusals of what the target holds that
 ///   [`specify`](crate::specify::specify) names otherwise.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage, validation, or serialisation
 ///   fails, a staged document rewritten beneath the engine among them.
@@ -76,18 +68,6 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
             let (id, revision) = input.revision().await?;
             ShowOutput::new(&revision.plan, id)
         }
-        Artifact::Schedule => {
-            let (id, revision) = input.revision().await?;
-            let (budget, source) = BudgetSource::resolve_with(
-                input.budget,
-                input.budget_source,
-                input.adapter.as_ref(),
-                input.digest.as_deref(),
-            )
-            .await?;
-            let schedule = Schedule::new(&revision, budget, source);
-            ShowOutput::new(&schedule, id)
-        }
     }
 }
 
@@ -100,45 +80,20 @@ pub struct ShowInput {
     /// The target the document is read for; a run naming none is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<TargetRef>,
-    /// The maximum number of requirements per build slice for the [`Schedule`](Artifact::Schedule).
-    ///
-    /// `None` falls back to the target adapter's metadata default, or
-    /// [`DEFAULT_BUDGET`](crate::build::DEFAULT_BUDGET).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget: Option<NonZeroUsize>,
-    /// Where [`budget`](Self::budget) was set (`--budget` or `[target] budget`).
-    ///
-    /// Defaults to [`BudgetSource::Flag`] when [`budget`](Self::budget) is set
-    /// and `budget_source` is `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget_source: Option<BudgetSource>,
-    /// The target adapter whose metadata supplies the default budget when [`budget`](Self::budget) is `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub adapter: Option<AdapterRef>,
-    /// The `sha256:` digest the target adapter's component must resolve to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub digest: Option<String>,
 }
 
 impl ShowInput {
     /// Selects `artifact` for `target`.
     #[must_use]
     pub const fn new(artifact: Artifact, target: Option<TargetRef>) -> Self {
-        Self {
-            artifact,
-            target,
-            budget: None,
-            budget_source: None,
-            adapter: None,
-            digest: None,
-        }
+        Self { artifact, target }
     }
 
     fn required_target(&self) -> Result<&TargetRef, Error> {
         self.target.as_ref().ok_or_else(|| store::target_required("`emery show`"))
     }
 
-    // The revision a plan or a schedule is read from, with its id.
+    // The revision a plan is read from, with its id.
     async fn revision(&self) -> Result<(String, Revision), Error> {
         match self.read().await? {
             Read::Revision(id, revision) => Ok((id, revision)),
@@ -209,7 +164,7 @@ enum Read {
 /// A document available from a specification revision, or the staged amendment.
 ///
 /// String parsing, [`AsRef::as_ref`], and Serde use the lowercase names `spec`,
-/// `design`, `plan`, `schedule`, and `amendment`.
+/// `design`, `plan`, and `amendment`.
 ///
 /// # Examples
 ///
@@ -220,7 +175,6 @@ enum Read {
 /// assert_eq!(artifact, Artifact::Spec);
 /// assert_eq!(Artifact::Design.as_ref(), "design");
 /// assert_eq!(Artifact::Plan.as_ref(), "plan");
-/// assert_eq!(Artifact::Schedule.as_ref(), "schedule");
 /// assert_eq!(Artifact::Amendment.as_ref(), "amendment");
 /// # Ok::<(), strum::ParseError>(())
 /// ```
@@ -236,84 +190,8 @@ pub enum Artifact {
     Design,
     /// The build plan, rendered as `plan.md`.
     Plan,
-    /// The build schedule, rendered as `schedule.md`.
-    Schedule,
     /// The proposal staged for the target, not its current specification.
     Amendment,
-}
-
-const SLICE_HEADING: &str = "## Slice:";
-const PART_KEY: &str = "Part:";
-const WAVE_KEY: &str = "Wave:";
-const OVER_BUDGET_KEY: &str = "Over budget:";
-
-/// The build schedule projected by [`show`] for [`Artifact::Schedule`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub struct Schedule {
-    /// The requirement budget per slice the schedule was cut under.
-    pub budget: usize,
-    /// Where [`budget`](Self::budget) came from.
-    pub source: BudgetSource,
-    /// Every slice of the schedule, in schedule order.
-    pub slices: Vec<ScheduledSlice>,
-    /// The schedule's slices grouped into the sets ready to build at once.
-    pub waves: Waves<SliceId>,
-    /// The slices whose requirements exceed [`budget`](Self::budget), in schedule order.
-    pub over_budget: Vec<SliceId>,
-}
-
-impl Schedule {
-    fn new(revision: &Revision, budget: NonZeroUsize, source: BudgetSource) -> Self {
-        let schedule = crate::build::Schedule::for_revision(revision, budget);
-        let waves = schedule.waves();
-        let over_budget = schedule.over_budget().map(|slice| slice.id).collect();
-        Self {
-            budget: budget.get(),
-            source,
-            slices: schedule.into_slices(),
-            waves,
-            over_budget,
-        }
-    }
-}
-
-impl Document for Schedule {
-    const NAME: &'static str = "schedule";
-}
-
-impl Display for Schedule {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "# Schedule\n\nBudget: {} ({})", self.budget, self.source.as_ref())?;
-        if !self.waves.is_empty() {
-            write!(f, "\nWaves: {}", self.waves)?;
-        }
-        if !self.over_budget.is_empty() {
-            f.write_str("\n")?;
-            revision::write_list(f, OVER_BUDGET_KEY, &self.over_budget)?;
-        }
-        for slice in &self.slices {
-            write!(f, "\n\n{SLICE_HEADING} {}", slice.name)?;
-            if slice.count > 1 {
-                write!(f, " ({}/{})", slice.index, slice.count)?;
-            }
-            let wave = self.waves.wave_of(&slice.id).unwrap_or(0);
-            write!(
-                f,
-                "\n\n{ID} {}\n{PART_KEY} {} ({}/{})\n{WAVE_KEY} {wave}\n",
-                slice.id, slice.part, slice.index, slice.count
-            )?;
-            revision::write_list(f, REQUIREMENTS, &slice.requirements)?;
-            if !slice.types.is_empty() {
-                f.write_str("\n")?;
-                revision::write_list(f, TYPES, &slice.types)?;
-            }
-            if slice.over_budget {
-                write!(f, "\n{OVER_BUDGET_KEY} true")?;
-            }
-        }
-        f.write_str("\n")
-    }
 }
 
 /// A rendered document and its structured representation.

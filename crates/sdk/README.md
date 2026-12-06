@@ -9,7 +9,7 @@
 - [Target adapters (`target::TargetAdapter`)](#target-adapters-targettargetadapter)
   - [Tasks and outcomes](#tasks-and-outcomes)
   - [Scaffolding and guarded markers (`Scaffold`)](#scaffolding-and-guarded-markers-scaffold)
-  - [Merge rules, worker grants, and default budget (`Metadata` and `Grant`)](#merge-rules-worker-grants-and-default-budget-metadata-and-grant)
+  - [Worker grants (`Metadata` and `Grant`)](#worker-grants-metadata-and-grant)
 - [Prompt corpus verification (`prose!` and `check`)](#prompt-corpus-verification-prose-and-check)
 - [Links](#links)
 
@@ -69,7 +69,7 @@ Pure string and path helpers (`kebab`, `words`, `unique`, `push_unique`, and `su
 
 ## Target adapters (`target::TargetAdapter`)
 
-A target adapter initializes a project's layout, builds individual plan slices into code, and verifies the integrated workspace after each build wave.
+A target adapter initializes a new target's layout, implements each proposal's assignment as code, and verifies the tree the build left without changing it.
 
 Implement `target::TargetAdapter` on a unit struct, embed `build.md` and `verify.md` in `PROSE`, and export the component with `export_target!`:
 
@@ -78,7 +78,7 @@ use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write as _};
 use std::path::Path;
 
-use emery_sdk::target::{Grant, MergeRule, Metadata, Outcome, TargetAdapter, Task};
+use emery_sdk::target::{Grant, Metadata, Outcome, TargetAdapter, Task};
 use emery_sdk::{Doc, Error, server_error};
 
 pub struct Adapter;
@@ -86,14 +86,12 @@ pub struct Adapter;
 impl TargetAdapter for Adapter {
     fn metadata() -> Metadata {
         Metadata {
-            rules: vec![MergeRule::ours("Cargo.lock")],
             grants: vec![
                 Grant::new()
                     .egress(["index.crates.io", "static.crates.io"])
                     .read(["~/.rustup", "~/.cargo/bin"])
                     .env([("RUSTUP_HOME", "~/.rustup")]),
             ],
-            budget: Some(12),
         }
     }
 
@@ -130,28 +128,25 @@ emery_sdk::export_target!(Adapter);
 
 `TargetAdapter::run` receives an owned `target::Task` and must return the matching `Outcome` variant:
 
-- **`Task::Init(InitContext)` → `Outcome::Initialised`:** Runs once per repository before the first slice builds. The adapter scaffolds missing seed files deterministically in Rust (using `create_new` so existing files are preserved) with no model turn.
-- **`Task::Build(BuildContext)` → `Outcome::Built(Report)`:** Runs one gated model turn per slice via `target::build(&ctx, PROSE, check)` under `build.md`. The model receives the slice's requirements, owned design types, and brief, and writes code using the `write_files` and `edit_files` tools. Both the SDK report gate and the adapter's `check` closure validate the candidate `Report` and workspace before the turn finishes.
-- **`Task::Verify(VerifyContext)` → `Outcome::Verified(Verdict)`:** Runs one gated model turn per wave via `target::verify(&ctx, PROSE, check)` under `verify.md`. The model runs the project's build, lint, and test suite in the integrated workspace, repairs any failures in place, and returns a `Verdict`.
+- **`Task::Init(InitContext)` → `Outcome::Initialised`:** Runs once before a new target's first build. The adapter scaffolds missing seed files deterministically in Rust (using `create_new` so existing files are preserved) with no model turn.
+- **`Task::Build(BuildContext)` → `Outcome::Built(Report)`:** Runs one gated model turn via `target::build(&ctx, PROSE, check)` under `build.md`. The model receives the `Assignment` — each requirement or decision the proposal adds, changes, or retires, with the old record for a change or a retirement, the records a first build keeps, and the proposed pair as reference — and writes code using the `write_files` and `edit_files` tools, never under `spec/`. Both the SDK report gate and the adapter's `check` closure validate the candidate `Report` and workspace before the turn finishes. A report is never a verdict.
+- **`Task::Verify(VerifyContext)` → `Outcome::Verified(Verdict)`:** Runs one gated model turn via `target::verify(&ctx, PROSE, check)` under `verify.md`. The turn is lent the tree the build left with the shell and the reference tools alone, so the model runs the checks without changing the tree, and answers one `Check` per check, naming the record and scenario it judges. The turn corrects only a malformed result; `check` then reads the accepted verdict once, and any finding it answers refuses the call rather than reaching the model. The engine refuses a verdict over a tree the verification changed, and decides it with `Verdict::unmet`: a failed or skipped check, or a record the assignment needs judged that no check judges, fails it.
 
 ### Scaffolding and guarded markers (`Scaffold`)
 
-Before calling `target::build`, an adapter can generate skeleton files from the typed `Slice` and attach an owned `Scaffold` via `ctx.with_scaffold(scaffold)`:
+Before calling `target::build`, an adapter can generate skeleton files from the typed `Assignment` and attach an owned `Scaffold` via `ctx.with_scaffold(scaffold)`:
 
 - **`brief` and `passages` (`String`):** Markdown instructions and reference snippets rendered into the build turn's prompt.
 - **`files` (`Vec<Guarded>`):** Protects scaffolded files from accidental deletion or truncation. Each `Guarded` file specifies `keeps` (substrings that any whole-file `write_files` call must preserve) and `markers` (`Marker { key, block }` stubs that `edit_files` can replace by naming `key` alone in `find`).
-- **`types` (`Vec<String>`):** Design type keys already laid into the scaffolded files, allowing the SDK to replace their full definitions in the prompt with a short pointer.
 
-### Merge rules, worker grants, and default budget (`Metadata` and `Grant`)
+### Worker grants (`Metadata` and `Grant`)
 
 `TargetAdapter::metadata()` returns an owned `target::Metadata`:
 
-- **`rules` (`Vec<MergeRule>`):** Path-glob strategies (`MergeRule::union`, `MergeRule::ours`, `MergeRule::theirs`) that the engine applies when merging parallel slice branches into the integration worktree.
 - **`grants` (`Vec<Grant>`):** Toolchain permissions attached to the isolated worker sandbox during `build` and `verify` turns (built with `Grant::new().egress(..).read(..).env(..)`):
   - `egress` (`Vec<String>`): Allowed outbound hostnames (`"index.crates.io"`, `"*.example.com"`).
   - `read` (`Vec<String>`): Read-only directories under the operator's home directory (`"~/.rustup"`, `"~/.nvm/versions/node"`).
   - `env` (`Vec<(String, String)>`): Environment variables (`("RUSTUP_HOME", "~/.rustup")`).
-- **`budget` (`Option<u32>`):** Default requirement budget per slice when neither `--budget` nor `[target] budget` sets one.
 
 ---
 
