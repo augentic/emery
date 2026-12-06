@@ -44,8 +44,6 @@ In Cursor, the [`plugins/emery`](plugins/emery/README.md) plugin wraps the core 
 - `/emery:specify` runs `emery specify` and offers its review command.
 - `/emery:build` runs `emery build` and reports the result branch `emery/<target>` it moved.
 
-In Delta, the optional [`emery-delta` companion](docs/how-to/review-in-delta.md) records a staged amendment in an existing thread. It runs the local `emery show amendment`; it does not route prompts or start builds.
-
 ## Installation
 
 Install the `emery` binary from source using Cargo:
