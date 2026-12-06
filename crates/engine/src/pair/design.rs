@@ -64,6 +64,18 @@ impl Decision {
     }
 }
 
+impl From<&Decision> for emery_adapter::target::Decision {
+    fn from(decision: &Decision) -> Self {
+        Self {
+            id: decision.id.to_string(),
+            title: decision.title.clone(),
+            requirements: decision.requirements.iter().map(ToString::to_string).collect(),
+            context: decision.context.clone(),
+            decision: decision.decision.clone(),
+        }
+    }
+}
+
 impl Display for Decision {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         self.write(f, 2)

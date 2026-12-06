@@ -1,30 +1,26 @@
-//! Version-control paths, repositories, working copies, and commit trailers.
+//! Version-control paths, repositories, and working copies.
 //!
 //! [`SourceClone`] manages cached source clones beneath [`ROOT`],
 //! [`BuildRepo`] resolves the target repository a specification lives in and a
-//! build lands in, [`WorkingCopy`] manages isolated worktrees, and [`Message`]
-//! and [`RevisionMessage`] format and parse the trailers of a slice's commit
-//! and a revision's.
+//! build lands in, [`WorkingCopy`] manages isolated worktrees, and
+//! [`Bootstrap`] is a new target's throwaway repository. A build claims its
+//! tree beneath [`WORKTREES`] for itself alone.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 
 pub use emery_adapter::SPECIFICATION;
-use emery_adapter::target::{MergeRule, MergeStrategy};
 use emery_adapter::{SKIP_DIRS, is_kebab};
-use omnia_sdk::vcs::{self, Change, Rule, Strategy, Unmerged, Workspace};
+use omnia_sdk::vcs::{self, Change, Workspace};
 use omnia_sdk::{Error, ErrorKind, bad_gateway, bad_request, server_error};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::files;
-use crate::revision::{AdrId, PartId, ReqId, SliceId};
+use crate::revision::{AdrId, ReqId};
 
 /// The directory beneath the project root that holds every clone and working copy.
 pub const ROOT: &str = ".emery/vcs";
-
-/// The working copy a build integrates its slices in.
-pub const INTEGRATION: &str = "./.emery/vcs/integration";
 
 /// The working copy what is current for a target is read from.
 pub const REVISION: &str = "./.emery/vcs/revision";
@@ -33,7 +29,11 @@ pub const REVISION: &str = "./.emery/vcs/revision";
 // ids its `spec/` held.
 const HISTORY: &str = "./.emery/vcs/history";
 
-/// The directory beneath the project root that holds the working copy each slice builds in.
+/// The directory each build claims the tree it builds and verifies in beneath, one of its own per run.
+///
+/// A tree is `<target>.<n>`, for the lowest `n` nothing stands at: a
+/// [`WorkingCopy::claim`] cut at the proposal's base, or a new target's
+/// [`Bootstrap`].
 pub const WORKTREES: &str = "./.emery/vcs/worktrees";
 
 /// The remote a clone fetches from: the URL it was cloned from.
@@ -42,12 +42,8 @@ pub const ORIGIN: &str = "origin";
 /// The commit a build into a cloned repository starts from: the origin's default branch, as the last fetch left it.
 pub const DEFAULT_BRANCH: &str = "origin/HEAD";
 
-// The first-parent commits beneath a repository's head a build's resume
-// reads at once while it looks for the seal of the revision it builds.
+// The first-parent commits beneath a commit the history read takes at once.
 const STRIDE: usize = 64;
-
-/// The message of the one commit the engine creates a target repository with.
-pub const INITIALISE: &str = "Initialise";
 
 /// The project's own checkout, as the capability names it and as a target's `repository` names it to build into.
 pub const PROJECT: &str = ".";
@@ -64,240 +60,8 @@ pub fn target_path(name: &str) -> String {
     format!("./{ROOT}/repos/{name}")
 }
 
-/// The working copy a slice builds in, by slice id.
-#[must_use]
-pub fn slice_worktree(slice: SliceId) -> String {
-    format!("{WORKTREES}/{slice}")
-}
-
-/// Maps the merge rules a target adapter declares onto the capability's.
-#[must_use]
-pub fn rules(declared: &[MergeRule]) -> Vec<Rule> {
-    declared
-        .iter()
-        .map(|rule| Rule {
-            pattern: rule.paths.clone(),
-            strategy: match rule.strategy {
-                MergeStrategy::Union => Strategy::Union,
-                MergeStrategy::Ours => Strategy::Ours,
-                MergeStrategy::Theirs => Strategy::Theirs,
-            },
-        })
-        .collect()
-}
-
-/// The strategy the first of `rules` matching `path` declares, in the capability's reading.
-///
-/// A pattern with no `/` matches the path's final component at any depth;
-/// one with a `/` is anchored to the root, a leading `/` dropped. `?` and
-/// `*` stay within a component, `**/` crosses whole components, and any
-/// other `**` crosses anything. `None` when no rule matches.
-#[must_use]
-pub fn strategy_for(rules: &[Rule], path: &str) -> Option<Strategy> {
-    rules.iter().find(|rule| matches(&rule.pattern, path)).map(|rule| rule.strategy)
-}
-
-/// What a merge sealed: the commit it reached, or the paths it left conflicted.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Merged {
-    /// The commit the working copy reached when the merge sealed.
-    pub commit: Option<String>,
-    /// Paths the merge left in conflict when `commit` is `None`.
-    pub conflicts: Vec<String>,
-}
-
 fn is_not_found(error: &Error) -> bool {
     matches!(error.kind(), ErrorKind::NotFound) || error.code() == "not-found"
-}
-
-fn parse_trailers<'a>(lines: impl Iterator<Item = &'a str>) -> BTreeMap<&'a str, &'a str> {
-    lines.filter_map(|line| line.split_once(':')).map(|(key, value)| (key, value.trim())).collect()
-}
-
-fn matches(pattern: &str, path: &str) -> bool {
-    if pattern.contains('/') {
-        glob(pattern.strip_prefix('/').unwrap_or(pattern).as_bytes(), path.as_bytes())
-    } else {
-        glob(pattern.as_bytes(), path.rsplit('/').next().unwrap_or(path).as_bytes())
-    }
-}
-
-// Whether `pattern` matches `text` whole; the patterns are an adapter's
-// few short globs, so backtracking costs nothing worth a table.
-fn glob(pattern: &[u8], text: &[u8]) -> bool {
-    match pattern {
-        [] => text.is_empty(),
-        [b'*', b'*', b'/', rest @ ..] => {
-            glob(rest, text)
-                || text
-                    .iter()
-                    .enumerate()
-                    .filter(|&(_, &byte)| byte == b'/')
-                    .any(|(at, _)| glob(rest, &text[at + 1..]))
-        }
-        [b'*', b'*', rest @ ..] => (0..=text.len()).any(|at| glob(rest, &text[at..])),
-        [b'*', rest @ ..] => {
-            let component = text.iter().position(|&byte| byte == b'/').unwrap_or(text.len());
-            (0..=component).any(|at| glob(rest, &text[at..]))
-        }
-        [b'?', rest @ ..] => match text {
-            [byte, after @ ..] if *byte != b'/' => glob(rest, after),
-            _ => false,
-        },
-        [want, rest @ ..] => match text {
-            [byte, after @ ..] if byte == want => glob(rest, after),
-            _ => false,
-        },
-    }
-}
-
-/// The message a build seals one slice under, in its working copy and as its merge.
-///
-/// The first line is `<id> <name>`; the trailers tie the commit to its
-/// revision, so a later run reads back from the result branch's history which
-/// slices and requirements it holds. [`Display`](fmt::Display) writes it and
-/// [`parse`](Message::parse) reads it back.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Message {
-    /// The slice sealed.
-    pub slice: SliceId,
-    /// The part the slice was cut from.
-    pub part: PartId,
-    /// The slice's name.
-    pub name: String,
-    /// The revision whose plan the slice is of.
-    pub revision: String,
-    /// The requirement budget the slice was cut under.
-    pub budget: usize,
-    /// The slice's requirements.
-    pub requirements: Vec<ReqId>,
-    /// The requirements the build reported covered.
-    pub covered: Vec<ReqId>,
-    /// The adapter that built it, as the run named it.
-    pub adapter: String,
-    /// The integrated head the slice was built over.
-    pub base: String,
-    /// The wave the slice was built in, from one.
-    pub wave: usize,
-}
-
-impl Message {
-    /// Reads a message back from a commit's text; `None` when a build did not write it.
-    ///
-    /// Every trailer must be present and well formed, so what a run's own
-    /// commits say is read and anything else in the history is passed over.
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        let mut lines = text.lines();
-        let (id, name) = lines.next()?.split_once(' ')?;
-        let slice: SliceId = id.parse().ok()?;
-        let trailers = parse_trailers(lines);
-        let ids = |key: &str| -> Option<Vec<ReqId>> {
-            let listed = trailers.get(key)?;
-            if listed.is_empty() {
-                return Some(Vec::new());
-            }
-            listed.split(", ").map(|id| id.parse().ok()).collect()
-        };
-        if trailers.get("Slice")?.parse::<SliceId>().ok()? != slice {
-            return None;
-        }
-        Some(Self {
-            slice,
-            part: trailers.get("Part")?.parse().ok()?,
-            name: name.trim().to_owned(),
-            revision: (*trailers.get("Revision")?).to_owned(),
-            budget: trailers.get("Budget")?.parse().ok()?,
-            requirements: ids("Requirements")?,
-            covered: ids("Covered")?,
-            adapter: (*trailers.get("Adapter")?).to_owned(),
-            base: (*trailers.get("Base")?).to_owned(),
-            wave: trailers.get("Wave")?.parse().ok()?,
-        })
-    }
-}
-
-impl fmt::Display for Message {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let list =
-            |ids: &[ReqId]| ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
-        write!(
-            f,
-            "{slice} {name}\n\nSlice: {slice}\nPart: {part}\nRevision: {revision}\nBudget: \
-             {budget}\nRequirements: {requirements}\nCovered: {covered}\nAdapter: {adapter}\nBase: \
-             {base}\nWave: {wave}",
-            slice = self.slice,
-            part = self.part,
-            name = self.name,
-            revision = self.revision,
-            budget = self.budget,
-            requirements = list(&self.requirements),
-            covered = list(&self.covered),
-            adapter = self.adapter,
-            base = self.base,
-            wave = self.wave,
-        )
-    }
-}
-
-/// The message a grammar 10 revision was sealed under in the repository its specification lives in.
-///
-/// The first line is `Revision <id>`; the trailers tie the commit to the
-/// revision, the revision it amends, and the commit it was sealed over, so a
-/// build reads back from the history where a revision's slices begin.
-/// [`Display`](fmt::Display) writes it and [`parse`](RevisionMessage::parse)
-/// reads it back. [`Message::parse`] passes it over, since its first word
-/// is no slice id.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RevisionMessage {
-    /// The revision sealed.
-    pub revision: String,
-    /// The revision it amends, by id; `None` for one drafted from the sources alone.
-    pub parent: Option<String>,
-    /// The commit the revision was sealed over; `None` for a repository's root commit.
-    pub base: Option<String>,
-}
-
-impl RevisionMessage {
-    /// Reads a message back from a commit's text; `None` when a seal did not write it.
-    ///
-    /// The first line and the `Revision:` trailer must agree; `Parent:` and
-    /// `Base:` are read where present, so a commit of any other shape in the
-    /// history is passed over. A trailer of any other name is.
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        let mut lines = text.lines();
-        let revision = lines.next()?.strip_prefix("Revision ")?.trim();
-        if revision.is_empty() {
-            return None;
-        }
-        let trailers = parse_trailers(lines);
-        if *trailers.get("Revision")? != revision {
-            return None;
-        }
-        Some(Self {
-            revision: revision.to_owned(),
-            parent: trailers
-                .get("Parent")
-                .copied()
-                .filter(|parent| !parent.is_empty())
-                .map(str::to_owned),
-            base: trailers.get("Base").copied().filter(|base| !base.is_empty()).map(str::to_owned),
-        })
-    }
-}
-
-impl fmt::Display for RevisionMessage {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Revision {revision}\n\nRevision: {revision}", revision = self.revision)?;
-        if let Some(parent) = &self.parent {
-            write!(f, "\nParent: {parent}")?;
-        }
-        if let Some(base) = &self.base {
-            write!(f, "\nBase: {base}")?;
-        }
-        Ok(())
-    }
 }
 
 /// The highest requirement and decision ids a target's `spec/` ever held, by kind.
@@ -615,14 +379,9 @@ impl BuildRepo {
         }
     }
 
-    /// Whether the repository is one the engine creates and keeps.
-    #[must_use]
-    pub const fn is_created(&self) -> bool {
-        matches!(self, Self::Target { url: None, .. })
-    }
-
-    // Only a repository the engine owns may receive its first commit from
-    // a seal. Drafting and sealing must agree on this before either writes.
+    // Only a repository the engine owns may start a new target: the project
+    // checkout and a clone are never laid by the engine. Proposing and
+    // building agree on this through `Current::start`.
     pub(crate) fn require_root_seal(&self) -> Result<(), Error> {
         match self {
             Self::Target { url: None, .. } => Ok(()),
@@ -748,189 +507,6 @@ impl BuildRepo {
         }
     }
 
-    /// The requirements of `revision` already integrated into the selected commit's history.
-    ///
-    /// An operator's merge can bring in a result through any parent. Each
-    /// line ends at its revision seal or its root. A slice merge's own
-    /// [`Message`] records its requirements; its temporary side branch is
-    /// not independent evidence of progress.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`omnia_sdk::ErrorKind::NotFound`] with code `revision-not-found` when the
-    /// repository holds no selected commit, and [`omnia_sdk::ErrorKind::ServerError`]
-    /// when a stride of the chain reads no commit or the capability fails otherwise.
-    pub async fn merged_over(&self, tip: &str, revision: &str) -> Result<BTreeSet<ReqId>, Error> {
-        let workspace = self.open().await?;
-        let mut merged = BTreeSet::new();
-        let mut seen = BTreeSet::new();
-        let mut pending = vec![tip.to_owned()];
-        'history: while let Some(at) = pending.pop() {
-            if seen.contains(&at) {
-                continue;
-            }
-            let Some(below) = self.beneath(&workspace, &at).await? else {
-                continue;
-            };
-            let entries = workspace
-                .log_all(&at, Some(&below))
-                .await
-                .map_err(|error| self.subject().refusal(error))?;
-            if entries.is_empty() {
-                return Err(server_error!(
-                    "{} read no commit from `{at}` back to `{below}`",
-                    self.path()
-                ));
-            }
-            for entry in entries {
-                if !seen.insert(entry.id.clone())
-                    || RevisionMessage::parse(&entry.message).is_some()
-                {
-                    continue 'history;
-                }
-                if let Some(slice) = Message::parse(&entry.message) {
-                    if slice.revision == revision {
-                        merged.extend(slice.requirements);
-                    }
-                    continue;
-                }
-                for n in 2.. {
-                    let parent = workspace
-                        .resolve(format!("{}^{n}", entry.id))
-                        .await
-                        .map_err(|error| self.subject().refusal(error))?;
-                    let Some(parent) = parent else { break };
-                    pending.push(parent);
-                }
-            }
-            pending.push(below);
-        }
-        if merged.is_empty() {
-            tracing::info!(tip, "the selected commit holds no merged slice of this revision");
-        }
-        Ok(merged)
-    }
-
-    /// Cuts the integration working copy for a build of `revision` over `head`, resuming what an earlier run staged in it.
-    ///
-    /// A copy no run left is cut at `head`. One an earlier run left is read
-    /// before it is removed: where its head descends from `head` and every
-    /// slice sealed along the first-parent chain between them is this
-    /// revision's, those slices are staged — merged by a run that ended
-    /// before their wave was verified — and the copy is cut again at that
-    /// head, so what it held uncommitted goes and the merges stay. A copy
-    /// sitting on `head`, off it, or holding a slice of another revision is
-    /// cut again at `head`, nothing staged.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`omnia_sdk::ErrorKind::NotFound`] with code `revision-not-found` when the
-    /// repository holds no `head`, and [`omnia_sdk::ErrorKind::ServerError`] when the
-    /// capability fails otherwise.
-    pub async fn cut_integration(&self, head: &str, revision: &str) -> Result<Integration, Error> {
-        let copy = WorkingCopy::checkout(INTEGRATION);
-        let repo = self.open().await?;
-        if repo.add(INTEGRATION, head).await.map_err(|error| copy.subject().refusal(error))?.is_ok()
-        {
-            return Ok(Integration {
-                copy,
-                head: head.to_owned(),
-                staged: Vec::new(),
-            });
-        }
-
-        // what the copy an earlier run left holds over the head, read
-        // before the copy goes
-        let (at, staged) = if let Some((at, staged)) = self.staged(head, revision).await? {
-            tracing::info!(
-                head = %at,
-                staged = staged.len(),
-                "resuming the integration working copy an earlier run left unverified"
-            );
-            (at, staged)
-        } else {
-            tracing::info!(at = INTEGRATION, "removing the working copy an earlier run left");
-            (head.to_owned(), Vec::new())
-        };
-        WorkingCopy::checkout(INTEGRATION).remove().await?;
-        repo.add(INTEGRATION, &at).await.map_err(|error| copy.subject().refusal(error))?.map_err(
-            |_occupied| server_error!("the integration working copy could not be cut at `{at}`"),
-        )?;
-        Ok(Integration {
-            copy,
-            head: at,
-            staged,
-        })
-    }
-
-    // The head of the integration copy an earlier run left and the slices
-    // it merged over `head` for `revision`; `None` when there is nothing
-    // to resume from. A head the repository does not know is a copy of
-    // another repository, which is nothing to resume from either.
-    async fn staged(
-        &self, head: &str, revision: &str,
-    ) -> Result<Option<(String, Vec<StagedSlice>)>, Error> {
-        let subject = Subject::WorkingCopy(INTEGRATION);
-        let integration = match vcs::open(INTEGRATION).await {
-            Err(error) if is_not_found(&error) => return Ok(None),
-            Err(error) => return Err(subject.refusal(error)),
-            Ok(workspace) => workspace,
-        };
-        let Some(staged) = integration.head().await.map_err(|error| subject.refusal(error))? else {
-            return Ok(None);
-        };
-        if staged == head {
-            return Ok(None);
-        }
-        let repo = self.open().await?;
-        let descends = match repo.is_ancestor(head.to_owned(), staged.clone()).await {
-            Ok(descends) => descends,
-            Err(error) => {
-                let error: Error = error.into();
-                if is_not_found(&error) {
-                    false
-                } else {
-                    return Err(self.subject().refusal(error));
-                }
-            }
-        };
-        if !descends {
-            tracing::warn!(
-                head,
-                staged,
-                "the integration working copy does not descend from the head; building from the \
-                 head"
-            );
-            return Ok(None);
-        }
-
-        // every slice sealed over the head is this revision's, or none is
-        let entries = repo
-            .log_all(&staged, Some(head))
-            .await
-            .map_err(|error| self.subject().refusal(error))?;
-        let mut slices = BTreeMap::new();
-        for message in entries.iter().filter_map(|entry| Message::parse(&entry.message)) {
-            if message.revision != revision {
-                tracing::warn!(
-                    staged,
-                    slice = %message.slice,
-                    revision = message.revision,
-                    "the integration working copy holds a slice of another revision; building \
-                     from the head"
-                );
-                return Ok(None);
-            }
-            slices.insert(message.slice, message.requirements);
-        }
-        if slices.is_empty() {
-            return Ok(None);
-        }
-        let staged_slices =
-            slices.into_iter().map(|(id, requirements)| StagedSlice { id, requirements }).collect();
-        Ok(Some((staged, staged_slices)))
-    }
-
     /// The commit the local branch `name` points at; `None` when the repository has no such branch.
     ///
     /// A tag or a remote's branch of the same spelling is never read.
@@ -974,9 +550,9 @@ impl BuildRepo {
     pub async fn used(&self, tip: &str) -> Result<Used, Error> {
         let workspace = self.open().await?;
 
-        // every commit `tip` reaches, a first-parent stride at a time as
-        // `merged_over` reads them; a line stops at a commit another logged,
-        // and a root, which no stride logs, is taken alone
+        // every commit `tip` reaches, a first-parent stride at a time; a line
+        // stops at a commit another logged, and a root, which no stride logs,
+        // is taken alone
         let mut seen = BTreeSet::new();
         let mut commits = Vec::new();
         let mut pending = vec![tip.to_owned()];
@@ -1047,63 +623,6 @@ impl BuildRepo {
         }
     }
 
-    /// Whether `commit` is a root commit of the repository, one with no parent.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`omnia_sdk::ErrorKind::ServerError`] when the capability fails.
-    pub async fn is_root(&self, commit: &str) -> Result<bool, Error> {
-        let parent = self
-            .open()
-            .await?
-            .resolve(format!("{commit}~1"))
-            .await
-            .map_err(|error| self.subject().refusal(error))?;
-        Ok(parent.is_none())
-    }
-
-    /// Points the local branch `name` at `commit`, only while it stands at `expected`, `None` for absent.
-    ///
-    /// No working copy moves with the branch. A branch another run moved
-    /// after this one read it is left where it stands.
-    ///
-    /// # Errors
-    ///
-    /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code `proposal-stale` when the
-    ///   branch no longer stands at `expected`, naming where it stands.
-    /// - Returns [`omnia_sdk::ErrorKind::NotFound`] with code `revision-not-found` when the
-    ///   repository holds no such commit, and [`omnia_sdk::ErrorKind::ServerError`] when the
-    ///   capability fails otherwise.
-    pub async fn move_branch(
-        &self, name: &str, commit: &str, expected: Option<&str>,
-    ) -> Result<(), Error> {
-        // HACK: the capability's backends check no precondition on a move,
-        // so the branch is read again just before it is moved
-        let now = self.branch(name).await?;
-        if now.as_deref() != expected {
-            let read = expected.map_or_else(|| "absent".to_owned(), |tip| format!("at `{tip}`"));
-            let stands =
-                now.map_or_else(|| "is absent".to_owned(), |tip| format!("stands at `{tip}`"));
-            return Err(Error::bad_request(
-                "proposal-stale",
-                format!(
-                    "the result branch `{name}` {stands}, though this run read it {read}; it was \
-                     not moved to `{commit}`"
-                ),
-            ));
-        }
-        self.open()
-            .await?
-            .set_bookmark(name.to_owned(), commit.to_owned(), None)
-            .await
-            .map_err(|error| self.subject().refusal(error))?
-            .map_err(|_conflict| {
-                server_error!("the branch `{name}` could not be moved to commit `{commit}`")
-            })?;
-        tracing::info!(branch = name, commit, "branch moved");
-        Ok(())
-    }
-
     async fn open(&self) -> Result<Workspace, Error> {
         self.subject().open(&self.path()).await
     }
@@ -1133,33 +652,6 @@ async fn project_clean() -> Result<(), Error> {
         ));
     }
     Ok(())
-}
-
-/// The integration working copy a build runs over, and what it was found holding.
-///
-/// Cut by [`BuildRepo::cut_integration`]: at the head the build starts from,
-/// or, where an earlier run of the revision left slices merged in it
-/// before their wave was verified, at that run's head with those slices
-/// staged.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Integration {
-    /// The working copy, at [`INTEGRATION`].
-    pub copy: WorkingCopy,
-    /// The commit the copy sits on: the staged head, or the head the build
-    /// starts from.
-    pub head: String,
-    /// The slices an earlier run merged over the build's head and never
-    /// verified, in id order; empty when the copy was cut at that head.
-    pub staged: Vec<StagedSlice>,
-}
-
-/// One slice an earlier run merged into the integration working copy before its wave was verified.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StagedSlice {
-    /// The slice identifier from the commit's `Slice:` trailer.
-    pub id: SliceId,
-    /// The requirement identifiers from the commit's `Requirements:` trailer.
-    pub requirements: Vec<ReqId>,
 }
 
 /// A working copy cut from a repository for one run, on no label.
@@ -1199,6 +691,39 @@ impl WorkingCopy {
             .map_err(|_occupied| server_error!("the working copy could not be cut at `{at}`"))
     }
 
+    /// Cuts a working copy of `repo` on `revision` in a directory claimed for this run alone beneath [`WORKTREES`].
+    ///
+    /// The directory is `<stem>.<n>` for the lowest `n` nothing stands at,
+    /// so a copy an earlier or a concurrent run holds is never removed or
+    /// reused. A claim the cut fails in is given up.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`omnia_sdk::ErrorKind::NotFound`] with code `revision-not-found` when the
+    /// repository holds no such revision, and [`omnia_sdk::ErrorKind::ServerError`] when
+    /// no directory can be claimed, a link stands on the way to it, or the
+    /// capability fails otherwise.
+    pub async fn claim(repo: &str, stem: &str, revision: &str) -> Result<Self, Error> {
+        let at = files::claim(WORKTREES, stem)?;
+        let copy = Self::checkout(&at);
+        let cut = async {
+            copy.subject()
+                .open(repo)
+                .await?
+                .add(&at, revision)
+                .await
+                .map_err(|error| copy.subject().refusal(error))?
+                .map(|_workspace| ())
+                .map_err(|_occupied| server_error!("the working copy could not be cut at `{at}`"))
+        }
+        .await;
+        if let Err(error) = cut {
+            give_up(&at);
+            return Err(error);
+        }
+        Ok(copy)
+    }
+
     /// A repository's own checkout at `at`, addressed as a working copy that is never removed.
     #[must_use]
     pub fn checkout(at: &str) -> Self {
@@ -1233,55 +758,6 @@ impl WorkingCopy {
             .map_err(|error| self.subject().refusal(error))
     }
 
-    /// Merges `revision` into the working copy under `policy` and advances its head.
-    ///
-    /// A conflict no rule resolves is data: the paths come back and the
-    /// working copy is back on its head.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`omnia_sdk::ErrorKind::NotFound`] with code `revision-not-found` when the
-    /// repository holds no such commit, and [`omnia_sdk::ErrorKind::ServerError`] when the
-    /// capability fails otherwise.
-    pub async fn merge(
-        &self, revision: &str, message: &str, policy: &[Rule],
-    ) -> Result<Merged, Error> {
-        match self
-            .open()
-            .await?
-            .merge(revision.to_owned(), message.to_owned(), policy.to_vec())
-            .await
-            .map_err(|error| self.subject().refusal(error))?
-        {
-            Ok(commit) => Ok(Merged {
-                commit: Some(commit),
-                conflicts: Vec::new(),
-            }),
-            Err(Unmerged::Conflicts(paths)) => Ok(Merged {
-                commit: None,
-                conflicts: paths,
-            }),
-            Err(Unmerged::Pending(paths)) => Err(Error::bad_request(
-                "base-not-sealed",
-                format!("{} holds pending changes: {}", self.subject(), paths.join(", ")),
-            )),
-        }
-    }
-
-    /// The commit the working copy sits on.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`omnia_sdk::ErrorKind::ServerError`] when the capability fails.
-    pub async fn head(&self) -> Result<String, Error> {
-        self.open()
-            .await?
-            .head()
-            .await
-            .map_err(|error| self.subject().refusal(error))?
-            .ok_or_else(|| server_error!("{} has no commit yet", self.subject()))
-    }
-
     /// Removes the working copy and everything it holds.
     ///
     /// # Errors
@@ -1300,6 +776,63 @@ impl WorkingCopy {
     }
 }
 
+/// A throwaway repository with no commit, claimed beneath [`WORKTREES`] for one build of a new target.
+///
+/// A new target's own repository holds no commit to cut a working copy at,
+/// so its build runs here. The repository is the run's alone, and
+/// [`discard`](Self::discard) removes it whole.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Bootstrap {
+    at: String,
+}
+
+impl Bootstrap {
+    /// Creates the repository in a directory claimed for this run alone, as [`WorkingCopy::claim`] claims one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`omnia_sdk::ErrorKind::ServerError`] when no directory can be
+    /// claimed, a link stands on the way to it, or the capability fails.
+    pub async fn claim(stem: &str) -> Result<Self, Error> {
+        let at = files::claim(WORKTREES, stem)?;
+        let subject = Subject::WorkingCopy(&at);
+        let made = vcs::init(&at).await.map_err(|error| subject.refusal(error)).and_then(|made| {
+            made.map(|_workspace| ()).map_err(|_occupied| {
+                server_error!("the throwaway repository could not be made at `{at}`")
+            })
+        });
+        if let Err(error) = made {
+            give_up(&at);
+            return Err(error);
+        }
+        Ok(Self { at })
+    }
+
+    /// The deployment-local path of the repository.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.at
+    }
+
+    /// Removes the repository and everything it holds, following no link.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`omnia_sdk::ErrorKind::ServerError`] when a link or a file
+    /// stands on the way to the repository, or it cannot be removed.
+    pub fn discard(self) -> Result<(), Error> {
+        files::remove_tree(&self.at)
+    }
+}
+
+// Gives up a claim nothing was laid in; a claim that will not go is logged,
+// since the failure that ended the claim is the run's.
+fn give_up(at: &str) {
+    if let Err(error) = files::remove_tree(at) {
+        tracing::warn!(at, %error, "a claimed tree could not be given up");
+    }
+}
+
 /// What the tree at `at`, a working copy or a repository's own checkout, holds that its head does not.
 ///
 /// # Errors
@@ -1308,4 +841,14 @@ impl WorkingCopy {
 pub async fn pending(at: &str) -> Result<Vec<Change>, Error> {
     let subject = Subject::WorkingCopy(at);
     subject.open(at).await?.status_all().await.map_err(|error| subject.refusal(error))
+}
+
+/// The commit the tree at `at` sits on; `None` while its repository has no commit.
+///
+/// # Errors
+///
+/// Returns [`omnia_sdk::ErrorKind::ServerError`] when the capability fails.
+pub async fn head(at: &str) -> Result<Option<String>, Error> {
+    let subject = Subject::WorkingCopy(at);
+    subject.open(at).await?.head().await.map_err(|error| subject.refusal(error))
 }

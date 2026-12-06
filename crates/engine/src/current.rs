@@ -13,7 +13,7 @@
 //! Anything else under `spec/` is refused, each refusal naming the commit.
 //! No cache, label of a revision, or staged item decides what is current.
 
-use omnia_sdk::{Error, bad_request};
+use omnia_sdk::Error;
 
 use crate::files::{self, Entry, EntryKind};
 use crate::pair::{Pair, Refusal};
@@ -58,7 +58,6 @@ pub enum Base {
 // A grammar 10 revision as a commit holds it.
 pub struct Legacy {
     pub id: String,
-    pub commit: String,
     pub revision: Revision,
 }
 
@@ -159,17 +158,17 @@ impl Current {
         }
     }
 
-    // The grammar 10 revision the target holds, `None` for a new target;
-    // refuses `target-unmanaged` for code with no pair, which no verb has a
-    // specification of, and a grammar 11 pair, which `build` does not build
-    // yet.
-    pub fn legacy(&self) -> Result<Option<&Legacy>, Error> {
-        match &self.base {
-            Base::New => Ok(None),
-            Base::Unmanaged => Err(self.unmanaged()),
-            Base::Legacy(legacy) => Ok(Some(legacy)),
-            Base::Pair(_) => Err(self.pair_unread()),
+    // The pair a proposal for the target starts from, and a build of one
+    // builds over: the pair `pair` reads, or `None` for a new target, which
+    // only a repository the engine keeps may be. `repo` is the one `resolve`
+    // read. Refuses what `pair` refuses, and a project checkout with no
+    // commit (`base-not-sealed`).
+    pub fn start(&self, repo: &BuildRepo) -> Result<Option<&Pair>, Error> {
+        let held = self.pair()?;
+        if held.is_none() {
+            repo.require_root_seal()?;
         }
+        Ok(held)
     }
 
     // Why no revision is current for a new target, for `spec-not-generated`.
@@ -187,14 +186,6 @@ impl Current {
                  no specification to start from",
                 self.located()
             ),
-        )
-    }
-
-    fn pair_unread(&self) -> Error {
-        bad_request!(
-            "{} holds a grammar 11 specification pair, which `emery build` does not build yet; \
-             nothing was changed",
-            self.located()
         )
     }
 
@@ -326,11 +317,7 @@ impl Legacy {
         if !findings.is_empty() {
             return Err(hand_merged(commit, "no one revision's", &findings.join("; ")));
         }
-        Ok(Self {
-            id,
-            commit: commit.to_owned(),
-            revision,
-        })
+        Ok(Self { id, revision })
     }
 }
 

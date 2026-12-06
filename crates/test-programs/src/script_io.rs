@@ -42,14 +42,14 @@ pub fn append_call(call: &ScriptCall) {
     fs::rename(&staged, path).expect("place call log");
 }
 
-/// Claims the zero-based dispatch index for `slice_id` within the current run.
+/// Claims the zero-based build dispatch index within the current run.
 ///
 /// # Panics
 ///
 /// Panics when the failure-slot directory cannot be updated.
 #[must_use]
-pub fn claim_build_attempt(slice_id: &str) -> usize {
-    claim_slot(&format!("{FAILURES_DIR}/{}", sanitise_id(slice_id)))
+pub fn claim_build_attempt() -> usize {
+    claim_slot(FAILURES_DIR)
 }
 
 /// Claims the zero-based verify index within the current run.

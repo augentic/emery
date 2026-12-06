@@ -77,6 +77,26 @@ impl Display for Requirement {
     }
 }
 
+impl From<&Requirement> for emery_adapter::target::Requirement {
+    fn from(requirement: &Requirement) -> Self {
+        Self {
+            id: requirement.id.to_string(),
+            subject: requirement.subject.clone(),
+            statement: requirement.statement.clone(),
+            trigger: requirement.trigger.clone(),
+            scenarios: requirement
+                .scenarios
+                .iter()
+                .map(|scenario| emery_adapter::target::Scenario {
+                    given: scenario.given.clone(),
+                    when: scenario.when.clone(),
+                    then: scenario.then.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
 // An observable scenario: its conditions, the action, and the outcome.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

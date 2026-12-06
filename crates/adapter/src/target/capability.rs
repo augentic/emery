@@ -10,35 +10,27 @@ use crate::target::{Report, Verdict};
 /// What the engine asks a target adapter to do in the lent tree.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::large_enum_variant,
-        reason = "a task is built once per dispatch and crosses the contract by value; the \
-                  slice's documents dominate its size on the heap, so boxing the record saves \
-                  nothing"
-    )
-)]
 pub enum Task {
     /// Scaffold the layout's initial files the tree lacks; a held file stands.
     ///
-    /// Put once per tree a build lands in, before any slice, with no model
-    /// turn expected: the engine seals what the tree then holds as its
-    /// `Initialise` commit.
+    /// Put once before a new target's first build, with no model turn
+    /// expected.
     Init,
-    /// Build one slice of the plan into the tree.
-    Build(Slice),
-    /// Run the checks over the integrated tree once a wave has merged into
-    /// it, repair what they find, and answer a verdict.
-    Verify,
+    /// Implement the assignment in the tree: code and tests, never `spec/`.
+    Build(Assignment),
+    /// Run the checks the assignment needs over the tree the build left,
+    /// without changing it, and answer one result per check.
+    Verify(Assignment),
 }
 
 impl Display for Task {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Init => f.write_str("init"),
-            Self::Build(slice) => write!(f, "slice `{}`", slice.id),
-            Self::Verify => f.write_str("verify"),
+            Self::Build(assignment) => write!(f, "the build of proposal `{}`", assignment.proposal),
+            Self::Verify(assignment) => {
+                write!(f, "the verification of proposal `{}`", assignment.proposal)
+            }
         }
     }
 }
@@ -54,7 +46,7 @@ impl Display for Task {
 pub enum Outcome {
     /// The tree holds the layout's initial files.
     Initialised,
-    /// The slice is built, and this is what the build reports beyond the tree.
+    /// The assignment is built, and this is what the build reports beyond the tree.
     Built(Report),
     /// The tree is verified, and this is what the checks found.
     Verified(Verdict),
@@ -68,7 +60,7 @@ impl Outcome {
             (self, task),
             (Self::Initialised, Task::Init)
                 | (Self::Built(_), Task::Build(_))
-                | (Self::Verified(_), Task::Verify)
+                | (Self::Verified(_), Task::Verify(_))
         )
     }
 }
@@ -83,48 +75,236 @@ impl Display for Outcome {
     }
 }
 
-/// One slice of the build schedule, cut from one part of the plan, as the
-/// engine renders it for a target.
+/// What a build and its verification are held to: one proposal's operations, the records to keep, and the proposed pair.
 ///
-/// The documents are the Markdown `emery show` prints, the specification cut
-/// to the slice's requirements. `requirements`, `types`, and `brief` carry
-/// the same typed, so an adapter reads a requirement's scenarios or an owned
-/// type's signature without parsing the Markdown, and a [`Report`]'s
-/// `covered` is held to the requirement ids. [`name`](Self::name) and
-/// [`brief`](Self::brief) are the part's, and [`index`](Self::index) of
-/// [`count`](Self::count) places the slice within its part's cut.
+/// Each record crosses once. An [`Operation`] names a record by id and
+/// carries the record as the base holds it, where the base holds one; the
+/// record as the proposal holds it is in [`requirements`](Self::requirements)
+/// or [`decisions`](Self::decisions) under the same id. The proposed pair is
+/// reference, not a second assignment: the work is the operations, and the
+/// verification judges them and the requirements among the
+/// [`keep`](Self::keep) records ([`judged`](Self::judged)).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub struct Slice {
-    /// The stable slice identifier, `SLICE-001`.
-    pub id: String,
-    /// The stable part identifier, `PART-001`.
-    pub part: String,
-    /// The part's drafted kebab-case name.
-    pub name: String,
-    /// The 1-based position of this slice within its part's cut (`1..=count`).
-    pub index: u32,
-    /// How many slices the part was cut into under the build's budget.
-    pub count: u32,
-    /// The commit the lent tree sits on: the integrated head the slice
-    /// builds over.
-    pub base: String,
-    /// The requirements the slice builds, in id order.
+pub struct Assignment {
+    /// The proposal's id.
+    pub proposal: String,
+    /// The commit the proposal was drafted over, which the lent tree sits
+    /// on; `None` for a new target.
+    pub base: Option<String>,
+    /// What the proposal adds, changes, or retires: requirements, then
+    /// decisions, each in id order.
+    pub operations: Vec<Operation>,
+    /// The ids of the proposed records no operation names that a target's
+    /// first build keeps standing: every one on a first build over an
+    /// existing pair, none once a result exists. Each kept requirement is
+    /// judged too.
+    pub keep: Vec<String>,
+    /// The proposed specification's requirements.
     pub requirements: Vec<Requirement>,
-    /// The design types the slice owns, in the design's order.
-    pub types: Vec<DesignType>,
-    /// The part's brief from the plan, one paragraph each.
-    pub brief: Vec<String>,
-    /// The specification, cut to the slice.
-    pub spec: String,
-    /// The whole design.
-    pub design: String,
-    /// The part's entry in the plan.
-    pub plan: String,
+    /// The proposed design's decisions.
+    pub decisions: Vec<Decision>,
 }
 
-/// One requirement a slice builds, typed beside its rendering in the
-/// specification.
+impl Assignment {
+    /// Returns the ids the build and its verification answer for: each operation's, then each kept record's.
+    pub fn obligations(&self) -> impl Iterator<Item = &str> {
+        self.operations.iter().map(Operation::id).chain(self.keep.iter().map(String::as_str))
+    }
+
+    /// Returns the proposed requirement `id` names, `None` where the proposal holds none.
+    #[must_use]
+    pub fn requirement(&self, id: &str) -> Option<&Requirement> {
+        self.requirements.iter().find(|requirement| requirement.id == id)
+    }
+
+    /// Returns the proposed decision `id` names, `None` where the proposal holds none.
+    #[must_use]
+    pub fn decision(&self, id: &str) -> Option<&Decision> {
+        self.decisions.iter().find(|decision| decision.id == id)
+    }
+
+    /// Returns the operation naming `id`, `None` where the proposal leaves the record as it was.
+    #[must_use]
+    pub fn operation(&self, id: &str) -> Option<&Operation> {
+        self.operations.iter().find(|operation| operation.id() == id)
+    }
+
+    /// Returns the scenarios a check of the requirement `id` numbers, as the side it judges holds them.
+    ///
+    /// A retired requirement's are its old record's; any other's are the
+    /// proposal's. `None` when `id` names no requirement of either side.
+    #[must_use]
+    pub fn scenarios(&self, id: &str) -> Option<&[Scenario]> {
+        if let Some(Operation::Retire {
+            old: Item::Requirement(old),
+        }) = self.operation(id)
+        {
+            return Some(&old.scenarios);
+        }
+        self.requirement(id).map(|requirement| requirement.scenarios.as_slice())
+    }
+
+    /// Returns each record, or scenario of one, a verification must check, in the assignment's order.
+    ///
+    /// - each scenario of a requirement the proposal adds or changes;
+    /// - each requirement it retires, as a whole;
+    /// - each decision it adds or changes;
+    /// - each kept requirement.
+    #[must_use]
+    pub fn judged(&self) -> Vec<Judged<'_>> {
+        let whole = |id| Judged { id, scenario: None };
+        let mut judged = Vec::new();
+        for operation in &self.operations {
+            let id = operation.id();
+            match operation {
+                Operation::Retire {
+                    old: Item::Requirement(_),
+                } => judged.push(whole(id)),
+                Operation::Retire {
+                    old: Item::Decision(_),
+                } => {}
+                Operation::Add { .. } | Operation::Change { .. } => match self.requirement(id) {
+                    Some(requirement) if !requirement.scenarios.is_empty() => {
+                        let count = u32::try_from(requirement.scenarios.len()).unwrap_or(u32::MAX);
+                        judged.extend((1..=count).map(|scenario| Judged {
+                            id,
+                            scenario: Some(scenario),
+                        }));
+                    }
+                    Some(_) => judged.push(whole(id)),
+                    None if self.decision(id).is_some() => judged.push(whole(id)),
+                    None => {}
+                },
+            }
+        }
+        for id in &self.keep {
+            if self.requirement(id).is_some() {
+                judged.push(whole(id));
+            }
+        }
+        judged
+    }
+}
+
+/// One record, or one scenario of a requirement, a verification must check.
+///
+/// It displays as `` `REQ-002` scenario 1 `` or `` `ADR-001` ``.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Judged<'a> {
+    /// The record's id.
+    pub id: &'a str,
+    /// The 1-based scenario of the requirement, `None` for the record as a whole.
+    pub scenario: Option<u32>,
+}
+
+impl Display for Judged<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.scenario {
+            Some(scenario) => write!(f, "`{}` scenario {scenario}", self.id),
+            None => write!(f, "`{}`", self.id),
+        }
+    }
+}
+
+/// What a proposal does to one record, as [`Operation::action`] names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Action {
+    /// The proposal states a record its base lacks.
+    Add,
+    /// The proposal states the record differently from its base.
+    Change,
+    /// The base states a record the proposal withdraws.
+    Retire,
+}
+
+impl Display for Action {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Add => "add",
+            Self::Change => "change",
+            Self::Retire => "retire",
+        })
+    }
+}
+
+/// One record a proposal adds, changes, or retires.
+///
+/// The record as the proposal holds it is the assignment's, under the same
+/// id; a change and a retirement carry the record as the base holds it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Operation {
+    /// The proposal states a record its base lacks.
+    Add {
+        /// The record's id, `REQ-NNN` or `ADR-NNN`.
+        id: String,
+    },
+    /// The proposal states the record differently from its base.
+    Change {
+        /// The record as the base holds it.
+        old: Item,
+    },
+    /// The base states a record the proposal withdraws.
+    Retire {
+        /// The record as the base holds it.
+        old: Item,
+    },
+}
+
+impl Operation {
+    /// Returns the id of the record the operation names, `REQ-NNN` or `ADR-NNN`.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Add { id } => id,
+            Self::Change { old } | Self::Retire { old } => old.id(),
+        }
+    }
+
+    /// Returns what the proposal does to the record.
+    #[must_use]
+    pub const fn action(&self) -> Action {
+        match self {
+            Self::Add { .. } => Action::Add,
+            Self::Change { .. } => Action::Change,
+            Self::Retire { .. } => Action::Retire,
+        }
+    }
+
+    /// Returns the record as the base holds it, `None` for an addition.
+    #[must_use]
+    pub const fn old(&self) -> Option<&Item> {
+        match self {
+            Self::Add { .. } => None,
+            Self::Change { old } | Self::Retire { old } => Some(old),
+        }
+    }
+}
+
+/// A requirement or a decision, as one side of a proposal holds it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Item {
+    /// A requirement of the specification.
+    Requirement(Requirement),
+    /// A decision of the design.
+    Decision(Decision),
+}
+
+impl Item {
+    /// Returns the record's id, `REQ-NNN` or `ADR-NNN`.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Requirement(requirement) => &requirement.id,
+            Self::Decision(decision) => &decision.id,
+        }
+    }
+}
+
+/// One requirement of a specification: behaviour a caller can rely on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Requirement {
@@ -132,48 +312,40 @@ pub struct Requirement {
     pub id: String,
     /// The dotted subject, `orders.pay`.
     pub subject: String,
-    /// The statement's paragraphs, in order; empty for a requirement in
-    /// conflict.
-    pub statement: Vec<String>,
-    /// The acceptance scenarios, in the specification's order.
-    pub scenarios: Vec<Scenario>,
-    /// What reaches the requirement, where the source's surface registered
-    /// it: the specification's `Route:` or `Message:` line.
+    /// The statement.
+    pub statement: String,
+    /// What reaches the requirement, where a source's surface registered it.
     pub trigger: Option<Trigger>,
+    /// The observable scenarios, in the specification's order.
+    pub scenarios: Vec<Scenario>,
 }
 
-impl Requirement {
-    /// Returns the stem of the subject: the first segment of its dotted id.
-    #[must_use]
-    pub fn stem(&self) -> &str {
-        self.subject.split('.').next().unwrap_or(&self.subject)
-    }
-}
-
-/// One acceptance scenario of a requirement.
+/// One observable scenario of a requirement.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Scenario {
-    /// The scenario's heading.
-    pub name: String,
     /// The `GIVEN` conditions, one each.
     pub given: Vec<String>,
-    /// The `WHEN` trigger.
+    /// The `WHEN` action.
     pub when: String,
-    /// The `THEN` outcome, `[unknown]` where the sources evidence none.
+    /// The `THEN` outcome.
     pub then: String,
-    /// The further `AND` outcomes, one each.
-    pub and: Vec<String>,
 }
 
-/// One design type a slice owns, as the design carries it.
+/// One decision of a design: a technical commitment the code respects.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub struct DesignType {
-    /// The type's key, as the plan entry names it.
-    pub key: String,
-    /// The source's signature, verbatim.
-    pub signature: String,
+pub struct Decision {
+    /// The stable decision identifier, `ADR-001`.
+    pub id: String,
+    /// The decision's title.
+    pub title: String,
+    /// The requirements it governs; empty for a cross-cutting decision.
+    pub requirements: Vec<String>,
+    /// Why the decision is needed.
+    pub context: String,
+    /// The choice.
+    pub decision: String,
 }
 
 /// Metadata declared by a target adapter.
@@ -182,74 +354,4 @@ pub struct DesignType {
 pub struct TargetMetadata {
     /// The minimum compatible Emery version, if the adapter declares one.
     pub emery_version: Option<String>,
-    /// The rules every slice is merged into the integrated tree under; the
-    /// first rule matching a conflicting path applies.
-    pub merge_rules: Vec<MergeRule>,
-    /// The default requirement budget per slice, when neither `--budget`
-    /// nor `[target] budget` sets one.
-    pub budget: Option<u32>,
-}
-
-/// One rule for merging a slice into the integrated tree.
-///
-/// Build rules with [`MergeRule::union`], [`MergeRule::ours`], and
-/// [`MergeRule::theirs`]. A conflict no rule resolves is resolved by the
-/// engine with the model.
-///
-/// # Examples
-///
-/// ```
-/// use emery_adapter::target::{MergeRule, MergeStrategy};
-///
-/// let rules = [MergeRule::ours("Cargo.lock"), MergeRule::union("src/*/index.ts")];
-/// assert_eq!(rules[1].paths, "src/*/index.ts");
-/// assert_eq!(rules[1].strategy, MergeStrategy::Union);
-/// ```
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct MergeRule {
-    /// A glob over paths relative to the tree root.
-    pub paths: String,
-    /// How a conflict at a matching path is resolved.
-    pub strategy: MergeStrategy,
-}
-
-impl MergeRule {
-    /// Returns a rule keeping both sides' lines at the paths `paths` matches.
-    #[must_use]
-    pub fn union(paths: impl Into<String>) -> Self {
-        Self::new(paths, MergeStrategy::Union)
-    }
-
-    /// Returns a rule keeping the integrated tree's side at the paths `paths` matches.
-    #[must_use]
-    pub fn ours(paths: impl Into<String>) -> Self {
-        Self::new(paths, MergeStrategy::Ours)
-    }
-
-    /// Returns a rule keeping the slice's side at the paths `paths` matches.
-    #[must_use]
-    pub fn theirs(paths: impl Into<String>) -> Self {
-        Self::new(paths, MergeStrategy::Theirs)
-    }
-
-    fn new(paths: impl Into<String>, strategy: MergeStrategy) -> Self {
-        Self {
-            paths: paths.into(),
-            strategy,
-        }
-    }
-}
-
-/// How a merge resolves a conflict at a path a [`MergeRule`] matches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum MergeStrategy {
-    /// Both sides' lines kept, each once: declaration and import lists.
-    Union,
-    /// The integrated tree's side kept whole, for the build to regenerate:
-    /// lockfiles.
-    Ours,
-    /// The slice's side kept whole.
-    Theirs,
 }

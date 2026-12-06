@@ -17,11 +17,10 @@ This glossary defines the core concepts and terminology used across the `emery` 
   - [Trigger](#trigger)
   - [Retire claim and whole-scope retirement](#retire-claim-and-whole-scope-retirement)
   - [Part](#part)
-  - [Budget, schedule, and over-budget slice](#budget-schedule-and-over-budget-slice)
-  - [Slice](#slice)
-  - [Wave](#wave)
 - [Adapters, extraction, and execution](#adapters-extraction-and-execution)
   - [Source adapter and target adapter](#source-adapter-and-target-adapter)
+  - [Assignment](#assignment)
+  - [Verdict](#verdict)
   - [Seam](#seam)
   - [Target repository](#target-repository)
   - [Turn and brief](#turn-and-brief)
@@ -41,15 +40,15 @@ A target's grammar 11 specification: two JSON documents under `spec/` in its rep
 
 ### Revision
 
-A grammar 10 specification bundle of three JSON documents (`spec.json`, `design.json`, and a `plan.json` of logical parts), identified by a content-addressed SHA-256 digest across all three. [`emery build`](reference/cli/build.md) builds one. A target holding one is never amended in place (`spec-legacy`).
+A grammar 10 specification bundle of three JSON documents (`spec.json`, `design.json`, and a `plan.json` of logical parts), identified by a content-addressed SHA-256 digest across all three. [`emery show`](reference/cli/show.md) still reads one, but a target holding one is never amended in place or built (`spec-legacy`).
 
 ### Proposal
 
-The next pair [`emery specify`](reference/cli/specify.md) proposes for a target: both documents whole, staged under `.emery/storage/` outside the target's repository and bound to the target and the commit they were drafted over. Each target has one slot; a run clears the target's earlier proposal before it reads any source, so only the latest run's proposal is ever ready. Its ID is a SHA-256 over the target, the base commit, and both documents. Its changes are derived, never stored: each requirement and decision it adds, changes, or retires against the pair at its base commit, matched by ID. A run whose sources change no record stages nothing. Review it with [`emery show amendment`](reference/cli/show.md#reviewing-a-proposal-emery-show-amendment). Nothing commits it yet.
+The next pair [`emery specify`](reference/cli/specify.md) proposes for a target: both documents whole, staged under `.emery/storage/` outside the target's repository and bound to the target and the commit they were drafted over. Each target has one slot; a run clears the target's earlier proposal before it reads any source, so only the latest run's proposal is ever ready. Its ID is a SHA-256 over the target, the base commit, and both documents. Its changes are derived, never stored: each requirement and decision it adds, changes, or retires against the pair at its base commit, matched by ID. A run whose sources change no record stages nothing. Review it with [`emery show amendment`](reference/cli/show.md#reviewing-a-proposal-emery-show-amendment), and build and verify it with [`emery build`](reference/cli/build.md). Nothing commits it yet.
 
 ### Result branch
 
-The one local Git branch `emery/<target>` in a target's repository, named for the target rather than for any revision. [`emery build`](reference/cli/build.md) moves it onto each verified wave. Emery never pushes it, and never reads a remote's branch of the same name.
+The one local Git branch `emery/<target>` in a target's repository, named for the target rather than for any revision. No verb moves it yet: the operator does, onto a commit they have verified. Emery never pushes it, and never reads a remote's branch of the same name.
 
 ### Current
 
@@ -72,7 +71,7 @@ The target's current documents as [`emery specify`](reference/cli/specify.md) re
 Every requirement has a dotted subject identifier such as `orders.cancel` or `orders.items.add`:
 
 - **Stem:** The first segment of the subject (for example, `orders`).
-- **Floor:** The minimum grouping unit used when partitioning requirements into logical plan parts. A requirement's floor is its **stem**—all requirements sharing a stem stay together in one part, and a stem is never split across parts in a grammar 10 plan.
+- **Floor:** The minimum grouping unit a grammar 10 plan partitioned requirements by. A requirement's floor is its **stem**—all requirements sharing a stem stayed together in one part.
 
 ### Trigger
 
@@ -81,7 +80,7 @@ An inbound entry point attached to a requirement by code analysis—never guesse
 - **HTTP route:** Method and normalized path pattern (for example, `POST /orders/{id}/cancel`), rendered in the specification as `Route: POST /orders/{id}/cancel`.
 - **Message:** A subscribed message or topic name (for example, `order.created`), rendered as `Message: order.created`.
 
-Requirements that share a trigger are always placed in the same part in `plan.json` and kept together in the same build slice when the schedule is cut, regardless of their stems.
+A target adapter receives each requirement's trigger typed in its [assignment](#assignment), so it never parses one out of Markdown.
 
 ### Retire claim and whole-scope retirement
 
@@ -95,21 +94,7 @@ A decision whose last governed requirement retires is retired with it. Retired I
 
 ### Part
 
-A logical domain module (`PART-001`, `PART-002`, ...) stored in a grammar 10 revision's `plan.json`. Each part has a kebab-case `name`, a list of `requirements` (`REQ-NNN`), zero or more owned `data` type keys (`types`) from `design.json`, zero or more `data` type keys its code `uses` without owning, an engine-derived list of other parts it `depends-on` (the owners of the types its owned signatures name and the types in `uses`), and a prose `brief`. Parts carry no requirement count cap; during [`emery build`](reference/cli/build.md), each part is cut into one or more budget-sized [slices](#slice).
-
-### Budget, schedule, and over-budget slice
-
-- **Budget:** The maximum number of requirements (`REQ-NNN`) to implement in a single build slice during [`emery build`](reference/cli/build.md). Resolved in priority order from `--budget <N>` / `EMERY_BUDGET` (`flag`), `[target] budget = <N>` in `emery.toml` (`config`), the target adapter's `TargetMetadata.budget` (`adapter`), or the engine fallback of `12` (`default`).
-- **Schedule:** The deterministic sequence of build slices (`SLICE-001`, `SLICE-002`, ...) and dependency waves cut from `plan.json` under the resolved budget, with no language-model turn spent. Inspect it ahead of time with [`emery show schedule [--budget <N>]`](reference/cli/show.md#previewing-the-build-schedule-emery-show-schedule).
-- **Over-budget slice (`over-budget`):** A slice whose requirement count exceeds the budget because a single un-splittable group (such as one HTTP route or message handler) has more requirements than the budget on its own. Emery keeps the group intact as one slice and reports it under `over budget:` (text) and `over-budget` (JSON) as a warning rather than failing the build.
-
-### Slice
-
-A single budget-sized unit of build work (`SLICE-001`, `SLICE-002`, ...) cut from a [part](#part) in the build [schedule](#budget-schedule-and-over-budget-slice). Each slice carries its parent `part` ID (`PART-NNN`), the part's logical `name` and `brief`, its 1-based position within the part (`index` of `count`), its slice of `requirements`, and (on the first slice of an unbuilt part) the part's owned data `types`. During [`emery build`](reference/cli/build.md), slices within a part run in serial waves while independent parts run in parallel, each slice building in its own isolated temporary Git worktree (`.emery/vcs/worktrees/<slice-id>`).
-
-### Wave
-
-A group of build slices whose dependency parts and earlier intra-part slices have all been merged. [`emery build`](reference/cli/build.md) executes all ready slices in a wave concurrently (bounded by `--jobs`), merges their commits in slice ID order into `.emery/vcs/integration`, and runs a single verification pass over the integrated tree before moving to the next wave.
+A logical domain module (`PART-001`, `PART-002`, ...) stored in a grammar 10 revision's `plan.json`. Each part has a kebab-case `name`, a list of `requirements` (`REQ-NNN`), zero or more owned `data` type keys (`types`) from `design.json`, zero or more `data` type keys its code `uses` without owning, an engine-derived list of other parts it `depends-on` (the owners of the types its owned signatures name and the types in `uses`), and a prose `brief`. No verb builds a part.
 
 ---
 
@@ -120,12 +105,20 @@ A group of build slices whose dependency parts and earlier intra-part slices hav
 Sandboxed WebAssembly (Wasm) components compiled against the `emery:adapter` WIT (WebAssembly Interface Types) contract and executed under WASI (WebAssembly System Interface):
 
 - **Source adapter:** Implements the `source-adapter` world (`metadata` + `extract`). It reads files from your project directory (read-only) or an inline `--description` string and emits an `Evidence` document of typed claims (`requirement`, `criterion`, `retire`, `decision`, `contract`, `type`, `call`, `excerpt`). Prose sources may include ADRs (Architecture Decision Records), Markdown runbooks, or short intent notes.
-- **Target adapter:** Implements the `target-adapter` world (`metadata` + `run`). It declares file merge rules and worker sandbox grants, and executes three task kinds against a writable Git worktree:
-  - `init`: Scaffolds missing project layout files deterministically without calling the language model.
-  - `build(slice)`: Implements one slice's requirements and owned data types.
-  - `verify`: Runs the workspace build, linter, and test suite across the integrated wave, repairing any failures before returning a `Verdict`.
+- **Target adapter:** Implements the `target-adapter` world (`metadata` + `run`). It declares worker sandbox grants, and executes three task kinds against a Git working tree:
+  - `init`: Scaffolds missing project layout files deterministically without calling the language model, before a new target's first build.
+  - `build(assignment)`: Implements an [assignment](#assignment) in the tree, never under `spec/`.
+  - `verify(assignment)`: Runs the checks the assignment needs over the tree the build left, without changing it, and returns a [verdict](#verdict).
 
 Adapters are loaded from `~/.emery/adapters/` under a strict W^X (Write XOR Execute) boundary: the project directory is writable by the engine and build workers, while the adapter store is read-only and unreachable by guests. See [Adapters](reference/adapters.md).
+
+### Assignment
+
+What a build and its verification are held to: the [proposal](#proposal)'s changes as operations (each requirement or decision added, changed, or retired, with the record as the base held it beside each change and retirement), the records a target's first build keeps standing (each kept requirement judged too), and the proposed pair whole as reference. [`emery build`](reference/cli/build.md) derives it from the proposal and the pair at its base commit.
+
+### Verdict
+
+What a verification answers: one check per check it ran or skipped, each naming the record — and, for a requirement, the 1-based scenario — it judges, the command, and how it ended (`passed`, `failed`, or `skipped`). It carries no pass of its own. Emery passes it only when no check failed or was skipped, every scenario of an added or changed requirement, every retired requirement, every added or changed decision, and every kept requirement has a check, and the verification left the tree as it found it.
 
 ### Seam
 
@@ -133,9 +126,9 @@ A bounded extraction unit chosen by a source adapter's survey pass before queryi
 
 ### Target repository
 
-The Git repository whose `spec/` on the result branch `emery/<target>` is the target's specification, and where [`emery build`](reference/cli/build.md) commits generated code on that branch. Configured via `[target] repository` in `emery.toml` (or `--repository` on the CLI):
+The Git repository whose `spec/` on the result branch `emery/<target>` is the target's specification, and from which [`emery build`](reference/cli/build.md) cuts the working copy it builds in. Configured via `[target] repository` in `emery.toml` (or `--repository` on the CLI):
 
-| `[target] repository` setting | Where revisions and builds land |
+| `[target] repository` setting | Where the target lives |
 | --- | --- |
 | `"."` | Directly in your current project repository (the working tree outside `.emery/` must be clean before `emery build`). |
 | `"<url>"` | In a clone managed by Emery at `.emery/vcs/repos/<name>`, starting from `origin/HEAD`. |
@@ -143,4 +136,4 @@ The Git repository whose `spec/` on the result branch `emery/<target>` is the ta
 
 ### Turn and brief
 
-A **turn** is a single structured request sent to the language model, including automatic validation and self-correction rounds when a response violates an engine or SDK gate. In the engine, each turn is constructed from a **brief**—a typed prompt paired with a JSON schema and a deterministic verifier. (In `plan.json`, each part also carries a short prose `brief` describing what the part delivers.)
+A **turn** is a single structured request sent to the language model, including automatic validation and self-correction rounds when a response violates an engine or SDK gate. In the engine, each turn is constructed from a **brief**—a typed prompt paired with a JSON schema and a deterministic verifier. (In a grammar 10 `plan.json`, each part also carries a short prose `brief` describing what the part delivers.)

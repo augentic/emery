@@ -12,7 +12,7 @@ This page defines the canonical JSON output schemas, exit codes, recovery error 
 - [Command output schemas](#command-output-schemas)
   - [`emery specify`](#emery-specify)
   - [`emery build`](#emery-build)
-  - [`emery show <spec|design|plan|schedule|amendment>`](#emery-show-specdesignplanscheduleamendment)
+  - [`emery show <spec|design|plan|amendment>`](#emery-show-specdesignplanamendment)
   - [`emery completions <shell>`](#emery-completions-shell)
 
 ---
@@ -40,7 +40,7 @@ This page defines the canonical JSON output schemas, exit codes, recovery error 
 | `3` | `server_error` | Claim gate or report gate violation, corrupted storage blob, or local I/O error. |
 | `4` | `bad_gateway` | Upstream model backend error, Git remote error, or unreachable adapter registry. |
 | `5` | `conflict` | Loader or store conflict (for example, two different digest pins for the same package). |
-| `64` | *(usage)* | Clap CLI usage error (unknown flag, missing required argument, or `--jobs 0`). Printed on `stderr` with no JSON envelope (`EX_USAGE`). |
+| `64` | *(usage)* | Clap CLI usage error (unknown flag, a removed flag such as `--budget`, or a missing required argument). Printed on `stderr` with no JSON envelope (`EX_USAGE`). |
 
 ---
 
@@ -68,11 +68,11 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `adapter-reference` | `1` | `specify`, `build` | Adapter string is not an exact `namespace:name@version` package reference. |
 | `unsupported-version` | `1` | `specify`, `build` | Adapter component requires a newer `emery-version` than this binary supports. |
 | `proposal-unresolved` | `1` | `specify` | The sources leave the proposal unresolved: sources tied at the top rank disagree, a claim could revise or withdraw two standing records, or a scenario states no outcome a source evidences. The message names every item; nothing is staged. |
-| `proposal-stale` | `1` | `build` | Another run moved the result branch after this run read it, so a verified wave does not land. |
+| `proposal-stale` | `1` | `build` | The proposal staged for the target was drafted over another commit or result-branch standing than what is current. Nothing is loaded or built. |
 | `checkout-ahead` | `1` | `specify`, `build` | The repository's head (`HEAD`, or `origin/HEAD` for a clone) holds commits the result branch `emery/<target>` lacks, the tip among its ancestors. The message names both refs and both commits. |
 | `checkout-diverged` | `1` | `specify`, `build` | The repository's head and the result branch each hold commits the other lacks. The message names both refs and both commits. |
 | `target-unmanaged` | `1` | `specify`, `build`, `show` | The commit the target resolves to holds code and no `spec/`, so the target is neither new nor holds a specification. |
-| `spec-legacy` | `1` | `specify` | The commit holds grammar 10 documents, which are never amended in place or adopted as a grammar 11 pair, however they were sealed or built. |
+| `spec-legacy` | `1` | `specify`, `build` | The commit holds grammar 10 documents, which are never amended in place or adopted as a grammar 11 pair, however they were sealed or built. |
 | `spec-incomplete` | `1` | All verbs reading the target | `spec/` holds one document of the grammar 11 pair without its companion. |
 | `spec-malformed` | `1` | All verbs reading the target | A pair document does not read, or a record or link breaks the pair's rules. |
 | `spec-unsupported` | `1` | All verbs reading the target | A pair document carries a grammar this binary does not read, or the two carry different grammars. |
@@ -80,13 +80,12 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `retire-unmatched` | `1` | `specify` | A `retire` claim matches no standing requirement, or names a decision the current design does not hold. |
 | `spec-mismatch` | `1` | All verbs reading the target | Grammar 10 documents at the target's commit read as no one revision: tampered JSON, or hand-merged conflict state. |
 | `repository-required` | `1` | `specify`, `build`, `show` | `[target] repository = "."` is set, but the project directory is not a Git repository. |
-| `base-not-sealed` | `1` | `specify`, `build` | `specify` found a project checkout (`repository = "."`) with no commit, which Emery never creates; or `build` found uncommitted changes outside `.emery/`. |
-| `merge-unresolved` | `1` | `build` | Slice merge conflicted on a deleted/non-text path or AI merge resolution exhausted its rounds. |
-| `verify-failed` | `1` | `build` | Wave verification (`Task::Verify`) returned `passed: false`. |
-| `secret-detected` | `1` | `build` | Secret gate caught a credential filename or token pattern in pending changes. |
-| `spec-rewritten` | `1` | `build` | A build or verification step modified files under root-level `spec/`. |
-| `spec-not-generated` | `2` | `build`, `show` | The target is new: its repository is absent or has no commit. The message names a proposal staged for it. |
-| `nothing-staged` | `2` | `show amendment` | No proposal is staged for the target. |
+| `base-not-sealed` | `1` | `specify`, `build` | `specify` or `build` found a project checkout (`repository = "."`) with no commit, which never starts a new target; or `build` found uncommitted changes outside `.emery/`. |
+| `verify-failed` | `1` | `build` | The verification changed a file the build left or a file the base tracks, or its verdict does not pass: a check failed or was skipped, or a record the assignment needs judged has no check. The message names each. |
+| `secret-detected` | `1` | `build` | Secret gate caught a credential filename or token pattern in what the build or the initialisation wrote. |
+| `spec-rewritten` | `1` | `build` | What the build or the initialisation wrote touches root-level `spec/`. |
+| `spec-not-generated` | `2` | `show` | The target is new: its repository is absent or has no commit. The message names a proposal staged for it. |
+| `nothing-staged` | `2` | `show amendment`, `build` | No proposal is staged for the target. |
 | `revision-not-found` | `2` | `specify`, `build`, `show` | Remote Git repository URL or `revision` ref could not be found, or (`show amendment`) the target repository no longer holds the commit the proposal was drafted over, which the message names. |
 
 ---
@@ -124,7 +123,7 @@ error[specify-source-required]: no sources
 
 All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 
-- **Result line first (lowercase, no trailing period):** `proposal 2c9f41d0… staged for target shop`, `built revision 9f8e7d6c…`.
+- **Result line first (lowercase, no trailing period):** `proposal 2c9f41d0… staged for target shop`, `built and verified proposal 5e1f9a0c… for target shop`.
 - **Two-space indented detail lines:** `  base 9f8e7d6c on emery/shop`.
 - **Explicit empty states:** Every empty state prints a lowercase line rather than silence.
 - **Exception (`emery show`):** `emery show` outputs the raw Markdown projection alone with no status header so `emery show spec > spec.md` writes a clean Markdown file.
@@ -169,106 +168,58 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 
 ```json
 {
-  "revision": "9f8e7d6c…",
-  "budget": 12,
-  "budget-source": "adapter",
-  "parts": [["PART-001", "PART-003"], ["PART-002"]],
-  "schedule": [
-    {
-      "id": "SLICE-001",
-      "part": "PART-001",
-      "name": "authentication",
-      "index": 1,
-      "count": 1,
-      "requirements": ["REQ-001", "REQ-002"],
-      "over-budget": false
-    },
-    {
-      "id": "SLICE-002",
-      "part": "PART-002",
-      "name": "orders",
-      "index": 1,
-      "count": 1,
-      "requirements": ["REQ-003", "REQ-004"],
-      "types": ["orders.line", "orders.order"],
-      "over-budget": false
-    },
-    {
-      "id": "SLICE-003",
-      "part": "PART-003",
-      "name": "catalogue",
-      "index": 1,
-      "count": 1,
-      "requirements": ["REQ-005"],
-      "over-budget": false
-    }
-  ],
-  "waves": [["SLICE-001", "SLICE-003"], ["SLICE-002"]],
-  "base": "1a2b3c4d…",
+  "proposal": "5e1f9a0c…",
+  "target": "shop",
   "repository": "./.emery/vcs/repos/shop",
-  "initialised": { "commit": "2b3c4d5e…", "paths": [".gitignore", "Cargo.toml", "src/lib.rs"] },
-  "resumed": ["SLICE-001"],
-  "slices": [
+  "branch": "emery/shop",
+  "base": "1a2b3c4d…",
+  "changes": [
+    { "operation": "retire", "id": "REQ-001" },
+    { "operation": "change", "id": "REQ-002" },
+    { "operation": "change", "id": "ADR-001" }
+  ],
+  "keep": ["REQ-003"],
+  "covered": ["REQ-001", "REQ-002", "ADR-001", "REQ-003"],
+  "written": ["src/exports.mjs", "src/exports.test.mjs"],
+  "checks": [
     {
-      "id": "SLICE-003",
-      "part": "PART-003",
-      "name": "catalogue",
-      "index": 1,
-      "count": 1,
-      "wave": 1,
-      "covered": ["REQ-005"],
-      "uncovered": [],
-      "written": ["src/catalogue.rs"],
-      "commit": "5e6f7a8b…"
+      "name": "CSV route is gone",
+      "obligation": "REQ-001",
+      "command": "node --test exports.test.mjs",
+      "status": "passed",
+      "output": "ok 1 - csv export answers 404"
     },
     {
-      "id": "SLICE-002",
-      "part": "PART-002",
-      "name": "orders",
-      "index": 1,
-      "count": 1,
-      "wave": 2,
-      "covered": ["REQ-003"],
-      "uncovered": ["REQ-004"],
-      "written": ["src/lib.rs", "src/orders.rs", "src/orders/create.rs"],
-      "resolved": ["src/lib.rs"],
-      "commit": "9c0d1e2f…"
+      "name": "count of two",
+      "obligation": "REQ-002",
+      "scenario": 2,
+      "command": "node --test exports.test.mjs",
+      "status": "passed",
+      "output": "ok 3 - reports a count of 2"
     }
-  ],
-  "verified": [
-    { "wave": 1, "slices": ["SLICE-001", "SLICE-003"], "head": "5e6f7a8b…" },
-    { "wave": 2, "slices": ["SLICE-002"], "head": "9c0d1e2f…" }
-  ],
-  "sealed": [{ "wave": 2, "commit": "7a8b9c0d…", "paths": ["Cargo.lock", "src/orders/create.rs"] }],
-  "repaired": [2],
-  "head": "9c0d1e2f…",
-  "branch": "emery/shop"
+  ]
 }
 ```
 
 | Field | Type | Presence | Description |
 | --- | --- | --- | --- |
-| `revision` | `string` | Always | SHA-256 ID of the sealed revision that was built. |
-| `budget` | `number` | Always | Requirement budget per slice the schedule was cut under. |
-| `budget-source` | `"flag"` \| `"config"` \| `"adapter"` \| `"default"` | Always | Where `budget` came from (`--budget` / `EMERY_BUDGET`, `[target] budget`, `TargetMetadata.budget`, or engine fallback `12`). |
-| `parts` | `string[][]` | Always | Dependency waves of `PART-NNN` IDs from the sealed plan. |
-| `schedule` | `ScheduledSlice[]` | Always | Slices in schedule order (`{ id, part, name, index, count, requirements, types, over-budget }`; `types` omitted when empty). |
-| `waves` | `string[][]` | Always | Dependency waves of `SLICE-NNN` IDs. |
-| `candidate` | `{ id }` | Optional | The proposal staged for the target, which the build did not read. |
-| `base` | `string` | Always | Base commit SHA the build started from. |
+| `proposal` | `string` | Always | ID of the proposal built. |
+| `target` | `string` | Always | The target it was built for. |
 | `repository` | `string` | Always | Target repository path (`"."` or `"./.emery/vcs/repos/<name>"`). |
-| `initialised` | `{ commit, paths }` | Optional | `Initialise` commit SHA and sorted relative file paths scaffolded during `Task::Init` on this run. |
-| `resumed` | `string[]` | Optional | Slice IDs skipped because they were already merged on the result branch `emery/<target>` or staged in `.emery/vcs/integration`. |
-| `slices` | `BuiltSlice[]` | Always | Slices built during this run, in merge order (`{ id, part, name, index, count, wave, covered, uncovered, written, resolved, commit }`). `commit` is `null` if the slice changed no files; `resolved` is omitted when no AI merge resolution was needed. |
-| `verified` | `object[]` | Optional | Waves verified during this run (`{ wave, slices, head }`). Omitted if all slices were resumed from the result branch. |
-| `sealed` | `object[]` | Optional | Commits created by `Task::Verify` (`{ wave, commit, paths }`). Omitted when verification left no file changes. |
-| `repaired` | `number[]` | Optional | 1-based wave numbers where verification modified paths not covered by an `ours` merge rule. |
-| `head` | `string` | Always | Final integrated and verified commit SHA. |
-| `branch` | `string` | Always | The target's result branch, `emery/<target>`, pointing to `head`. |
+| `branch` | `string` | Always | The target's result branch, `emery/<target>`. |
+| `base` | `string` | Optional | The commit the proposal was drafted over and the build started from. Omitted for a new target. |
+| `result` | `string` | Optional | Where the result branch stands; the build did not move it. Omitted before the branch exists. |
+| `changes` | `{ operation, id }[]` | Always | Each record the proposal adds, changes, or retires, as `emery specify` reported it. |
+| `keep` | `string[]` | Optional | On a target's first build over an existing pair, the records the proposal leaves as they were, kept standing; each kept requirement is among what the checks judged. |
+| `initialised` | `string[]` | Optional | For a new target, the paths the initialisation scaffolded, sorted. |
+| `covered` | `string[]` | Always | The record IDs the build reported satisfied. A report is never a verdict. |
+| `uncovered` | `string[]` | Optional | The assignment's record IDs the build did not report satisfied. |
+| `written` | `string[]` | Always | The paths the build changed, read from the tree rather than the report, sorted. |
+| `checks` | `Check[]` | Always | Every check the verification reported, each passed: `{ name, obligation, scenario, command, status, output }`, `scenario` (1-based) omitted for a check of a record as a whole. |
 
 ---
 
-### `emery show <spec|design|plan|schedule|amendment>`
+### `emery show <spec|design|plan|amendment>`
 
 `show amendment` reads the proposal staged for the selected target, or fails with `nothing-staged`, and compares it with the pair at the commit it was drafted over:
 
@@ -299,7 +250,7 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | `spec`, `design` | `object` | The complete proposed documents, as staged. |
 | `citations` | `object` | The source claims that explain each record in `changes`, by record ID, and no other record. They explain; they bind nothing. |
 
-The following schemas describe **current** documents and schedules, not the proposal review.
+The following schemas describe **current** documents, not the proposal review.
 
 ```json
 {
@@ -339,7 +290,7 @@ The following schemas describe **current** documents and schedules, not the prop
 | --- | --- | --- |
 | `revision` | `string` | SHA-256 ID of a grammar 10 revision; for the `spec` or `design` of a grammar 11 pair, the commit the pair was read at. |
 | `body` | `string` | Rendered Markdown projection (identical to `text` mode output). |
-| `document` | `Spec` \| `Design` \| `Plan` \| `Schedule` | For a grammar 11 pair, the pair's `spec.json` or `design.json` as committed. For grammar 10, see below. |
+| `document` | `Spec` \| `Design` \| `Plan` | For a grammar 11 pair, the pair's `spec.json` or `design.json` as committed. For grammar 10, see below. |
 
 #### Grammar 10 `document` schema by artifact
 
@@ -348,7 +299,6 @@ The following schemas describe **current** documents and schedules, not the prop
 | `spec` | `emery` (`u32`), `parent` (`string \| null`), `preamble` (`string[]`), `requirements` (`Requirement[]`) | Each `Requirement` has `id` (`REQ-NNN`), `subject`, `status` (`"agreed"` \| `"divergence"` \| `"conflict"`), `covered` (`bool`), `trigger` (`{ "http": { "method", "path" } }` \| `{ "message": "<name>" }` \| `null`), `sources` (`{ source, claim, path }[]`), `body` (`string[]`), `losers` (`{ sources, kind, rank, claim, statement }[]`), and `scenarios` (`{ name, given, when, then, and }[]`). |
 | `design` | `emery` (`u32`), `parent` (`string \| null`), `preamble` (`string[]`), `sections` (`Section[]`) | Each `Section` has `kind` (`"overview"` \| `"domain-model"` \| `"apis"` \| `"technical-logic"` \| `"ui-layout"` \| `"observability"`) and `blocks` (`{ "text": "<paragraph>" }` or `{ "type": { "key", "signature", "role": "data" \| "mechanism" } }`). |
 | `plan` | `emery` (`u32`), `parent` (`string \| null`), `preamble` (`string[]`), `parts` (`Part[]`) | Each `Part` has `id` (`PART-NNN`), `name`, `requirements` (`REQ-NNN[]`), `types` (`string[]` of owned `data` type keys), `uses` (`string[]` of `data` type keys used without owning), `depends-on` (`PART-NNN[]`, engine-derived), and `brief` (`string[]`). |
-| `schedule` | `budget` (`usize`), `source` (`"flag"` \| `"config"` \| `"adapter"` \| `"default"`), `slices` (`ScheduledSlice[]`), `waves` (`SLICE-NNN[][]`), `over-budget` (`SLICE-NNN[]`) | Each `ScheduledSlice` has `id` (`SLICE-NNN`), `part` (`PART-NNN`), `name`, `index` (`u32`), `count` (`u32`), `requirements` (`REQ-NNN[]`), `types` (`string[]`, omitted when empty), and `over-budget` (`bool`). |
 
 ---
 

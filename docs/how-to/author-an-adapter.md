@@ -118,9 +118,9 @@ See [`examples/source/lib.rs`](../../examples/source/lib.rs) in the `emery` repo
 
 A target adapter handles three tasks for `emery build`:
 
-- **`Task::Init(InitContext)`:** Deterministically scaffolds missing project layout files with `create_new` (no model turn) and returns `Outcome::Initialised`.
-- **`Task::Build(BuildContext)`:** Optionally scaffolds slice files (`ctx.with_scaffold(..)`), runs one gated turn via `emery_sdk::target::build` under `prose/build.md`, and returns `Outcome::Built(Report)`.
-- **`Task::Verify(VerifyContext)`:** Runs one gated turn via `emery_sdk::target::verify` under `prose/verify.md` to run workspace-wide checks and repairs, returning `Outcome::Verified(Verdict)`.
+- **`Task::Init(InitContext)`:** Before a new target's first build, deterministically scaffolds missing project layout files with `create_new` (no model turn) and returns `Outcome::Initialised`.
+- **`Task::Build(BuildContext)`:** Optionally scaffolds files from the typed `Assignment` (`ctx.with_scaffold(..)`), runs one gated turn via `emery_sdk::target::build` under `prose/build.md`, and returns `Outcome::Built(Report)`. The assignment carries each requirement and decision the proposal adds, changes, or retires — the old record beside each change and retirement — the records a first build keeps, and the proposed pair whole.
+- **`Task::Verify(VerifyContext)`:** Runs one gated turn via `emery_sdk::target::verify` under `prose/verify.md` over the tree the build left, with no write tool, and returns `Outcome::Verified(Verdict)`: one check per check, each naming the record — and, for a requirement, the 1-based scenario — it judges. The model is sent a correction only for a malformed result. The `check` closure reads the accepted verdict once, beside the tree, and any finding it answers refuses the call without reaching the model, which could not change the tree to answer it. The engine refuses a verdict over a tree the turn changed, and decides whether it passes: every check passed, and every scenario of an added or changed requirement, every retired requirement, every added or changed decision, and every kept requirement has a check.
 
 ### 1. Write `prose/build.md` and `prose/verify.md`
 
@@ -133,9 +133,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::path::Path;
 
-use emery_sdk::target::{
-    Grant, InitContext, MergeRule, Metadata, Outcome, TargetAdapter, Task,
-};
+use emery_sdk::target::{InitContext, Metadata, Outcome, TargetAdapter, Task};
 use emery_sdk::{Doc, Error, server_error};
 
 pub struct Adapter;
@@ -143,11 +141,8 @@ pub struct Adapter;
 impl TargetAdapter for Adapter {
     fn metadata() -> Metadata {
         Metadata {
-            // Path-glob merge rules applied when slice commits merge into .emery/vcs/integration
-            rules: vec![MergeRule::union("src/index.ts")],
             // Optional worker sandbox grants via Grant::new().egress(..).read(..).env(..)
             grants: Vec::new(),
-            budget: Some(12),
         }
     }
 
@@ -195,7 +190,7 @@ See [`examples/target/lib.rs`](../../examples/target/lib.rs) for the complete mo
 During model turns, the engine or adapter guest declares tools to the host's `omnia:model` interface. The host streams each `ToolCall` on the session's `calls` channel, and the guest answers with a `ToolResult` carrying the matching correlation ID:
 
 - **Reference tools (`list_docs` and `read_doc`):** Available on extraction, survey, build, and verify turns. Served by the adapter guest from its embedded `PROSE` table (plus `claims.md` and `reconciliation.md` on source turns). Root system prompts (`extract.md`, `survey.md`, `build.md`, `verify.md`) are excluded from `list_docs`.
-- **Workspace write tools (`write_files` and `edit_files`):** Available on `Task::Build` and `Task::Verify` turns only, operating strictly beneath the lent worktree (`.emery/vcs/worktrees/<id>` or `.emery/vcs/integration`) through no-follow path validation (`beneath` and `standing`). See [Security, sandboxing, and gates](../explanation/security-and-sandbox.md#4-safe-file-operations-and-symlink-protection).
+- **Workspace write tools (`write_files` and `edit_files`):** Available on `Task::Build` turns only, operating strictly beneath the lent tree (`.emery/vcs/worktrees/<target>.<n>`) through no-follow path validation (`beneath` and `standing`). See [Security, sandboxing, and gates](../explanation/security-and-sandbox.md#4-safe-file-operations-and-symlink-protection).
 
 ---
 

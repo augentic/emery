@@ -60,9 +60,13 @@
 //!   ([`survey::code::Recogniser`]).
 //! - **Mine**: to run [`extract`](fn@extract) over a source's seams under
 //!   `extract.md` and gate the returned claims.
-//! - **Slice**: one plan entry built by [`target::build`] ([`target::Slice`]).
-//! - **Report**: the covered requirements and written paths returned by a build
+//! - **Assignment**: what one proposal adds, changes, retires, and keeps, with
+//!   the proposed pair as reference ([`target::Assignment`]), built by
+//!   [`target::build`] and judged by [`target::verify`].
+//! - **Report**: the covered records and written paths returned by a build
 //!   ([`target::Report`]).
+//! - **Verdict**: one result per check a verification ran
+//!   ([`target::Verdict`]).
 
 mod extract;
 mod reference;
@@ -157,9 +161,7 @@ macro_rules! export_source {
 /// Exports a [`target::TargetAdapter`] as the `target-adapter` world of a component.
 ///
 /// The argument is a type implementing [`target::TargetAdapter`]. The
-/// component's `metadata` answers [`target::metadata`] over the type's
-/// [`rules`](target::Metadata::rules) and [`budget`](target::Metadata::budget).
-/// Its `run` lifts the imported task into a [`target::Task`] over the
+/// component's `metadata` answers [`target::metadata`]. Its `run` lifts the imported task into a [`target::Task`] over the
 /// workspace root, passes it to [`target::TargetAdapter::run`], verifies that
 /// the outcome matches the
 /// task's kind, and converts the result into the WIT records.
@@ -180,11 +182,7 @@ macro_rules! export_target {
                 fn metadata(
                     _id: $crate::target::export::AdapterId,
                 ) -> $crate::target::export::TargetMetadata {
-                    let metadata = <$adapter as $crate::target::TargetAdapter>::metadata();
-                    $crate::target::export::TargetMetadata::from($crate::target::metadata(
-                        metadata.rules,
-                        metadata.budget,
-                    ))
+                    $crate::target::export::TargetMetadata::from($crate::target::metadata())
                 }
 
                 async fn run(

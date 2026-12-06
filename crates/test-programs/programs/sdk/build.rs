@@ -13,7 +13,7 @@ omnia_sdk::command::export!(run);
 
 async fn run() {
     let scenario: BuildScenario = scenario();
-    let mut ctx = BuildContext::new(scenario.adapter_id, WORKSPACE, scenario.slice)
+    let mut ctx = BuildContext::new(scenario.adapter_id, WORKSPACE, scenario.assignment)
         .with_grants(scenario.grants);
     if let Some(scaffold) = scenario.scaffold {
         ctx = ctx.with_scaffold(scaffold);

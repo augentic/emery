@@ -1,12 +1,11 @@
 //! Resolves sources and the target from CLI arguments and `emery.toml`.
 
 use std::fmt;
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
 
 use anyhow::Context;
-use emery_engine::build::{BudgetSource, BuildInput};
+use emery_engine::build::BuildInput;
 use emery_engine::show::{Artifact, ShowInput};
 use emery_engine::specify::{Scope, SourceConfig, SourceContent, SourceRepository};
 use emery_engine::vcs::TargetRef;
@@ -109,46 +108,34 @@ fn carrier_label(path: Option<&Path>) -> impl fmt::Display {
 }
 
 // Resolves `ShowInput` from the `[target]` table of `config` (or the
-// discovered project-root file) and `--budget`: the target's repository,
-// adapter, digest, and budget. With no table the input names no target,
-// which `show` refuses.
-pub fn show(
-    artifact: Artifact, config: Option<&Path>, flag_budget: Option<NonZeroUsize>,
-) -> Result<ShowInput, Error> {
+// discovered project-root file): the target's name and repository. With no
+// table the input names no target, which `show` refuses.
+pub fn show(artifact: Artifact, config: Option<&Path>) -> Result<ShowInput, Error> {
     let file = match artifact {
         Artifact::Amendment => ConfigFile::for_proposal(config)?,
         _ => ConfigFile::load(config)?,
     };
-    if let Some(entry) = file.and_then(|file| file.target) {
-        return Ok(entry.into_show(artifact, flag_budget));
-    }
-    let (budget, budget_source) = resolve_budget(flag_budget, None);
-    Ok(ShowInput {
-        budget,
-        budget_source,
-        ..ShowInput::new(artifact, None)
-    })
+    let target = file.and_then(|file| file.target).map(TargetEntry::into_ref);
+    Ok(ShowInput::new(artifact, target))
 }
 
 fn build_target_required(description: impl Into<String>) -> Error {
     Error::bad_request("build-target-required", description)
 }
 
-// A positional target adapter, a `--repository`, an optional `--config` path,
-// an optional `--jobs` cap, and an optional `--budget` cap.
+// A positional target adapter, a `--repository`, and an optional `--config`
+// path.
 //
 // The file's `[target]` table is the base and the flags layer over it: an
 // argv adapter takes the place of its `adapter`, dropping the `digest` that
-// pinned the file's, under the file's `name` where it states one; a
-// `--repository` takes the place of its `repository`, and `--budget` takes
-// the place of its `budget`. A run naming an adapter and no file reads none;
-// one naming no adapter discovers the project-root file.
+// pinned the file's, under the file's `name` where it states one, and a
+// `--repository` takes the place of its `repository`. A run naming an
+// adapter and no file reads none; one naming no adapter discovers the
+// project-root file.
 pub struct TargetCarriers {
     pub adapter: Option<String>,
     pub repository: Option<String>,
     pub config: Option<PathBuf>,
-    pub jobs: Option<NonZeroUsize>,
-    pub budget: Option<NonZeroUsize>,
 }
 
 impl TargetCarriers {
@@ -157,8 +144,6 @@ impl TargetCarriers {
             adapter,
             repository,
             config,
-            jobs,
-            budget,
         } = self;
 
         // the file, named or discovered, and the target it states
@@ -180,7 +165,7 @@ impl TargetCarriers {
             target.repository = repository;
         }
 
-        let input = target.into_input(jobs, budget);
+        let input = target.into_input();
         tracing::debug!(
             carrier = %carrier_label(path.as_deref()),
             adapter = %input.adapter,
@@ -348,7 +333,6 @@ struct TargetEntry {
     adapter: AdapterRef,
     digest: Option<String>,
     repository: Option<String>,
-    budget: Option<NonZeroUsize>,
 }
 
 impl TargetEntry {
@@ -358,23 +342,16 @@ impl TargetEntry {
             adapter: AdapterRef::from_str(reference)?,
             digest: None,
             repository: None,
-            budget: None,
         })
     }
 
-    fn into_input(
-        self, jobs: Option<NonZeroUsize>, flag_budget: Option<NonZeroUsize>,
-    ) -> BuildInput {
+    fn into_input(self) -> BuildInput {
         let name = self.name.unwrap_or_else(|| self.adapter.name().to_owned());
-        let (budget, budget_source) = resolve_budget(flag_budget, self.budget);
         BuildInput {
             name,
             adapter: self.adapter,
             digest: self.digest,
             repository: self.repository,
-            jobs,
-            budget,
-            budget_source,
         }
     }
 
@@ -383,37 +360,5 @@ impl TargetEntry {
             name: self.name.unwrap_or_else(|| self.adapter.name().to_owned()),
             repository: self.repository,
         }
-    }
-
-    fn into_show(self, artifact: Artifact, flag_budget: Option<NonZeroUsize>) -> ShowInput {
-        let Self {
-            name,
-            adapter,
-            digest,
-            repository,
-            budget,
-        } = self;
-        let (budget, budget_source) = resolve_budget(flag_budget, budget);
-        let target = TargetRef {
-            name: name.unwrap_or_else(|| adapter.name().to_owned()),
-            repository,
-        };
-        ShowInput {
-            budget,
-            budget_source,
-            adapter: Some(adapter),
-            digest,
-            ..ShowInput::new(artifact, Some(target))
-        }
-    }
-}
-
-const fn resolve_budget(
-    flag: Option<NonZeroUsize>, configured: Option<NonZeroUsize>,
-) -> (Option<NonZeroUsize>, Option<BudgetSource>) {
-    match (flag, configured) {
-        (Some(budget), _) => (Some(budget), Some(BudgetSource::Flag)),
-        (None, Some(budget)) => (Some(budget), Some(BudgetSource::Config)),
-        (None, None) => (None, None),
     }
 }

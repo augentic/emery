@@ -4,8 +4,8 @@
 //!
 //! Supplies the shared Rust types and `wasm32` guest bindings for the
 //! `emery:adapter` WIT package: [`source`] for claim extraction and
-//! [`target`] for workspace initialisation, slice builds, and wave
-//! verification.
+//! [`target`] for workspace initialisation, the build of an assignment, and
+//! its read-only verification.
 //!
 //! # Examples
 //!
@@ -38,6 +38,8 @@
 //! - **Target adapter**: a component that runs [`target::Task`]s and returns
 //!   [`target::Outcome`]s.
 //! - **Report gate**: validation performed by [`target::Report::findings`].
+//! - **Verdict gate**: validation performed by [`target::Verdict::findings`];
+//!   [`target::Verdict::unmet`] decides whether a verdict passes.
 //! - **Root-relative path**: a `/`-separated path validated by [`beneath`].
 //! - **Trigger**: what reaches a requirement, the surface its source
 //!   registered it at: an HTTP [`Route`], `POST /orders/{id}`, in the one

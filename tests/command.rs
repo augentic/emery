@@ -108,16 +108,35 @@ async fn bad_description() {
     fail(&provider, &["emery", "specify", "--description", "no-equals"], 1, "bad_request").await;
 }
 
-// Superseded spellings are gone from the grammar, not aliased.
+// Superseded spellings are gone from the grammar, not aliased: the slice
+// build's `--budget` and `--jobs`, and the schedule view, among them; a
+// `[target] budget` is no key of the file.
 #[tokio::test]
 async fn old_flags() {
     let provider = Provider::idle();
     for argv in [
         &["emery", "specify", "--sources", "emery.toml"][..],
         &["emery", "specify", "--value", "intent=text"][..],
+        &["emery", "build", "acme:builder@1.0.0", "--budget", "4"][..],
+        &["emery", "build", "acme:builder@1.0.0", "-b", "4"][..],
+        &["emery", "build", "acme:builder@1.0.0", "--jobs", "2"][..],
+        &["emery", "build", "acme:builder@1.0.0", "-j", "2"][..],
+        &["emery", "show", "schedule", "--config", PROJECT_CONFIG][..],
+        &["emery", "show", "plan", "--config", PROJECT_CONFIG, "--budget", "4"][..],
     ] {
         assert_eq!(cli(&provider, argv).await.exit, USAGE_EXIT, "{argv:?}");
     }
+
+    let config = provider.write_project(
+        "tests/build/budgeted.toml",
+        "[target]\nadapter = \"acme:builder@2.1.0\"\nbudget = 6\n",
+    );
+    let envelope =
+        fail(&provider, &["emery", "build", "--config", &config], 1, "bad_request").await;
+    assert!(
+        envelope["message"].as_str().is_some_and(|message| message.contains("budget")),
+        "{envelope}"
+    );
 }
 
 // The runtime reads the verbosity flags from argv before the guest runs, so the
@@ -175,7 +194,7 @@ async fn no_revision() {
         )
         .await;
     }
-    fail(&provider, &["emery", "build", "acme:builder@1.0.0"], 2, "spec-not-generated").await;
+    fail(&provider, &["emery", "build", "acme:builder@1.0.0"], 2, "nothing-staged").await;
     for artifact in ["spec", "design", "plan"] {
         fail(
             &provider,

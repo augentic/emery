@@ -2,8 +2,8 @@
 //!
 //! A [`Trigger`] is the one typed answer every side holds a surface to: the
 //! `route` or `message` extra of a `contract` claim, the `Route:` or
-//! `Message:` line of a requirement, and the typed trigger a slice carries to
-//! a target.
+//! `Message:` line of a requirement, and the typed trigger an assignment's
+//! requirement carries to a target.
 
 use std::fmt::{self, Display, Formatter};
 

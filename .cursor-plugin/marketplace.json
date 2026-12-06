@@ -6,14 +6,14 @@
   },
   "metadata": {
     "description": "Spec-driven code generation plugins for Augentic.",
-    "version": "0.33.0",
+    "version": "0.33.1",
     "pluginRoot": "plugins"
   },
   "plugins": [
     {
       "name": "emery",
       "source": "emery",
-      "description": "Two skills over the Emery CLI: `/emery:specify` proposes a target's next `spec.json` and `design.json` from the named sources and stages them for review, and `/emery:build` builds a sealed plan through a target adapter."
+      "description": "Two skills over the Emery CLI: `/emery:specify` proposes a target's next `spec.json` and `design.json` from the named sources and stages them for review, and `/emery:build` builds and verifies that proposal through a target adapter."
     }
   ]
 }

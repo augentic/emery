@@ -3,7 +3,7 @@
 //! Embeds `EMERY_GUEST` with the current directory mounted writable as `.`,
 //! adapters loaded from `~/.emery/adapters` or fetched from `augentic.io`,
 //! state under `.emery/storage`, version control via host `git`, and model
-//! workers confined to `.emery/vcs/worktrees` and `.emery/vcs/integration`.
+//! workers confined to `.emery/vcs/worktrees`, where every build and verification runs.
 
 cfg_select! {
     not(target_arch = "wasm32") => {
@@ -35,7 +35,7 @@ cfg_select! {
 
         fn model() -> omnia::anyhow::Result<ModelOptions> {
             Ok(ModelOptions {
-                shell_roots: vec![".emery/vcs/worktrees".into(), ".emery/vcs/integration".into()],
+                shell_roots: vec![".emery/vcs/worktrees".into()],
                 ..ModelOptions::load_env()?
             })
         }

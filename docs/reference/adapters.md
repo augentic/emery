@@ -104,10 +104,10 @@ Used by [`emery build`](cli/build.md):
 
 | Export / Task | Purpose |
 | --- | --- |
-| `metadata() -> TargetMetadata` | Returns the adapter's `emery-version`, path-glob `merge_rules` (`union`, `ours`, `theirs`) used when merging slice commits into `.emery/vcs/integration`, and optional default requirement `budget` per slice. |
-| `run(..., Task::Init)` | Runs once per repository before the first slice builds. Deterministically scaffolds missing project layout files with `create_new` (no model turn) and returns `Outcome::Initialised`. |
-| `run(..., Task::Build(Slice))` | Runs once per slice in `.emery/vcs/worktrees/<slice-id>`, carrying its part (`part`, `name`, `brief`), position (`index` of `count`), typed requirements, and owned data types. Implements the slice and returns `Outcome::Built(Report)` (`covered` requirement IDs and `written` file paths). |
-| `run(..., Task::Verify)` | Runs once per wave in `.emery/vcs/integration`. Runs workspace-wide checks (compiler, linter, tests), repairs issues, and returns `Outcome::Verified(Verdict)` (`passed` and `failures`). |
+| `metadata() -> TargetMetadata` | Returns the adapter's `emery-version` compatibility pin. |
+| `run(..., Task::Init)` | Runs once before a new target's first build, in the throwaway repository the build runs in. Deterministically scaffolds missing project layout files with `create_new` (no model turn) and returns `Outcome::Initialised`. |
+| `run(..., Task::Build(Assignment))` | Runs in a tree the build claims under `.emery/vcs/worktrees/`: a working copy cut at the proposal's base, or a throwaway repository for a new target. The `Assignment` carries each requirement and decision the proposal adds, changes, or retires — the old record beside each change and retirement — the records a first build keeps, and the proposed pair whole. Implements the assignment, never under `spec/`, and returns `Outcome::Built(Report)` (`covered` record IDs and `written` file paths). |
+| `run(..., Task::Verify(Assignment))` | Runs over the same tree, which it may not change. Runs the checks the assignment needs and returns `Outcome::Verified(Verdict)`: one `check` per check, naming the record and scenario it judges and how it ended (`passed`, `failed`, or `skipped`). The engine decides whether it passes. |
 
 ---
 

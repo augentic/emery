@@ -12,7 +12,7 @@ mod real;
 use std::fs;
 
 use emery_adapter::source::SourceInput;
-use emery_adapter::target::Verdict;
+use emery_adapter::target::{Check, Status, Verdict};
 use omnia_test::host::{Run, Scratch, ScriptedModel, scratch};
 use serde_json::json;
 use test_programs::script::ScriptCall::{TargetBuild, TargetInit, TargetVerify};
@@ -224,8 +224,20 @@ impl Journey {
             ("exports.test.mjs".to_owned(), TESTS.replace(FIRST, test_field)),
         ]
         .into();
-        let verdict = if broken { Verdict::failed([BAD_RENAME]) } else { Verdict::passed() };
-        script.target.verdicts.push(VerdictScript::Ok(verdict));
+        // a sound build is verified by the scripted target's own passing checks
+        if broken {
+            let verdict = Verdict {
+                checks: vec![Check {
+                    name: "rename".to_owned(),
+                    obligation: "ADR-001".to_owned(),
+                    scenario: None,
+                    command: "node --test".to_owned(),
+                    status: Status::Failed,
+                    output: BAD_RENAME.to_owned(),
+                }],
+            };
+            script.target.verdicts.push(VerdictScript::Ok(verdict));
+        }
         self.stage(&script);
         let run = self.invoke(step, &["build"], &ScriptedModel::default(), i32::from(broken)).await;
         let calls = self.calls();

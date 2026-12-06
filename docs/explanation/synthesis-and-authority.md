@@ -155,5 +155,5 @@ The source adapter's parser extracts these registrations into `contract` claims.
 ## See also
 
 - [Revision lifecycle](revision-lifecycle.md) — where proposals and current specifications live, and how record IDs stay stable.
-- [Wave-based builds and verification](wave-builds.md) — how requirements, triggers, and data types are sliced and built.
+- [Building and verifying a proposal](builds.md) — how a proposal's changes are built and verified.
 - [`emery specify` CLI reference](../reference/cli/specify.md) — command flags and configuration for generating specifications.

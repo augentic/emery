@@ -2,7 +2,7 @@
 //!
 //! [`Route::parse`] is the one grammar every side holds a route to: the
 //! `route` extra of a `contract` claim, the `Route:` line of a requirement,
-//! and the typed route a slice carries to a target.
+//! and the typed route an assignment's requirement carries to a target.
 
 use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;

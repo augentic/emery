@@ -1,4 +1,4 @@
-//! Defines grammar 10 revisions, which `build` reads, and their Markdown projections.
+//! Defines grammar 10 revisions, which `show` reads, and their Markdown projections.
 //!
 //! A [`Revision`] stores a typed specification, design, and plan as canonical
 //! JSON. Its content digest is the revision identifier. Markdown is rendered
@@ -23,9 +23,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub use self::design::{Design, TYPE};
-pub use self::id::{AdrId, BadId, PartId, ReqId, SliceId, leads, stem, substem};
-pub use self::plan::{DEPENDS_ON, Part, Plan, REQUIREMENTS, TYPES, USES, Waves, ranks};
-pub use self::spec::{Cited, HEADING, ID, MESSAGE, ROUTE, Requirement, Spec, Status};
+pub use self::id::{AdrId, BadId, PartId, ReqId, leads, stem};
+pub use self::plan::{DEPENDS_ON, Plan, REQUIREMENTS, TYPES, USES};
+pub use self::spec::{Cited, HEADING, ID, MESSAGE, ROUTE, Spec, Status};
 use self::spec::{NOTE, SOURCES, STATUS};
 
 // The revision grammar written and accepted by this engine.

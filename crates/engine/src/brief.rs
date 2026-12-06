@@ -110,7 +110,6 @@ static PROSE: &[emery_prose::Doc] = emery_prose::prose![
     "../prose/authority.md",
     "../prose/decisions.md",
     "../prose/grouping.md",
-    "../prose/merge.md",
     "../prose/scenarios.md",
 ];
 
@@ -188,15 +187,12 @@ mod tests {
     use std::path::Path;
 
     use super::Brief as _;
-    use crate::build::MergeBrief;
     use crate::specify::{DecisionBrief, GroupingBrief, SpecBrief};
 
     #[test]
     fn corpus() {
         let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("prose");
-        let prompts =
-            [GroupingBrief::PROSE, SpecBrief::PROSE, DecisionBrief::PROSE, MergeBrief::PROSE]
-                .concat();
+        let prompts = [GroupingBrief::PROSE, SpecBrief::PROSE, DecisionBrief::PROSE].concat();
         let findings = emery_prose::check(super::PROSE, &tree, &prompts, &[]);
         assert!(findings.is_empty(), "{}", findings.join("\n"));
     }

@@ -9,7 +9,7 @@ Every skill is an invoke-and-relay wrapper: it checks for missing arguments, inv
 | Skill | Command | Description |
 | --- | --- | --- |
 | [specify](skills/specify/SKILL.md) | `/emery:specify` | Propose a target's next `spec.json` and `design.json` from its sources, stage them for the target, and offer `emery show amendment` (`emery specify`) |
-| [build](skills/build/SKILL.md) | `/emery:build` | Build and verify every slice of the sealed plan in waves onto the target's result branch `emery/<name>` (`emery build`) |
+| [build](skills/build/SKILL.md) | `/emery:build` | Build the proposal staged for the target and verify it read-only (`emery build`) |
 
 ## Previewing a skill locally
 

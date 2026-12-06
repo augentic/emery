@@ -1,89 +1,80 @@
-//! Builds the current plan through a target adapter onto the target's result branch.
+//! Builds the proposal staged for a target through a target adapter, and verifies the tree the build leaves without changing it.
 //!
-//! [`build`] reads the revision current for the target, has the adapter
-//! initialise the tree when no slice of it is merged yet, builds ready
-//! slices in waves across isolated working copies, merges their commits under
-//! the adapter's rules (resolving conflicts with the model), verifies each
-//! wave, and moves the result branch `emery/<target>` to the verified head.
-//! Interrupted runs resume from the result branch and the integration
-//! working copy.
+//! [`build`] reads what is current for the target and the proposal staged
+//! for it, derives the assignment from the two, and puts it to the adapter
+//! twice in one tree: a build, then a verification that may not change what
+//! it judges. The engine derives the verdict from the verification's check
+//! results. Nothing is committed and the result branch does not move: the
+//! tree is removed once the verification passes, and left for inspection
+//! when anything fails.
 
-mod merge;
-mod schedule;
-
-use std::collections::BTreeSet;
-use std::num::NonZeroUsize;
+use std::collections::{BTreeMap, BTreeSet};
 
 use emery_adapter::target::{
-    self as target_adapter, DesignType, Outcome, Slice as SliceInput, Task,
+    self as target_adapter, Assignment, Check, Outcome, Report, Task, Verdict,
 };
 use emery_adapter::{BadPath, SPECIFICATION, beneath};
-use futures::{FutureExt as _, StreamExt as _, stream};
-use omnia_sdk::vcs::{Change, ChangeKind, Rule, Strategy};
+use omnia_sdk::vcs::{Change, ChangeKind};
 use omnia_sdk::{Error, server_error};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
-#[cfg(test)]
-pub(crate) use self::merge::MergeBrief;
-use self::merge::UnresolvedMerge;
-pub(crate) use self::schedule::Schedule;
-pub use self::schedule::{BudgetSource, DEFAULT_BUDGET, ScheduledSlice};
 use crate::adapter::{self, AdapterRef, Loaded};
 use crate::current::Current;
 use crate::files::{self, EntryKind};
-pub use crate::revision::{BadId, PartId, ReqId, SliceId, Waves};
-use crate::revision::{Design, Part, Spec};
-use crate::vcs::{BuildRepo, INTEGRATION, Integration, Message, StagedSlice, WorkingCopy};
-use crate::{RETRIES, describe, is_retryable, secrets, store, vcs};
+use crate::pair::{Changes, Pair, Summary};
+use crate::store::{self, Proposal};
+use crate::vcs::{Bootstrap, BuildRepo, WorkingCopy};
+use crate::{RETRIES, is_retryable, secrets, vcs};
 
-/// Builds every slice of the current plan through the target adapter `input` names.
+/// Builds the proposal staged for the target `input` names, and verifies the tree the build leaves.
 ///
-/// The revision is what is current for the target: the tip of the result
-/// branch `emery/<target>` where it exists, else the commit the repository
-/// stands at. The slices already merged into that commit for the current revision
-/// are not built again, and neither are those the integration working copy
-/// holds merged over the branch's tip from a run that ended before their
-/// wave was verified: they are verified in their wave instead. A
-/// build in which no slice stands merged yet first has the adapter
-/// initialise the tree — scaffold the layout's initial files it lacks, with
-/// no model turn — and seals what it scaffolded as the `Initialise` commit
-/// the slices build over, a `.gitignore` of the engine's own directory
-/// beside it in a repository the engine created whose layout holds none.
-/// The rest go in waves:
-/// every slice whose dependencies are merged is built at once, up to `jobs`
-/// concurrently, in a working copy cut at the wave's head; each report is
-/// held to its slice by
-/// [`Report::findings`](emery_adapter::target::Report::findings), what each
-/// copy changed sealed as its commit and merged in id order into the
-/// integration working copy under the adapter's merge rules, a path the
-/// rules leave conflicted resolved with the model and merged in its place,
-/// and the wave verified by the adapter, what its checks changed sealed
-/// first, and the result branch moved to it. A build that fails upstream or
-/// runs out of the backend's time is put once more in a fresh copy, a
-/// conflict's resolution or a verification once more over the same one. The
-/// first failure ends the run once the slices built beside it are merged,
-/// and what was merged before it stays committed in the integration working
-/// copy, the verified waves on the result branch, for the next run to
-/// resume from.
+/// What is current for the target is the tip of its result branch
+/// `emery/<target>` where the branch exists, else the commit the repository
+/// stands at. The proposal must have been drafted over that commit. Its
+/// assignment is the change list between the pair that commit holds and
+/// the proposed pair, the proposed pair whole beside it as reference. On a
+/// target's first build, where the result branch does not exist yet over an
+/// existing pair, every record the change list leaves untouched is kept, and
+/// the verification judges each kept requirement.
+///
+/// The build runs in a tree claimed for this run alone beneath
+/// [`WORKTREES`](vcs::WORKTREES), so no other run's tree is ever removed: a
+/// working copy cut at that commit, or, for a new target, which has no
+/// commit to cut one at, a throwaway repository the adapter first
+/// initialises. After each task the tree must still stand on the commit it
+/// was cut at, or on none for a throwaway repository. What the build
+/// changed is held to the seal gates. The verification then runs in the
+/// same tree. A verification that changes a file the build left, by its
+/// bytes or by whether a file or a link stands there, or a file the base
+/// tracks, is refused; a new file it writes is its checks' own output, and
+/// an ignored file is no part of what a commit carries. The verdict passes only
+/// when no check failed or was skipped and every record the assignment
+/// needs judged has a check
+/// ([`Verdict::unmet`](emery_adapter::target::Verdict::unmet)).
+///
+/// A build or a verification that fails upstream or runs out of the
+/// backend's time is put once more: a build in a fresh tree, a verification
+/// over the same one. Nothing is committed, the result branch does not
+/// move, and the checkout is never touched. A failure after the tree is
+/// claimed leaves it for inspection, its path named.
 ///
 /// # Errors
 ///
 /// - Returns [`omnia_sdk::ErrorKind::NotFound`]:
-///   - with code `spec-not-generated`, when the target holds no sealed
-///     revision, naming a proposal staged for it where one stands;
+///   - with code `nothing-staged`, when no proposal is staged for the target;
 ///   - with code `revision-not-found`, when the repository the target names
-///     does not exist or has no default branch, or what the run already
-///     holds under the target's name was cloned or created under another
-///     origin.
+///     does not exist or has no default branch.
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when the run is refused:
 ///   - when the target's name is not kebab-case;
 ///   - with code `checkout-ahead` or `checkout-diverged`, when the
 ///     repository's head holds commits the result branch lacks;
-///   - with code `spec-mismatch`, when `spec/` holds grammar 10 documents
-///     other than the three of one revision;
-///   - the other refusals of what the target holds that
-///     [`specify`](crate::specify::specify) names, and a grammar 11 pair,
-///     which a build does not read yet;
+///   - with code `target-unmanaged`, `spec-legacy`, and the other refusals
+///     of what the target holds that [`specify`](crate::specify::specify)
+///     names;
+///   - with code `proposal-stale`, when the proposal was drafted over
+///     another commit, or another standing of the result branch, than what
+///     is current;
 ///   - an adapter [`specify`](crate::specify::specify) would refuse: one that
 ///     is not a target adapter ([`Axis::Target`](crate::Axis)), an
 ///     incompatible one (code `unsupported-version`), a release the store
@@ -94,151 +85,121 @@ use crate::{RETRIES, describe, is_retryable, secrets, store, vcs};
 ///     checkout as its repository ([`vcs::PROJECT`]) and the project is no
 ///     repository;
 ///   - with code `base-not-sealed`, when the project checkout holds pending
-///     changes outside `.emery/`, listed;
-///   - with code `verify-failed`, when the adapter does not verify a wave,
-///     each failing check listed;
-///   - with code `spec-rewritten`, when a path the initialisation, a
-///     slice's build, a conflict's resolution, or a wave's verification
-///     changed lies under `spec/`, where the sealed specification lives,
-///     each listed; nothing of the change set is sealed, and the copy stays
-///     as it was written;
+///     changes outside `.emery/`, listed, or, for a new target, has no
+///     commit, since only a repository the engine keeps starts a new target;
+///   - with code `spec-rewritten`, when a path the initialisation or the
+///     build changed lies under `spec/`, each listed;
 ///   - with code `secret-detected`, when such a path carries a credential,
-///     each listed with what it carries; nothing of the change set is
-///     sealed, and the copy stays as it was written;
-///   - the initialisation, when the adapter refuses the tree, as when a
-///     directory stands where a file of its layout goes;
-///   - with code `merge-unresolved`, when a path the adapter's rules leave
-///     conflicted cannot be put to the model — one side does not hold it
-///     as a text file, or the path is one the engine never writes — or the
-///     model's resolution is refused within the available rounds; the
-///     slice's copy and the integration copy stay for inspection;
-///   - a slice the adapter refuses or answers no acceptable report for.
+///     each listed with what it carries;
+///   - with code `verify-failed`, when the verification changed the tree it
+///     judged, naming each path, or its verdict does not pass, naming each
+///     check that failed or was skipped and each record no check judged;
+///   - the initialisation, when the adapter refuses the tree;
+///   - a build or a verification the adapter refuses.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when the adapter answers a task with
-///   an outcome of another kind, a report breaks the report gate, a
-///   verdict breaks [`Verdict::findings`](emery_adapter::target::Verdict::findings),
-///   a slice's working copy no longer sits on the head it was cut at, a
-///   slice merged again with its resolutions still conflicts, the
-///   initialisation's or a verification's changes seal as no commit, the
-///   slices left to build wait on one another, or storage or version
-///   control fails.
+///   an outcome of another kind, a task moved the tree's head, a report
+///   breaks the report gate, a verdict breaks
+///   [`Verdict::findings`](emery_adapter::target::Verdict::findings), no tree
+///   can be claimed, or storage or version control fails.
 /// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when the adapter, its acquisition, the
-///   model, or the repository's remote fails upstream; a slice's build, a
-///   conflict's resolution, or a wave's verification is put twice before it
-///   does, as one the backend's time budget ended is; the initialisation,
-///   which puts no turn, once.
-///
-/// A failure at a slice keeps the adapter's class and code; its description
-/// names the slice, its wave, and the slices merged before it, those built
-/// beside it in its wave included. A failure at a wave's verification names
-/// the wave, the slices merged in it, and where the result branch stands.
+///   model, or the repository's remote fails upstream; a build or a
+///   verification is put twice before it does.
 pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
-    // the repository the build lands in, which holds the revision it builds
+    // what is current, and the proposal staged over it
     let repo = BuildRepo::settle(&input.name, input.repository.as_deref())?;
-    let located = Current::resolve(&repo, &input.name).await?;
-    located.modifiable()?;
-    let Some(current) = located.legacy()? else {
-        return Err(store::not_generated(&located).await);
+    let current = Current::resolve(&repo, &input.name).await?;
+    current.modifiable()?;
+    let base = current.start(&repo)?.cloned();
+    let proposal =
+        store::proposal(&input.name).await?.ok_or_else(|| store::nothing_staged(&input.name))?;
+    let binding = &proposal.binding;
+    if binding.commit() != current.commit.as_deref()
+        || binding.result() != current.result.as_deref()
+    {
+        return Err(stale(&proposal, &current));
+    }
+    if let Some(commit) = &current.commit {
+        repo.base(commit).await?;
+    }
+
+    let Loaded { id: adapter, .. } =
+        adapter::load_target(&input.adapter, input.digest.as_deref()).await?;
+
+    // the assignment: the change list, and on a first build over an
+    // existing pair every record it leaves as it was
+    let empty = Pair::empty();
+    let changes = Changes::between(base.as_ref().unwrap_or(&empty), &proposal.pair);
+    let summary = changes.summary();
+    let keep = if current.result.is_none() && base.is_some() {
+        untouched(&proposal.pair, &summary)
+    } else {
+        Vec::new()
     };
-    let revision_id = current.id.clone();
-    let revision = &current.revision;
-    let candidate = store::proposal_id(&input.name).await?.map(|id| Candidate { id });
-
-    let Loaded {
-        id: adapter,
-        metadata,
-    } = adapter::load_target(&input.adapter, input.digest.as_deref()).await?;
-
-    // the checkout base, and what is already merged into the selected commit
-    let head = located.head.as_deref().unwrap_or(&current.commit);
-    let base = repo.base(head).await?;
-    let branch = located.branch.clone();
-    let merged = repo.merged_over(&current.commit, &revision_id).await?;
-    let (budget, budget_source) =
-        BudgetSource::resolve(input.budget, input.budget_source, metadata.budget);
-    let mut progress = Progress::start(&current.commit, located.result.clone(), merged);
-    let Integration {
-        copy: integration,
-        head,
-        staged,
-    } = repo.cut_integration(&progress.head, &revision_id).await?;
-    let schedule = Schedule::new(&revision.plan, &revision.spec, budget, &progress.merged, &staged);
-    progress.stage(head, staged, schedule.resumed().to_vec());
-    let initialised = progress.initialise(&repo, &integration, &adapter).await?;
-
-    let parts = revision.plan.waves();
-    let waves = schedule.waves();
-    let over_budget = schedule.over_budget().count();
+    let assignment = Assignment {
+        proposal: proposal.id.clone(),
+        base: binding.commit().map(str::to_owned),
+        operations: changes.operations(),
+        keep,
+        requirements: proposal.pair.spec.requirements.iter().map(Into::into).collect(),
+        decisions: proposal.pair.design.decisions.iter().map(Into::into).collect(),
+    };
     tracing::info!(
-        revision = %revision_id,
+        proposal = %assignment.proposal,
         adapter = %adapter,
-        %base,
-        head = %progress.head,
-        budget = budget.get(),
-        budget_source = budget_source.as_ref(),
-        parts = revision.plan.parts.len(),
-        slices = schedule.slices().len(),
-        over_budget,
-        waves = waves.len(),
-        widest = waves.widest(),
-        resumed = progress.resumed.len(),
-        staged = progress.staged.len(),
+        base = assignment.base.as_deref().unwrap_or("none"),
+        operations = assignment.operations.len(),
+        keep = assignment.keep.len(),
         "building"
     );
 
+    // the build, then the verification over the tree it left
     let run = Run {
         adapter: &adapter,
-        reference: &input.adapter,
-        revision: &revision_id,
-        branch: &branch,
-        spec: &revision.spec,
-        design: &revision.design,
-        rendered: revision.design.to_string(),
-        schedule: &schedule,
-        budget: budget.get(),
+        target: &input.name,
         repo: &repo,
-        integration: &integration,
-        policy: vcs::rules(&metadata.merge_rules),
-        jobs: input.jobs,
+        assignment: &assignment,
     };
+    let Built {
+        tree,
+        scaffolded,
+        report,
+    } = run.build().await?;
+    let (written, verdict) = match run.judge(&tree, &scaffolded).await {
+        Ok(judged) => judged,
+        Err(error) => return Err(tree.left(&error)),
+    };
+    tree.dispose().await?;
 
-    run.waves(&mut progress).await?;
-    if progress.result.is_none() && !progress.resumed.is_empty() {
-        repo.move_branch(&branch, &progress.head, None).await?;
-    }
-    integration.remove().await?;
-
+    let uncovered = report.uncovered(&assignment).into_iter().map(str::to_owned).collect();
     Ok(BuildOutput {
-        revision: revision_id,
-        candidate,
-        budget: budget.get(),
-        budget_source,
-        parts,
-        schedule: schedule.into_slices(),
-        waves,
-        base,
+        proposal: proposal.id,
+        target: input.name,
         repository: repo.path(),
-        initialised,
-        resumed: progress.resumed,
-        slices: progress.built,
-        verified: progress.verified,
-        sealed: progress.sealed,
-        repaired: progress.repaired,
-        head: progress.head,
-        branch,
+        branch: current.branch,
+        base: assignment.base,
+        result: current.result,
+        changes: summary,
+        keep: assignment.keep,
+        initialised: scaffolded.paths(),
+        covered: report.covered,
+        uncovered,
+        written,
+        checks: verdict.checks,
     })
 }
 
-/// The target a build runs through, and the repository it builds into.
+/// The target a build runs through, and the repository it builds in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct BuildInput {
     /// The kebab-case name the target's repository is kept under.
     ///
     /// The caller's own name for the target, or the adapter's
-    /// ([`AdapterRef::name`]) when the caller gives none. The repository a
-    /// build clones or creates sits at [`vcs::target_path`] of it.
+    /// ([`AdapterRef::name`]) when the caller gives none. Its proposal is
+    /// staged under it, and the repository a build clones or creates sits
+    /// at [`vcs::target_path`] of it.
     pub name: String,
-    /// The target adapter every slice is built through.
+    /// The target adapter the proposal is built through.
     pub adapter: AdapterRef,
     /// The `sha256:` digest the adapter's component must resolve to.
     ///
@@ -247,361 +208,156 @@ pub struct BuildInput {
     /// resolves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
-    /// The repository the plan is built into.
+    /// The repository the target lives in.
     ///
-    /// A URL builds into a clone of it, from its default branch as the
-    /// remote holds it. [`vcs::PROJECT`] builds into the project's own
-    /// repository, from the sealed commit its checkout sits on. `None`
-    /// builds into the repository the engine created under the name and
-    /// keeps.
+    /// A URL names a clone of it, read from its default branch as the
+    /// remote holds it. [`vcs::PROJECT`] names the project's own
+    /// repository, read from the commit its checkout sits on. `None` names
+    /// the repository the engine creates under the name and keeps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
-    /// How many slices of a wave are built at once.
-    ///
-    /// `None` builds every slice of a wave at once. The cap bounds
-    /// concurrency alone: every slice of a wave builds over the wave's head
-    /// whatever it is, so a cap of one yields the same history.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jobs: Option<NonZeroUsize>,
-    /// The maximum number of requirements per build slice.
-    ///
-    /// `None` falls back to the target adapter's metadata default, or
-    /// [`DEFAULT_BUDGET`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget: Option<NonZeroUsize>,
-    /// Where [`budget`](Self::budget) was set (`--budget` or `[target] budget`).
-    ///
-    /// Defaults to [`BudgetSource::Flag`] when [`budget`](Self::budget) is set
-    /// and `budget_source` is `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget_source: Option<BudgetSource>,
 }
 
-/// What a successful [`build`] built.
+/// What a successful [`build`] built and verified.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct BuildOutput {
-    /// The identifier of the revision whose plan was built.
-    pub revision: String,
-    /// The proposal staged for the target, which the build did not read.
-    ///
-    /// `emery show amendment` reviews it; `None` when nothing is staged.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub candidate: Option<Candidate>,
-    /// The requirement budget per slice the schedule was cut under.
-    pub budget: usize,
-    /// Where [`budget`](Self::budget) came from.
-    pub budget_source: BudgetSource,
-    /// The plan's parts grouped into the sets ready to build at once.
-    pub parts: Waves,
-    /// Every slice of the schedule, in schedule order.
-    pub schedule: Vec<ScheduledSlice>,
-    /// The schedule's slices grouped into the sets ready to build at once.
-    ///
-    /// The schedule's own projection: what the waves would be were every
-    /// slice built from the base.
-    pub waves: Waves<SliceId>,
-    /// The commit the build started from.
-    pub base: String,
-    /// The repository the result branch stands in, as a path beneath the
-    /// project root: `.` for the project's own, or [`vcs::target_path`] of
-    /// the target's name for the one it names or the engine created.
+    /// The proposal built.
+    pub proposal: String,
+    /// The target it was built for.
+    pub target: String,
+    /// The repository the target lives in, as a path beneath the project
+    /// root: `.` for the project's own, or [`vcs::target_path`] of the
+    /// target's name for the one it names or the engine created.
     pub repository: String,
-    /// The `Initialise` commit this run sealed over the base with the
-    /// layout the adapter scaffolded, when it scaffolded any.
-    ///
-    /// `None` for a build resumed from a slice the result branch's chain
-    /// names or one staged in the integration copy, and for a tree the
-    /// initialisation added nothing to.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub initialised: Option<Initialised>,
-    /// The slices not built again, in id order.
-    ///
-    /// Those the result branch already held, and those the integration
-    /// working copy held merged over its tip from a run that ended before
-    /// their wave was verified, which this run verified in their wave; each
-    /// [`Verified`] names the latter among its slices.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub resumed: Vec<SliceId>,
-    /// Every slice this run built, in build order, as its build reported it.
-    pub slices: Vec<BuiltSlice>,
-    /// Each wave this run verified and moved the result branch to, in wave order.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub verified: Vec<Verified>,
-    /// What each wave's verification left in the integrated tree, sealed as
-    /// `Wave <k> verified` before the result branch moved, in wave order.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub sealed: Vec<Seal>,
-    /// The waves whose verification repaired the integrated tree, from one:
-    /// those whose seal carries a path the adapter's `ours` rules do not
-    /// cover, so not a lockfile the checks regenerated.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub repaired: Vec<usize>,
-    /// The integrated commit the result branch points at.
-    pub head: String,
     /// The target's result branch, `emery/<target>`.
     pub branch: String,
-}
-
-/// The proposal staged for the target beside the revision a build read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct Candidate {
-    /// The staged proposal's id.
-    pub id: String,
-}
-
-/// The layout the adapter scaffolded into the tree before any slice, sealed as the `Initialise` commit.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct Initialised {
-    /// The commit the scaffolded files were sealed as, which the slices build over.
-    pub commit: String,
-    /// The paths the initialisation scaffolded, relative to the tree root and sorted.
-    pub paths: Vec<String>,
-}
-
-/// One slice as its build reported it.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct BuiltSlice {
-    /// The slice identifier.
-    pub id: SliceId,
-    /// The part this slice was cut from.
-    pub part: PartId,
-    /// The slice name (the part's name).
-    pub name: String,
-    /// The 1-based position of this slice within its part's cut (`1..=count`).
-    pub index: u32,
-    /// How many slices the part was cut into.
-    pub count: u32,
-    /// The wave the slice merged in, from one.
-    pub wave: usize,
-    /// The slice's requirements the adapter reports implemented, in id order.
-    pub covered: Vec<ReqId>,
-    /// The slice's requirements the adapter did not report, in id order.
-    pub uncovered: Vec<ReqId>,
-    /// The paths the build changed in the slice's working copy — written,
-    /// edited, or removed — relative to its root and sorted: what its commit
-    /// records, read from the copy rather than the adapter's report.
-    pub written: Vec<String>,
-    /// The paths the adapter's merge rules left conflicted and the model
-    /// resolved, sorted; empty when the rules left none.
+    /// The commit the proposal was drafted over and the build started from;
+    /// `None` for a new target.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// Where the result branch stands, which the build did not move; `None`
+    /// before it exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    /// Every record the proposal adds, changes, or retires.
+    pub changes: Summary,
+    /// The records the proposal leaves as they were that a target's first
+    /// build over an existing pair keeps standing; each kept requirement is
+    /// among what [`checks`](Self::checks) judged.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub resolved: Vec<String>,
-    /// The commit that brought what the slice wrote into the integrated
-    /// head; `None` when it changed nothing.
-    pub commit: Option<String>,
+    pub keep: Vec<String>,
+    /// The paths a new target's initialisation scaffolded, sorted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub initialised: Vec<String>,
+    /// The ids the build reported satisfied. A report is never a verdict.
+    pub covered: Vec<String>,
+    /// The ids of the assignment the build did not report satisfied.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub uncovered: Vec<String>,
+    /// The paths the build changed, relative to the tree's root and sorted,
+    /// read from the tree rather than the adapter's report: each it wrote or
+    /// removed, and none the initialisation scaffolded that the build left
+    /// as it was.
+    pub written: Vec<String>,
+    /// Every check the verification reported, each of which passed.
+    pub checks: Vec<Check>,
 }
 
-/// One wave verified onto the result branch, with the slices it merged.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct Verified {
-    /// The wave, from one.
-    pub wave: usize,
-    /// The slices merged in the wave, in id order: those this run built,
-    /// and those an earlier run staged in the integration working copy,
-    /// which [`BuildOutput::resumed`] lists and [`BuildOutput::slices`]
-    /// does not.
-    pub slices: Vec<SliceId>,
-    /// The integrated head the wave was verified at, which the result branch moved to.
-    pub head: String,
-}
-
-/// What one wave's verification left in the integrated tree, sealed as the wave's commit.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct Seal {
-    /// The wave, from one.
-    pub wave: usize,
-    /// The `Wave <k> verified` commit the changes were sealed as.
-    pub commit: String,
-    /// The paths the verification changed, relative to the tree root and sorted.
-    pub paths: Vec<String>,
-}
-
-// What every wave of one build shares.
+// What one build shares: the adapter, the target the tree is claimed for,
+// the repository, and the assignment.
 struct Run<'a> {
     adapter: &'a str,
-    reference: &'a AdapterRef,
-    revision: &'a str,
-    branch: &'a str,
-    spec: &'a Spec,
-    design: &'a Design,
-    // the design as every slice carries it
-    rendered: String,
-    schedule: &'a Schedule<'a>,
-    budget: usize,
+    target: &'a str,
     repo: &'a BuildRepo,
-    integration: &'a WorkingCopy,
-    // the adapter's merge rules, in the capability's reading
-    policy: Vec<Rule>,
-    jobs: Option<NonZeroUsize>,
+    assignment: &'a Assignment,
 }
 
-impl<'a> Run<'a> {
-    // Wave by wave, until every slice is merged.
-    async fn waves(&self, progress: &mut Progress) -> Result<(), Error> {
-        let schedule = self.schedule;
-        let mut wave = 0;
-        while schedule.unbuilt(&progress.merged).next().is_some() {
-            let ready = schedule.ready(&progress.merged);
-            if ready.is_empty() {
-                let left: Vec<String> =
-                    schedule.unbuilt(&progress.merged).map(|slice| slice.id.to_string()).collect();
-                return Err(server_error!(
-                    "the slices left to build wait on one another: {}",
-                    left.join(", ")
-                ));
-            }
-            wave += 1;
-            self.wave(progress, wave, &ready).await?;
+// The tree one build claimed: a working copy cut at the proposal's base,
+// or a new target's throwaway repository. No other run claims it, so this
+// one alone removes it.
+enum Tree {
+    Copy(WorkingCopy),
+    Bootstrap(Bootstrap),
+}
+
+impl Tree {
+    fn path(&self) -> &str {
+        match self {
+            Self::Copy(copy) => copy.path(),
+            Self::Bootstrap(bootstrap) => bootstrap.path(),
         }
-        Ok(())
     }
 
-    #[tracing::instrument(skip_all, fields(wave))]
-    async fn wave(
-        &self, progress: &mut Progress, wave: usize, ready: &[&'a ScheduledSlice],
-    ) -> Result<(), Error> {
-        // a slice an earlier run staged is merged already; the rest build
-        let mut merged = Vec::with_capacity(ready.len());
-        let mut pending = Vec::with_capacity(ready.len());
-        for slice in ready.iter().copied() {
-            if let Some(at) = progress.staged.iter().position(|staged| {
-                staged.id == slice.id || staged.requirements == slice.requirements
-            }) {
-                let staged = progress.staged.remove(at);
-                tracing::info!(slice = %staged.id, "slice staged by an earlier run; not built again");
-                progress.merged.extend(staged.requirements);
-                progress.merged.extend(slice.requirements.iter().copied());
-                merged.push(staged.id);
-            } else {
-                pending.push(slice);
-            }
-        }
-        let jobs = self.jobs.map_or(pending.len(), NonZeroUsize::get).min(pending.len());
-        tracing::info!(
-            slices = ready.len(),
-            staged = merged.len(),
-            jobs,
-            head = %progress.head,
-            "building wave"
-        );
-
-        // every slice still to build, built at once in a working copy of its
-        // own, every outcome waited for; a buffer of none would never poll
-        let head = progress.head.clone();
-        let mut builds = Vec::with_capacity(pending.len());
-        for slice in pending.iter().copied() {
-            builds.push(self.build_slice(slice, &head, wave).map(move |built| (slice, built)));
-        }
-        let mut outcomes: Vec<(&'a ScheduledSlice, Result<Built<'a>, Error>)> = if builds.is_empty()
-        {
-            Vec::new()
-        } else {
-            stream::iter(builds).buffer_unordered(jobs).collect().await
-        };
-        outcomes.sort_by_key(|(slice, _)| slice.id);
-
-        // what built is merged in id order, whatever order the builds
-        // finished in, before a failed build ends the run, so it stays for
-        // the next run to resume from
-        let mut failed = None;
-        for (slice, outcome) in outcomes {
-            match outcome {
-                Ok(built) => match self.integrate(progress, built, wave).await {
-                    Ok(()) => merged.push(slice.id),
-                    Err(error) => return Err(progress.at_slice(&error, slice, wave)),
-                },
-                Err(error) => {
-                    failed.get_or_insert((slice, error));
-                }
-            }
-        }
-        if let Some((slice, error)) = failed {
-            return Err(progress.at_slice(&error, slice, wave));
-        }
-        if merged.is_empty() {
-            tracing::info!("nothing merged; the wave leaves the integrated head as it was");
-            return Ok(());
-        }
-
-        // the integrated tree, verified by the adapter, and the result branch moved
-        merged.sort_unstable();
-        if let Err(error) = self.verify(progress, wave, &merged).await {
-            return Err(self.at_wave(&error, progress, wave, &merged));
-        }
-        Ok(())
+    async fn pending(&self) -> Result<Vec<Change>, Error> {
+        vcs::pending(self.path()).await
     }
 
-    #[tracing::instrument(skip_all, fields(slice = %slice.id, name = %slice.name))]
-    async fn build_slice(
-        &self, slice: &'a ScheduledSlice, head: &str, wave: usize,
-    ) -> Result<Built<'a>, Error> {
-        let part = self.schedule.part(slice.part).ok_or_else(|| {
-            server_error!("slice `{}` names unknown part `{}`", slice.id, slice.part)
-        })?;
-        let at = vcs::slice_worktree(slice.id);
-        let input = SliceInput {
-            id: slice.id.to_string(),
-            part: part.id.to_string(),
-            name: part.name.clone(),
-            index: slice.index,
-            count: slice.count,
-            requirements: slice
-                .requirements
-                .iter()
-                .filter_map(|id| self.spec.requirement(*id))
-                .map(Into::into)
-                .collect(),
-            types: slice
-                .types
-                .iter()
-                .filter_map(|key| {
-                    self.design.signature(key).map(|signature| DesignType {
-                        key: key.clone(),
-                        signature: signature.to_owned(),
-                    })
-                })
-                .collect(),
-            brief: part.brief.clone(),
-            spec: self.spec.cut(&slice.requirements),
-            design: self.rendered.clone(),
-            plan: part.to_string(),
-            base: head.to_owned(),
-        };
-        tracing::info!(requirements = input.requirements.len(), wave, "building slice");
+    async fn dispose(self) -> Result<(), Error> {
+        match self {
+            Self::Copy(copy) => copy.remove().await,
+            Self::Bootstrap(bootstrap) => bootstrap.discard(),
+        }
+    }
 
-        // a build that fails upstream or runs out of time is put again in a
-        // fresh copy, since the first may have written part of the tree
-        let task = Task::Build(input);
+    // `error`, naming the tree it leaves for inspection.
+    fn left(&self, error: &Error) -> Error {
+        crate::describe(error, |description| {
+            format!("{description}\n\nthe tree is left for inspection at `{}`", self.path())
+        })
+    }
+}
+
+// What a build left: its tree, what the initialisation scaffolded there,
+// and the adapter's report.
+struct Built {
+    tree: Tree,
+    scaffolded: Snapshot,
+    report: Report,
+}
+
+impl Run<'_> {
+    // A build that fails upstream or runs out of time is put again in a
+    // fresh tree, since the first may have written part of it; the first is
+    // removed. Any other failure leaves the tree, named.
+    async fn build(&self) -> Result<Built, Error> {
+        let task = Task::Build(self.assignment.clone());
         let mut attempt = 0;
-        let (worktree, outcome) = loop {
+        loop {
             attempt += 1;
-            let worktree = WorkingCopy::cut(&self.repo.path(), &at, head).await?;
-            match target_adapter::run(self.adapter, worktree.path(), &task).await {
-                Ok(outcome) => break (worktree, outcome),
+            let (tree, scaffolded) = self.cut().await?;
+            match target_adapter::run(self.adapter, tree.path(), &task).await {
+                Ok(outcome) => {
+                    return match self.built(&tree, &task, outcome).await {
+                        Ok(report) => Ok(Built {
+                            tree,
+                            scaffolded,
+                            report,
+                        }),
+                        Err(error) => Err(tree.left(&error)),
+                    };
+                }
                 Err(error) if attempt < RETRIES && is_retryable(&error) => {
                     tracing::warn!(
                         attempt,
                         description = %error.description(),
-                        "build failed upstream or timed out; building again"
+                        "the build failed upstream or timed out; building again"
                     );
-                    worktree.remove().await?;
+                    tree.dispose().await?;
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(tree.left(&error)),
             }
-        };
-        let (input, report) = match (&task, outcome) {
-            (Task::Build(input), Outcome::Built(report)) => (input, report),
-            (_, outcome) => {
-                return Err(server_error!("`{}` answered {outcome} to {task}", self.adapter));
-            }
-        };
+        }
+    }
 
-        let findings = report.findings(input);
+    // The report the build answered, from a tree still on the commit it was
+    // cut at.
+    async fn built(&self, tree: &Tree, task: &Task, outcome: Outcome) -> Result<Report, Error> {
+        self.unmoved(tree, "the build").await?;
+        let Outcome::Built(report) = outcome else {
+            return Err(server_error!("`{}` answered {outcome} to {task}", self.adapter));
+        };
+        let findings = report.findings(self.assignment);
         if !findings.is_empty() {
             return Err(server_error!(
                 "`{}` returned an invalid report:\n{}",
@@ -609,141 +365,82 @@ impl<'a> Run<'a> {
                 findings.join("\n")
             ));
         }
-
-        // the gate held every covered id to the slice, so each is one of these
-        let (covered, uncovered): (Vec<ReqId>, Vec<ReqId>) =
-            slice.requirements.iter().partition(|id| report.covers(&id.to_string()));
-        tracing::info!(
-            covered = covered.len(),
-            uncovered = uncovered.len(),
-            reported = report.written.len(),
-            "slice built"
-        );
-        Ok(Built {
-            slice,
-            part,
-            worktree,
-            covered,
-            uncovered,
-        })
+        tracing::info!(covered = report.covered.len(), reported = report.written.len(), "built");
+        Ok(report)
     }
 
-    // Seals what the slice changed and merges it into the integrated head
-    // under the adapter's rules, the paths they leave conflicted resolved
-    // with the model and merged in their place. The slice's working copy is
-    // removed once merged, and left for inspection when the slice fails.
-    async fn integrate(
-        &self, progress: &mut Progress, built: Built<'_>, wave: usize,
-    ) -> Result<(), Error> {
-        let scheduled = built.slice;
-        let part = built.part;
-        let slice = scheduled.id;
+    // What the build left, held to the seal gates and then verified: the
+    // paths it changed beside what the initialisation scaffolded, and the
+    // verdict.
+    async fn judge(
+        &self, tree: &Tree, scaffolded: &Snapshot,
+    ) -> Result<(Vec<String>, Verdict), Error> {
+        let pending = tree.pending().await?;
+        gated(tree.path(), "the build", &pending)?;
+        let left = Snapshot::take(tree.path(), &pending)?;
+        let written = scaffolded.differing(&left).map(str::to_owned).collect();
+        let verdict = self.verified(tree, &left).await?;
+        Ok((written, verdict))
+    }
 
-        // the copy still sits where it was cut
-        let head = built.worktree.head().await?;
-        if head != progress.head {
-            return Err(server_error!(
-                "its working copy sits on `{head}`, not the `{}` it was cut at: the build sealed \
-                 or moved commits of its own",
-                progress.head
+    // The verification over the tree the build `left`, refused when it
+    // changed that tree and failed when its verdict does not pass.
+    async fn verified(&self, tree: &Tree, left: &Snapshot) -> Result<Verdict, Error> {
+        let verdict = self.verify(tree).await?;
+        let proposal = &self.assignment.proposal;
+
+        // the tree as the verification left it, then the verdict
+        let rewritten = left.changed(tree.path(), &tree.pending().await?)?;
+        if !rewritten.is_empty() {
+            let listed: Vec<String> = rewritten.iter().map(|path| format!("- {path}")).collect();
+            return Err(Error::bad_request(
+                "verify-failed",
+                format!(
+                    "the verification of proposal `{proposal}` changed the tree it judged, so its \
+                     verdict is refused:\n{}",
+                    listed.join("\n")
+                ),
             ));
         }
-
-        // what the build changed, as the copy holds it rather than as the
-        // report lists it, held to the seal gates before any of it is sealed
-        let pending = built.worktree.pending().await?;
-        gated(built.worktree.path(), "the build", &pending)?;
-        let mut written: Vec<String> = pending.iter().map(|change| change.path.clone()).collect();
-        written.sort_unstable();
-
-        let message = Message {
-            slice,
-            part: part.id,
-            name: part.name.clone(),
-            revision: self.revision.to_owned(),
-            budget: self.budget,
-            requirements: scheduled.requirements.clone(),
-            covered: built.covered.clone(),
-            adapter: self.reference.to_string(),
-            base: progress.head.clone(),
-            wave,
+        let unmet = verdict.unmet(self.assignment);
+        if !unmet.is_empty() {
+            return Err(Error::bad_request(
+                "verify-failed",
+                format!(
+                    "the verification of proposal `{proposal}` did not pass:\n{}",
+                    unmet.join("\n")
+                ),
+            ));
         }
-        .to_string();
-
-        // the slice's commit merged under the rules; what they leave
-        // conflicted is resolved with the model and merged in its place
-        let (commit, resolved) = match built.worktree.commit(&message).await? {
-            None => (None, Vec::new()),
-            Some(commit) => {
-                let merged = self.integration.merge(&commit, &message, &self.policy).await?;
-                if let Some(commit) = merged.commit {
-                    (Some(commit), Vec::new())
-                } else {
-                    let unresolved = UnresolvedMerge {
-                        built: &built,
-                        pending: &pending,
-                        commit,
-                        message: &message,
-                        paths: merged.conflicts,
-                    };
-                    let (commit, resolved) = unresolved.resolve(self, progress).await?;
-                    (Some(commit), resolved)
-                }
-            }
-        };
-        built.worktree.remove().await?;
-
-        tracing::info!(
-            slice = %slice,
-            commit = commit.as_deref().unwrap_or("none"),
-            resolved = resolved.len(),
-            "slice merged"
-        );
-        progress.merged.extend(scheduled.requirements.iter().copied());
-        progress.built.push(BuiltSlice {
-            id: slice,
-            part: part.id,
-            name: part.name.clone(),
-            index: scheduled.index,
-            count: scheduled.count,
-            wave,
-            covered: built.covered,
-            uncovered: built.uncovered,
-            written,
-            resolved,
-            commit,
-        });
-        Ok(())
+        tracing::info!(checks = verdict.checks.len(), "verified");
+        Ok(verdict)
     }
 
-    // Has the adapter verify the integrated tree, seals what its checks and
-    // repairs left behind, and moves the result branch to the head the wave
-    // reached.
-    async fn verify(
-        &self, progress: &mut Progress, wave: usize, merged: &[SliceId],
-    ) -> Result<(), Error> {
-        // a verify that fails upstream or runs out of time is put again over
-        // the same copy, since nothing of it is sealed until the verdict and
-        // a repair it left stands as the shell would have left it
+    // A verification that fails upstream or runs out of time is put again
+    // over the same tree, once its head is held where it was cut.
+    async fn verify(&self, tree: &Tree) -> Result<Verdict, Error> {
+        let task = Task::Verify(self.assignment.clone());
         let mut attempt = 0;
         let outcome = loop {
             attempt += 1;
-            match target_adapter::run(self.adapter, self.integration.path(), &Task::Verify).await {
+            match target_adapter::run(self.adapter, tree.path(), &task).await {
                 Ok(outcome) => break outcome,
                 Err(error) if attempt < RETRIES && is_retryable(&error) => {
+                    self.unmoved(tree, "the verification").await?;
                     tracing::warn!(
                         attempt,
                         description = %error.description(),
-                        "verify failed upstream or timed out; verifying again"
+                        "the verification failed upstream or timed out; verifying again"
                     );
                 }
                 Err(error) => return Err(error),
             }
         };
+        self.unmoved(tree, "the verification").await?;
         let Outcome::Verified(verdict) = outcome else {
-            return Err(server_error!("`{}` answered {outcome} to {}", self.adapter, Task::Verify));
+            return Err(server_error!("`{}` answered {outcome} to {task}", self.adapter));
         };
-        let findings = verdict.findings();
+        let findings = verdict.findings(self.assignment);
         if !findings.is_empty() {
             return Err(server_error!(
                 "`{}` returned an invalid verdict:\n{}",
@@ -751,75 +448,187 @@ impl<'a> Run<'a> {
                 findings.join("\n")
             ));
         }
-        if !verdict.passed {
-            let failures: Vec<String> =
-                verdict.failures.iter().map(|failure| format!("- {failure}")).collect();
-            return Err(Error::bad_request(
-                "verify-failed",
-                format!("verification failed:\n{}", failures.join("\n")),
-            ));
-        }
-
-        // what the checks and their repairs left behind, held to the seal
-        // gates and sealed as the wave's own commit
-        let pending = self.integration.pending().await?;
-        if !pending.is_empty() {
-            gated(self.integration.path(), "the verification", &pending)?;
-            let ids: Vec<String> = merged.iter().map(ToString::to_string).collect();
-            let message = format!(
-                "Wave {wave} verified\n\nRevision: {}\nAdapter: {}\nSlices: {}",
-                self.revision,
-                self.reference,
-                ids.join(", ")
-            );
-            let Some(commit) = self.integration.commit(&message).await? else {
-                return Err(server_error!(
-                    "the verification left {} paths pending, yet sealing them made no commit",
-                    pending.len()
-                ));
-            };
-            let mut paths: Vec<String> = pending.into_iter().map(|change| change.path).collect();
-            paths.sort_unstable();
-
-            // a path a check regenerates under `ours`, a lockfile, is no repair
-            let repaired = paths
-                .iter()
-                .any(|path| vcs::strategy_for(&self.policy, path) != Some(Strategy::Ours));
-            tracing::info!(changed = paths.len(), %commit, repaired, "verification changes sealed");
-            if repaired {
-                progress.repaired.push(wave);
-            }
-            progress.sealed.push(Seal { wave, commit, paths });
-        }
-
-        let head = self.integration.head().await?;
-        self.repo.move_branch(self.branch, &head, progress.result.as_deref()).await?;
-        tracing::info!(merged = merged.len(), %head, "wave verified");
-        progress.verified.push(Verified {
-            wave,
-            slices: merged.to_vec(),
-            head: head.clone(),
-        });
-        progress.result = Some(head.clone());
-        progress.head = head;
-        Ok(())
+        Ok(verdict)
     }
 
-    // A wave's failure keeps its class and code; the description gains the
-    // wave, the slices merged in it, and where the result branch stands.
-    fn at_wave(
-        &self, error: &Error, progress: &Progress, wave: usize, merged: &[SliceId],
-    ) -> Error {
-        let ids: Vec<String> = merged.iter().map(ToString::to_string).collect();
-        let merged = committed_clause(&ids, "in it");
-        let standing = progress.result.as_deref().map_or_else(
-            || format!("`{}` is not set", self.branch),
-            |head| format!("`{}` stays at `{head}`", self.branch),
-        );
-        describe(error, |description| {
-            format!("wave {wave} failed{merged}; {standing}: {description}")
+    // A tree claimed for the build: a working copy at the base, or, for a
+    // new target, a throwaway repository the adapter initialises.
+    async fn cut(&self) -> Result<(Tree, Snapshot), Error> {
+        if let Some(base) = &self.assignment.base {
+            let copy = WorkingCopy::claim(&self.repo.path(), self.target, base).await?;
+            return Ok((Tree::Copy(copy), Snapshot::default()));
+        }
+        let tree = Tree::Bootstrap(Bootstrap::claim(self.target).await?);
+        match self.initialised(&tree).await {
+            Ok(scaffolded) => Ok((tree, scaffolded)),
+            Err(error) => Err(tree.left(&error)),
+        }
+    }
+
+    // Has the adapter scaffold its layout into a new target's tree and
+    // answers what the tree then holds, held to the seal gates. A new target
+    // is always a repository the engine keeps (`Current::start`), so it is
+    // given a `.gitignore` of the engine's own directory where the layout
+    // holds none, and its first result ignores it too. Not put again on a
+    // failure upstream: an init puts no turn, so a failure is the adapter's.
+    async fn initialised(&self, tree: &Tree) -> Result<Snapshot, Error> {
+        let at = tree.path();
+        tracing::info!(tree = at, "initialising");
+        let outcome = target_adapter::run(self.adapter, at, &Task::Init).await?;
+        if outcome != Outcome::Initialised {
+            return Err(server_error!("`{}` answered {outcome} to {}", self.adapter, Task::Init));
+        }
+        self.unmoved(tree, "the initialisation").await?;
+        let mut pending = tree.pending().await?;
+        gated(at, "the initialisation", &pending)?;
+        let (path, content) = IGNORE;
+        if !pending.iter().any(|change| change.path == path) && kind_at(at, path)?.is_none() {
+            files::write(at, path, content)?;
+            pending.push(Change {
+                path: path.to_owned(),
+                kind: ChangeKind::Added,
+            });
+        }
+        tracing::info!(scaffolded = pending.len(), "initialised");
+        Snapshot::take(at, &pending)
+    }
+
+    // Refuses a tree whose head is no longer the commit it was cut at, or,
+    // for a throwaway repository, holds any commit: what `task` changed would
+    // read as pending against another commit than the one the assignment
+    // names.
+    async fn unmoved(&self, tree: &Tree, task: &str) -> Result<(), Error> {
+        let head = vcs::head(tree.path()).await?;
+        let cut = self.assignment.base.as_deref();
+        if head.as_deref() == cut {
+            return Ok(());
+        }
+        let spelled = |commit: Option<&str>| {
+            commit.map_or_else(|| "no commit".to_owned(), |c| format!("`{c}`"))
+        };
+        Err(server_error!(
+            "after {task}, the tree's head is {}, where it was cut at {}: `{}` made or moved \
+             commits of its own",
+            spelled(head.as_deref()),
+            spelled(cut),
+            self.adapter
+        ))
+    }
+}
+
+// What a tree held at each path pending at one moment, by path.
+#[derive(Default)]
+struct Snapshot(BTreeMap<String, Held>);
+
+// How one pending path stood: how it differs from the head, and what stood
+// there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Held {
+    kind: ChangeKind,
+    content: Content,
+}
+
+// What stood at a path as a commit would carry it: nothing, or a file's or a
+// link's bytes by digest, a link's being the target it names, so a file
+// swapped for a link spelling its bytes differs. A file's mode is not read:
+// the guest's filesystem shows none, and a mode change reaches the snapshot
+// only as the `Modified` git reports for a file the head tracks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Content {
+    Absent,
+    File([u8; 32]),
+    Link([u8; 32]),
+}
+
+impl Held {
+    fn read(at: &str, change: &Change) -> Result<Self, Error> {
+        let content = if change.kind == ChangeKind::Deleted {
+            Content::Absent
+        } else {
+            match files::read_entry(at, &change.path)? {
+                None => Content::Absent,
+                Some((EntryKind::Link, bytes)) => Content::Link(Sha256::digest(&bytes).into()),
+                Some((_, bytes)) => Content::File(Sha256::digest(&bytes).into()),
+            }
+        };
+        Ok(Self {
+            kind: change.kind,
+            content,
         })
     }
+}
+
+impl Snapshot {
+    fn take(at: &str, pending: &[Change]) -> Result<Self, Error> {
+        let mut held = BTreeMap::new();
+        for change in pending {
+            held.insert(change.path.clone(), Held::read(at, change)?);
+        }
+        Ok(Self(held))
+    }
+
+    // The paths the snapshot holds, sorted.
+    fn paths(&self) -> Vec<String> {
+        self.0.keys().cloned().collect()
+    }
+
+    // Each path either snapshot holds that `later` does not hold alike,
+    // sorted: one changed, one only the earlier holds, and one only `later`
+    // does.
+    fn differing<'a>(&'a self, later: &'a Self) -> impl Iterator<Item = &'a str> {
+        let paths: BTreeSet<&str> =
+            self.0.keys().chain(later.0.keys()).map(String::as_str).collect();
+        paths.into_iter().filter(|path| self.0.get(*path) != later.0.get(*path))
+    }
+
+    // Each path the verification changed in the tree this snapshot holds,
+    // sorted, with `after` what the tree held pending once it ended. A new
+    // file no snapshot holds is the checks' own output, discarded with the
+    // tree, and never read.
+    fn changed(&self, at: &str, after: &[Change]) -> Result<Vec<String>, Error> {
+        let mut held = BTreeMap::new();
+        for change in after {
+            if change.kind == ChangeKind::Added && !self.0.contains_key(&change.path) {
+                continue;
+            }
+            held.insert(change.path.clone(), Held::read(at, change)?);
+        }
+        Ok(self.differing(&Self(held)).map(str::to_owned).collect())
+    }
+}
+
+// The records of `proposed` the change list leaves as they were: every
+// requirement, then every decision, no operation names.
+fn untouched(proposed: &Pair, summary: &Summary) -> Vec<String> {
+    proposed
+        .spec
+        .requirements
+        .iter()
+        .map(|requirement| requirement.id.to_string())
+        .chain(proposed.design.decisions.iter().map(|decision| decision.id.to_string()))
+        .filter(|id| !summary.names(id))
+        .collect()
+}
+
+// The `proposal-stale` refusal: the proposal was drafted over another
+// standing of the target than what is current.
+fn stale(proposal: &Proposal, current: &Current) -> Error {
+    let standing = |commit: Option<&str>, result: Option<&str>| {
+        let commit = commit.map_or_else(|| "no commit".to_owned(), |commit| format!("`{commit}`"));
+        let result = result.map_or_else(|| "absent".to_owned(), |tip| format!("at `{tip}`"));
+        format!("{commit}, `{}` {result}", current.branch)
+    };
+    Error::bad_request(
+        "proposal-stale",
+        format!(
+            "proposal `{}` was drafted over {}, but target `{}` now stands at {}; nothing was \
+             built",
+            proposal.id,
+            standing(proposal.binding.commit(), proposal.binding.result()),
+            current.target,
+            standing(current.commit.as_deref(), current.result.as_deref()),
+        ),
+    )
 }
 
 // What stands at `path` beneath the working copy at `at`, walked a directory
@@ -844,26 +653,10 @@ fn kind_at(at: &str, path: &str) -> Result<Option<EntryKind>, Error> {
     Ok(entries.into_iter().find(|entry| entry.name == *file).map(|entry| entry.kind))
 }
 
-// Has the adapter scaffold its layout into the tree at `at` and answers what
-// it left pending, held to the seal gates. Not put again on a failure
-// upstream: an init puts no turn, so a failure is the adapter's.
-async fn initialise(adapter: &str, at: &str) -> Result<Vec<Change>, Error> {
-    tracing::info!(tree = at, "initialising");
-    let outcome = target_adapter::run(adapter, at, &Task::Init).await?;
-    if outcome != Outcome::Initialised {
-        return Err(server_error!("`{adapter}` answered {outcome} to {}", Task::Init));
-    }
-    let pending = vcs::pending(at).await?;
-    gated(at, "the initialisation", &pending)?;
-    tracing::info!(scaffolded = pending.len(), "initialised");
-    Ok(pending)
-}
-
-// Holds what `wrote` left pending at `at` to the two gates every seal of a
-// build passes: no path under `spec/`, since the sealed specification is the
-// store's alone to write and a commit carrying one would rewrite the revision
-// the result branch holds, then the secret gate. The specification guard reads
-// nothing, so it runs first and a refusal reads no file.
+// Holds what `wrote` left pending at `at` to the two gates every change a
+// build keeps passes: no path under `spec/`, which only the engine writes,
+// then the secret gate. The specification guard reads nothing, so it runs
+// first and a refusal reads no file.
 fn gated(at: &str, wrote: &str, pending: &[Change]) -> Result<(), Error> {
     let rewritten: Vec<String> = pending
         .iter()
@@ -874,8 +667,8 @@ fn gated(at: &str, wrote: &str, pending: &[Change]) -> Result<(), Error> {
         return Err(Error::bad_request(
             "spec-rewritten",
             format!(
-                "what {wrote} wrote touches `{SPECIFICATION}/`, where the sealed specification \
-                 lives, so none of it is sealed:\n{}",
+                "what {wrote} wrote touches `{SPECIFICATION}/`, which only the engine writes, so \
+                 none of it is kept:\n{}",
                 rewritten.join("\n")
             ),
         ));
@@ -887,128 +680,7 @@ fn gated(at: &str, wrote: &str, pending: &[Change]) -> Result<(), Error> {
     Ok(())
 }
 
-// The file a created repository's `Initialise` commit holds beside what the
-// adapter's init scaffolded, when the layout holds no ignore file of its
-// own, so that the engine's own directory is ignored wherever the result is
-// checked out.
+// The file a new target's tree holds beside what the adapter's init
+// scaffolded, in a repository the engine keeps whose layout holds no ignore
+// file of its own.
 const IGNORE: (&str, &[u8]) = (".gitignore", b".emery/\n");
-
-// Where a build stands between waves.
-struct Progress {
-    // the integrated head the next wave builds over
-    head: String,
-    // where the result branch stands; `None` until a wave of a first build
-    // verifies
-    result: Option<String>,
-    merged: BTreeSet<ReqId>,
-    // merged over the head by an earlier run and never verified: each is
-    // this run's in the wave it is ready in, with no build
-    staged: Vec<StagedSlice>,
-    resumed: Vec<SliceId>,
-    built: Vec<BuiltSlice>,
-    verified: Vec<Verified>,
-    sealed: Vec<Seal>,
-    repaired: Vec<usize>,
-}
-
-impl Progress {
-    fn start(head: &str, result: Option<String>, merged: BTreeSet<ReqId>) -> Self {
-        Self {
-            resumed: Vec::new(),
-            head: head.to_owned(),
-            result,
-            merged,
-            staged: Vec::new(),
-            built: Vec::new(),
-            verified: Vec::new(),
-            sealed: Vec::new(),
-            repaired: Vec::new(),
-        }
-    }
-
-    // `head` is where the integration copy was cut, `staged` the slices
-    // an earlier run merged over the branch's tip beneath it, and `resumed`
-    // every slice already built on the branch or staged in the copy.
-    fn stage(&mut self, head: String, staged: Vec<StagedSlice>, resumed: Vec<SliceId>) {
-        self.resumed = resumed;
-        if staged.is_empty() {
-            return;
-        }
-        self.head = head;
-        self.staged = staged;
-    }
-
-    // A build no slice of the revision stands merged in, by the branch's
-    // chain or staged in the copy, is initialised with the adapter's layout,
-    // what it scaffolded sealed in the integration copy as the commit the
-    // slices build over; a repository the engine created is given a
-    // `.gitignore` of the engine's own directory beside it where the layout
-    // holds none, so a checkout of the result ignores `.emery/`. One
-    // resumed from a slice was initialised by the run that merged it.
-    async fn initialise(
-        &mut self, repo: &BuildRepo, integration: &WorkingCopy, adapter: &str,
-    ) -> Result<Option<Initialised>, Error> {
-        if !self.merged.is_empty() || !self.staged.is_empty() {
-            return Ok(None);
-        }
-        let mut changes = initialise(adapter, integration.path()).await?;
-        let (path, content) = IGNORE;
-        if repo.is_created()
-            && !changes.iter().any(|change| change.path == path)
-            && kind_at(integration.path(), path)?.is_none()
-        {
-            files::write(integration.path(), path, content)?;
-            changes.push(Change {
-                path: path.to_owned(),
-                kind: ChangeKind::Added,
-            });
-        }
-        if changes.is_empty() {
-            return Ok(None);
-        }
-        let Some(commit) = integration.commit(vcs::INITIALISE).await? else {
-            return Err(server_error!(
-                "the initialisation left {} paths pending, yet sealing them made no commit",
-                changes.len()
-            ));
-        };
-        let mut paths: Vec<String> = changes.into_iter().map(|change| change.path).collect();
-        paths.sort_unstable();
-        tracing::info!(scaffolded = paths.len(), %commit, "initialisation sealed");
-        self.head.clone_from(&commit);
-        Ok(Some(Initialised { commit, paths }))
-    }
-
-    // A slice's failure keeps its class and code; the description gains the
-    // slice it failed at, its wave, and the slices merged before it, which
-    // stay committed in the integration working copy.
-    fn at_slice(&self, error: &Error, slice: &ScheduledSlice, wave: usize) -> Error {
-        let ids: Vec<String> = self.built.iter().map(|built| built.id.to_string()).collect();
-        let before = committed_clause(&ids, "before it");
-        describe(error, |description| {
-            format!(
-                "slice `{}` ({}) failed in wave {wave}{before}: {description}",
-                slice.id, slice.name
-            )
-        })
-    }
-}
-
-// One slice built in its working copy, not yet merged.
-struct Built<'a> {
-    slice: &'a ScheduledSlice,
-    part: &'a Part,
-    worktree: WorkingCopy,
-    covered: Vec<ReqId>,
-    uncovered: Vec<ReqId>,
-}
-
-fn committed_clause(ids: &[String], relation: &str) -> String {
-    match ids {
-        [] => String::new(),
-        [one] => format!("; {one} merged {relation} stays committed in `{INTEGRATION}`"),
-        many => {
-            format!("; {} merged {relation} stay committed in `{INTEGRATION}`", many.join(", "))
-        }
-    }
-}

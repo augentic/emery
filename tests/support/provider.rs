@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use emery_adapter::source::{Backing, Claim, ClaimKind, Evidence, SourceInput};
-use emery_adapter::target::{Report, Slice, Verdict};
+use emery_adapter::target::{Assignment, Report, Verdict};
 use futures::FutureExt as _;
 use futures::executor::block_on;
 use omnia::{Digest, RegistryConfig};
@@ -23,7 +23,6 @@ use omnia_wasi_vcs::WasiVcs;
 use test_programs::script::{
     ARRIVED, CALLS_DIR, CombinedScript, EvidenceScript, FAILURES_DIR, MOUNT, ReportScript, STATE,
     ScriptCall, ScriptError, SourceScriptState, TargetScriptState, VERIFIES_DIR, VerdictScript,
-    sanitise_id,
 };
 
 use super::faults::{Faults, FaultyKeyValue};
@@ -132,13 +131,17 @@ impl SourceScript {
 
 #[derive(Clone, Debug, Default)]
 pub struct TargetScript {
-    pub reports: BTreeMap<String, Result<Report, Error>>,
-    pub failures: Arc<Mutex<BTreeMap<String, VecDeque<Error>>>>,
+    // The build's answer; `None` reports every obligation covered.
+    pub report: Option<Result<Report, Error>>,
+    // Files a build writes whole beneath its tree, by path.
+    pub writes: BTreeMap<String, String>,
+    // Files a verification writes whole beneath the tree it judges, by path.
+    pub verify_writes: BTreeMap<String, String>,
+    pub failures: Arc<Mutex<VecDeque<Error>>>,
     pub verdicts: Arc<Mutex<VecDeque<Result<Verdict, Error>>>>,
     pub inits: Arc<Mutex<Vec<String>>>,
-    pub calls: Arc<Mutex<Vec<(String, Slice, String)>>>,
-    pub verifies: Arc<Mutex<Vec<String>>>,
-    pub rendezvous: Option<Rendezvous>,
+    pub calls: Arc<Mutex<Vec<(String, Assignment, String)>>>,
+    pub verifies: Arc<Mutex<Vec<(Assignment, String)>>>,
 }
 
 impl TargetScript {
@@ -146,11 +149,13 @@ impl TargetScript {
         self.inits.lock().expect("inits").clone()
     }
 
-    pub fn calls(&self) -> Vec<(String, Slice, String)> {
+    // Each build dispatched: the guest, the assignment, and the tree.
+    pub fn calls(&self) -> Vec<(String, Assignment, String)> {
         self.calls.lock().expect("calls").clone()
     }
 
-    pub fn verifies(&self) -> Vec<String> {
+    // Each verification dispatched: the assignment and the tree.
+    pub fn verifies(&self) -> Vec<(Assignment, String)> {
         self.verifies.lock().expect("verifies").clone()
     }
 
@@ -158,8 +163,8 @@ impl TargetScript {
         self.verdicts.lock().expect("verdicts").push_back(verdict);
     }
 
-    pub fn fails(&self, id: &str, error: Error) {
-        self.failures.lock().expect("failures").entry(id.to_owned()).or_default().push_back(error);
+    pub fn fails(&self, error: Error) {
+        self.failures.lock().expect("failures").push_back(error);
     }
 }
 
@@ -364,28 +369,21 @@ impl Provider {
 
     fn host_target_state(&self) -> TargetScriptState {
         TargetScriptState {
-            writes: BTreeMap::new(),
-            reports: self
-                .target
-                .reports
-                .iter()
-                .map(|(key, value)| {
-                    (
-                        key.clone(),
-                        value.as_ref().map_or_else(
-                            |err| ReportScript::Err(ScriptError::from(err)),
-                            |report| ReportScript::Ok(report.clone()),
-                        ),
-                    )
-                })
-                .collect(),
+            writes: self.target.writes.clone(),
+            verify_writes: self.target.verify_writes.clone(),
+            report: self.target.report.as_ref().map(|value| {
+                value.as_ref().map_or_else(
+                    |err| ReportScript::Err(ScriptError::from(err)),
+                    |report| ReportScript::Ok(report.clone()),
+                )
+            }),
             failures: self
                 .target
                 .failures
                 .lock()
                 .expect("failures")
                 .iter()
-                .map(|(key, errs)| (key.clone(), errs.iter().map(ScriptError::from).collect()))
+                .map(ScriptError::from)
                 .collect(),
             verdicts: self
                 .target
@@ -400,36 +398,22 @@ impl Provider {
                     )
                 })
                 .collect(),
-            rendezvous: self.target.rendezvous.as_ref().map(|r| {
-                test_programs::script::RendezvousScript {
-                    expected: r.expected.clone(),
-                }
-            }),
         }
     }
 
-    pub fn clear_target_failures(&self, slice_id: &str) {
-        self.target.failures.lock().expect("failures").remove(slice_id);
-    }
-
+    // Drops the build failures this run consumed, one per attempt it claimed.
     fn ingest_target_script(&self) {
-        let base = self.project.path().join(MOUNT).join(FAILURES_DIR);
+        let dir = self.project.path().join(MOUNT).join(FAILURES_DIR);
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        let attempts = entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("slot"))
+            .count();
         let mut failures = self.target.failures.lock().expect("failures");
-        for (slice_id, queue) in failures.iter_mut() {
-            let dir = base.join(sanitise_id(slice_id));
-            let Ok(entries) = fs::read_dir(dir) else {
-                continue;
-            };
-            let attempts = entries
-                .filter_map(Result::ok)
-                .filter(|entry| {
-                    entry.path().extension().and_then(|ext| ext.to_str()) == Some("slot")
-                })
-                .count();
-            let consumed = attempts.min(queue.len());
-            drop(queue.drain(..consumed));
-        }
-        failures.retain(|_, queue| !queue.is_empty());
+        let consumed = attempts.min(failures.len());
+        drop(failures.drain(..consumed));
     }
 
     fn ingest_calls(&self) {
@@ -455,11 +439,19 @@ impl Provider {
                 ScriptCall::TargetInit { workspace, .. } => {
                     self.target.inits.lock().expect("inits").push(workspace);
                 }
-                ScriptCall::TargetBuild { id, workspace, slice } => {
-                    self.target.calls.lock().expect("calls").push((id, *slice, workspace));
+                ScriptCall::TargetBuild {
+                    id,
+                    workspace,
+                    assignment,
+                } => {
+                    self.target.calls.lock().expect("calls").push((id, *assignment, workspace));
                 }
-                ScriptCall::TargetVerify { workspace, .. } => {
-                    self.target.verifies.lock().expect("verifies").push(workspace);
+                ScriptCall::TargetVerify {
+                    workspace,
+                    assignment,
+                    ..
+                } => {
+                    self.target.verifies.lock().expect("verifies").push((*assignment, workspace));
                     let _ = self.target.verdicts.lock().expect("verdicts").pop_front();
                 }
             }

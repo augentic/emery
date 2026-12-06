@@ -1,35 +1,49 @@
 # target.verify
 
-Verify the integrated project tree after a wave of slices has merged into it, and answer a verdict.
+Check the tree a build left against its assignment, without changing it, and answer one result per check.
 
 ## Inputs
 
-- `$WORKSPACE` — the integrated tree, lent writable with the shell. Read it through the workspace tools, run the checks below in it, and repair what they find through this call's `edit_files` tool for a change within a file and `write_files` for a file whole, then run them again. A repair stays within `build/`: an `index.md` line added for a requirement file it leaves out, a requirement file removed through `delete` when nothing names it. What you write is sealed as the wave's own commit by the engine, never by you.
+- `$WORKSPACE` — the tree the build left, lent with the shell. Read it and run the checks below in it. You cannot change it: this call has no tool that writes it, and the engine refuses the verdict when a file the build left differs after the turn. A needed repair is not yours: report the check as failed.
+- **The assignment** — the operations, the kept records, and the proposed pair, as the build had them.
 
 Nothing outside `$WORKSPACE` is reachable.
 
 ## Checks
 
-The tree holds a Markdown stand-in for code: one directory `build/<slice-name>/` per slice built, each with an `index.md` and one `<REQ-NNN>.md` per requirement it implements. Run each check and read what it prints:
+The tree holds a Markdown stand-in for code: `build/index.md` and one `build/<REQ-NNN>.md` per requirement it implements. Run one check per scenario of each added or changed requirement, one per retired or kept requirement, and one per added or changed decision:
 
-1. **Every slice directory has an index.** For each directory under `build/`, `index.md` exists and is not empty.
-2. **Every index lists files the directory holds.** Each `REQ-NNN` an `index.md` names has a `REQ-NNN.md` beside it.
-3. **No requirement file is orphaned.** Each `REQ-NNN.md` under `build/<slice-name>/` is named in that directory's `index.md`.
+- **A scenario of an added or changed requirement:** `build/<REQ-NNN>.md` exists, is named in `build/index.md`, and quotes the scenario's `WHEN` and `THEN`.
+- **A retired requirement:** neither `build/<REQ-NNN>.md` nor an index line naming it exists.
+- **A kept requirement:** `build/<REQ-NNN>.md` exists and is named in the index.
+- **An added or changed decision:** the file of each requirement it governs notes it.
 
-A shell loop over `build/*/` with `test`, `grep`, and `ls` is enough for all three. The tree's history is not yours to read: what the wave changed, the engine reads itself.
+`test`, `grep`, and `ls` are enough. Run each check and read what it prints.
 
 ## Verdict
 
-Answer with one JSON object:
+Answer with one JSON object holding `checks`, one entry per check:
 
-- `passed` — true when every check passed on its last run, false otherwise.
-- `failures` — one entry per check that still failed, naming the check and quoting the tail of what it printed; empty when `passed` is true.
+- `name` — the check, for a person to read.
+- `obligation` — the id it judges, `REQ-NNN` or `ADR-NNN`.
+- `scenario` — the 1-based scenario it exercises, for a scenario check; omitted otherwise.
+- `command` — the command you ran.
+- `status` — `passed` or `failed` as the command's own outcome showed, `skipped` when you did not run it.
+- `output` — the tail of what it printed.
 
 ```json
 {
-  "passed": false,
-  "failures": ["check 2: build/greeting/index.md names REQ-002, but build/greeting/REQ-002.md does not exist"]
+  "checks": [
+    {
+      "name": "REQ-001 scenario 1 is written",
+      "obligation": "REQ-001",
+      "scenario": 1,
+      "command": "grep -q 'the response is `hello`' build/REQ-001.md",
+      "status": "passed",
+      "output": ""
+    }
+  ]
 }
 ```
 
-Report what the checks found, never what the tree should hold.
+Report what ran, never what the tree should hold.

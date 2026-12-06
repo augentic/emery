@@ -1,17 +1,10 @@
-//! Slice fixtures for the build suite.
+//! Assignment fixtures for the build and verify suites.
 
-use emery_sdk::target::{DesignType, Requirement, Scenario, Slice};
+use emery_sdk::target::{Assignment, Decision, Item, Operation, Requirement, Scenario};
+use emery_sdk::{Route, Trigger};
 
 pub const VALID: &str =
     r#"{"covered":["REQ-001","REQ-002"],"written":["src/orders.rs","Cargo.toml"]}"#;
-
-pub const DESIGN: &str = "# Design\n\n## Domain model\n\nThe shapes the system stores.\n\nType: \
-                      orders.order\n```\ninterface Order {\n  id: string;\n\n  lines: \
-                      OrderLine[];\n}\n```\n\nType: orders.order-line\n```\ninterface OrderLine \
-                      {\n  sku: string;\n}\n```\n\nType: billing.Invoice (src/billing.ts#L3)\n\
-                      ```\ninterface Invoice {\n  total: number;\n}\n```\n\nType: start.Config \
-                      (mechanism)\n```\nclass Config {\n  readonly port: number;\n}\n```\n\n## \
-                      APIs and integrations\n\nThe store holds every order.\n";
 
 pub fn requirement(
     id: &str, subject: &str, statement: &str, when: &str, then: &str,
@@ -19,26 +12,27 @@ pub fn requirement(
     Requirement {
         id: id.to_owned(),
         subject: subject.to_owned(),
-        statement: vec![statement.to_owned()],
+        statement: statement.to_owned(),
+        trigger: None,
         scenarios: vec![Scenario {
-            name: subject.rsplit('.').next().unwrap_or(subject).to_owned(),
             given: Vec::new(),
             when: when.to_owned(),
             then: then.to_owned(),
-            and: Vec::new(),
         }],
-        trigger: None,
     }
 }
 
-pub fn slice() -> Slice {
-    Slice {
-        id: "SLICE-001".to_owned(),
-        part: "PART-001".to_owned(),
-        name: "orders".to_owned(),
-        index: 1,
-        count: 1,
-        base: "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".to_owned(),
+fn add(id: &str) -> Operation {
+    Operation::Add { id: id.to_owned() }
+}
+
+// Two requirements the proposal adds over a base commit.
+pub fn assignment() -> Assignment {
+    Assignment {
+        proposal: "5e1fproposal".to_owned(),
+        base: Some("1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".to_owned()),
+        operations: vec![add("REQ-001"), add("REQ-002")],
+        keep: Vec::new(),
         requirements: vec![
             requirement(
                 "REQ-001",
@@ -55,21 +49,89 @@ pub fn slice() -> Slice {
                 "each is listed",
             ),
         ],
-        types: vec![DesignType {
-            key: "orders.order".to_owned(),
-            signature: "interface Order { id: string }".to_owned(),
-        }],
-        brief: vec!["Build the orders module.".to_owned()],
-        spec: "## REQ-001\n\nOrders are created.\n\n## REQ-002\n\nOrders are listed.\n".to_owned(),
-        design: "## Types\n\n`Order`\n".to_owned(),
-        plan: "## SLICE-001 orders\n\nBuild the orders module.\n".to_owned(),
+        decisions: Vec::new(),
     }
 }
 
-pub fn designed() -> Slice {
-    let mut slice = slice();
-    DESIGN.clone_into(&mut slice.design);
-    "interface Order {\n  id: string;\n\n  lines: OrderLine[];\n}"
-        .clone_into(&mut slice.types[0].signature);
-    slice
+fn csv() -> Requirement {
+    Requirement {
+        trigger: Some(Trigger::Http(Route {
+            method: "GET".to_owned(),
+            path: "/orders/export/csv".to_owned(),
+        })),
+        ..requirement(
+            "REQ-001",
+            "orders.export-csv",
+            "An authorised caller downloads the visible orders as CSV.",
+            "the caller requests the CSV export",
+            "the response is a CSV file of the visible orders",
+        )
+    }
+}
+
+fn json(scenarios: &[(&str, &str)]) -> Requirement {
+    Requirement {
+        trigger: Some(Trigger::Http(Route {
+            method: "GET".to_owned(),
+            path: "/orders/export".to_owned(),
+        })),
+        scenarios: scenarios
+            .iter()
+            .map(|(when, then)| Scenario {
+                given: Vec::new(),
+                when: (*when).to_owned(),
+                then: (*then).to_owned(),
+            })
+            .collect(),
+        ..requirement("REQ-002", "orders.export-json", "An authorised caller exports JSON.", "", "")
+    }
+}
+
+fn count_decision(decision: &str) -> Decision {
+    Decision {
+        id: "ADR-001".to_owned(),
+        title: "JSON export response".to_owned(),
+        requirements: vec!["REQ-002".to_owned()],
+        context: "The JSON export answers the visible orders.".to_owned(),
+        decision: decision.to_owned(),
+    }
+}
+
+// The order-export seed's first amendment, on the target's first build:
+// CSV retired, JSON and its decision changed, the permission rule kept.
+pub fn order_export() -> Assignment {
+    let permission = requirement(
+        "REQ-003",
+        "orders.export-permission",
+        "Only a caller allowed to read orders exports them.",
+        "a caller without permission requests an export",
+        "no orders are disclosed",
+    );
+    Assignment {
+        proposal: "0rderexport".to_owned(),
+        base: Some("1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".to_owned()),
+        operations: vec![
+            Operation::Retire {
+                old: Item::Requirement(csv()),
+            },
+            Operation::Change {
+                old: Item::Requirement(json(&[(
+                    "the caller requests the JSON export",
+                    "the response lists the visible orders",
+                )])),
+            },
+            Operation::Change {
+                old: Item::Decision(count_decision("Return `orders` as an array.")),
+            },
+        ],
+        keep: vec!["REQ-003".to_owned()],
+        requirements: vec![
+            json(&[
+                ("two orders are visible and the caller exports JSON", "the count is 2"),
+                ("no order is visible and the caller exports JSON", "the count is 0"),
+            ]),
+            permission,
+        ],
+        decisions: vec![count_decision("Return an integer `orderCount` beside `orders`.")],
+    }
 }

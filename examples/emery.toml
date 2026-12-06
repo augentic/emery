@@ -16,17 +16,17 @@
 #    omitted, the adapter's kind decides (intent 1, documentation 2,
 #    behaviour 3). Equal ranks tie.
 #
-# The [target] table names the one adapter `emery build` builds every slice
-# of the plan through: `adapter` and `digest`, as above; `name`, the
-# directory the build's repository is kept under, `.emery/vcs/repos/<name>`,
-# the package's name when omitted; `repository`, where the build lands: a
-# URL to build into a clone of, from its default branch; "." for the
-# project's own repository, from its sealed head; omitted, a repository the
-# engine creates under that name and keeps. The target's one result branch,
-# `emery/<name>`, stands in that repository; nothing is pushed. `specify`
-# proposes over the current grammar 11 pair, or starts empty for a new
-# managed target. `build` needs a committed grammar 10 revision; it does
-# not build that proposal.
+# The [target] table names the one adapter `emery build` builds the staged
+# proposal through: `adapter` and `digest`, as above; `name`, the directory
+# the target's repository is kept under, `.emery/vcs/repos/<name>`, the
+# package's name when omitted; `repository`, where the target lives: a URL
+# whose clone is read from its default branch; "." for the project's own
+# repository, from its sealed head; omitted, a repository the engine creates
+# under that name and keeps. The target's one result branch, `emery/<name>`,
+# stands in that repository. `specify` proposes over the current grammar 11
+# pair, or starts empty for a new managed target. `build` builds and
+# verifies that proposal in a working copy of its own; it commits nothing,
+# moves no branch, and pushes nothing.
 #
 # The `emery` namespace is fetched from augentic.io; any other namespace is
 # put in the store by hand, `wkg get <reference> -o ~/.emery/adapters/` or a

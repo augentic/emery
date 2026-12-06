@@ -13,8 +13,8 @@ omnia_sdk::command::export!(run);
 
 async fn run() {
     let scenario: VerifyScenario = scenario();
-    let ctx =
-        VerifyContext::new(scenario.adapter_id, VERIFY_WORKSPACE).with_grants(scenario.grants);
+    let ctx = VerifyContext::new(scenario.adapter_id, VERIFY_WORKSPACE, scenario.assignment)
+        .with_grants(scenario.grants);
     let docs = if scenario.omit_verify_prompt { VERIFY_PROSE_OMIT_PROMPT } else { VERIFY_PROSE };
     let mut checks = 0_usize;
     let response = match emery_sdk::target::verify(&ctx, docs, |verdict| {
@@ -27,9 +27,10 @@ async fn run() {
                         .map_err(|error| {
                             omnia_sdk::server_error!("reading `Cargo.toml`: {error}")
                         })?;
-                let drifted = verdict.passed && !manifest.contains("crates/*");
+                let drifted =
+                    verdict.unmet(&ctx.assignment).is_empty() && !manifest.contains("crates/*");
                 Ok(drifted
-                    .then(|| "- `Cargo.toml` lacks the members list; put it back".to_owned())
+                    .then(|| "- `Cargo.toml` lacks the members list".to_owned())
                     .into_iter()
                     .collect())
             }

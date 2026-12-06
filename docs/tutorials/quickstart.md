@@ -154,6 +154,6 @@ The new proposal replaces the first. Each target has one slot; after the target 
 
 ## What is next
 
-- A proposal is not built yet: [`emery build`](../reference/cli/build.md) builds a target's grammar 10 revision, and building a reviewed proposal is the next step of [RFC 0001](https://github.com/augentic/emery/blob/main/design/0001-amendment-first-builds.md).
+- Build and verify the reviewed proposal with [`emery build`](../reference/cli/build.md). It commits nothing yet; committing and publishing the verified result are the next steps of [RFC 0001](https://github.com/augentic/emery/blob/main/design/0001-amendment-first-builds.md).
 - Read [Revision lifecycle](../explanation/revision-lifecycle.md) to learn how `.emery/storage/` and the result branch interact.
 - Explore [Configure local, inline, and remote Git sources](../how-to/configure-sources.md) to connect real TypeScript, Python, or Markdown sources.

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use emery_adapter::source::{Claim, SourceInput};
-use emery_adapter::target::{Report, Slice, Verdict};
+use emery_adapter::target::{Assignment, Report, Verdict};
 use emery_sdk::survey::code::Runs;
 use emery_sdk::survey::{Inventory, Survey};
 use emery_sdk::target::{Grant, Scaffold};
@@ -15,7 +15,7 @@ use crate::script::ScriptError;
 /// The mount point of the lent workspace inside a driver guest.
 pub const WORKSPACE: &str = ".";
 
-/// Mount path of the writable workspace inside `sdk_verify`.
+/// Mount path of the workspace inside `sdk_verify`.
 pub const VERIFY_WORKSPACE: &str = "/lend/workspace";
 
 /// What a driver writes to stdout as one JSON value.
@@ -422,8 +422,8 @@ pub enum BuildCheck {
 pub struct BuildScenario {
     /// Adapter id passed to `BuildContext`.
     pub adapter_id: String,
-    /// Slice to build.
-    pub slice: Slice,
+    /// Assignment to build.
+    pub assignment: Assignment,
     /// Worker grants.
     #[serde(default)]
     pub grants: Vec<Grant>,
@@ -439,12 +439,12 @@ pub struct BuildScenario {
 }
 
 impl BuildScenario {
-    /// Returns a scenario for `target:probe` building `slice`.
+    /// Returns a scenario for `target:probe` building `assignment`.
     #[must_use]
-    pub fn new(slice: Slice) -> Self {
+    pub fn new(assignment: Assignment) -> Self {
         Self {
             adapter_id: "target:probe".to_owned(),
-            slice,
+            assignment,
             grants: Vec::new(),
             scaffold: None,
             check: BuildCheck::None,
@@ -490,7 +490,7 @@ pub enum VerifyCheck {
     /// Accept every verdict the gate allows.
     #[default]
     None,
-    /// Require `Cargo.toml` to contain `crates/*` when `passed` is true.
+    /// Require `Cargo.toml` to contain `crates/*` when the verdict passes.
     MembersList,
     /// Fail immediately with `bad_request` naming `Cargo.toml`.
     DirectoryAtManifest,
@@ -501,10 +501,12 @@ pub enum VerifyCheck {
 pub struct VerifyScenario {
     /// The adapter id passed to `VerifyContext`.
     pub adapter_id: String,
+    /// The assignment the verification judges.
+    pub assignment: Assignment,
     /// Worker grants attached to the context.
     #[serde(default)]
     pub grants: Vec<Grant>,
-    /// Adapter check variant applied to each candidate verdict.
+    /// Adapter check variant applied to the accepted verdict.
     #[serde(default)]
     pub check: VerifyCheck,
     /// Whether `verify.md` is omitted from embedded prose.
@@ -513,6 +515,18 @@ pub struct VerifyScenario {
 }
 
 impl VerifyScenario {
+    /// Returns a scenario for `target:probe` judging `assignment`.
+    #[must_use]
+    pub fn new(assignment: Assignment) -> Self {
+        Self {
+            adapter_id: "target:probe".to_owned(),
+            assignment,
+            grants: Vec::new(),
+            check: VerifyCheck::None,
+            omit_verify_prompt: false,
+        }
+    }
+
     /// Attaches worker `grants` to the scenario.
     #[must_use]
     pub fn with_grants(mut self, grants: impl Into<Vec<Grant>>) -> Self {
@@ -520,22 +534,11 @@ impl VerifyScenario {
         self
     }
 
-    /// Sets the per-candidate `check` variant.
+    /// Sets the `check` variant applied to the accepted verdict.
     #[must_use]
     pub const fn with_check(mut self, check: VerifyCheck) -> Self {
         self.check = check;
         self
-    }
-}
-
-impl Default for VerifyScenario {
-    fn default() -> Self {
-        Self {
-            adapter_id: "target:probe".to_owned(),
-            grants: Vec::new(),
-            check: VerifyCheck::None,
-            omit_verify_prompt: false,
-        }
     }
 }
 
@@ -544,6 +547,6 @@ impl Default for VerifyScenario {
 pub struct VerifyOutcome {
     /// The accepted verdict.
     pub verdict: Verdict,
-    /// Number of candidate verdicts handed to the adapter `check`.
+    /// Number of times the adapter `check` read a verdict.
     pub checks: usize,
 }

@@ -45,23 +45,6 @@ impl Design {
             .collect();
         keys.into_iter().map(str::to_owned).collect()
     }
-
-    #[must_use]
-    pub fn type_block(&self, key: &str) -> Option<(&str, Role)> {
-        self.sections.iter().flat_map(|section| &section.blocks).find_map(|block| match block {
-            Block::Type {
-                key: held,
-                signature,
-                role,
-            } if held == key => Some((signature.as_str(), *role)),
-            Block::Text(_) | Block::Type { .. } => None,
-        })
-    }
-
-    #[must_use]
-    pub fn signature(&self, key: &str) -> Option<&str> {
-        self.type_block(key).map(|(signature, _)| signature)
-    }
 }
 
 impl revision::Document for Design {
