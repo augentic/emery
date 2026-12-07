@@ -65,6 +65,7 @@ Unreleased
 
 ### Fixed
 
+- Every crates.io dependency moves to its latest release: `serde_json` 1.0.157, past RUSTSEC-2026-0649 and RUSTSEC-2026-0650, and the `omnia-*` backends 0.32.1, in place of the yanked `omnia-git` 0.32.0. `wasip3` and `wit-bindgen` stay on 0.10 and 0.63, the line `omnia-sdk` 0.38.1 runs on.
 - The revision diff names a changed trigger. `SpecDiff` compares a requirement's `trigger` beside its other fields, so a run that binds a requirement to a message where the last bound a route reports `fields: ["trigger"]` rather than no change; `differences` and `slice_differences` destructure the records whole, so a field added to either is compared or fails to compile. `tests/specify.rs` gains `diff_trigger`.
 
 ## 0.38.0
