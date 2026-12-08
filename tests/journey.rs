@@ -12,7 +12,7 @@ mod real;
 use std::fs;
 
 use emery_adapter::source::SourceInput;
-use emery_adapter::target::{Check, Status, Verdict};
+use emery_adapter::target::{Check, Status};
 use omnia_test::host::{Run, Scratch, ScriptedModel, scratch};
 use serde_json::json;
 use test_programs::script::ScriptCall::{TargetBuild, TargetInit, TargetVerify};
@@ -229,7 +229,7 @@ impl Journey {
         script.target.writes =
             [("exports.mjs".to_owned(), handler), ("exports.test.mjs".to_owned(), tests)].into();
         if let Some(check) = failure {
-            script.target.verdicts.push(VerdictScript::Ok(Verdict { checks: vec![check] }));
+            script.target.verdicts.push(VerdictScript::FailCheck(check));
         }
         self.stage(&script);
         let run = self.invoke(step, &["build"], &ScriptedModel::default(), i32::from(broken)).await;
@@ -287,9 +287,15 @@ async fn order_export() {
         )
         .await;
     assert!(
-        live.stderr.contains("error[verify-failed]") && live.stderr.contains(CSV_STILL_LIVE),
+        live.stderr.contains("error[verify-failed]"),
         "A3a: must be the scripted verification failure: {}",
         live.stderr
+    );
+    let unmet: Vec<_> = live.stderr.lines().filter(|line| line.starts_with("- ")).collect();
+    assert_eq!(
+        unmet,
+        [format!("- `REQ-001`: `csv retired` failed: {CSV_STILL_LIVE}")],
+        "CSV must be the sole reason for the refusal"
     );
     let refused = repo.candidate(&live.stderr);
     repo.csv_live(&refused, FIRST);

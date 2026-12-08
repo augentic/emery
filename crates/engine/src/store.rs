@@ -105,6 +105,8 @@ pub struct Proposal {
     pub id: String,
     pub binding: Binding,
     pub pair: Pair,
+    // The bytes the proposal ID authenticates, not a reserialization of `pair`.
+    pub documents: [(Companion, Vec<u8>); 2],
     pub citations: Citations,
 }
 
@@ -272,6 +274,7 @@ pub async fn proposal(target: &str) -> Result<Option<Proposal>, Error> {
         id,
         binding,
         pair,
+        documents: [(Companion::Spec, spec), (Companion::Design, design)],
         citations,
     }))
 }

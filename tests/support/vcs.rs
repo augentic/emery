@@ -278,6 +278,9 @@ impl VcsClient for VcsScript {
             Ok(Some(format!("{word}-commit")))
         });
         if let Ok(Some(commit)) = &answer {
+            if let Some(files) = self.files.lock().expect("files").as_ref() {
+                files.commit(&key, commit);
+            }
             if self.unborn.lock().expect("unborn").remove(&key) {
                 self.cut.lock().expect("cut").insert(key, commit.clone());
             } else {
@@ -328,11 +331,12 @@ impl VcsClient for VcsScript {
         self.record(format!("add {repo_key} {at_key} {revision}"));
         let answer = self.adds.take(&at_key).unwrap_or(Ok(()));
         if answer.is_ok() {
-            let replant = at_key.contains("worktrees");
-            self.cut.lock().expect("cut").insert(at_key.clone(), revision);
-            if replant && let Some(files) = self.files.lock().expect("files").as_ref() {
-                files.replant(&at_key);
+            if at_key.contains("worktrees")
+                && let Some(files) = self.files.lock().expect("files").as_ref()
+            {
+                files.checkout(&at_key, &revision);
             }
+            self.cut.lock().expect("cut").insert(at_key, revision);
         }
         async move { answer.map_err(Into::into) }.boxed()
     }

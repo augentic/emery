@@ -45,8 +45,7 @@ const REJECTED: &str = "## Previous answer (rejected)";
 /// Returns whether a failed model turn is one the engine puts once more.
 ///
 /// An upstream failure is, and so is a turn the model backend's time budget
-/// ended: the model's work is not the same twice, and a turn put again over
-/// the same tree starts from what the first left. A question refused on a
+/// ended. A question refused on a
 /// rejected candidate is not, since its description carries that candidate,
 /// whose text may spell a timeout of its own. The engine reads this once per
 /// retried dispatch and brief, and the CLI once more to hint at a re-run.

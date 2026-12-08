@@ -57,12 +57,14 @@ Before anything is committed, what the build changed is held to two gates: nothi
 
 Once the build's changes pass the gates, Emery writes the proposed `spec/spec.json` and `spec/design.json` beside them, byte for byte as staged, and holds the two documents to the secret gate too, since source text reaches them. It then commits everything pending as one commit, `Build proposal <id>`, whose parent is the proposal's base. That commit is the candidate:
 
-- No branch names it, and the result branch does not move. The checkout is never touched.
-- Its objects land in the target's repository: the operator's own for `repository = "."`. Nothing reaches it until it is published, and Git eventually prunes an unpublished one.
+- No branch of the target repository moves. The operator's checkout is never touched.
+- For an existing target, its objects land in that repository (the operator's own for `repository = "."`). No branch points to the candidate, so Git can eventually prune it.
 - A file Git ignores is no part of it. Build output the build left beside its code is not carried, so a check cannot pass on a file no commit would hold.
 - A new target's candidate is the first commit of its throwaway repository, and is discarded with it after a successful run.
 
-The build's working copy is removed once the candidate is committed. The verification runs in a fresh working copy cut at the candidate, claimed the same way; for an existing target it takes the name the build's tree gave up, and for a new target it stands beside the throwaway repository it was cut from.
+Each verification attempt gets a fresh working copy of the same commit. Before lending it, Emery compares `spec/spec.json` and `spec/design.json` in that copy with the staged documents, byte for byte. If either is missing or differs, the adapter never runs. In particular, a new target's Git ignore rules cannot silently drop its pair. This checks the files as checked out; the version-control capability does not expose raw Git blobs.
+
+If verification times out or fails upstream, Emery removes the attempt's copy before trying once more. Ignored caches and untracked test output from the first attempt do not reach the second. Neither attempt rebuilds or commits anything.
 
 A failed verdict ends the run. Running `emery build` again builds a fresh candidate from the same base, so every candidate is a child of the base and a verdict applies only to the commit it judged.
 

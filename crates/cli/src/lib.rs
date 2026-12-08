@@ -232,15 +232,15 @@ const BUILD_DESC: &str = "Build the proposal staged for a target through a targe
     After each task the tree must stand on the commit it was cut at. What the build \
     changed may not touch `spec/` (`spec-rewritten`) or carry a credential \
     (`secret-detected`). Emery then writes the proposed pair beside it and commits both as \
-    a private candidate, a commit no branch names. The adapter verifies a clean copy of \
-    that commit without changing it, reporting one result per check. Emery refuses a \
+    a private candidate. Emery checks the staged pair in a clean copy, and the adapter verifies \
+    that copy without changing it, reporting one result per check. Emery refuses a \
     verification that changed a file the candidate tracks, and passes it only when no \
     check failed or was skipped and every record the change list needs judged has a \
     check (`verify-failed`); a later run builds a fresh candidate. A build or a \
-    verification that fails upstream or runs out of the model's time is put once more. \
+    verification that fails upstream or runs out of the model's time is put once more in a fresh tree. \
     The result branch does not move and the checkout is never touched; the trees are \
-    removed once verification passes, and left for inspection, named with the \
-    candidate, when anything fails. The adapter is an exact \
+    removed once verification passes. An error after commit names the candidate, its repository, \
+    and any copy left for inspection. The adapter is an exact \
     package reference, `namespace:name@version`, read from the store `~/.emery/adapters` and \
     fetched through the `emery` namespace's registry when the store lacks it, as for \
     `specify`.";

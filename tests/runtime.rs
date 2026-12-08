@@ -432,7 +432,7 @@ fn specifying() -> ScriptedModel {
 }
 
 // The new target's build script: the mock target's build turn, writing the
-// greeting through `write_files`, then its verify turn over the same tree.
+// greeting through `write_files`, then its verify turn over a clean copy.
 fn bootstrapping() -> ScriptedModel {
     ScriptedModel::answering([REPORT_GREETING, VERDICT_GREETING])
         .calling(0, [("write_files", WRITE_GREETING)])
@@ -1055,6 +1055,23 @@ async fn build_bootstrap() {
     assert_ok(&roots.run_idle(&["show", "amendment"], &backends).await);
 }
 
+#[tokio::test]
+async fn build_bootstrap_ignored_pair() {
+    let (roots, backends, _) = staged().await;
+    let holder = roots.project.path().join(TREE);
+    let model = ScriptedModel::answering([r#"{"covered":[],"written":[".gitignore"]}"#])
+        .calling(0, [("write_files", r#"{"files":[{"path":".gitignore","content":"*.json\n"}]}"#)]);
+    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+
+    let envelope = refused(&run, 1, "verify-failed");
+    assert_message(&envelope, "`spec/spec.json` byte for byte as staged");
+    let candidate = roots.git.head(&holder);
+    assert_message(&envelope, &format!("candidate `{candidate}` in repository `./{TREE}`"));
+    assert_eq!(roots.git.run(&holder, &["ls-tree", "-r", "--name-only", &candidate, "spec/"]), "");
+    assert_eq!(model.seen().len(), 1, "verification was not dispatched");
+    assert!(!roots.repo().exists(), "the candidate stays private");
+}
+
 // A pair on first use is built in a working copy of its repository cut at
 // the proposal's base: the welcome added, the greeting kept and judged, and
 // a tag spelled as the result branch never read as one. The candidate is a
@@ -1192,6 +1209,47 @@ async fn build_candidate_clean() {
     assert_eq!(roots.git.branches(&repo), ["main"], "no branch is created");
     assert_eq!(roots.git.head(&repo), base, "`HEAD` stays");
     assert!(!copy.exists(), "the candidate's copy is removed");
+}
+
+#[tokio::test]
+async fn build_verify_retry_clean() {
+    let (roots, backends, _, _) = welcomed().await;
+    let copy = roots.project.path().join(TREE);
+    let model = ScriptedModel::answering([REPORT_IGNORED, "unused after upstream failure"])
+        .calling(0, [("write_files", WRITE_IGNORED)])
+        .writing(1, "build/retry.cache", b"partial output")
+        .reading(1, "missing-input")
+        .then(move || {
+            assert!(copy.join("build/REQ-002.md").is_file(), "the retry sees the candidate");
+            assert!(!copy.join("build/retry.cache").exists(), "the retry sees no partial output");
+            VERDICT_WELCOME.to_owned()
+        });
+    let run = roots.run(&["build"], &backends, &model).await;
+    assert_ok(&run);
+    model.assert_exhausted();
+    assert_eq!(model.seen().len(), 3, "one build, two verification attempts");
+    assert!(
+        model
+            .exchanges()
+            .iter()
+            .any(|x| x.tool == "write" && x.arguments == "build/retry.cache" && x.outcome.is_ok())
+    );
+}
+
+#[tokio::test]
+async fn build_candidate_checkout_changes_design() {
+    let (roots, backends, _, _) = welcomed().await;
+    let model = ScriptedModel::answering([REPORT_BARE]).writing(
+        0,
+        ".gitattributes",
+        b"spec/design.json text eol=crlf\n",
+    );
+    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+
+    let envelope = refused(&run, 1, "verify-failed");
+    assert_message(&envelope, "`spec/design.json` byte for byte as staged");
+    model.assert_exhausted();
+    assert_eq!(model.seen().len(), 1, "no verifier judges the transformed document");
 }
 
 // A proposal that only rewords a statement is still judged in full: every

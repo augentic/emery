@@ -841,7 +841,8 @@ pub async fn pending(at: &str) -> Result<Vec<Change>, Error> {
 
 /// Seals every pending change of the tree at `at`, a working copy or a repository's own checkout, as one commit under `message`.
 ///
-/// The tree then sits on the new commit, and no branch moves with it.
+/// The tree then sits on the new commit. A detached working copy moves no
+/// branch. A new repository's own checkout advances its initial branch.
 /// `None` when nothing is pending.
 ///
 /// # Errors

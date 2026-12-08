@@ -81,7 +81,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `spec-mismatch` | `1` | All verbs reading the target | Grammar 10 documents at the target's commit read as no one revision: tampered JSON, or hand-merged conflict state. |
 | `repository-required` | `1` | `specify`, `build`, `show` | `[target] repository = "."` is set, but the project directory is not a Git repository. |
 | `base-not-sealed` | `1` | `specify`, `build` | `specify` or `build` found a project checkout (`repository = "."`) with no commit, which never starts a new target; or `build` found uncommitted changes outside `.emery/`. |
-| `verify-failed` | `1` | `build` | The verification changed a file the candidate tracks, or its verdict does not pass: a check failed or was skipped, or a record the assignment needs judged has no check, a kept one marked `(kept)`. The message names each, the candidate judged, and the tree left for inspection. |
+| `verify-failed` | `1` | `build` | The candidate copy lacks the exact staged pair, verification changed a tracked file, or the verdict has failed, skipped or missing checks. The message names the document, path or checks at issue, the candidate and its repository, and any copy left for inspection. |
 | `secret-detected` | `1` | `build` | Secret gate caught a credential filename or token pattern in what the build or the initialisation wrote, or in a document of the proposed pair. Nothing is committed. |
 | `spec-rewritten` | `1` | `build` | What the build or the initialisation wrote touches root-level `spec/`. |
 | `spec-not-generated` | `2` | `show` | The target is new: its repository is absent or has no commit. The message names a proposal staged for it. |
@@ -216,7 +216,7 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | `covered` | `string[]` | Always | The record IDs the build reported satisfied. A report is never a verdict. |
 | `uncovered` | `string[]` | Optional | The assignment's record IDs the build did not report satisfied. |
 | `written` | `string[]` | Always | The paths the build changed, read from the tree rather than the report, sorted. The proposed pair is not among them. |
-| `candidate` | `string` | Always | The candidate commit the verification judged: the build's changes and the proposed pair over the base. No branch names it and nothing publishes it yet; a new target's is discarded with its throwaway repository. |
+| `candidate` | `string` | Always | The candidate commit the verification judged. No target branch names it; a new target's is discarded with its throwaway repository. |
 | `checks` | `Check[]` | Always | Every check the verification reported, each passed: `{ name, obligation, scenario, command, status, output }`, `scenario` (1-based) omitted for a check of a record as a whole. |
 
 ---

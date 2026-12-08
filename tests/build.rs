@@ -469,6 +469,40 @@ async fn candidate_committed() {
     );
 }
 
+#[tokio::test]
+async fn build_copy_removal_fails_after_commit() {
+    let (provider, _) = order_export().await;
+    committing(&provider, TREE);
+    provider
+        .vcs
+        .removes
+        .script(TREE, Err(omnia_wasi_vcs::Error::Other("cannot remove copy".into())));
+
+    let envelope =
+        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 3, "server_error").await;
+    assert_text(&envelope, "message", "cannot remove copy");
+    assert_text(&envelope, "message", &format!("candidate `{CANDIDATE}` in repository `.`"));
+    assert_text(&envelope, "message", &format!("left for inspection at `{TREE}`"));
+    assert!(provider.files.stands(TREE));
+    assert_eq!(provider.target.verifies(), []);
+}
+
+#[tokio::test]
+async fn verification_copy_claim_fails_after_commit() {
+    let (provider, _) = order_export().await;
+    committing(&provider, TREE);
+    provider.vcs.adds.script(TREE, Ok(()));
+    provider.vcs.adds.script(TREE, Err(omnia_wasi_vcs::Error::Other("cannot claim copy".into())));
+
+    let envelope =
+        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 3, "server_error").await;
+    assert_text(&envelope, "message", "cannot claim copy");
+    assert_text(&envelope, "message", &format!("candidate `{CANDIDATE}` in repository `.`"));
+    assert!(!envelope["message"].as_str().expect("message").contains("left for inspection"));
+    assert!(!provider.files.stands(TREE));
+    assert_eq!(provider.target.verifies(), []);
+}
+
 // On a target's first build, the kept permission rule is judged on the
 // candidate like any change: a broken one fails the verdict even when every
 // change passes, the line naming it kept, and no result branch is created.
@@ -533,7 +567,9 @@ async fn verify_wrote() {
     assert_text(
         &envelope,
         "message",
-        &format!("the tree is left for inspection at `{TREE}`, on candidate `{CANDIDATE}`"),
+        &format!(
+            "the tree is left for inspection at `{TREE}`\n\ncandidate `{CANDIDATE}` in repository `.`"
+        ),
     );
     assert_text(&envelope, "hint", ".emery/vcs/worktrees/");
     // the build's tree, once committed, and never the candidate's copy
@@ -546,7 +582,11 @@ async fn verify_wrote() {
 // tree is left. A failed verdict ends the run: nothing is built again.
 #[tokio::test]
 async fn verify_failed() {
-    let (provider, id) = order_export().await;
+    let provider = holding(PAIR_SPEC, PAIR_DESIGN);
+    // The candidate left for inspection must carry the bytes identified by
+    // the proposal even when reserializing its pair would spell them differently.
+    let spec = [PROPOSED_SPEC, b"\n"].concat();
+    let id = stage(&provider.storage, TARGET, Some(HEAD), None, &spec, PROPOSED_DESIGN).await;
     committing(&provider, TREE);
     provider.target.verdict(Ok(Verdict {
         checks: vec![
@@ -566,13 +606,16 @@ async fn verify_failed() {
         "- `REQ-002` scenario 1 has no check".to_owned(),
         "- `REQ-002` scenario 3 has no check".to_owned(),
         "- `ADR-001` has no check".to_owned(),
-        format!("the tree is left for inspection at `{TREE}`, on candidate `{CANDIDATE}`"),
+        format!(
+            "the tree is left for inspection at `{TREE}`\n\ncandidate `{CANDIDATE}` in repository `.`"
+        ),
     ] {
         assert_text(&envelope, "message", &line);
     }
     assert_eq!(provider.target.calls().len(), 1, "one build");
     assert_eq!(provider.target.verifies().len(), 1, "one verification");
     assert_eq!(calls_with(&provider, "commit ").len(), 1, "one candidate");
+    assert_eq!(provider.files.read_at(TREE, "spec/spec.json"), spec);
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
     // the build's tree goes once committed; the candidate's copy stays
     provider.vcs.assert_subsequence(
