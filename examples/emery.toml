@@ -24,9 +24,10 @@
 # repository, from its sealed head; omitted, a repository the engine creates
 # under that name and keeps. The target's one result branch, `emery/<name>`,
 # stands in that repository. `specify` proposes over the current grammar 11
-# pair, or starts empty for a new managed target. `build` builds and
-# verifies that proposal in a working copy of its own; it commits nothing,
-# moves no branch, and pushes nothing.
+# pair, or starts empty for a new managed target. `build` builds that
+# proposal in a working copy of its own, commits it as a private candidate
+# no branch names, and verifies a clean copy of that commit; it moves no
+# branch and pushes nothing.
 #
 # The `emery` namespace is fetched from augentic.io; any other namespace is
 # put in the store by hand, `wkg get <reference> -o ~/.emery/adapters/` or a

@@ -7,8 +7,9 @@
 //! - [`Task::Init`] scaffolds the layout's initial files without a model turn.
 //! - [`Task::Build`] runs [`build`] to implement one [`Assignment`] and return
 //!   a validated [`Report`].
-//! - [`Task::Verify`] runs [`verify`] to check the tree the build left,
-//!   without changing it, and return a validated [`Verdict`].
+//! - [`Task::Verify`] runs [`verify`] to check a clean copy of the candidate
+//!   commit the engine made of the build, without changing it, and return a
+//!   validated [`Verdict`].
 //!
 //! # Examples
 //!
@@ -469,10 +470,10 @@ pub struct VerifyContext {
     pub adapter_id: String,
     /// The [`Assignment`] the build was held to, which the checks judge.
     pub assignment: Assignment,
-    /// The deployment-local path of the tree the build left, which the turn
-    /// lends to the model for its checks to run in. The turn carries no tool
-    /// that writes it, and the engine refuses a verdict over a tree the turn
-    /// changed.
+    /// The deployment-local path of a clean copy of the candidate commit the
+    /// engine made of the build, which the turn lends to the model for its
+    /// checks to run in. The turn carries no tool that writes it, and the
+    /// engine refuses a verdict over a tree the turn changed.
     pub workspace: String,
     /// What the model's worker reaches beyond the tree, the adapter's
     /// [`Metadata::grants`].
@@ -515,8 +516,8 @@ pub enum Task {
     Init(InitContext),
     /// Implement the assignment in the tree, through [`build`](fn@build).
     Build(BuildContext),
-    /// Run the checks the assignment needs over the tree the build left,
-    /// without changing it, through [`verify`](fn@verify).
+    /// Run the checks the assignment needs over a clean copy of the
+    /// candidate commit, without changing it, through [`verify`](fn@verify).
     Verify(VerifyContext),
 }
 
@@ -932,18 +933,18 @@ impl Display for VerifyBrief<'_> {
         write!(
             f,
             "Verify proposal `{proposal}`, bound to adapter `{adapter}`.\n\n\
-             `$WORKSPACE` is the tree the build left, lent with the shell for the checks to run \
-             in. {base} You cannot change it: this call has no tool that writes it, and the \
-             engine refuses the verdict when any file the build left, or any file the commit \
-             tracks, differs after this turn. What the checks write beyond those, such as build \
-             output, is discarded with the tree. A needed repair is not yours to make: report \
-             the check as failed.\n\n\
+             `$WORKSPACE` is a clean copy of the candidate commit, lent with the shell for the \
+             checks to run in. {base} You cannot change it: this call has no tool that writes \
+             it, and the engine refuses the verdict when any file the commit tracks differs \
+             after this turn. What the checks write beyond those, such as build output, is \
+             discarded with the tree. A needed repair is not yours to make: report the check as \
+             failed.\n\n\
              Run the checks the prompt names, and probe each record below as its scenarios \
              state it. {}\n\n",
             assignment::judged(assignment),
             proposal = assignment.proposal,
             adapter = self.adapter_id,
-            base = assignment::base(assignment),
+            base = assignment::candidate(assignment),
         )?;
         write!(f, "{}\n\n", assignment::work(assignment))?;
         f.write_str(

@@ -20,6 +20,7 @@ pub struct Files {
     before_revision: Arc<Mutex<BytesSnapshot>>,
     before_project: Arc<Mutex<BytesSnapshot>>,
     preserved: Arc<Mutex<Preserved>>,
+    committed: Arc<Mutex<BTreeMap<String, BytesSnapshot>>>,
 }
 
 impl Files {
@@ -120,10 +121,22 @@ impl Files {
         std::fs::write(file, content).expect("write working copy file");
     }
 
-    pub fn replant(&self, at: &str) {
-        let Some(paths) = self.preserved.lock().expect("preserved").get(at).cloned() else {
-            return;
-        };
+    pub fn commit(&self, at: &str, revision: &str) {
+        let root = self.resolve(at, "");
+        let mut snapshot = BytesSnapshot::new();
+        walk_snapshot(&root, &root, &mut snapshot);
+        self.committed.lock().expect("committed").insert(revision.to_owned(), snapshot);
+    }
+
+    pub fn checkout(&self, at: &str, revision: &str) {
+        let paths = self
+            .committed
+            .lock()
+            .expect("committed")
+            .get(revision)
+            .cloned()
+            .or_else(|| self.preserved.lock().expect("preserved").get(at).cloned());
+        let Some(paths) = paths else { return };
         self.ensure_working_copy(at);
         for (path, content) in paths {
             let file = self.resolve(at, &path);

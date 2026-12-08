@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
-use emery_engine::build::{BuildInput, BuildOutput, build};
+use emery_engine::build::{BuildInput, BuildOutput, STAGED_LEAK, build};
 use emery_engine::is_retryable;
 use emery_engine::show::{Artifact, PROPOSAL_BASE, ShowInput, ShowOutput, show};
 use emery_engine::specify::{SpecifyInput, SpecifyOutput, specify};
@@ -231,14 +231,16 @@ const BUILD_DESC: &str = "Build the proposal staged for a target through a targe
     that the adapter first initialises, and only a repository Emery keeps starts one. \
     After each task the tree must stand on the commit it was cut at. What the build \
     changed may not touch `spec/` (`spec-rewritten`) or carry a credential \
-    (`secret-detected`). The adapter then verifies the same tree without \
-    changing it, reporting one result per check. Emery refuses a verification that \
-    changed a file the build left or a file the base tracks, and passes it only when no \
+    (`secret-detected`). Emery then writes the proposed pair beside it and commits both as \
+    a private candidate. Emery checks the staged pair in a clean copy, and the adapter verifies \
+    that copy without changing it, reporting one result per check. Emery refuses a \
+    verification that changed a file the candidate tracks, and passes it only when no \
     check failed or was skipped and every record the change list needs judged has a \
-    check (`verify-failed`). A build or a verification that fails upstream or runs out of \
-    the model's time is put once more. Nothing is committed, the result branch does not \
-    move, and the checkout is never touched; the tree is removed once verification \
-    passes, and left for inspection, named, when anything fails. The adapter is an exact \
+    check (`verify-failed`); a later run builds a fresh candidate. A build or a \
+    verification that fails upstream or runs out of the model's time is put once more in a fresh tree. \
+    The result branch does not move and the checkout is never touched; the trees are \
+    removed once verification passes. An error after commit names the candidate, its repository, \
+    and any copy left for inspection. The adapter is an exact \
     package reference, `namespace:name@version`, read from the store `~/.emery/adapters` and \
     fetched through the `emery` namespace's registry when the store lacks it, as for \
     `specify`.";
@@ -432,6 +434,9 @@ impl Invoked {
             }
             "verify-failed" => {
                 "inspect the tree the message names under `.emery/vcs/worktrees/`, then re-run `emery build`; a needed repair is the build's to make, never the verification's"
+            }
+            "secret-detected" if error.description().contains(STAGED_LEAK) => {
+                "the credential came from the sources into the proposal; remove it from them, run `emery specify` again, then `emery build`"
             }
             "secret-detected" => {
                 "inspect the tree the message names under `.emery/vcs/worktrees/`, keep the credential out of what the build writes or of the sources, and re-run"

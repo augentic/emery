@@ -17,7 +17,7 @@ This directory contains [`emery.wit`](emery.wit), the WebAssembly Interface Type
   - `run(id, workspace, task) -> result<outcome, error>`: Executes one `task` in the `workspace` directory and returns the matching `outcome`:
     - `init` → `initialised`: Deterministically scaffolds missing project layout files before a new target's first build.
     - `build(assignment)` → `built(report)`: Implements an `assignment` — the proposal and its `base` commit, each `operation` (`add` of a record by ID, or `change` or `retire` carrying the record as the base holds it), the `keep` IDs a first build keeps standing (each kept requirement judged too), and the proposed `requirements` and `decisions` whole — and reports the `covered` record IDs and `written` file paths. It never writes `spec/`.
-    - `verify(assignment)` → `verified(verdict)`: Runs the checks the assignment needs over the tree the build left, without changing it, and returns one `check` per check (`obligation`, optional 1-based `scenario`, `command`, `status` of `passed`, `failed`, or `skipped`, and `output`). The verdict carries no pass of its own: the engine decides it from the checks.
+    - `verify(assignment)` → `verified(verdict)`: Runs the checks the assignment needs over a clean copy of the candidate commit the engine made of the build — its changes and the proposed pair under `spec/` — without changing it, and returns one `check` per check (`obligation`, optional 1-based `scenario`, `command`, `status` of `passed`, `failed`, or `skipped`, and `output`). The verdict carries no pass of its own: the engine decides it from the checks.
 
 ### Shared binding generation
 

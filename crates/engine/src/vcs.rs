@@ -751,11 +751,7 @@ impl WorkingCopy {
     ///
     /// Returns [`omnia_sdk::ErrorKind::ServerError`] when the capability fails.
     pub async fn commit(&self, message: &str) -> Result<Option<String>, Error> {
-        self.open()
-            .await?
-            .commit(message.to_owned())
-            .await
-            .map_err(|error| self.subject().refusal(error))
+        commit(&self.at, message).await
     }
 
     /// Removes the working copy and everything it holds.
@@ -841,6 +837,20 @@ fn give_up(at: &str) {
 pub async fn pending(at: &str) -> Result<Vec<Change>, Error> {
     let subject = Subject::WorkingCopy(at);
     subject.open(at).await?.status_all().await.map_err(|error| subject.refusal(error))
+}
+
+/// Seals every pending change of the tree at `at`, a working copy or a repository's own checkout, as one commit under `message`.
+///
+/// The tree then sits on the new commit. A detached working copy moves no
+/// branch. A new repository's own checkout advances its initial branch.
+/// `None` when nothing is pending.
+///
+/// # Errors
+///
+/// Returns [`omnia_sdk::ErrorKind::ServerError`] when the capability fails.
+pub async fn commit(at: &str, message: &str) -> Result<Option<String>, Error> {
+    let subject = Subject::WorkingCopy(at);
+    subject.open(at).await?.commit(message.to_owned()).await.map_err(|error| subject.refusal(error))
 }
 
 /// The commit the tree at `at` sits on; `None` while its repository has no commit.

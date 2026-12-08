@@ -255,8 +255,9 @@ interface target {
   record assignment {
     /// The proposal's id.
     proposal: string,
-    /// The commit the proposal was drafted over, which the lent tree
-    /// sits on; absent for a new target.
+    /// The commit the proposal was drafted over, which a build's lent
+    /// tree sits on; absent for a new target. A verification's tree sits
+    /// on the candidate commit the engine made over it.
     base: option<string>,
     /// What the proposal adds, changes, or retires: requirements, then
     /// decisions, each in id order.
@@ -325,8 +326,9 @@ interface target {
     /// Implement the assignment in the tree: code and tests, never
     /// `spec/`.
     build(assignment),
-    /// Run the checks the assignment needs over the tree the build left,
-    /// without changing it, and answer one result per check.
+    /// Run the checks the assignment needs over a clean copy of the
+    /// candidate commit the engine made of the build, without changing
+    /// it, and answer one result per check.
     verify(assignment),
   }
 

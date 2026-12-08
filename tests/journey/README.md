@@ -18,6 +18,11 @@ Only the **current** handler, tests and pair seed the target. Change inputs go i
 
 Start with **no result ref**. The existing grammar 11 pair is a valid base for staging (#419); first-use verification must judge the entire proposed pair against the candidate, including the untouched permission requirement. Do not seed a branch to simulate adoption.
 
-A1 and A2 assert #421's change list. A run today stops at A3: `build` does not yet read a grammar 11 pair.
+A1 and A2 assert #421's change list. The [first experiment](../../design/0001-amendment-first-builds.md#first-experiment-does-the-reviewed-amendment-determine-the-verified-code) runs before A3's publication:
 
-Translate the scripted answers in `changes/` to #420's turns without adding content; #422 owns the scripted target contract. For the [first experiment](../../design/0001-amendment-first-builds.md#first-experiment-does-the-reviewed-amendment-determine-the-verified-code), reuse the seed and HTTP assertions against #423's exact private commit, once with CSV deliberately left live and once with the correct change. Repeat with the real first-party adapter. This is not a pass of A3, which requires publication. Keep the full journey's publication, retry and result assertions intact for #424–#425; only then remove the exclusion in `.config/nextest.toml`.
+- **A3a: CSV left live.** The controlled builder writes `build/exports-csv-live.mjs`, which adds the count but keeps the CSV route. Every scripted check passes except CSV retirement (`REQ-001`); the journey checks that this is the only reason for refusal. The HTTP probe of the named candidate shows CSV still answering while JSON counts and denial hold. No ref moves.
+- **A3: the corrected candidate.** The candidate the receipt names is checked as a result would be — the diff from the seed, both documents against the oracle, the committed tests, and the HTTP probe — before anything publishes it.
+
+Each candidate and its outcomes are printed. A run today stops at A3's publication check, which #424 makes pass; the published commit must then be that candidate.
+
+Translate the scripted answers in `changes/` to #420's turns without adding content; #422 owns the scripted target contract. Repeat the first experiment with the real first-party adapter (augentic/emery-adapters#225). Keep the full journey's publication, retry and result assertions intact for #424–#425; only then remove the exclusion in `.config/nextest.toml`.

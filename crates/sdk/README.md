@@ -69,7 +69,7 @@ Pure string and path helpers (`kebab`, `words`, `unique`, `push_unique`, and `su
 
 ## Target adapters (`target::TargetAdapter`)
 
-A target adapter initializes a new target's layout, implements each proposal's assignment as code, and verifies the tree the build left without changing it.
+A target adapter initializes a new target's layout, implements each proposal's assignment as code, and verifies a clean copy of the candidate commit the engine made of it without changing it.
 
 Implement `target::TargetAdapter` on a unit struct, embed `build.md` and `verify.md` in `PROSE`, and export the component with `export_target!`:
 
@@ -130,7 +130,7 @@ emery_sdk::export_target!(Adapter);
 
 - **`Task::Init(InitContext)` → `Outcome::Initialised`:** Runs once before a new target's first build. The adapter scaffolds missing seed files deterministically in Rust (using `create_new` so existing files are preserved) with no model turn.
 - **`Task::Build(BuildContext)` → `Outcome::Built(Report)`:** Runs one gated model turn via `target::build(&ctx, PROSE, check)` under `build.md`. The model receives the `Assignment` — each requirement or decision the proposal adds, changes, or retires, with the old record for a change or a retirement, the records a first build keeps, and the proposed pair as reference — and writes code using the `write_files` and `edit_files` tools, never under `spec/`. Both the SDK report gate and the adapter's `check` closure validate the candidate `Report` and workspace before the turn finishes. A report is never a verdict.
-- **`Task::Verify(VerifyContext)` → `Outcome::Verified(Verdict)`:** Runs one gated model turn via `target::verify(&ctx, PROSE, check)` under `verify.md`. The turn is lent the tree the build left with the shell and the reference tools alone, so the model runs the checks without changing the tree, and answers one `Check` per check, naming the record and scenario it judges. The turn corrects only a malformed result; `check` then reads the accepted verdict once, and any finding it answers refuses the call rather than reaching the model. The engine refuses a verdict over a tree the verification changed, and decides it with `Verdict::unmet`: a failed or skipped check, or a record the assignment needs judged that no check judges, fails it.
+- **`Task::Verify(VerifyContext)` → `Outcome::Verified(Verdict)`:** Runs one gated model turn via `target::verify(&ctx, PROSE, check)` under `verify.md`. The turn is lent a clean copy of the candidate commit — the build's changes and the proposed pair — with the shell and the reference tools alone, so the model runs the checks without changing the tree, and answers one `Check` per check, naming the record and scenario it judges. The turn corrects only a malformed result; `check` then reads the accepted verdict once, and any finding it answers refuses the call rather than reaching the model. The engine refuses a verdict over a tree the verification changed, and decides it with `Verdict::unmet`: a failed or skipped check, or a record the assignment needs judged that no check judges, fails it.
 
 ### Scaffolding and guarded markers (`Scaffold`)
 

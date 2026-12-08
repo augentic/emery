@@ -7,8 +7,9 @@ This page explains how `emery build` turns the proposal [`emery specify`](../ref
 - [From proposal to assignment](#from-proposal-to-assignment)
   - [Operations carry the old record](#operations-carry-the-old-record)
   - [Kept records on first use](#kept-records-on-first-use)
-- [One tree, two turns](#one-tree-two-turns)
+- [Build, commit, then verify the commit](#build-commit-then-verify-the-commit)
   - [Where the build runs](#where-the-build-runs)
+  - [The candidate](#the-candidate)
   - [Why the verification cannot change the tree](#why-the-verification-cannot-change-the-tree)
 - [Who decides the verdict](#who-decides-the-verdict)
 - [What a build does not do yet](#what-a-build-does-not-do-yet)
@@ -36,9 +37,9 @@ The first build of a target that already holds a pair has never been verified ag
 
 ---
 
-## One tree, two turns
+## Build, commit, then verify the commit
 
-A build puts two tasks to the adapter in one tree: `build(assignment)`, then `verify(assignment)`.
+A build puts two tasks to the adapter: `build(assignment)`, then `verify(assignment)`. Between them Emery commits what the build left, with the proposed pair, as a private **candidate**, and the verification judges a clean copy of that exact commit.
 
 ### Where the build runs
 
@@ -50,23 +51,38 @@ A new target has no commit to cut a working copy at. Its build runs in a throwaw
 
 What the build changed is read as Git's pending changes against the commit the tree was cut at. So after every task the engine checks that the tree still stands on that commit, or on none for a throwaway repository. An adapter whose shell made or moved commits there is refused before its changes are read against another commit.
 
-Before anything is verified, what the build changed is held to two gates: nothing under `spec/`, which only the engine writes (`spec-rewritten`), and no credential (`secret-detected`).
+Before anything is committed, what the build changed is held to two gates: nothing under `spec/`, which only the engine writes (`spec-rewritten`), and no credential (`secret-detected`).
+
+### The candidate
+
+Once the build's changes pass the gates, Emery writes the proposed `spec/spec.json` and `spec/design.json` beside them, byte for byte as staged, and holds the two documents to the secret gate too, since source text reaches them. The staged documents are already checked before any adapter loads, so a credential in the proposal is refused without spending a build; the check after writing them is a safety net. Building again refuses the same documents, so the fix is in the sources and a new `emery specify`. It then commits everything pending as one commit, `Build proposal <id>`, whose parent is the proposal's base. That commit is the candidate:
+
+- No branch of the target repository moves. The operator's checkout is never touched.
+- For an existing target, its objects land in that repository (the operator's own for `repository = "."`). No branch points to the candidate, so Git can eventually prune it.
+- A file Git ignores is no part of it. Build output the build left beside its code is not carried, so a check cannot pass on a file no commit would hold.
+- A new target's candidate is the first commit of its throwaway repository, and is discarded with it after a successful run.
+
+Each verification attempt gets a fresh working copy of the same commit. Before lending it, Emery compares `spec/spec.json` and `spec/design.json` in that copy with the staged documents, byte for byte. If either is missing or differs, the adapter never runs. In particular, a new target's Git ignore rules cannot silently drop its pair. This checks the files as checked out; the version-control capability does not expose raw Git blobs.
+
+If verification times out or fails upstream, Emery removes the attempt's copy before trying once more. Ignored caches and untracked test output from the first attempt do not reach the second. Neither attempt rebuilds or commits anything.
+
+A failed verdict ends the run. Running `emery build` again builds a fresh candidate from the same base, so every candidate is a child of the base and a verdict applies only to the commit it judged.
 
 ### Why the verification cannot change the tree
 
 A verifier that can repair what it judges can make any tree pass. So the verification turn carries no tool that writes the tree, and the engine checks the tree itself rather than trusting the turn:
 
-- Before the verification, the engine records each path the build changed, what Git reports of it, and what stands there: a file or a symbolic link, and a digest of its bytes.
-- Afterwards, any difference at one of those paths — its bytes, a file swapped for a link, the path back as the base held it — or a newly changed file the base tracks refuses the verdict, whatever it said (`verify-failed`).
+- The verification starts from a clean copy of the candidate, with nothing pending.
+- Afterwards, any change Git reports to a path the candidate tracks — its bytes, a file swapped for a link, its mode, its removal — refuses the verdict, whatever it said (`verify-failed`).
 - A new file the checks wrote — build output, coverage reports — is their own output. It is never read, and is discarded with the tree.
-- A file Git ignores is no part of what a commit would carry, so neither the build's nor the verification's ignored files are compared.
+- A file Git ignores is no part of what a commit would carry, so the verification's ignored files are not compared.
 
 A needed repair is the build's to make. A verification that finds one reports the check as failed.
 
 Two gaps remain, both needing the model backend or the version-control capability:
 
 - A file edited and restored within the same verification turn is not detected. Closing it needs a read-only shell, recorded as hardening for publication.
-- A file's mode is not read: the engine runs as a WebAssembly guest, whose filesystem shows no permission bits. A mode change to a file the base tracks is caught, since Git reports it as a change. A mode change to a file the build added or changed, with its bytes left alone, is not.
+- A file's mode is not read: the engine runs as a WebAssembly guest, whose filesystem shows no permission bits. A mode change during the verification is caught, since Git reports it against the candidate. The mode a build gives a file is committed as Git sees it.
 
 ---
 
@@ -89,7 +105,7 @@ The check results are still the adapter's own report. Results Emery observes its
 
 ## What a build does not do yet
 
-A passing build commits nothing and moves no branch. Its tree is removed; a failing build leaves its tree for inspection. Committing the verified result as a private candidate, and publishing it onto the result branch, are the follow-up issues #423 and #424.
+A passing build moves no branch. Its candidate is named in the output, and its trees are removed; a failing build leaves the candidate's copy for inspection, named with the candidate. Publishing the verified candidate onto the result branch is the follow-up issue #424.
 
 ---
 

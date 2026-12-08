@@ -44,7 +44,7 @@ A grammar 10 specification bundle of three JSON documents (`spec.json`, `design.
 
 ### Proposal
 
-The next pair [`emery specify`](reference/cli/specify.md) proposes for a target: both documents whole, staged under `.emery/storage/` outside the target's repository and bound to the target and the commit they were drafted over. Each target has one slot; a run clears the target's earlier proposal before it reads any source, so only the latest run's proposal is ever ready. Its ID is a SHA-256 over the target, the base commit, and both documents. Its changes are derived, never stored: each requirement and decision it adds, changes, or retires against the pair at its base commit, matched by ID. A run whose sources change no record stages nothing. Review it with [`emery show amendment`](reference/cli/show.md#reviewing-a-proposal-emery-show-amendment), and build and verify it with [`emery build`](reference/cli/build.md). Nothing commits it yet.
+The next pair [`emery specify`](reference/cli/specify.md) proposes for a target: both documents whole, staged under `.emery/storage/` outside the target's repository and bound to the target and the commit they were drafted over. Each target has one slot; a run clears the target's earlier proposal before it reads any source, so only the latest run's proposal is ever ready. Its ID is a SHA-256 over the target, the base commit, and both documents. Its changes are derived, never stored: each requirement and decision it adds, changes, or retires against the pair at its base commit, matched by ID. A run whose sources change no record stages nothing. Review it with [`emery show amendment`](reference/cli/show.md#reviewing-a-proposal-emery-show-amendment), and build and verify it with [`emery build`](reference/cli/build.md), which commits it with the code without publishing the candidate or moving a target branch.
 
 ### Result branch
 
@@ -108,7 +108,7 @@ Sandboxed WebAssembly (Wasm) components compiled against the `emery:adapter` WIT
 - **Target adapter:** Implements the `target-adapter` world (`metadata` + `run`). It declares worker sandbox grants, and executes three task kinds against a Git working tree:
   - `init`: Scaffolds missing project layout files deterministically without calling the language model, before a new target's first build.
   - `build(assignment)`: Implements an [assignment](#assignment) in the tree, never under `spec/`.
-  - `verify(assignment)`: Runs the checks the assignment needs over the tree the build left, without changing it, and returns a [verdict](#verdict).
+  - `verify(assignment)`: Runs the checks the assignment needs over a clean copy of the candidate commit Emery made of the build and the proposed pair, without changing it, and returns a [verdict](#verdict).
 
 Adapters are loaded from `~/.emery/adapters/` under a strict W^X (Write XOR Execute) boundary: the project directory is writable by the engine and build workers, while the adapter store is read-only and unreachable by guests. See [Adapters](reference/adapters.md).
 
@@ -118,7 +118,7 @@ What a build and its verification are held to: the [proposal](#proposal)'s chang
 
 ### Verdict
 
-What a verification answers: one check per check it ran or skipped, each naming the record — and, for a requirement, the 1-based scenario — it judges, the command, and how it ended (`passed`, `failed`, or `skipped`). It carries no pass of its own. Emery passes it only when no check failed or was skipped, every scenario of an added or changed requirement, every retired requirement, every added or changed decision, and every kept requirement has a check, and the verification left the tree as it found it.
+What a verification answers: one check per check it ran or skipped, each naming the record — and, for a requirement, the 1-based scenario — it judges, the command, and how it ended (`passed`, `failed`, or `skipped`). It carries no pass of its own. Emery passes it only when no check failed or was skipped, every scenario of an added or changed requirement, every retired requirement, every added or changed decision, and every kept requirement has a check, and the verification changed no file the candidate it judged tracks.
 
 ### Seam
 

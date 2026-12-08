@@ -79,6 +79,8 @@ pub enum ReportScript {
 pub enum VerdictScript {
     /// Passing or failing verdict.
     Ok(Verdict),
+    /// A complete verdict with only this assigned check replaced.
+    FailCheck(Check),
     /// Classified failure.
     Err(ScriptError),
 }
@@ -286,6 +288,25 @@ impl TargetScriptState {
                     .unwrap_or_else(|| VerdictScript::Ok(passing(assignment)));
                 match outcome {
                     VerdictScript::Ok(verdict) => Ok(Outcome::Verified(verdict)),
+                    VerdictScript::FailCheck(failure) => {
+                        let mut verdict = passing(assignment);
+                        let check = verdict
+                            .checks
+                            .iter_mut()
+                            .find(|check| {
+                                check.obligation == failure.obligation
+                                    && check.scenario == failure.scenario
+                            })
+                            .ok_or_else(|| {
+                                omnia_sdk::server_error!(
+                                    "no scripted check for `{}` scenario {:?}",
+                                    failure.obligation,
+                                    failure.scenario
+                                )
+                            })?;
+                        *check = failure;
+                        Ok(Outcome::Verified(verdict))
+                    }
                     VerdictScript::Err(err) => Err(err.into()),
                 }
             }

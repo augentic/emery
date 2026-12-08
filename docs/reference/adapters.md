@@ -107,7 +107,7 @@ Used by [`emery build`](cli/build.md):
 | `metadata() -> TargetMetadata` | Returns the adapter's `emery-version` compatibility pin. |
 | `run(..., Task::Init)` | Runs once before a new target's first build, in the throwaway repository the build runs in. Deterministically scaffolds missing project layout files with `create_new` (no model turn) and returns `Outcome::Initialised`. |
 | `run(..., Task::Build(Assignment))` | Runs in a tree the build claims under `.emery/vcs/worktrees/`: a working copy cut at the proposal's base, or a throwaway repository for a new target. The `Assignment` carries each requirement and decision the proposal adds, changes, or retires — the old record beside each change and retirement — the records a first build keeps, and the proposed pair whole. Implements the assignment, never under `spec/`, and returns `Outcome::Built(Report)` (`covered` record IDs and `written` file paths). |
-| `run(..., Task::Verify(Assignment))` | Runs over the same tree, which it may not change. Runs the checks the assignment needs and returns `Outcome::Verified(Verdict)`: one `check` per check, naming the record and scenario it judges and how it ended (`passed`, `failed`, or `skipped`). The engine decides whether it passes. |
+| `run(..., Task::Verify(Assignment))` | Runs over a clean working copy of the candidate commit the engine made of the build and the proposed pair, which it may not change. Runs the checks the assignment needs and returns `Outcome::Verified(Verdict)`: one `check` per check, naming the record and scenario it judges and how it ended (`passed`, `failed`, or `skipped`). The engine decides whether it passes. |
 
 ---
 

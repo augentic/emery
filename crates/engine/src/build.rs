@@ -1,12 +1,14 @@
-//! Builds the proposal staged for a target through a target adapter, and verifies the tree the build leaves without changing it.
+//! Builds the proposal staged for a target through a target adapter, commits it as a private candidate, and verifies a clean copy of that commit.
 //!
 //! [`build`] reads what is current for the target and the proposal staged
 //! for it, derives the assignment from the two, and puts it to the adapter
-//! twice in one tree: a build, then a verification that may not change what
-//! it judges. The engine derives the verdict from the verification's check
-//! results. Nothing is committed and the result branch does not move: the
-//! tree is removed once the verification passes, and left for inspection
-//! when anything fails.
+//! twice: a build, then a verification that may not change what it judges.
+//! Between the two, the engine writes the proposed pair beside what the
+//! build left and commits both as the candidate, without moving a target branch.
+//! The verification runs in a clean working copy of that commit, and the
+//! engine derives the verdict from its check results. The result branch
+//! does not move: the trees are removed once the verification passes, and
+//! left for inspection when anything fails.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,12 +24,12 @@ use sha2::{Digest as _, Sha256};
 use crate::adapter::{self, AdapterRef, Loaded};
 use crate::current::Current;
 use crate::files::{self, EntryKind};
-use crate::pair::{Changes, Pair, Summary};
+use crate::pair::{Changes, Companion, Pair, Summary};
 use crate::store::{self, Proposal};
 use crate::vcs::{Bootstrap, BuildRepo, WorkingCopy};
 use crate::{RETRIES, is_retryable, secrets, vcs};
 
-/// Builds the proposal staged for the target `input` names, and verifies the tree the build leaves.
+/// Builds the proposal staged for the target `input` names, commits it as a private candidate, and verifies a clean copy of that commit.
 ///
 /// What is current for the target is the tip of its result branch
 /// `emery/<target>` where the branch exists, else the commit the repository
@@ -44,20 +46,26 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 /// commit to cut one at, a throwaway repository the adapter first
 /// initialises. After each task the tree must still stand on the commit it
 /// was cut at, or on none for a throwaway repository. What the build
-/// changed is held to the seal gates. The verification then runs in the
-/// same tree. A verification that changes a file the build left, by its
-/// bytes or by whether a file or a link stands there, or a file the base
-/// tracks, is refused; a new file it writes is its checks' own output, and
-/// an ignored file is no part of what a commit carries. The verdict passes only
-/// when no check failed or was skipped and every record the assignment
+/// changed is held to the seal gates. The engine then writes the proposed
+/// pair under `spec/`, holds it to the secret gate, and commits everything
+/// pending as the candidate, a commit whose parent is the base and which no
+/// branch names; a new target's candidate is the first commit of its
+/// throwaway repository.
+///
+/// Each verification attempt runs in a fresh working copy of the candidate.
+/// Both documents must match the staged pair before the copy is lent.
+/// A verification that changes a tracked file's contents or replaces it with
+/// a link is refused; a new file it writes is its checks' own output, and an
+/// ignored file is no part of what a commit carries. The verdict passes
+/// only when no check failed or was skipped and every record the assignment
 /// needs judged has a check
-/// ([`Verdict::unmet`](emery_adapter::target::Verdict::unmet)).
+/// ([`Verdict::unmet`](emery_adapter::target::Verdict::unmet)). A failed
+/// verdict ends the run: a later run builds a fresh candidate from the base.
 ///
 /// A build or a verification that fails upstream or runs out of the
-/// backend's time is put once more: a build in a fresh tree, a verification
-/// over the same one. Nothing is committed, the result branch does not
-/// move, and the checkout is never touched. A failure after the tree is
-/// claimed leaves it for inspection, its path named.
+/// backend's time is put once more: a build from the base, a verification
+/// from the same candidate. The result branch does not move and the checkout is
+/// never touched. A post-commit error names the candidate and its repository.
 ///
 /// # Errors
 ///
@@ -89,9 +97,12 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///     commit, since only a repository the engine keeps starts a new target;
 ///   - with code `spec-rewritten`, when a path the initialisation or the
 ///     build changed lies under `spec/`, each listed;
-///   - with code `secret-detected`, when such a path carries a credential,
-///     each listed with what it carries;
-///   - with code `verify-failed`, when the verification changed the tree it
+///   - with code `secret-detected`, when a document of the staged proposal
+///     carries a credential, before any adapter loads, its description
+///     holding [`STAGED_LEAK`]; or when such a path carries one; each
+///     listed with what it carries;
+///   - with code `verify-failed`, when the copy lacks the exact proposed pair,
+///     the verification changed the tree it
 ///     judged, naming each path, or its verdict does not pass, naming each
 ///     check that failed or was skipped and each record no check judged;
 ///   - the initialisation, when the adapter refuses the tree;
@@ -100,7 +111,8 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///   an outcome of another kind, a task moved the tree's head, a report
 ///   breaks the report gate, a verdict breaks
 ///   [`Verdict::findings`](emery_adapter::target::Verdict::findings), no tree
-///   can be claimed, or storage or version control fails.
+///   can be claimed, the candidate commits nothing, or storage or version
+///   control fails.
 /// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when the adapter, its acquisition, the
 ///   model, or the repository's remote fails upstream; a build or a
 ///   verification is put twice before it does.
@@ -120,6 +132,27 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     }
     if let Some(commit) = &current.commit {
         repo.base(commit).await?;
+    }
+
+    // the staged documents, which source text reaches, held to the secret
+    // gate before any adapter loads: no build can change them
+    let leaks: Vec<String> = proposal
+        .documents
+        .iter()
+        .filter_map(|(companion, body)| {
+            let path = format!("{SPECIFICATION}/{companion}");
+            secrets::carried_by(&path, body).map(|what| format!("- {path}: {what}"))
+        })
+        .collect();
+    if !leaks.is_empty() {
+        return Err(Error::bad_request(
+            "secret-detected",
+            format!(
+                "proposal `{}` {STAGED_LEAK}, so nothing was built:\n{}",
+                proposal.id,
+                leaks.join("\n")
+            ),
+        ));
     }
 
     let Loaded { id: adapter, .. } =
@@ -152,23 +185,22 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         "building"
     );
 
-    // the build, then the verification over the tree it left
+    // the build, the candidate it leaves, then the verification of a clean
+    // copy of that commit
     let run = Run {
         adapter: &adapter,
         target: &input.name,
         repo: &repo,
         assignment: &assignment,
+        documents: &proposal.documents,
     };
     let Built {
         tree,
         scaffolded,
         report,
     } = run.build().await?;
-    let (written, verdict) = match run.judge(&tree, &scaffolded).await {
-        Ok(judged) => judged,
-        Err(error) => return Err(tree.left(&error)),
-    };
-    tree.dispose().await?;
+    let (written, commit) = run.commit(&tree, &scaffolded).await.map_err(|e| tree.left(e))?;
+    let verdict = run.judge(tree, &commit).await?;
 
     let uncovered = report.uncovered(&assignment).into_iter().map(str::to_owned).collect();
     Ok(BuildOutput {
@@ -184,9 +216,17 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         covered: report.covered,
         uncovered,
         written,
+        candidate: commit,
         checks: verdict.checks,
     })
 }
+
+/// The words a `secret-detected` refusal holds when the staged proposal's own documents carry the credential.
+///
+/// [`build`] raises it before any adapter loads. Building again refuses
+/// the same documents, so a caller can key a recovery hint that sends the
+/// operator back to the sources and `specify`.
+pub const STAGED_LEAK: &str = "as staged carries a credential";
 
 /// The target a build runs through, and the repository it builds in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,17 +300,23 @@ pub struct BuildOutput {
     /// removed, and none the initialisation scaffolded that the build left
     /// as it was.
     pub written: Vec<String>,
+    /// The candidate commit the verification judged: the build's changes and
+    /// the proposed pair over the base, which no target branch names and nothing
+    /// publishes yet. A new target's is discarded with its throwaway
+    /// repository.
+    pub candidate: String,
     /// Every check the verification reported, each of which passed.
     pub checks: Vec<Check>,
 }
 
 // What one build shares: the adapter, the target the tree is claimed for,
-// the repository, and the assignment.
+// the repository, the assignment, and the proposed pair's documents.
 struct Run<'a> {
     adapter: &'a str,
     target: &'a str,
     repo: &'a BuildRepo,
     assignment: &'a Assignment,
+    documents: &'a [(Companion, Vec<u8>); 2],
 }
 
 // The tree one build claimed: a working copy cut at the proposal's base,
@@ -301,10 +347,8 @@ impl Tree {
     }
 
     // `error`, naming the tree it leaves for inspection.
-    fn left(&self, error: &Error) -> Error {
-        crate::describe(error, |description| {
-            format!("{description}\n\nthe tree is left for inspection at `{}`", self.path())
-        })
+    fn left(&self, error: Error) -> Error {
+        left_if_present(error, self.path())
     }
 }
 
@@ -334,7 +378,7 @@ impl Run<'_> {
                             scaffolded,
                             report,
                         }),
-                        Err(error) => Err(tree.left(&error)),
+                        Err(error) => Err(tree.left(error)),
                     };
                 }
                 Err(error) if attempt < RETRIES && is_retryable(&error) => {
@@ -345,7 +389,7 @@ impl Run<'_> {
                     );
                     tree.dispose().await?;
                 }
-                Err(error) => return Err(tree.left(&error)),
+                Err(error) => return Err(tree.left(error)),
             }
         }
     }
@@ -353,7 +397,7 @@ impl Run<'_> {
     // The report the build answered, from a tree still on the commit it was
     // cut at.
     async fn built(&self, tree: &Tree, task: &Task, outcome: Outcome) -> Result<Report, Error> {
-        self.unmoved(tree, "the build").await?;
+        self.unmoved(tree.path(), self.assignment.base.as_deref(), "the build").await?;
         let Outcome::Built(report) = outcome else {
             return Err(server_error!("`{}` answered {outcome} to {task}", self.adapter));
         };
@@ -369,36 +413,98 @@ impl Run<'_> {
         Ok(report)
     }
 
-    // What the build left, held to the seal gates and then verified: the
-    // paths it changed beside what the initialisation scaffolded, and the
-    // verdict.
-    async fn judge(
-        &self, tree: &Tree, scaffolded: &Snapshot,
-    ) -> Result<(Vec<String>, Verdict), Error> {
-        let pending = tree.pending().await?;
-        gated(tree.path(), "the build", &pending)?;
-        let left = Snapshot::take(tree.path(), &pending)?;
-        let written = scaffolded.differing(&left).map(str::to_owned).collect();
-        let verdict = self.verified(tree, &left).await?;
-        Ok((written, verdict))
+    // A bootstrap repository holds the only copy of its candidate. Keep it
+    // until all verification copies have been removed and the verdict passes.
+    async fn judge(&self, tree: Tree, commit: &str) -> Result<Verdict, Error> {
+        tracing::info!(candidate = %commit, "committed");
+        let repo = match &tree {
+            Tree::Copy(_) => self.repo.path(),
+            Tree::Bootstrap(bootstrap) => bootstrap.path().to_owned(),
+        };
+        let judged = async {
+            let holder = match tree {
+                Tree::Copy(copy) => {
+                    remove_copy(copy).await?;
+                    None
+                }
+                Tree::Bootstrap(bootstrap) => Some(bootstrap),
+            };
+            let verdict = self.verify(&repo, commit).await?;
+            if let Some(bootstrap) = holder {
+                bootstrap.discard()?;
+            }
+            Ok(verdict)
+        };
+        judged.await.map_err(|error| {
+            crate::describe(&error, |description| {
+                format!("{description}\n\ncandidate `{commit}` in repository `{repo}`")
+            })
+        })
     }
 
-    // The verification over the tree the build `left`, refused when it
-    // changed that tree and failed when its verdict does not pass.
-    async fn verified(&self, tree: &Tree, left: &Snapshot) -> Result<Verdict, Error> {
-        let verdict = self.verify(tree).await?;
+    // What the build left, held to the seal gates, then committed beside the
+    // proposed pair, which the secret gate holds too since source text
+    // reaches it: the paths the build changed, and the commit.
+    async fn commit(
+        &self, tree: &Tree, scaffolded: &Snapshot,
+    ) -> Result<(Vec<String>, String), Error> {
+        let at = tree.path();
+        let pending = tree.pending().await?;
+        gated(at, "the build", &pending)?;
+        let left = Snapshot::take(at, &pending)?;
+        let written = scaffolded.differing(&left).map(str::to_owned).collect();
+
+        // the proposed pair, then the candidate
+        let mut documents = Vec::new();
+        for (companion, body) in self.documents {
+            let path = format!("{SPECIFICATION}/{companion}");
+            files::write(at, &path, body)?;
+            // the secret gate reads every change but a deletion alike
+            documents.push(Change {
+                path,
+                kind: ChangeKind::Modified,
+            });
+        }
+        let leaks = secrets::findings(at, &documents)?;
+        if !leaks.is_empty() {
+            return Err(secrets::refusal("the proposal", &leaks));
+        }
+        let proposal = &self.assignment.proposal;
+        let message = format!("Build proposal {proposal}\n\nEmery-Proposal: {proposal}");
+        let commit = vcs::commit(at, &message).await?.ok_or_else(|| {
+            server_error!("the candidate of proposal `{proposal}` sealed nothing")
+        })?;
+        Ok((written, commit))
+    }
+
+    async fn verified(&self, at: &str, task: &Task, outcome: Outcome) -> Result<Verdict, Error> {
+        let Outcome::Verified(verdict) = outcome else {
+            return Err(server_error!("`{}` answered {outcome} to {task}", self.adapter));
+        };
+        let findings = verdict.findings(self.assignment);
+        if !findings.is_empty() {
+            return Err(server_error!(
+                "`{}` returned an invalid verdict:\n{}",
+                self.adapter,
+                findings.join("\n")
+            ));
+        }
         let proposal = &self.assignment.proposal;
 
         // the tree as the verification left it, then the verdict
-        let rewritten = left.changed(tree.path(), &tree.pending().await?)?;
+        let rewritten: Vec<String> = vcs::pending(at)
+            .await?
+            .into_iter()
+            .filter(|change| change.kind != ChangeKind::Added)
+            .map(|change| format!("- {}", change.path))
+            .collect();
         if !rewritten.is_empty() {
-            let listed: Vec<String> = rewritten.iter().map(|path| format!("- {path}")).collect();
             return Err(Error::bad_request(
                 "verify-failed",
                 format!(
                     "the verification of proposal `{proposal}` changed the tree it judged, so its \
                      verdict is refused:\n{}",
-                    listed.join("\n")
+                    rewritten.join("\n")
                 ),
             ));
         }
@@ -416,39 +522,55 @@ impl Run<'_> {
         Ok(verdict)
     }
 
-    // A verification that fails upstream or runs out of time is put again
-    // over the same tree, once its head is held where it was cut.
-    async fn verify(&self, tree: &Tree) -> Result<Verdict, Error> {
+    // Ignored and untracked output can survive an upstream failure. Each
+    // attempt gets its own checkout, not just the same HEAD.
+    async fn verify(&self, repo: &str, commit: &str) -> Result<Verdict, Error> {
         let task = Task::Verify(self.assignment.clone());
         let mut attempt = 0;
-        let outcome = loop {
+        loop {
             attempt += 1;
-            match target_adapter::run(self.adapter, tree.path(), &task).await {
-                Ok(outcome) => break outcome,
+            let copy = WorkingCopy::claim(repo, self.target, commit).await?;
+            let at = copy.path();
+            let left = |error| left_if_present(error, at);
+            self.check_pair(at).map_err(left)?;
+            let outcome = target_adapter::run(self.adapter, at, &task).await;
+            match outcome {
+                Ok(outcome) => {
+                    self.unmoved(at, Some(commit), "the verification").await.map_err(left)?;
+                    let verdict = self.verified(at, &task, outcome).await.map_err(left)?;
+                    remove_copy(copy).await?;
+                    return Ok(verdict);
+                }
                 Err(error) if attempt < RETRIES && is_retryable(&error) => {
-                    self.unmoved(tree, "the verification").await?;
+                    self.unmoved(at, Some(commit), "the verification").await.map_err(left)?;
                     tracing::warn!(
                         attempt,
                         description = %error.description(),
                         "the verification failed upstream or timed out; verifying again"
                     );
+                    remove_copy(copy).await?;
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(left(error)),
             }
-        };
-        self.unmoved(tree, "the verification").await?;
-        let Outcome::Verified(verdict) = outcome else {
-            return Err(server_error!("`{}` answered {outcome} to {task}", self.adapter));
-        };
-        let findings = verdict.findings(self.assignment);
-        if !findings.is_empty() {
-            return Err(server_error!(
-                "`{}` returned an invalid verdict:\n{}",
-                self.adapter,
-                findings.join("\n")
-            ));
         }
-        Ok(verdict)
+    }
+
+    // Writing a document before commit doesn't mean Git carried it: a new
+    // target's ignore rules can omit it. Check what the verifier will read.
+    fn check_pair(&self, at: &str) -> Result<(), Error> {
+        for (companion, body) in self.documents {
+            let path = format!("{SPECIFICATION}/{companion}");
+            if kind_at(at, &path)? != Some(EntryKind::File) || files::read(at, &path)? != *body {
+                return Err(Error::bad_request(
+                    "verify-failed",
+                    format!(
+                        "the candidate copy does not hold `{path}` byte for byte as staged; check \
+                         the repository's ignore and checkout rules. Verification was not run"
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     // A tree claimed for the build: a working copy at the base, or, for a
@@ -461,7 +583,7 @@ impl Run<'_> {
         let tree = Tree::Bootstrap(Bootstrap::claim(self.target).await?);
         match self.initialised(&tree).await {
             Ok(scaffolded) => Ok((tree, scaffolded)),
-            Err(error) => Err(tree.left(&error)),
+            Err(error) => Err(tree.left(error)),
         }
     }
 
@@ -478,7 +600,7 @@ impl Run<'_> {
         if outcome != Outcome::Initialised {
             return Err(server_error!("`{}` answered {outcome} to {}", self.adapter, Task::Init));
         }
-        self.unmoved(tree, "the initialisation").await?;
+        self.unmoved(at, None, "the initialisation").await?;
         let mut pending = tree.pending().await?;
         gated(at, "the initialisation", &pending)?;
         let (path, content) = IGNORE;
@@ -493,13 +615,12 @@ impl Run<'_> {
         Snapshot::take(at, &pending)
     }
 
-    // Refuses a tree whose head is no longer the commit it was cut at, or,
-    // for a throwaway repository, holds any commit: what `task` changed would
-    // read as pending against another commit than the one the assignment
-    // names.
-    async fn unmoved(&self, tree: &Tree, task: &str) -> Result<(), Error> {
-        let head = vcs::head(tree.path()).await?;
-        let cut = self.assignment.base.as_deref();
+    // Refuses the tree at `at` when its head is no longer `cut`, the commit
+    // it was cut at, or, for a throwaway repository not yet committed to,
+    // holds any commit: what `task` changed would read as pending against
+    // another commit than the one it was given.
+    async fn unmoved(&self, at: &str, cut: Option<&str>, task: &str) -> Result<(), Error> {
+        let head = vcs::head(at).await?;
         if head.as_deref() == cut {
             return Ok(());
         }
@@ -579,21 +700,6 @@ impl Snapshot {
         let paths: BTreeSet<&str> =
             self.0.keys().chain(later.0.keys()).map(String::as_str).collect();
         paths.into_iter().filter(|path| self.0.get(*path) != later.0.get(*path))
-    }
-
-    // Each path the verification changed in the tree this snapshot holds,
-    // sorted, with `after` what the tree held pending once it ended. A new
-    // file no snapshot holds is the checks' own output, discarded with the
-    // tree, and never read.
-    fn changed(&self, at: &str, after: &[Change]) -> Result<Vec<String>, Error> {
-        let mut held = BTreeMap::new();
-        for change in after {
-            if change.kind == ChangeKind::Added && !self.0.contains_key(&change.path) {
-                continue;
-            }
-            held.insert(change.path.clone(), Held::read(at, change)?);
-        }
-        Ok(self.differing(&Self(held)).map(str::to_owned).collect())
     }
 }
 
@@ -678,6 +784,20 @@ fn gated(at: &str, wrote: &str, pending: &[Change]) -> Result<(), Error> {
         return Err(secrets::refusal(wrote, &leaks));
     }
     Ok(())
+}
+
+async fn remove_copy(copy: WorkingCopy) -> Result<(), Error> {
+    let at = copy.path().to_owned();
+    copy.remove().await.map_err(|error| left_if_present(error, &at))
+}
+
+fn left_if_present(error: Error, at: &str) -> Error {
+    if !matches!(kind_at(".", at.trim_start_matches("./")), Ok(Some(EntryKind::Directory))) {
+        return error;
+    }
+    crate::describe(&error, |description| {
+        format!("{description}\n\nthe tree is left for inspection at `{at}`")
+    })
 }
 
 // The file a new target's tree holds beside what the adapter's init

@@ -18,8 +18,9 @@ pub enum Task {
     Init,
     /// Implement the assignment in the tree: code and tests, never `spec/`.
     Build(Assignment),
-    /// Run the checks the assignment needs over the tree the build left,
-    /// without changing it, and answer one result per check.
+    /// Run the checks the assignment needs over a clean copy of the candidate
+    /// commit the engine made of the build, without changing it, and answer
+    /// one result per check.
     Verify(Assignment),
 }
 
@@ -89,8 +90,9 @@ impl Display for Outcome {
 pub struct Assignment {
     /// The proposal's id.
     pub proposal: String,
-    /// The commit the proposal was drafted over, which the lent tree sits
-    /// on; `None` for a new target.
+    /// The commit the proposal was drafted over, which a build's lent tree
+    /// sits on; `None` for a new target. A verification's tree sits on the
+    /// candidate commit the engine made over it.
     pub base: Option<String>,
     /// What the proposal adds, changes, or retires: requirements, then
     /// decisions, each in id order.
