@@ -513,4 +513,16 @@ async fn corrupt_proposal() {
     let record = ready(1, "0123456789abcdef", TARGET, None, None);
     provider.storage.insert_state(&slot(TARGET), record.as_bytes()).await;
     fail(&provider, &argv, 3, "server_error").await;
+
+    provider
+        .storage
+        .insert_object(STAGED_CONTAINER, "0123456789abcdef/1/spec.json", PROPOSED_SPEC)
+        .await;
+    let envelope = fail(&provider, &argv, 3, "server_error").await;
+    assert!(
+        envelope["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("does not contain `design.json`")),
+        "{envelope}"
+    );
 }

@@ -1047,11 +1047,35 @@ async fn superseded_before_claim() {
     assert_eq!(record(&provider.storage, TARGET).await, Some(parsed(drafting(3).as_bytes())));
 }
 
+#[tokio::test]
+async fn ineligible_slot() {
+    for record in [
+        json!({"state": "drafting", "run": 1}),
+        json!({"state": "unchanged", "run": 1}),
+        json!({"id": "a".repeat(64), "binding": {"target": TARGET}}),
+    ] {
+        let provider = Provider::idle();
+        provider.storage.insert_state(&slot(TARGET), record.to_string().as_bytes()).await;
+        for argv in [
+            &["emery", "show", "amendment", "--config", CREATED_CONFIG][..],
+            &["emery", "build", "--config", CREATED_CONFIG][..],
+        ] {
+            let envelope = fail(&provider, argv, 2, "nothing-staged").await;
+            assert!(envelope["hint"].as_str().unwrap().contains("emery specify"), "{envelope}");
+        }
+    }
+}
+
 // A slot whose record does not decode is cleared as any record is, so the
 // run stages over it; `show amendment` refuses to serve it.
 #[tokio::test]
 async fn corrupt_slot() {
-    for bytes in [&b"0123456789abcdef"[..], &b"\xff\xfe"[..]] {
+    for bytes in [
+        &b"0123456789abcdef"[..],
+        &b"\xff\xfe"[..],
+        br#"{"state":"unknown","id":"old","binding":{"target":"builder"}}"#,
+        br#"{"id":"old","binding":{}}"#,
+    ] {
         let provider = Provider::answering([GREETING_DRAFT]);
         provider.storage.insert_state(&slot(TARGET), bytes).await;
         fail(

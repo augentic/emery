@@ -44,6 +44,8 @@ The engine accesses staged proposals exclusively through `StateStore` and `BlobS
 | Run counter | `StateStore` | default bucket | `staged-run.<target>` | Decimal counter that hands out each run of `specify` for one target its number. Never reset. |
 | Proposal documents | `BlobStore` | `staged` | `<id>/<run>/spec.json`, `<id>/<run>/design.json`, `<id>/<run>/citations.json` | The proposed pair and the claims behind each record it touches, written by run `<run>` before the record that names them. |
 
+Only a `ready` record makes a proposal buildable. If an earlier build of Emery staged a proposal without a run number, `build` and `show amendment` report `nothing-staged`. Run `emery specify` again to stage it under the current format.
+
 > [!NOTE]
 > A target's specification does **not** live in `.emery/storage/`. What is current lives in the target Git repository under `spec/` on the target's result branch `emery/<target>`. Nothing in `.emery/storage/` decides it.
 

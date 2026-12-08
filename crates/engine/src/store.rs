@@ -27,9 +27,8 @@
 use std::collections::BTreeMap;
 
 use anyhow::Context;
-use omnia_sdk::blobstore::{self, Container};
 use omnia_sdk::keyvalue::{Bucket, Entry, Precondition, Revision};
-use omnia_sdk::{Error, keyvalue, server_error};
+use omnia_sdk::{Error, blobstore, keyvalue, server_error};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -76,14 +75,6 @@ fn key(id: &str, run: u64, name: &str) -> String {
 
 fn names() -> [String; 3] {
     [Companion::Spec.to_string(), Companion::Design.to_string(), CITATIONS.to_owned()]
-}
-
-async fn open_staged() -> Result<Container, Error> {
-    if blobstore::exists(STAGED_CONTAINER).await? {
-        blobstore::open(STAGED_CONTAINER).await
-    } else {
-        blobstore::create(STAGED_CONTAINER).await
-    }
 }
 
 // The target a proposal was drafted for, as `Current` read it then: the
@@ -138,11 +129,31 @@ impl Record {
         }
     }
 
+    // The previous slot format had no run to own its documents. It is
+    // ineligible, but unlike a malformed record it is not a storage error.
+    fn decode(entry: &Entry) -> serde_json::Result<Option<Self>> {
+        #[derive(Deserialize)]
+        #[serde(untagged, deny_unknown_fields)]
+        enum Stored {
+            Numbered(Record),
+            Unnumbered {
+                #[serde(rename = "id")]
+                _id: String,
+                #[serde(rename = "binding")]
+                _binding: Binding,
+            },
+        }
+        Ok(match serde_json::from_slice(&entry.value)? {
+            Stored::Numbered(record) => Some(record),
+            Stored::Unnumbered { .. } => None,
+        })
+    }
+
     // A record that does not decode names no run, so any claim replaces it.
-    fn decode(entry: &Entry) -> Option<Self> {
-        serde_json::from_slice(&entry.value)
+    fn prior(entry: &Entry) -> Option<Self> {
+        Self::decode(entry)
             .inspect_err(|error| tracing::warn!(%error, "the staged record did not decode"))
-            .ok()
+            .unwrap_or_default()
     }
 }
 
@@ -205,7 +216,7 @@ pub async fn claim(target: &str) -> Result<Claim, Error> {
         let entry = bucket.get(key.clone()).await.map_err(|error| {
             server_error!("reading the staged proposal of target `{target}`: {error}")
         })?;
-        let prior = entry.as_ref().and_then(Record::decode);
+        let prior = entry.as_ref().and_then(Record::prior);
         if let Some(prior) = &prior
             && prior.run() >= run
         {
@@ -253,7 +264,11 @@ impl Claim {
         let id = identify(&binding, spec.as_bytes(), design.as_bytes());
         let cited = serde_json::to_string_pretty(citations).context("serialising the citations")?;
 
-        let container = open_staged().await?;
+        let container = if blobstore::exists(STAGED_CONTAINER).await? {
+            blobstore::open(STAGED_CONTAINER).await?
+        } else {
+            blobstore::create(STAGED_CONTAINER).await?
+        };
         for (name, body) in names().iter().zip([spec.as_str(), design.as_str(), cited.as_str()]) {
             container
                 .write(&key(&id, self.run, name), body.as_bytes())
@@ -292,7 +307,7 @@ impl Claim {
             .context("recording the staged proposal")?;
         written.map(drop).map_err(|conflict| {
             let later =
-                conflict.current.as_ref().and_then(Record::decode).map(|record| record.run());
+                conflict.current.as_ref().and_then(Record::prior).map(|record| record.run());
             superseded(target, self.run, later)
         })
     }
@@ -316,7 +331,7 @@ fn superseded(target: &str, run: u64, later: Option<u64>) -> Error {
 // A document that will not delete stays as an inert orphan no record
 // names, so the failure is logged rather than raised.
 async fn prune(id: &str, run: u64) {
-    let Ok(container) = open_staged().await else { return };
+    let Ok(container) = blobstore::open(STAGED_CONTAINER).await else { return };
     for name in names() {
         if let Err(error) = container.remove(&key(id, run, &name)).await {
             tracing::warn!(%id, run, name, %error, "a cleared proposal's document could not be pruned");
@@ -325,7 +340,7 @@ async fn prune(id: &str, run: u64) {
 }
 
 // The record at `target`'s slot with its revision, `None` when no run has
-// claimed the target.
+// claimed the target under a run number.
 async fn record(bucket: &Bucket, target: &str) -> Result<Option<(Record, Revision)>, Error> {
     let Some(entry) = bucket.get(slot(target)).await.map_err(|error| {
         server_error!("reading the staged proposal of target `{target}`: {error}")
@@ -333,8 +348,8 @@ async fn record(bucket: &Bucket, target: &str) -> Result<Option<(Record, Revisio
     else {
         return Ok(None);
     };
-    let record = serde_json::from_slice(&entry.value).context("decoding the staged proposal")?;
-    Ok(Some((record, entry.revision)))
+    let record = Record::decode(&entry).context("decoding the staged proposal")?;
+    Ok(record.map(|record| (record, entry.revision)))
 }
 
 // The id of the proposal staged for `target`, `None` when nothing is.
@@ -357,7 +372,6 @@ pub async fn proposal_id(target: &str) -> Result<Option<String>, Error> {
 //   documents no longer read as the pair the id names.
 pub async fn proposal(target: &str) -> Result<Proposal, Error> {
     let bucket = keyvalue::default().await?;
-    let container = open_staged().await?;
     for _ in 0..ATTEMPTS {
         let Some((record, revision)) = record(&bucket, target).await? else {
             return Err(nothing_staged(target, None));
@@ -366,6 +380,9 @@ pub async fn proposal(target: &str) -> Result<Proposal, Error> {
             return Err(nothing_staged(target, Some(&record)));
         };
 
+        let container = blobstore::open(STAGED_CONTAINER).await.map_err(|error| {
+            server_error!("opening the documents of staged proposal `{id}`: {error}")
+        })?;
         let mut bodies = Vec::new();
         for name in names() {
             let read = container

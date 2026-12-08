@@ -15,6 +15,7 @@ const ADAPTERS_CONTAINER: &str = "adapters";
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub state: BTreeMap<String, Vec<u8>>,
+    containers: BTreeSet<String>,
     pub objects: BTreeMap<String, Vec<u8>>,
 }
 
@@ -163,6 +164,7 @@ impl Storage {
             if !self.blobstore.container_exists(name.clone()).await.unwrap_or(false) {
                 continue;
             }
+            snap.containers.insert(name.clone());
             let container =
                 self.blobstore.get_container(name.clone()).await.expect("open container");
             let mut after = None;
