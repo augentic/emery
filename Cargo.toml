@@ -34,6 +34,9 @@ omnia-wasi-keyvalue.workspace = true
 omnia-wasi-model.workspace = true
 omnia-wasi-otel.workspace = true
 omnia-wasi-vcs.workspace = true
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+serde.workspace = true
+serde_json.workspace = true
 toml.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

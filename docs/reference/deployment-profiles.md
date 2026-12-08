@@ -84,7 +84,7 @@ The shipped profile compiles in one grant table for the engine guest and one, `[
 | Mounts | `.`, writable | `.`, writable, for the tree a source adapter reads or a target adapter builds in |
 | Hosts | `*`, for a `repository` cloned from any host | `*`, for the egress a target adapter's worker grant names |
 | Guests | `*`, since an adapter is any package the project names | none |
-| Interfaces | `wasi:cli`, `wasi:clocks`, `wasi:random`, `wasi:filesystem`, `wasi:io`, `omnia:otel`, `omnia:keyvalue`, `omnia:blobstore`, `omnia:vcs`, `omnia:plugins`, `omnia:model`, `emery:adapter` | `wasi:cli`, `wasi:clocks`, `wasi:random`, `wasi:filesystem`, `wasi:io`, `omnia:otel`, `omnia:model`, `emery:adapter` |
+| Interfaces | `wasi:cli`, `wasi:clocks`, `wasi:random`, `wasi:filesystem`, `wasi:io`, `omnia:otel`, `omnia:keyvalue`, `omnia:blobstore`, `omnia:vcs`, `omnia:plugins`, `omnia:model`, `emery:adapter`, `emery:github` (probe only; no shipped command uses it) | `wasi:cli`, `wasi:clocks`, `wasi:random`, `wasi:filesystem`, `wasi:io`, `omnia:otel`, `omnia:model`, `emery:adapter` |
 
 Three consequences follow:
 

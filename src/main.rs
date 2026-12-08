@@ -7,8 +7,13 @@
 //! The model backend is Cursor, or, in a build with the `genai` feature, the
 //! one `EMERY_MODEL` names (`genai` by default, or `cursor`).
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "github.rs"]
+pub mod github;
+
 cfg_select! {
     not(target_arch = "wasm32") => {
+        use github::{Github, WasiGithub};
         use omnia_cursor::{Client as Cursor, ConnectOptions as CursorOptions};
         use omnia_filesystem::{Client as Filesystem, ConnectOptions as FilesystemOptions};
         #[cfg(feature = "genai")]
@@ -81,6 +86,7 @@ cfg_select! {
                         "wasi:cli", "wasi:clocks", "wasi:random", "wasi:filesystem",
                         "wasi:io", "omnia:otel", "omnia:keyvalue", "omnia:blobstore",
                         "omnia:vcs", "omnia:plugins", "omnia:model", "emery:adapter",
+                        "emery:github",
                     ],
                 },
             }],
@@ -120,6 +126,7 @@ cfg_select! {
                 WasiKeyValue: Filesystem(storage()),
                 WasiBlobStore: Filesystem(storage()),
                 WasiVcs: Git,
+                WasiGithub: Github,
             },
         });
     }
