@@ -1,0 +1,374 @@
+//! Native transport and component interface for GitHub issue and project operations.
+
+use std::future::ready;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use omnia::anyhow::Result;
+use omnia::futures::future::BoxFuture;
+use omnia::wasmtime::component::{Accessor, HasData, Linker, ResourceTable};
+use omnia::{Connect, Grants, Host, HostCtx, NoOptions, Provides, StoreCtx};
+use reqwest::header::{AUTHORIZATION, HeaderValue};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+mod bindings {
+    #![allow(missing_docs, reason = "generated bindings include undocumented enum helpers")]
+
+    omnia::wasmtime::component::bindgen!({
+        path: "wit/github",
+        world: "imports",
+        wasmtime_crate: ::omnia::wasmtime,
+    });
+}
+
+pub use self::bindings::emery::github::projection::Failure;
+use self::bindings::emery::github::projection::{
+    self, Destination, HostWithStore, Issue, Project, Repository, Visibility,
+};
+
+const RESOLVE: &str = "\
+    query Resolve($owner: String!, $repo: String!, $org: String!, $number: Int!) {
+      repository(owner: $owner, name: $repo) { id nameWithOwner visibility }
+      organization(login: $org) { login projectV2(number: $number) { id url public number } }
+    }";
+const CREATE: &str = "\
+    mutation Create($id: ID!, $title: String!, $body: String!) {
+      createIssue(input: {repositoryId: $id, title: $title, body: $body}) { issue { id url } }
+    }";
+const MEMBERSHIP: &str = "\
+    mutation Membership($project: ID!, $issue: ID!) {
+      addProjectV2ItemById(input: {projectId: $project, contentId: $issue}) { item { id } }
+    }";
+
+/// The native host for the GitHub projection WIT package.
+pub struct WasiGithub;
+
+impl HasData for WasiGithub {
+    type Data<'a> = &'a mut Github;
+}
+
+impl HostCtx for WasiGithub {
+    type Borrow<'a> = &'a mut Github;
+
+    fn view<'a>(
+        client: Self::Borrow<'a>, _: &'a mut ResourceTable, _: &'a Arc<Grants>,
+    ) -> Self::Data<'a> {
+        client
+    }
+}
+
+impl<B: Provides<Self>> Host<B> for WasiGithub {
+    fn packages() -> &'static [&'static str] {
+        &["emery:github"]
+    }
+
+    fn add_to_linker(linker: &mut Linker<StoreCtx<B>>) -> Result<()> {
+        Ok(projection::add_to_linker::<_, Self>(linker, StoreCtx::view::<Self>)?)
+    }
+}
+
+impl projection::Host for &mut Github {}
+
+impl<B: Send + 'static> HostWithStore<StoreCtx<B>> for WasiGithub {
+    async fn resolve(
+        accessor: &Accessor<StoreCtx<B>, Self>, owner: String, repo: String, org: String,
+        number: u32,
+    ) -> ResultValue<Destination> {
+        let github = accessor.with(|mut access| access.get().clone());
+        github.resolve(&owner, &repo, &org, number).await
+    }
+
+    async fn create_issue(
+        accessor: &Accessor<StoreCtx<B>, Self>, repository: String, title: String, body: String,
+    ) -> ResultValue<Issue> {
+        let github = accessor.with(|mut access| access.get().clone());
+        github.create(&repository, &title, &body).await
+    }
+
+    async fn ensure_membership(
+        accessor: &Accessor<StoreCtx<B>, Self>, project: String, issue: String,
+    ) -> ResultValue<String> {
+        let github = accessor.with(|mut access| access.get().clone());
+        github.membership(&project, &issue).await
+    }
+}
+
+type ResultValue<T> = std::result::Result<T, Failure>;
+
+/// Sends one GitHub API request and returns its HTTP status and JSON document.
+pub trait Transport: Send + Sync {
+    /// Sends the request without retrying on error.
+    fn send(
+        &self, authorization: HeaderValue, request: Value,
+    ) -> BoxFuture<'_, ResultValue<(u16, Value)>>;
+}
+
+/// A GitHub client that accepts credentials only through native construction.
+#[derive(Clone)]
+pub struct Github {
+    authorization: Option<HeaderValue>,
+    transport: Arc<dyn Transport>,
+}
+
+impl Connect for Github {
+    type ConnectOptions = NoOptions;
+
+    fn connect_with(_: NoOptions) -> impl Future<Output = Result<Self>> {
+        // No product operation supplies credentials at this stage.
+        ready(Self::https(None))
+    }
+}
+
+impl Github {
+    /// Constructs the client with the given native transport and optional token.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a supplied token is empty or not a valid header value.
+    pub fn new(transport: impl Transport + 'static, token: Option<&str>) -> Result<Self> {
+        let authorization = if let Some(token) = token {
+            let token = token.trim();
+            omnia::anyhow::ensure!(!token.is_empty(), "empty GitHub credential");
+            let mut authorization = HeaderValue::from_str(&format!("Bearer {token}"))
+                .map_err(|_header| omnia::anyhow::anyhow!("invalid GitHub credential"))?;
+            authorization.set_sensitive(true);
+            Some(authorization)
+        } else {
+            None
+        };
+        Ok(Self {
+            authorization,
+            transport: Arc::new(transport),
+        })
+    }
+
+    /// Constructs a client using only the fixed GitHub.com API endpoint.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a supplied token is invalid.
+    pub fn https(token: Option<&str>) -> Result<Self> {
+        Self::new(Https::default(), token)
+    }
+
+    async fn resolve(
+        &self, owner: &str, repo: &str, org: &str, number: u32,
+    ) -> ResultValue<Destination> {
+        if owner.is_empty()
+            || repo.is_empty()
+            || org.is_empty()
+            || !(1..=i32::MAX.unsigned_abs()).contains(&number)
+        {
+            return Err(Failure::InvalidRequest);
+        }
+        let resolved: Resolved = self
+            .query(RESOLVE, json!({"owner": owner, "repo": repo, "org": org, "number": number}))
+            .await?;
+        let repository = resolved.repository.ok_or(Failure::NotFound)?;
+        let organization = resolved.organization.ok_or(Failure::NotFound)?;
+        let project = organization.project_v2.ok_or(Failure::NotFound)?;
+        Ok(Destination {
+            repository: Repository {
+                id: repository.id,
+                name: repository.name_with_owner,
+                visibility: repository.visibility.into(),
+            },
+            project: Project {
+                id: project.id,
+                organization: organization.login,
+                number: project.number,
+                url: project.url,
+                visibility: if project.public { Visibility::Public } else { Visibility::Private },
+            },
+        })
+    }
+
+    async fn create(&self, repository: &str, title: &str, body: &str) -> ResultValue<Issue> {
+        let created: Created =
+            self.query(CREATE, json!({"id": repository, "title": title, "body": body})).await?;
+        let issue = created.create_issue.issue;
+        Ok(Issue {
+            id: issue.id,
+            url: issue.url,
+        })
+    }
+
+    async fn membership(&self, project: &str, issue: &str) -> ResultValue<String> {
+        // GitHub returns the existing item ID when the content is already on the board.
+        let added: Added =
+            self.query(MEMBERSHIP, json!({"project": project, "issue": issue})).await?;
+        Ok(added.add_project_v2_item_by_id.item.id)
+    }
+
+    async fn query<T: serde::de::DeserializeOwned>(
+        &self, query: &str, variables: Value,
+    ) -> ResultValue<T> {
+        let authorization = self.authorization.clone().ok_or(Failure::MissingCredential)?;
+        let (status, response) = self
+            .transport
+            .send(authorization, json!({"query": query, "variables": variables}))
+            .await?;
+        match status {
+            401 => return Err(Failure::Unauthenticated),
+            403 => return Err(Failure::Denied),
+            404 => return Err(Failure::NotFound),
+            429 | 500..=599 => return Err(Failure::Unavailable),
+            200 => (),
+            _ => return Err(Failure::UnexpectedResponse),
+        }
+        let response: Envelope =
+            serde_json::from_value(response).map_err(|_decode| Failure::UnexpectedResponse)?;
+        if let Some(error) = response.errors.first() {
+            // Raw error messages and partial data may carry request content.
+            return Err(match error.kind.as_deref() {
+                Some("FORBIDDEN" | "INSUFFICIENT_SCOPES") => Failure::Denied,
+                Some("NOT_FOUND") => Failure::NotFound,
+                _ => Failure::UnexpectedResponse,
+            });
+        }
+        serde_json::from_value(response.data).map_err(|_decode| Failure::UnexpectedResponse)
+    }
+}
+
+#[derive(Default)]
+struct Https(OnceLock<reqwest::Result<reqwest::Client>>);
+
+impl Transport for Https {
+    fn send(
+        &self, authorization: HeaderValue, request: Value,
+    ) -> BoxFuture<'_, ResultValue<(u16, Value)>> {
+        Box::pin(async move {
+            let client = self
+                .0
+                .get_or_init(|| {
+                    reqwest::Client::builder()
+                        .user_agent("emery-github")
+                        .no_proxy()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .retry(reqwest::retry::never())
+                        .timeout(Duration::from_secs(30))
+                        .build()
+                })
+                .as_ref()
+                .map_err(|_client| Failure::Unavailable)?;
+            let response = client
+                .post("https://api.github.com/graphql")
+                .header(AUTHORIZATION, authorization)
+                .json(&request)
+                .send()
+                .await
+                .map_err(|_request| Failure::Unavailable)?;
+            let status = response.status().as_u16();
+            if status == 403
+                && (response.headers().contains_key(reqwest::header::RETRY_AFTER)
+                    || response
+                        .headers()
+                        .get("x-ratelimit-remaining")
+                        .is_some_and(|remaining| remaining == "0"))
+            {
+                return Err(Failure::Unavailable);
+            }
+            let body = if status == 200 {
+                response.json().await.map_err(|_decode| Failure::UnexpectedResponse)?
+            } else {
+                Value::Null
+            };
+            Ok((status, body))
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    #[serde(default)]
+    data: Value,
+    #[serde(default)]
+    errors: Vec<GraphqlError>,
+}
+
+#[derive(Deserialize)]
+struct GraphqlError {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Resolved {
+    repository: Option<ResolvedRepository>,
+    organization: Option<Organization>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResolvedRepository {
+    id: String,
+    name_with_owner: String,
+    visibility: RepositoryVisibility,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+enum RepositoryVisibility {
+    Private,
+    Public,
+    Internal,
+}
+
+impl From<RepositoryVisibility> for Visibility {
+    fn from(visibility: RepositoryVisibility) -> Self {
+        match visibility {
+            RepositoryVisibility::Private => Self::Private,
+            RepositoryVisibility::Public => Self::Public,
+            RepositoryVisibility::Internal => Self::Internal,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Organization {
+    login: String,
+    project_v2: Option<ResolvedProject>,
+}
+
+#[derive(Deserialize)]
+struct ResolvedProject {
+    id: String,
+    url: String,
+    public: bool,
+    number: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Created {
+    create_issue: IssuePayload,
+}
+
+#[derive(Deserialize)]
+struct IssuePayload {
+    issue: CreatedIssue,
+}
+
+#[derive(Deserialize)]
+struct CreatedIssue {
+    id: String,
+    url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Added {
+    add_project_v2_item_by_id: ItemPayload,
+}
+
+#[derive(Deserialize)]
+struct ItemPayload {
+    item: ProjectItem,
+}
+
+#[derive(Deserialize)]
+struct ProjectItem {
+    id: String,
+}

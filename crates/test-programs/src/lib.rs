@@ -8,6 +8,8 @@ pub mod script;
 pub mod stub;
 
 #[cfg(target_arch = "wasm32")]
+pub mod github;
+#[cfg(target_arch = "wasm32")]
 pub mod helpers;
 #[cfg(target_arch = "wasm32")]
 pub mod script_io;

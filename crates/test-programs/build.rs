@@ -5,7 +5,12 @@ fn main() {
         .package("test-programs")
         .scan("crates/test-programs/programs")
         .sync_examples("crates/test-programs/Cargo.toml")
-        .track(["Cargo.lock", "crates/test-programs/src", "crates/test-programs/Cargo.toml"])
+        .track([
+            "Cargo.lock",
+            "crates/test-programs/src",
+            "crates/test-programs/Cargo.toml",
+            "wit/github",
+        ])
         .build()
         .write_gen("gen.rs");
 }

@@ -1,0 +1,319 @@
+//! Exercises the production runtime's GitHub host over scripted and live transports.
+
+use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use omnia::futures::future::BoxFuture;
+use omnia::{Connect, ExitStatus, HostCtx, ManifestSource, Provides};
+use omnia_test::host::{Deployment, Run, Scratch, ScriptedModel, precompiled, scratch};
+use omnia_wasi_blobstore::WasiBlobStore;
+use omnia_wasi_keyvalue::WasiKeyValue;
+use omnia_wasi_model::WasiModel;
+use omnia_wasi_otel::WasiOtel;
+use omnia_wasi_vcs::WasiVcs;
+use reqwest::header::HeaderValue;
+use serde_json::{Value, json};
+
+#[path = "../src/main.rs"]
+#[expect(
+    dead_code,
+    reason = "the production manifest and host registration run over test backends"
+)]
+mod production;
+#[path = "support/real.rs"]
+#[expect(dead_code, reason = "this suite only needs real Git's backend from the shared harness")]
+mod real;
+
+use production::github::{Github, Transport, WasiGithub};
+use test_programs::{ADAPTER_GITHUB, ADAPTER_GITHUB_ENVIRONMENT, RUNTIME_GITHUB};
+
+const TOKEN: &str = "emery-probe-sentinel";
+const ISSUE_URL: &str = "https://github.com/disposable/sandbox/issues/12";
+
+#[derive(Clone)]
+struct Bundle {
+    real: real::Bundle,
+    github: Github,
+}
+
+impl Provides<WasiGithub> for Bundle {
+    fn borrow(&mut self) -> <WasiGithub as HostCtx>::Borrow<'_> {
+        &mut self.github
+    }
+}
+
+macro_rules! forward {
+    ($($host:ty),+ $(,)?) => {$(
+        impl Provides<$host> for Bundle {
+            fn borrow(&mut self) -> <$host as HostCtx>::Borrow<'_> {
+                Provides::<$host>::borrow(&mut self.real)
+            }
+        }
+    )+};
+}
+
+forward!(WasiBlobStore, WasiKeyValue, WasiModel, WasiOtel, WasiVcs);
+
+struct Exchange {
+    operation: &'static str,
+    variables: Value,
+    status: u16,
+    response: Value,
+}
+
+#[derive(Clone)]
+struct Script(Arc<Mutex<VecDeque<Exchange>>>);
+
+impl Script {
+    fn new(exchanges: impl IntoIterator<Item = Exchange>) -> Self {
+        Self(Arc::new(Mutex::new(exchanges.into_iter().collect())))
+    }
+
+    fn assert_exhausted(&self) {
+        assert!(self.0.lock().unwrap().is_empty(), "unused GitHub exchanges");
+    }
+}
+
+impl Transport for Script {
+    fn send(
+        &self, authorization: HeaderValue, request: Value,
+    ) -> BoxFuture<'_, Result<(u16, Value), production::github::Failure>> {
+        assert!(authorization.is_sensitive());
+        assert!(authorization == format!("Bearer {TOKEN}"));
+        assert!(!request.to_string().contains(TOKEN));
+        let exchange = self.0.lock().unwrap().pop_front().expect("unexpected GitHub request");
+        let query = request["query"].as_str().expect("GraphQL query");
+        assert_eq!(query.split([' ', '(']).nth(1), Some(exchange.operation));
+        assert_eq!(request["variables"], exchange.variables);
+        Box::pin(std::future::ready(Ok((exchange.status, exchange.response))))
+    }
+}
+
+fn resolve() -> Exchange {
+    Exchange {
+        operation: "Resolve",
+        variables: json!({"owner": "disposable", "repo": "sandbox", "org": "disposable", "number": 1}),
+        status: 200,
+        response: json!({"data": {
+            "repository": { "id": "R_1", "nameWithOwner": "disposable/sandbox", "visibility": "PUBLIC" },
+            "organization": { "login": "disposable", "projectV2": {
+                "id": "P_1", "number": 1, "url": "https://github.com/orgs/disposable/projects/1", "public": false
+            }}
+        }}),
+    }
+}
+
+fn create(status: u16) -> Exchange {
+    Exchange {
+        operation: "Create",
+        variables: json!({
+            "id": "R_1", "title": "Emery GitHub probe", "body": "Disposable issue for the native GitHub host test."
+        }),
+        status,
+        response: if status == 200 {
+            json!({"data": {"createIssue": {"issue": {"id": "I_12", "url": ISSUE_URL}}}})
+        } else {
+            Value::Null
+        },
+    }
+}
+
+fn membership(denied: bool) -> Exchange {
+    let mut response = json!({"data": {"addProjectV2ItemById": {"item": {"id": "PVTI_12"}}}});
+    if denied {
+        response["errors"] = json!([{"type": "FORBIDDEN", "message": TOKEN}]);
+    }
+    Exchange {
+        operation: "Membership",
+        variables: json!({"project": "P_1", "issue": "I_12"}),
+        status: 200,
+        response,
+    }
+}
+
+fn deployment(project: &Scratch, store: &Scratch, probe: bool) -> Deployment {
+    let mut manifest = production::manifest().into_manifest().unwrap();
+    if probe {
+        manifest.guests[0].source = precompiled(RUNTIME_GITHUB).unwrap();
+    }
+    Deployment::from(ManifestSource::Inline(manifest))
+        .mount(project.mount(true))
+        .store(store.path())
+}
+
+async fn run(deployment: Deployment, github: Github, model: ScriptedModel) -> Run {
+    let git = real::Git::new();
+    let bundle = Bundle {
+        real: git.backends().await.model(model),
+        github,
+    };
+    let run = deployment
+        .captured()
+        .run(bundle, <production::Hooks as omnia::Wiring<Bundle>>::link)
+        .await
+        .unwrap();
+    assert!(
+        !run.stdout.contains(TOKEN) && !run.stderr.contains(TOKEN) && !run.logs.contains(TOKEN)
+    );
+    run
+}
+
+fn value(run: &Run) -> Value {
+    let received = match run.status.code() {
+        0 => &run.stdout,
+        1 => &run.stderr,
+        _ => panic!("unexpected probe exit {:?}: {}\n{}", run.status, run.stderr, run.logs),
+    };
+    let result: Value = serde_json::from_str(received)
+        .unwrap_or_else(|error| panic!("invalid probe report: {error}: {received}\n{}", run.logs));
+    assert_eq!(run.status == ExitStatus::SUCCESS, result.get("failure").is_none(), "{result}");
+    result
+}
+
+async fn scripted(exchanges: impl IntoIterator<Item = Exchange>) -> Value {
+    let script = Script::new(exchanges);
+    let github = Github::new(script.clone(), Some(TOKEN)).unwrap();
+    let result = probe(github, "disposable", "sandbox", "disposable", 1, false).await;
+    script.assert_exhausted();
+    result
+}
+
+async fn probe(
+    github: Github, owner: &str, repo: &str, org: &str, number: u32, private: bool,
+) -> Value {
+    let project = scratch();
+    let store = scratch();
+    let scenario = json!({"owner": owner, "repo": repo, "org": org, "number": number, "private_only": private});
+    let model = ScriptedModel::default();
+    let run =
+        run(deployment(&project, &store, true).args([scenario.to_string()]), github, model.clone())
+            .await;
+    model.assert_exhausted();
+    value(&run)
+}
+
+#[tokio::test]
+async fn publish_issue_to_project() {
+    let result = scripted([resolve(), create(200), membership(false)]).await;
+    assert_eq!(result["phase"], "done");
+    assert_eq!(result["destination"]["repository"]["visibility"], "public");
+    assert_eq!(result["destination"]["project"]["visibility"], "private");
+    assert_eq!(result["issue"], ISSUE_URL);
+    assert_eq!(result["item"], "PVTI_12");
+}
+
+#[tokio::test]
+async fn repository_permission() {
+    let result = scripted([resolve(), create(403)]).await;
+    assert_eq!(result["phase"], "create");
+    assert_eq!(result["failure"], "denied");
+    assert!(result.get("issue").is_none());
+}
+
+#[tokio::test]
+async fn project_permission() {
+    let result = scripted([resolve(), create(200), membership(true)]).await;
+    assert_eq!(result["phase"], "membership");
+    assert_eq!(result["failure"], "denied");
+    assert_eq!(result["issue"], ISSUE_URL);
+    assert!(result.get("item").is_none());
+}
+
+#[tokio::test]
+async fn live_probe_refuses_public_repository() {
+    let script = Script::new([resolve()]);
+    let github = Github::new(script.clone(), Some(TOKEN)).unwrap();
+    let result = probe(github, "disposable", "sandbox", "disposable", 1, true).await;
+    assert_eq!(result["phase"], "destination");
+    script.assert_exhausted();
+}
+
+#[tokio::test]
+async fn github_operation_without_credential() {
+    let script = Script::new([]);
+    let github = Github::new(script.clone(), None).unwrap();
+    let result = probe(github, "disposable", "sandbox", "disposable", 1, false).await;
+    assert_eq!(result, json!({"phase": "resolve", "failure": "missing-credential"}));
+    script.assert_exhausted();
+}
+
+#[tokio::test]
+async fn adapter_and_model_boundaries() {
+    let project = scratch();
+    let store = scratch();
+    for (name, artifact) in [("env", ADAPTER_GITHUB_ENVIRONMENT), ("github", ADAPTER_GITHUB)] {
+        std::fs::copy(artifact, store.path().join(format!("probe_{name}@0.1.0.wasm"))).unwrap();
+    }
+    let script = Script::new([]);
+    let github = Github::new(script.clone(), Some(TOKEN)).unwrap();
+    let model = ScriptedModel::answering(["checked"]);
+    let run =
+        run(deployment(&project, &store, true).args([r#""adapters""#]), github, model.clone())
+            .await;
+    let report = value(&run);
+    let denial = report["denial"].as_str().unwrap();
+    assert!(
+        denial.contains("packages its grants do not reach") && denial.contains("`emery:github`"),
+        "{denial}"
+    );
+    model.assert_exhausted();
+    let seen = model.seen();
+    assert_eq!(seen.len(), 1);
+    assert!(!format!("{seen:?}").contains(TOKEN));
+    script.assert_exhausted();
+}
+
+#[tokio::test]
+async fn existing_command_without_github_credential() {
+    let project = scratch();
+    let store = scratch();
+    let github = Github::connect().await.unwrap();
+    let model = ScriptedModel::default();
+    let run = run(
+        deployment(&project, &store, false).args(["completions", "bash"]),
+        github,
+        model.clone(),
+    )
+    .await;
+    model.assert_exhausted();
+    assert_eq!(run.status, ExitStatus::SUCCESS, "{}\n{}", run.stderr, run.logs);
+    assert!(run.stdout.contains("complete"));
+}
+
+#[tokio::test]
+#[ignore = "creates a real issue in an explicitly authorized disposable GitHub repository"]
+async fn live_disposable_project() {
+    let required = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
+    let org = required("GITHUB_PROBE_ORG");
+    let repo = required("GITHUB_PROBE_REPO");
+    let number: u32 = required("GITHUB_PROBE_PROJECT").parse().expect("numeric project number");
+    let expect = required("GITHUB_PROBE_EXPECT");
+    assert!(matches!(expect.as_str(), "create" | "membership" | "done"));
+    assert!(
+        !org.eq_ignore_ascii_case("augentic")
+            || (!matches!(number, 2 | 3)
+                && !matches!(repo.to_ascii_lowercase().as_str(), "emery" | "omnia"))
+    );
+
+    let file = std::fs::canonicalize(required("GITHUB_PROBE_TOKEN_FILE"))
+        .expect("resolve credential file");
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize().unwrap();
+    assert!(!file.starts_with(workspace), "keep the token file outside the Emery checkout");
+    let github =
+        Github::https(Some(&std::fs::read_to_string(file).expect("read credential file"))).unwrap();
+    let result = probe(github, &org, &repo, &org, number, true).await;
+    record_live_evidence(&result);
+    assert_eq!(result["phase"], expect);
+    if expect != "done" {
+        assert_eq!(result["failure"], "denied");
+    }
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "the opt-in probe records sanitized evidence under --nocapture"
+)]
+fn record_live_evidence(result: &Value) {
+    eprintln!("{result:#}");
+}

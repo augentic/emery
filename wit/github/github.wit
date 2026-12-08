@@ -1,0 +1,56 @@
+package emery:github@0.1.0;
+
+interface projection {
+  enum visibility {
+    public,
+    private,
+    internal,
+  }
+
+  record repository {
+    id: string,
+    name: string,
+    visibility: visibility,
+  }
+
+  record project {
+    id: string,
+    organization: string,
+    number: u32,
+    url: string,
+    visibility: visibility,
+  }
+
+  record destination {
+    repository: repository,
+    project: project,
+  }
+
+  record issue {
+    id: string,
+    url: string,
+  }
+
+  /// A sanitized refusal or transport failure, without GitHub response text.
+  enum failure {
+    missing-credential,
+    unauthenticated,
+    denied,
+    not-found,
+    invalid-request,
+    unavailable,
+    unexpected-response,
+  }
+
+  resolve: async func(
+    owner: string, repo: string, organization: string, number: u32,
+  ) -> result<destination, failure>;
+  create-issue: async func(
+    repository-id: string, title: string, body: string,
+  ) -> result<issue, failure>;
+  ensure-membership: async func(project-id: string, issue-id: string) -> result<string, failure>;
+}
+
+world imports {
+  import projection;
+}

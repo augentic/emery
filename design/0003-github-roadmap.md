@@ -70,3 +70,38 @@ If an issue may no longer belong in the breakdown, Emery reports it and keeps it
 1. **Prove the projection on a disposable board.** Check issue creation and project membership. Prove the runtime boundary and distinguish project permissions from repository permissions. Do not trial writes on the Emery or Omnia boards.
 2. **Drive the public operation over strict scripted model, host and storage doubles.** Verify that no issue or project writes happen without destination authorization, including when a private project uses a public issue repository or either destination or its visibility changes. Cover first publication without a content preview, refinement without renewed authorization for an unchanged destination, record validation, stale and superseded proposals, changed and preserved references, and conflicts. Check that withdrawing a referenced record highlights every affected issue and never closes one, even when the item has no remaining references. Interrupt after issue creation and after adding to the project. Check that retry does not re-run synthesis or duplicate an issue, and that no Git refs, pair documents or build state changed.
 3. **Run the order-export review end to end on the disposable board with one writer.** Publish the two initial issues, inspect them on the board, and ask in conversation to combine them. Confirm the surviving issue keeps its URL, the CSV retirement remains covered, the permission constraint survives, and the separate CSV issue is highlighted but untouched. Archive the flagged CSV card in GitHub, then refine the JSON issue; the archived card neither blocks that update nor gets re-added. A repeated delivery creates nothing. Change the JSON issue's managed title directly in GitHub, then request another update to it; Emery reports the conflict without importing or overwriting the edit.
+
+### Native GitHub probe (#466)
+
+The opt-in test guest uses the shipped runtime's host registration and interface grants. The native host resolves the issue repository and organization project, creates a fixed test issue, and adds it to the project. Only the native transport gets a credential. It sends requests to `https://api.github.com/graphql`, without following redirects or retrying a write. The model and adapters have no GitHub interface. Adapters still have the writable project mount (#483); this is not filesystem isolation.
+
+Ordinary CI uses a scripted transport and no GitHub credential or connection. There is no operator command or product credential configuration. The probe does not authorize arbitrary destinations, reconcile existing issues or recover from an interrupted write.
+
+For the live test, use an explicitly authorized, private test repository and private Projects v2 project in the same organization. Do not use the Emery or Omnia boards. Turn off any workflow that automatically adds issues to the test project. Use short-lived GitHub credentials, stored in owner-readable files outside the checkout. Pass only the file path to the test. Do not export a token, pass it on the command line or copy it into the workspace.
+
+From the repository root, run the following once for each row below. Change `GITHUB_PROBE_EXPECT` and `GITHUB_PROBE_TOKEN_FILE` for each run.
+
+```sh
+GITHUB_PROBE_ORG=your-test-org \
+GITHUB_PROBE_REPO=your-test-repo \
+GITHUB_PROBE_PROJECT=123 \
+GITHUB_PROBE_EXPECT=done \
+GITHUB_PROBE_TOKEN_FILE=/absolute/path/to/token-file \
+cargo test --locked --test github_runtime live_disposable_project -- --ignored --nocapture
+```
+
+| Expected phase | Repository access | Organization project access | Expected evidence |
+| --- | --- | --- | --- |
+| `create` | Issues read but not write | Projects read and write | Destination resolves, issue creation is refused, and no membership is attempted. |
+| `membership` | Issues read and write | Projects read but not write | Issue creation returns a URL; the project refuses membership. The issue remains open and off the board. |
+| `done` | Issues read and write | Projects read and write | The probe returns an issue URL and a project item ID. Check the board contains that issue. |
+
+Grant access to the selected repository so resolution can succeed in all three cases. These are the permissions to test, not a claim about the minimum permissions for every credential type. Each run that reaches issue creation can leave a real issue behind. If the result is uncertain, check the repository and board before rerunning; this test has no write journal.
+
+**Observed on GitHub.** All three live runs resolved the same private repository and project:
+
+- The successful run used a GitHub CLI login with `repo` and `project` scopes. Emery created [test issue #1](https://github.com/augentic/emery-github-probe/issues/1) and returned project item `PVTI_lADODvbDIM4BvJDJzhPqaME`. A separate read of the [private test project](https://github.com/orgs/augentic/projects/4) confirmed the item contains that issue.
+- With a fine-grained token that could read repository issues and write organization projects, GitHub refused issue creation. Emery reported `create: denied`. A separate repository read confirmed that issue #1 was still the only issue.
+- With a fine-grained token that could write repository issues and read organization projects, GitHub created [test issue #2](https://github.com/augentic/emery-github-probe/issues/2) but refused to add it to the project. Emery reported `membership: denied` and the issue URL. A separate read confirmed issue #2 remained open and off the board.
+
+These runs demonstrate the two permission checks independently. They do not establish the minimum permissions for every credential type.
