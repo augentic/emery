@@ -1,127 +1,166 @@
 ---
 name: merge
 description: >-
-  Prepares and verifies a GitHub pull request for a maintainer to squash-merge
-  into augentic/emery. Invoke only when the user explicitly requests merging
-  or landing a named change, never just for review, preparation, passing
-  checks, or skill installation.
+  Push the thread's pending work to its open pull request in an augentic Rust
+  repository, or open a ready-for-review PR on first submission.
+  Use only when the maintainer invokes /merge or Merge Change, not when reviewing
+  code or editing this skill.
 disable-model-invocation: true
 metadata:
   delta-action: land
 ---
 
-# Merge workflow for `augentic/emery`
+# Submit or update a PR for an augentic Rust repository
 
-## Authorization and limits
+`/merge` submits this thread's pending work. It authorizes committing that work,
+pushing its topic branch to the verified `origin`, and opening a PR for review
+on first submission. A maintainer can explicitly narrow the scope. Leave unrelated
+checkout edits out; ask if you cannot distinguish them from the thread's work.
+Review and merge are maintainer actions.
 
-Follow the Git restrictions in `AGENTS.md`. The maintainer's explicit request
-to land named work, including an explicit `/merge` invocation for that work,
-authorizes committing that work, pushing its feature branch, and opening or
-updating its pull request for this session. Do not ask for the same permission
-again. Stop if the maintainer's authorization or change scope is unclear.
+## Identify the repository and PR base
 
-Never run `gh pr merge`, push directly to `main` or a release branch, close
-a pull request, delete a branch, or trigger a release. The maintainer performs
-the squash merge on GitHub. Never publish to the filesystem remote `local`
-or bypass a repository rule or failing check.
+1. Work in the named checkout. Confirm it contains a Rust crate or workspace
+   (`Cargo.toml` need not be at the root); stop if it does not. Read the applicable agent,
+   contribution, release and security instructions where present. Use this
+   repository's conventions for tests, generated files and release notes.
+2. Inspect `git remote get-url --all origin` and `git remote get-url --push --all origin`.
+   All fetch and push URLs must name the **same** `github.com/augentic/<name>`
+   repository. HTTPS and SSH spellings may differ. Stop on a missing `origin`,
+   filesystem path, other owner or host, or mismatched repository; never publish
+   to Delta's `local` remote. Set `$repo` to `github.com/augentic/<name>` from
+   those URLs, not from the checkout directory or `gh`'s implicit repository.
+3. Check `gh auth status --hostname github.com`, then
+   `gh repo view "$repo" --json nameWithOwner,defaultBranchRef`. Confirm the
+   returned owner and name match `origin`. For normal changes, set `$base` to
+   the documented PR base, or `defaultBranchRef.name` if none is specified.
+4. For a backport, set `$base` to the **existing** maintenance branch the
+   maintainer requested. Respect repository restrictions, including whether
+   security fixes may be backported. If the line is unclear, ask rather than
+   guessing from a version or falling back to the default branch. If the fix
+   applies to both lines, prefer an upstream fix first and a separate PR per
+   requested release line.
 
-## Prepare the feature branch
+A release line is a PR base, never the push destination. Do not cut a release
+branch, bump a version for release, tag, publish or dispatch a workflow.
 
-1. Confirm `origin` points to `github.com/augentic/emery` and GitHub CLI is
-   authenticated. Check the current repository merge settings and active rules
-   for `main` with `gh api repos/augentic/emery` and
-   `gh api repos/augentic/emery/rules/branches/main`. The normal contribution
-   path is a feature PR targeting `main` (`CONTRIBUTING.md`). If the rules or
-   destination don't match this workflow, stop rather than guess. Release
-   backports and publication follow `docs/release.md` separately.
-2. Inspect the branch, commits, index, worktree diff, and untracked files.
-   Identify only the authorized work and check it for secrets before staging
-   or publishing. Preserve unrelated edits and staged work. Use an isolated
-   working copy if needed to stage or verify the change without those edits.
-   Stop if the work cannot be separated safely.
-3. Fetch `origin/main`. Use a dedicated feature branch, creating one before
-   committing if the work is still uncommitted on `main`. Rebase the feature
-   branch onto the freshly fetched `origin/main`, with `GIT_EDITOR=true`,
-   without rewriting a shared branch or risking uncommitted work. Resolve
-   conflicts automatically only when the intended result is clear and
-   unrelated work can be preserved. Stage only resolved paths and continue
-   with `GIT_EDITOR=true git rebase --continue`. If the intent is ambiguous or
-   the resolution is unsafe, stop and explain the conflict.
-4. Follow `CONTRIBUTING.md` and `GOVERNANCE.md`: check for prior issue
-   discussion unless this is a small, well-defined bug; link the issue when
-   applicable. Cover behavioral changes at the public boundary as specified in
-   `AGENTS.md`. For changes under `plugins/emery/`, bump both plugin manifests
-   together: minor for a new skill, patch for skill wording only, per
-   `AGENTS.md` and `CONTRIBUTING.md`. Follow the documented CLI tutorial
-   update requirement when a verb's output changes.
-5. Stage only the requested paths. Confirm the contributor's real-name Git
-   identity and DCO acceptance before adding their sign-off. Commit
-   non-interactively with a concise subject, DCO trailer, and cryptographic
-   signature (`GIT_EDITOR=true git commit -S -s -m "<subject>"`). Check every
-   proposed commit for its sign-off and signature, including after rebasing.
-   Do not fabricate attestations, sign off for someone else, or disable
-   signing. Stop on a missing identity, attestation, or signing capability.
+## Find the thread's PR before choosing a branch
 
-## Verify the exact change locally
+Use the maintainer's explicit PR URL or number first. Otherwise use the PR
+reported as submitted by the parent thread or one of its Merge subthreads.
+The association is with the **thread, not the topic**: if it has one open
+PR for this repository and base, push subsequent thread work there even
+when the subject changes. Do not open a second PR or ask for a change name.
 
-- Check `make`, `mise`, Cargo, and rustup. Use stable Rust meeting
-  `Cargo.toml`'s workspace minimum and the components and `wasm32-wasip3`
-  target declared by `rust-toolchain.toml`, plus nightly rustfmt. Use the
-  current pinned toolkit task definitions to check prerequisites; do not
-  silently install tools or accept trust prompts.
-- Run `make ci` from the repository root on the exact intended tree.
-  `Makefile` forwards `ci` to mise; `mise.toml` imports `mise/rust.toml` at
-  `augentic/toolkit` `v0.7.0`, where `[ci]` invokes `fmt-check`, `lint`,
-  `test`, `test-docs`, `docs`, `vet`, and `deny`. This includes both host and
-  `wasm32-wasip3` lint passes. If the wrapper cannot run, report exactly why
-  and run the available checks directly from those pinned task definitions,
-  preserving their flags, environment, and conditional feature passes.
-  Identify every omitted or substituted check. Do not call a fallback a
-  passing `make ci` or proceed to publication without the required local gate.
-- For changes under `docs/`, also run `mdbook build docs`
-  (`.github/workflows/docs.yaml`, `docs/book.toml`). The book build requires
-  the `mdbook-linkcheck2` backend. Treat a missing backend or broken link as a
-  blocker, not a skipped success.
-- Make sure the tree tested is exactly the tree intended for the PR. If
-  verification requires an in-scope fix, update the signed, signed-off change
-  and rerun the applicable checks on the final tree. Record the base SHA used
-  for local verification.
+If the handoff isn't in context, use `delta-threads` to read previous Merge
+subthreads. A new Merge subthread can start on the default branch after publication.
+If only the published branch is known, use
+`gh pr list --repo "$repo" --head "$branch" --state all`. A similar title,
+file list, or PR merely discussed in the thread is not evidence of a handoff.
 
-## Publish and verify the PR
+Read the candidate from GitHub:
 
-1. Immediately before pushing, compare the full outgoing commit range and
-   proposed PR diff against the freshly fetched `origin/main`. Stop if either
-   includes work outside the named authorization, including work already on a
-   reused branch. Push only the scoped feature branch to `origin`. Reuse its
-   existing open PR to `main`, or create one non-interactively with a title, summary,
-   applicable issue link, and checks run. Update existing PR text without
-   overwriting unrelated maintainer edits. If a rebase would require
-   overwriting remote history, do not force-push without specific permission
-   and confirmation that no collaborator's work would be lost.
-2. Record the pushed commit SHA. CI is triggered by pushes, not by opening a
-   PR (`.github/workflows/ci.yaml`); wait for it to register. Use
-   `gh pr checks <number> --repo augentic/emery --watch` and
-   `gh pr view <number> --repo augentic/emery --json headRefOid,state,reviewDecision,mergeStateStatus,statusCheckRollup,url`
-   to verify the PR still points to that SHA. Require passing
-   `ci / Deny`, `ci / Format`, `ci / Vet`, `ci / Clippy`, `ci / Test`, and
-   `ci / Docs` from the pinned reusable CI workflow, plus every applicable
-   check required by the current rules. Scheduled audit and post-merge docs
-   deployment are not PR checks (`.github/workflows/audit.yaml`,
-   `.github/workflows/docs.yaml`). Never count pending, failing, missing, or
-   unverifiable required checks as passing. If the head changes, verify the
-   new head rather than reusing old results.
-3. Require approval from at least one maintainer for the current revision
-   (`CONTRIBUTING.md`, `GOVERNANCE.md`), as well as any additional applicable
-   GitHub approval and signing rules. Report missing approval or any other
-   blocker; don't dismiss reviews or treat a GitHub bypass as satisfying
-   contribution policy.
+```sh
+gh pr view "$pr" --repo "$repo" \
+  --json number,url,state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid
+```
 
-## Manual squash-merge gate
+For an update, verify the URL belongs to `$repo`, the PR is open, the head
+is in the same repository, and the base is `$base`. Record the number,
+`isDraft`, `headRefName` (`$branch`) and `headRefOid`. A ready PR stays ready;
+a PR a maintainer left in draft stays draft. If several open PRs match, the
+known PR is closed or mismatched, or a retry cannot be traced, ask rather
+than guessing. Create a PR only on first submission or explicit instruction.
 
-Stop at the GitHub maintainer gate. Check the live GitHub `main` SHA and
-report if it differs from the base used for local verification; do not imply
-that the checks covered the new base. Give the maintainer the PR URL and number,
-head SHA, base branch and tested base SHA, check results, and current review
-status. Say the change has not merged if the PR is still open, even if it is
-ready. If GitHub already shows the PR as merged, verify the squash commit is
-on `origin/main` and report that result. Do not perform the merge yourself.
+## Prepare the topic branch
+
+1. Fetch `$base` into its tracking ref, even in a single-branch clone. Record
+   the fetched commit as `$start` for a new PR. Stop if either command fails:
+
+   ```sh
+   set -e
+   : "${base:?}"
+   git fetch origin "+refs/heads/$base:refs/remotes/origin/$base"
+   start=$(git rev-parse --verify "refs/remotes/origin/$base^{commit}")
+   printf 'Fetched base: %s\n' "$start"
+   ```
+
+2. Inspect the index, working tree and untracked files. **Capture uncommitted
+   work at the current `HEAD` before changing bases.** If all edits belong to
+   the submission, use `git switch -c <topic>` there or keep the existing topic
+   branch. If edits are mixed, start the topic in a separate clean worktree at
+   `HEAD` and copy only the thread's pending hunks and new files. Leave the original index
+   and working tree untouched.
+   Stage and inspect the intended change for secrets. Follow the repository's
+   commit-title convention and use a real-name DCO sign-off and signature
+   (`GIT_EDITOR=true git commit -s -S -m "$title"`).
+   For already committed work, use the existing commits instead.
+3. Never push to `$base`, the default branch, `release-*`, or another protected
+   or long-lived branch. Set `$candidate_dir` to the absolute path of the
+   worktree where the final PR commit will be prepared:
+   - **Existing PR:** run `git fetch origin "+refs/heads/$branch:refs/remotes/origin/$branch"`.
+     Confirm the fetched tip matches the PR's recorded `headRefOid`. For this
+     update, set `$start` to that SHA and start the clean worktree there.
+     Apply only the thread edits still missing there, preserving
+     commits and edits added by reviewers or collaborators. Do not replace whole
+     files from a stale parent checkout or rebase the published branch. If the
+     change is already present, return the verified PR URL without pushing.
+   - **New PR, same line:** use a dedicated topic branch for the thread's unpublished
+     commits. From the clean topic, rebase with `GIT_EDITOR=true git rebase -S "$start"`.
+   - **New backport or mixed history:** start a fresh `$branch` at the fetched base
+     (`git switch --no-track -c "$branch" "$start"` in a clean worktree).
+     Replay only the named commits, oldest first, with
+     `GIT_EDITOR=true git cherry-pick -x -s -S <commit>`. Never rebase or merge
+     the development line onto a release line.
+
+   Stop if the intended resolution of a conflict is unclear.
+4. Pin the finished commit in that worktree and inspect exactly what will be
+   pushed. Stop if any check fails:
+
+   ```sh
+   set -e
+   : "${candidate_dir:?}" "${start:?}"
+   candidate=$(git -C "$candidate_dir" rev-parse --verify 'HEAD^{commit}')
+   git -C "$candidate_dir" merge-base --is-ancestor "$start" "$candidate"
+   git -C "$candidate_dir" log --show-signature "$start..$candidate"
+   git -C "$candidate_dir" diff "$start...$candidate"
+   printf 'Inspected candidate: %s\n' "$candidate"
+   ```
+
+   Every new commit must be signed and signed off, and the diff must match
+   the submission scope. Report checks already run, including if none ran.
+   Do not repeat passing checks just to submit; stop if a check required for
+   requesting review is unmet.
+
+## Push and verify the handoff
+
+1. For an update, recheck the same PR before pushing. If it closed, changed
+   base or head branch, or its `headRefOid` no longer equals `$start`, stop
+   and reassess. For a new PR, verify the proposed topic name is unused on
+   `origin`. If the push runs in a fresh shell, supply the recorded worktree
+   path, inspected SHA and verified branch there. If any value was lost,
+   repeat inspection and the PR or branch check; never substitute `HEAD`.
+
+   ```sh
+   git -C "${candidate_dir:?}" push origin "${candidate:?}:refs/heads/${branch:?}"
+   ```
+
+   Never force-push. If a concurrent update rejects the push, fetch and compare
+   again; do not create another PR to get around it.
+
+2. **Existing PR:** the push itself updates the PR. Do not run `gh pr create`,
+   retarget it, or change its draft status. **New PR only:** open it ready for review.
+   Summarize the change and checks, link the issue when applicable, and for a
+   backport identify the release line and source PR or commit.
+
+   ```sh
+   gh pr create --repo "$repo" --base "$base" --head "$branch" \
+     --title "$title" --body "$body"
+   ```
+
+3. Read back the original PR number (or the URL just created) with `gh pr view`
+   as above. Verify the PR is open, with the intended base and topic branch,
+   and `headRefOid` equals `$candidate`. A new PR must have `isDraft: false`;
+   an update must retain its prior `isDraft` value. Report any discrepancy rather than undoing a maintainer's
+   change. Return the URL and `head → base`. Do not wait for remote CI, enable
+   auto-merge or merge the PR.
