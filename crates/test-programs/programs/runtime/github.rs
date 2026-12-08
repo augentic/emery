@@ -14,7 +14,12 @@ omnia_sdk::command::export!(run);
 async fn run() -> Response {
     let scenario = scenario::<Value>();
     let result = if scenario == "adapters" {
+        // the host holds both sentinels, and only the engine's own one is granted
         let env = wasip3::cli::environment::get_environment();
+        assert!(
+            env.iter()
+                .any(|(name, value)| name == "EMERY_PROBE_ENV" && value == "emery-env-sentinel")
+        );
         assert!(env.iter().all(|(name, value)| {
             !name.starts_with("GITHUB_PROBE_") && !value.contains("emery-probe-sentinel")
         }));

@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use omnia::futures::future::BoxFuture;
@@ -29,6 +30,7 @@ use production::github::{Github, Transport, WasiGithub};
 use test_programs::{ADAPTER_GITHUB, ADAPTER_GITHUB_ENVIRONMENT, RUNTIME_GITHUB};
 
 const TOKEN: &str = "emery-probe-sentinel";
+const ENV_SENTINEL: &str = "emery-env-sentinel";
 const ISSUE_URL: &str = "https://github.com/disposable/sandbox/issues/12";
 
 #[derive(Clone)]
@@ -221,6 +223,15 @@ async fn project_permission() {
 }
 
 #[tokio::test]
+async fn rate_limit() {
+    let mut limited = resolve();
+    limited.response =
+        json!({"data": null, "errors": [{"type": "RATE_LIMITED", "message": TOKEN}]});
+    let result = scripted([limited]).await;
+    assert_eq!(result, json!({"phase": "resolve", "failure": "unavailable"}));
+}
+
+#[tokio::test]
 async fn live_probe_refuses_public_repository() {
     let script = Script::new([resolve()]);
     let github = Github::new(script.clone(), Some(TOKEN)).unwrap();
@@ -238,8 +249,29 @@ async fn github_operation_without_credential() {
     script.assert_exhausted();
 }
 
+// The runtime reads guest environments from the process, which this suite must not mutate.
+// The scenario reruns in a child process holding an exported token and an engine variable.
+#[test]
+fn adapter_and_model_boundaries() {
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "adapter_and_model_boundaries_with_environment", "--ignored"])
+        .env("GITHUB_PROBE_TOKEN", TOKEN)
+        .env("EMERY_PROBE_ENV", ENV_SENTINEL)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
 #[tokio::test]
-async fn adapter_and_model_boundaries() {
+#[ignore = "run by adapter_and_model_boundaries with the environment it sets"]
+async fn adapter_and_model_boundaries_with_environment() {
+    assert_eq!(std::env::var("GITHUB_PROBE_TOKEN").as_deref(), Ok(TOKEN));
+    assert_eq!(std::env::var("EMERY_PROBE_ENV").as_deref(), Ok(ENV_SENTINEL));
     let project = scratch();
     let store = scratch();
     for (name, artifact) in [("env", ADAPTER_GITHUB_ENVIRONMENT), ("github", ADAPTER_GITHUB)] {
@@ -260,7 +292,8 @@ async fn adapter_and_model_boundaries() {
     model.assert_exhausted();
     let seen = model.seen();
     assert_eq!(seen.len(), 1);
-    assert!(!format!("{seen:?}").contains(TOKEN));
+    let seen = format!("{seen:?}");
+    assert!(!seen.contains(TOKEN) && !seen.contains(ENV_SENTINEL));
     script.assert_exhausted();
 }
 

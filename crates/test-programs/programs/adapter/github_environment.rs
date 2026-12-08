@@ -22,7 +22,10 @@ impl Guest for Adapter {
     ) -> Result<export::Evidence, export::Error> {
         let env = wasip3::cli::environment::get_environment();
         assert!(env.iter().all(|(name, value)| {
-            !name.starts_with("GITHUB_PROBE_") && !value.contains("emery-probe-sentinel")
+            !name.starts_with("GITHUB_PROBE_")
+                && !name.starts_with("EMERY_PROBE_")
+                && !value.contains("emery-probe-sentinel")
+                && !value.contains("emery-env-sentinel")
         }));
         let reply = Request::builder()
             .messages(vec![Message {

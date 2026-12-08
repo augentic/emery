@@ -36,6 +36,7 @@ const CREATE: &str = "\
     mutation Create($id: ID!, $title: String!, $body: String!) {
       createIssue(input: {repositoryId: $id, title: $title, body: $body}) { issue { id url } }
     }";
+// GitHub answers with the existing item when the issue is already on the project.
 const MEMBERSHIP: &str = "\
     mutation Membership($project: ID!, $issue: ID!) {
       addProjectV2ItemById(input: {projectId: $project, contentId: $issue}) { item { id } }
@@ -105,6 +106,9 @@ pub trait Transport: Send + Sync {
 }
 
 /// A GitHub client that accepts credentials only through native construction.
+///
+/// The runtime connects it without a credential, so every operation it
+/// serves fails with [`Failure::MissingCredential`].
 #[derive(Clone)]
 pub struct Github {
     authorization: Option<HeaderValue>,
@@ -115,7 +119,6 @@ impl Connect for Github {
     type ConnectOptions = NoOptions;
 
     fn connect_with(_: NoOptions) -> impl Future<Output = Result<Self>> {
-        // No product operation supplies credentials at this stage.
         ready(Self::https(None))
     }
 }
@@ -195,7 +198,6 @@ impl Github {
     }
 
     async fn membership(&self, project: &str, issue: &str) -> ResultValue<String> {
-        // GitHub returns the existing item ID when the content is already on the board.
         let added: Added =
             self.query(MEMBERSHIP, json!({"project": project, "issue": issue})).await?;
         Ok(added.add_project_v2_item_by_id.item.id)
@@ -220,10 +222,10 @@ impl Github {
         let response: Envelope =
             serde_json::from_value(response).map_err(|_decode| Failure::UnexpectedResponse)?;
         if let Some(error) = response.errors.first() {
-            // Raw error messages and partial data may carry request content.
             return Err(match error.kind.as_deref() {
                 Some("FORBIDDEN" | "INSUFFICIENT_SCOPES") => Failure::Denied,
                 Some("NOT_FOUND") => Failure::NotFound,
+                Some("RATE_LIMITED") => Failure::Unavailable,
                 _ => Failure::UnexpectedResponse,
             });
         }
@@ -287,6 +289,7 @@ struct Envelope {
     errors: Vec<GraphqlError>,
 }
 
+// Only the type is kept: a raw message, like partial data, may carry request content.
 #[derive(Deserialize)]
 struct GraphqlError {
     #[serde(rename = "type")]
