@@ -282,9 +282,7 @@ impl Subject<'_> {
                     "repository-required",
                     "the project directory is not a repository",
                 ),
-                Self::Repository(_) => {
-                    server_error!("{self} is out of this run's reach: {}", error.description())
-                }
+                Self::Repository(_) => server_error!("{self} was refused: {}", error.description()),
                 Self::Target(_) | Self::WorkingCopy(_) => {
                     server_error!("{self} is not a repository")
                 }

@@ -56,7 +56,7 @@ The shipped `src/main.rs` profile configures one writable guest mount and one ho
 
 | Location | Host path | Access | Purpose |
 | --- | --- | --- | --- |
-| Project mount (`.`) | Current working directory | Writable by engine guest | Reading workspace sources and managing `.emery/storage/` and `.emery/vcs/`. |
+| Project mount (`.`) | Current working directory | Writable by the engine guest and every adapter ([what each guest may reach](#what-each-guest-may-reach)) | Reading workspace sources and managing `.emery/storage/` and `.emery/vcs/`. |
 | Adapter store | `~/.emery/adapters` | Host-only (unmounted) | Loading `.wasm` adapter components. Unreachable by guests and model workers. |
 
 If you invoke `emery` from `$HOME` itself, the runtime refuses to start because `~/.emery/adapters` would sit inside the writable `.` mount.
@@ -81,15 +81,16 @@ The shipped profile compiles in one grant table for the engine guest and one, `[
 
 | Grant | Engine guest | Adapters |
 | --- | --- | --- |
-| Mounts | `.` | `.`, for the tree a source adapter reads or a target adapter builds in |
+| Mounts | `.`, writable | `.`, writable, for the tree a source adapter reads or a target adapter builds in |
 | Hosts | `*`, for a `repository` cloned from any host | `*`, for the egress a target adapter's worker grant names |
 | Guests | `*`, since an adapter is any package the project names | none |
 | Interfaces | `wasi:cli`, `wasi:clocks`, `wasi:random`, `wasi:filesystem`, `wasi:io`, `omnia:otel`, `omnia:keyvalue`, `omnia:blobstore`, `omnia:vcs`, `omnia:plugins`, `omnia:model`, `emery:adapter` | `wasi:cli`, `wasi:clocks`, `wasi:random`, `wasi:filesystem`, `wasi:io`, `omnia:otel`, `omnia:model`, `emery:adapter` |
 
-Two consequences follow:
+Three consequences follow:
 
+- Every adapter can write anywhere in the project directory, `.git/` and `.emery/` included, even a source adapter that only reads. omnia 0.39 grants a mount whole, with the deployment's write access, and refuses a read-only mount that overlaps a writable one, so the profile cannot narrow it. An adapter is trusted as the package and digest the project names. Narrowing it is [#483](https://github.com/augentic/emery/issues/483), blocked on [omnia#639](https://github.com/augentic/omnia/issues/639).
 - A host pattern matches host names alone. A `repository` URL whose host is an IP address is refused before anything connects.
-- `omnia-git` holds every local address a clone or fetch dials to the guest's mounts. A local `repository` (a path or a `file://` URL) must lie beneath the project directory. One outside it is refused as out of this run's reach.
+- `omnia-git` holds every local address a clone or fetch dials to the guest's mounts. A local `repository` (a path or a `file://` URL) must lie beneath the project directory. One outside it is refused, and the error carries the backend's reason.
 
 ---
 

@@ -1785,7 +1785,7 @@ async fn specify_repository_unmounted() {
 
     model.assert_exhausted();
     let envelope = refused(&run, 3, "server_error");
-    assert_message(&envelope, "is out of this run's reach");
+    assert_message(&envelope, "was refused");
     assert_message(&envelope, "outside the guest's mounts");
     let repos = roots.project.path().join(".emery/vcs/repos");
     let cloned: Vec<PathBuf> = fs::read_dir(&repos)
