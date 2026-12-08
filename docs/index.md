@@ -16,7 +16,7 @@ Emery separates specification authoring from code generation:
 1. **Specify (`emery specify`):** Runs source adapters over your inputs (such as natural-language intent, Markdown documentation, or existing TypeScript and Python code), groups related claims, matches them to the target's requirements and decisions by record, resolves disagreements by source authority rank, and stages a **proposal** of the target's next behavioural specification (`spec.json`) and design decisions (`design.json`). Records no source touches stay byte for byte.
 2. **Review (`emery show amendment`):** Reads the proposal staged for the selected target.
 3. **Read (`emery show spec`, `emery show design`):** Renders what is current for the target, read from `spec/` on its result branch `emery/<target>`.
-4. **Build (`emery build`):** Builds the reviewed proposal through a target adapter in a working copy cut at its base, assigning the adapter what the proposal adds, changes, and retires, then verifies the result read-only. Emery decides the verdict from one result per check. Nothing is committed and the result branch does not move yet.
+4. **Build (`emery build`):** Builds the reviewed proposal through a target adapter in a working copy cut at its base, assigning the adapter what the proposal adds, changes, and retires, commits the result with the proposed pair as a private candidate, then verifies a clean copy of that commit read-only. Emery decides the verdict from one result per check. The result branch does not move yet.
 
 ## Quickstart
 

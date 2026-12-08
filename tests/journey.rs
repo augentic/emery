@@ -28,7 +28,9 @@ const FIRST: &str = "orderCount";
 const SECOND: &str = "exportedCount";
 const DESIGN_DRAFT: &str = include_str!("journey/changes/design-turn.json");
 const BAD_RENAME: &str = "JSON still returns orderCount instead of exportedCount";
+const CSV_STILL_LIVE: &str = "GET /orders/export/csv still answers 200 with text/csv";
 const HANDLER: &str = include_str!("journey/build/exports.mjs");
+const HANDLER_CSV_LIVE: &str = include_str!("journey/build/exports-csv-live.mjs");
 const TESTS: &str = include_str!("journey/build/exports.test.mjs");
 
 struct Journey {
@@ -216,27 +218,18 @@ impl Journey {
         assert!(run.stdout.contains("ADR-001"), "C1: missing ADR-001 in summary: {}", run.stdout);
     }
 
-    async fn build(&self, step: &str, handler_field: &str, test_field: &str) -> Run {
-        let broken = handler_field != test_field;
+    // A build writing `handler` and `tests`. A sound build is verified by the
+    // scripted target's own passing checks; `failure` is the one failed
+    // check a broken build's verification reports.
+    async fn build(
+        &self, step: &str, handler: String, tests: String, failure: Option<Check>,
+    ) -> Run {
+        let broken = failure.is_some();
         let mut script = CombinedScript::default();
-        script.target.writes = [
-            ("exports.mjs".to_owned(), HANDLER.replace(FIRST, handler_field)),
-            ("exports.test.mjs".to_owned(), TESTS.replace(FIRST, test_field)),
-        ]
-        .into();
-        // a sound build is verified by the scripted target's own passing checks
-        if broken {
-            let verdict = Verdict {
-                checks: vec![Check {
-                    name: "rename".to_owned(),
-                    obligation: "ADR-001".to_owned(),
-                    scenario: None,
-                    command: "node --test".to_owned(),
-                    status: Status::Failed,
-                    output: BAD_RENAME.to_owned(),
-                }],
-            };
-            script.target.verdicts.push(VerdictScript::Ok(verdict));
+        script.target.writes =
+            [("exports.mjs".to_owned(), handler), ("exports.test.mjs".to_owned(), tests)].into();
+        if let Some(check) = failure {
+            script.target.verdicts.push(VerdictScript::Ok(Verdict { checks: vec![check] }));
         }
         self.stage(&script);
         let run = self.invoke(step, &["build"], &ScriptedModel::default(), i32::from(broken)).await;
@@ -253,6 +246,23 @@ impl Journey {
     }
 }
 
+// The one failed check a broken build's verification reports.
+fn failed(name: &str, obligation: &str, output: &str) -> Check {
+    Check {
+        name: name.to_owned(),
+        obligation: obligation.to_owned(),
+        scenario: None,
+        command: "node --test".to_owned(),
+        status: Status::Failed,
+        output: output.to_owned(),
+    }
+}
+
+#[expect(clippy::print_stderr, reason = "the acceptance target records each candidate it judged")]
+fn recorded(step: &str, candidate: &str, outcomes: &str) {
+    eprintln!("{step}: candidate {candidate}\n{outcomes}");
+}
+
 fn outcome(run: &Run) -> String {
     format!("exit: {:?}\nstdout: {}\nstderr: {}", run.status.code(), run.stdout, run.stderr)
 }
@@ -266,18 +276,50 @@ async fn order_export() {
 
     let baseline = repo.refs();
     journey.first_proposal().await;
-    let run = journey.build("A3 first build", FIRST, FIRST).await;
+
+    // the negative control: a candidate that leaves CSV live is refused
+    let live = journey
+        .build(
+            "A3a CSV left live",
+            HANDLER_CSV_LIVE.to_owned(),
+            TESTS.to_owned(),
+            Some(failed("csv retired", "REQ-001", CSV_STILL_LIVE)),
+        )
+        .await;
+    assert!(
+        live.stderr.contains("error[verify-failed]") && live.stderr.contains(CSV_STILL_LIVE),
+        "A3a: must be the scripted verification failure: {}",
+        live.stderr
+    );
+    let refused = repo.candidate(&live.stderr);
+    repo.csv_live(&refused, FIRST);
+    assert_eq!(repo.refs(), baseline, "a refused candidate publishes nothing");
+    recorded("A3a CSV left live", &refused, &live.stderr);
+
+    // the corrected candidate, probed before anything publishes it
+    let run = journey.build("A3 first build", HANDLER.to_owned(), TESTS.to_owned(), None).await;
+    let candidate = repo.candidate(&run.stdout);
+    repo.result(&repo.seed, &candidate, FIRST, false);
+    recorded("A3 first build", &candidate, &run.stdout);
     let (name, first) = repo.published(&baseline, &repo.seed, None);
+    assert_eq!(first, candidate, "the verified candidate is what is published");
     repo.receipt(&run.stdout, &name, &repo.seed, &first);
     repo.result(&repo.seed, &first, FIRST, false);
 
     let published = repo.refs();
     journey.rename_proposal(&first).await;
-    let failed = journey.build("C2 broken rename", FIRST, SECOND).await;
+    let broken = journey
+        .build(
+            "C2 broken rename",
+            HANDLER.to_owned(),
+            TESTS.replace(FIRST, SECOND),
+            Some(failed("rename", "ADR-001", BAD_RENAME)),
+        )
+        .await;
     assert!(
-        failed.stderr.contains("error[verify-failed]") && failed.stderr.contains(BAD_RENAME),
+        broken.stderr.contains("error[verify-failed]") && broken.stderr.contains(BAD_RENAME),
         "C2: must be the scripted verification failure: {}",
-        failed.stderr
+        broken.stderr
     );
     assert_eq!(repo.refs(), published, "failed verification must not publish, even temporarily");
     let design = journey
@@ -295,7 +337,14 @@ async fn order_export() {
     );
     assert_eq!(repo.refs(), published);
 
-    let run = journey.build("C3 retry same proposal", SECOND, SECOND).await;
+    let run = journey
+        .build(
+            "C3 retry same proposal",
+            HANDLER.replace(FIRST, SECOND),
+            TESTS.replace(FIRST, SECOND),
+            None,
+        )
+        .await;
     let (_, second) = repo.published(&published, &first, Some(&name));
     repo.receipt(&run.stdout, &name, &first, &second);
     repo.result(&first, &second, SECOND, true);

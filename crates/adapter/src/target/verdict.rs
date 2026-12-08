@@ -141,7 +141,7 @@ impl Verdict {
     ///
     /// The verdict passes only when no check failed or was skipped, and each
     /// of the assignment's [`judged`](Assignment::judged) records has a
-    /// check.
+    /// check. A line about a record the assignment keeps marks it `(kept)`.
     ///
     /// A check's word that it passed is all the verdict holds; the engine
     /// trusts no other field of it.
@@ -172,13 +172,20 @@ impl Verdict {
     #[must_use]
     pub fn unmet(&self, assignment: &Assignment) -> Vec<String> {
         let mut unmet = Vec::new();
+        let label = |judged: Judged<'_>| {
+            if assignment.keep.iter().any(|id| id == judged.id) {
+                format!("{judged} (kept)")
+            } else {
+                judged.to_string()
+            }
+        };
 
         // what ran and did not pass
         for check in &self.checks {
-            let at = Judged {
+            let at = label(Judged {
                 id: &check.obligation,
                 scenario: check.scenario,
-            };
+            });
             match check.status {
                 Status::Passed => {}
                 Status::Failed => {
@@ -198,7 +205,7 @@ impl Verdict {
                     && (required.scenario.is_none() || check.scenario == required.scenario)
             });
             if !judged {
-                unmet.push(format!("- {required} has no check"));
+                unmet.push(format!("- {} has no check", label(required)));
             }
         }
         unmet

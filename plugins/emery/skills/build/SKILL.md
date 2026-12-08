@@ -6,7 +6,7 @@ argument-hint: [<adapter>]
 
 # Build Skill
 
-`emery build` builds the proposal staged for the target with one target adapter (`namespace:name@version`), then verifies the result without changing it. The adapter is assigned what the proposal adds, changes, and retires — the old record beside each change and retirement — and, on a target's first build over an existing pair, the records it leaves alone, which are kept, each kept requirement judged too. The build runs in a working copy cut at the commit the proposal was drafted over, or a throwaway repository for a new target. Emery decides the verdict from one result per check. Nothing is committed, the result branch `emery/<name>` does not move, and nothing is pushed: committing and publishing the verified result come later.
+`emery build` builds the proposal staged for the target with one target adapter (`namespace:name@version`), commits the result with the proposed pair as a private candidate, then verifies a clean copy of that commit without changing it. The adapter is assigned what the proposal adds, changes, and retires — the old record beside each change and retirement — and, on a target's first build over an existing pair, the records it leaves alone, which are kept, each kept requirement judged too. The build runs in a working copy cut at the commit the proposal was drafted over, or a throwaway repository for a new target. Emery decides the verdict from one result per check. The candidate is a commit no branch names; the result branch `emery/<name>` does not move, and nothing is pushed: publishing the verified candidate comes later. A failed verification ends the run, and running `build` again builds a fresh candidate.
 
 ## Invocation
 

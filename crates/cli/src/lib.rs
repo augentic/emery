@@ -231,14 +231,16 @@ const BUILD_DESC: &str = "Build the proposal staged for a target through a targe
     that the adapter first initialises, and only a repository Emery keeps starts one. \
     After each task the tree must stand on the commit it was cut at. What the build \
     changed may not touch `spec/` (`spec-rewritten`) or carry a credential \
-    (`secret-detected`). The adapter then verifies the same tree without \
-    changing it, reporting one result per check. Emery refuses a verification that \
-    changed a file the build left or a file the base tracks, and passes it only when no \
+    (`secret-detected`). Emery then writes the proposed pair beside it and commits both as \
+    a private candidate, a commit no branch names. The adapter verifies a clean copy of \
+    that commit without changing it, reporting one result per check. Emery refuses a \
+    verification that changed a file the candidate tracks, and passes it only when no \
     check failed or was skipped and every record the change list needs judged has a \
-    check (`verify-failed`). A build or a verification that fails upstream or runs out of \
-    the model's time is put once more. Nothing is committed, the result branch does not \
-    move, and the checkout is never touched; the tree is removed once verification \
-    passes, and left for inspection, named, when anything fails. The adapter is an exact \
+    check (`verify-failed`); a later run builds a fresh candidate. A build or a \
+    verification that fails upstream or runs out of the model's time is put once more. \
+    The result branch does not move and the checkout is never touched; the trees are \
+    removed once verification passes, and left for inspection, named with the \
+    candidate, when anything fails. The adapter is an exact \
     package reference, `namespace:name@version`, read from the store `~/.emery/adapters` and \
     fetched through the `emery` namespace's registry when the store lacks it, as for \
     `specify`.";

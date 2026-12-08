@@ -96,6 +96,17 @@ impl Repo {
         resolved.status.success() && String::from_utf8_lossy(&resolved.stdout).trim() == commit
     }
 
+    // The candidate commit a build's output names after the word
+    // `candidate`, resolved whole in the target repository.
+    pub fn candidate(&self, output: &str) -> String {
+        let words: Vec<&str> = output.split_whitespace().collect();
+        let named = words.windows(2).find(|pair| pair[0] == "candidate").map_or_else(
+            || panic!("the output names no candidate: {output}"),
+            |pair| pair[1].trim_matches(['`', ',', '.']),
+        );
+        self.run(&["rev-parse", "--verify", &format!("{named}^{{commit}}")])
+    }
+
     pub fn shows_commit(&self, stdout: &str, commit: &str) -> bool {
         stdout
             .split_whitespace()

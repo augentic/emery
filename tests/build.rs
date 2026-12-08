@@ -34,6 +34,8 @@ const NEXT_TREE: &str = "./.emery/vcs/worktrees/builder.2";
 const ELSEWHERE: &str = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d";
 // The tip of a result branch an operator published.
 const PUBLISHED: &str = "e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4";
+// The candidate commit a build makes of what it left and the proposed pair.
+const CANDIDATE: &str = "c4nd1da7e0123456789abcdef0123456789abcde";
 
 // The RFC 0001 order-export pair, and the amendment it is proposed into.
 const PAIR_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
@@ -86,6 +88,11 @@ fn without(document: &[u8], key: &str, keep: impl Fn(&Value) -> bool) -> Vec<u8>
     bytes
 }
 
+// Has the commit a build makes in the tree at `at` answer `CANDIDATE`.
+fn committing(provider: &Provider, at: &str) {
+    provider.vcs.commits.script(at, Ok(Some(CANDIDATE.to_owned())));
+}
+
 fn change(path: &str, kind: ChangeKind) -> Change {
     Change {
         path: path.to_owned(),
@@ -136,15 +143,16 @@ fn assert_text(envelope: &Value, key: &str, fragment: &str) {
 // --- the build ---
 
 // The first build of the order-export pair builds the staged amendment in a
-// working copy cut at the proposal's base: one build, then one verification
-// of the same assignment in the same tree. The assignment carries each
-// retirement and change with the record as the base held it, the record no
-// operation names kept so the first verification judges it, and the
-// proposed pair whole. Nothing is committed, no branch moves, the
-// proposal stays staged, and the tree is removed once verified.
+// working copy cut at the proposal's base, commits it as a candidate, and
+// verifies a clean copy of that commit against the same assignment. The
+// assignment carries each retirement and change with the record as the
+// base held it, the record no operation names kept so the first
+// verification judges it, and the proposed pair whole. No branch moves,
+// the proposal stays staged, and both trees are removed once verified.
 #[tokio::test]
 async fn first_build() {
     let (provider, id) = order_export().await;
+    committing(&provider, TREE);
 
     let resp = cli_ok(&provider, &["emery", "build", "--config", PROJECT_CONFIG]).await;
 
@@ -188,12 +196,15 @@ async fn first_build() {
             "pending .".to_owned(),
             format!("add . {TREE} {HEAD}"),
             format!("pending {TREE}"),
+            format!("commit {TREE} Build proposal {id}"),
+            format!("remove {TREE}"),
+            format!("add . {TREE} {CANDIDATE}"),
             format!("pending {TREE}"),
             format!("remove {TREE}"),
         ],
-        "the build cuts a tree at the base, reads it twice, and removes it",
+        "the build cuts a tree at the base, commits the candidate, and verifies a copy of it",
     );
-    assert_eq!(calls_with(&provider, "commit "), [] as [String; 0], "nothing is committed");
+    assert_eq!(calls_with(&provider, "commit ").len(), 1, "one candidate is committed");
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
     assert!(provider.storage.state(&slot(TARGET)).await.is_some(), "the proposal stays staged");
 
@@ -203,8 +214,10 @@ async fn first_build() {
         format!(
             "built and verified proposal {id} for target {TARGET}\n  base {}\n  3 changes: retire \
              REQ-001, change REQ-002, change ADR-001\n  kept: REQ-003\n  covered 4/4, \
-             written 0 files\n  verified: 6 checks passed\n  result branch {BRANCH} not created\n",
-            &HEAD[..8]
+             written 0 files\n  verified: 6 checks passed\n  candidate {}, not published\n  \
+             result branch {BRANCH} not created\n",
+            &HEAD[..8],
+            &CANDIDATE[..8]
         )
     );
 }
@@ -219,6 +232,7 @@ async fn retire_only() {
     let id =
         stage(&provider.storage, TARGET, Some(PUBLISHED), Some(PUBLISHED), &spec, PROPOSED_DESIGN)
             .await;
+    committing(&provider, TREE);
 
     let resp =
         cli_ok(&provider, &["emery", "--format", "json", "build", "--config", PROJECT_CONFIG])
@@ -237,6 +251,7 @@ async fn retire_only() {
     assert_eq!(envelope["proposal"], id.as_str(), "{envelope}");
     assert_eq!(envelope["base"], PUBLISHED, "{envelope}");
     assert_eq!(envelope["result"], PUBLISHED, "the branch did not move: {envelope}");
+    assert_eq!(envelope["candidate"], CANDIDATE, "the commit verified: {envelope}");
     assert_eq!(envelope["changes"], json!([{"operation": "retire", "id": "REQ-003"}]));
     assert!(envelope.get("keep").is_none(), "{envelope}");
     assert_eq!(envelope["covered"], json!(["REQ-003"]), "{envelope}");
@@ -266,12 +281,14 @@ async fn decision_only() {
 
 // A new target has no commit to cut a working copy at: the build runs in a
 // throwaway repository the adapter first initialises, given an ignore file
-// of the engine's directory, and removed once verified. The target's own
-// repository is never created.
+// of the engine's directory. Its candidate is that repository's first
+// commit, verified in a working copy cut from it beside it, and both are
+// removed once verified. The target's own repository is never created.
 #[tokio::test]
 async fn bootstrap() {
     let provider = Provider::idle();
     let id = stage(&provider.storage, TARGET, None, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    committing(&provider, TREE);
 
     let resp =
         cli_ok(&provider, &["emery", "--format", "json", "build", "--config", CREATED_CONFIG])
@@ -283,6 +300,8 @@ async fn bootstrap() {
     let (_, assignment, tree) = &provider.target.calls()[0];
     assert_eq!(tree, &inits[0], "the build runs in the tree initialised");
     assert_eq!(assignment.base, None);
+    let verifies = provider.target.verifies();
+    assert!(verifies[0].1.ends_with(".emery/vcs/worktrees/builder.2"), "{verifies:?}");
     assert_eq!(
         operations(assignment),
         [
@@ -296,9 +315,12 @@ async fn bootstrap() {
             format!("init {TREE}"),
             format!("pending {TREE}"),
             format!("pending {TREE}"),
-            format!("pending {TREE}"),
+            format!("commit {TREE} Build proposal {id}"),
+            format!("add {TREE} {NEXT_TREE} {CANDIDATE}"),
+            format!("pending {NEXT_TREE}"),
+            format!("remove {NEXT_TREE}"),
         ],
-        "the throwaway repository is made, initialised, built, and verified",
+        "the throwaway repository is made, initialised, built, committed, and verified in a copy",
     );
     assert_eq!(
         calls_with(&provider, "init ./.emery/vcs/repos"),
@@ -306,12 +328,13 @@ async fn bootstrap() {
         "the target's repository is not created"
     );
     assert!(!provider.files.stands(TREE), "the throwaway repository is removed");
-    assert_eq!(calls_with(&provider, "commit "), [] as [String; 0], "nothing is committed");
+    assert!(!provider.files.stands(NEXT_TREE), "the verification's copy is removed");
 
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
     assert_eq!(envelope["proposal"], id.as_str(), "{envelope}");
     assert!(envelope.get("base").is_none(), "{envelope}");
     assert_eq!(envelope["initialised"], json!([".gitignore"]), "{envelope}");
+    assert_eq!(envelope["candidate"], CANDIDATE, "{envelope}");
 }
 
 // A build that fails upstream is put once more, in a fresh tree: the first
@@ -391,7 +414,7 @@ async fn verify_output() {
     let (mut provider, _) = order_export().await;
     provider.target.writes = files(&[("src/exports.mjs", "export const count = 2;\n")]);
     let built = [change("src/exports.mjs", ChangeKind::Added)];
-    let verified = [built[0].clone(), change("coverage/report.txt", ChangeKind::Added)];
+    let verified = [change("coverage/report.txt", ChangeKind::Added)];
     pending(&provider, TREE, &built, &verified);
 
     let resp =
@@ -402,18 +425,98 @@ async fn verify_output() {
     assert_eq!(envelope["written"], json!(["src/exports.mjs"]), "{envelope}");
 }
 
+// The candidate is committed once the build's changes pass the gates, under
+// a message naming the proposal, and the verification is lent a working
+// copy cut at that commit, not the tree the build wrote in.
+#[tokio::test]
+async fn candidate_committed() {
+    let (mut provider, id) = order_export().await;
+    committing(&provider, TREE);
+    provider.target.writes = files(&[("src/exports.mjs", "export const count = 2;\n")]);
+    provider.vcs.pending.script(TREE, Ok(vec![change("src/exports.mjs", ChangeKind::Added)]));
+
+    let resp =
+        cli_ok(&provider, &["emery", "--format", "json", "build", "--config", PROJECT_CONFIG])
+            .await;
+
+    assert_eq!(
+        provider.vcs.messages(),
+        [format!("Build proposal {id}\n\nEmery-Proposal: {id}")],
+        "the candidate names its proposal"
+    );
+    provider.vcs.assert_subsequence(
+        &[
+            format!("add . {TREE} {HEAD}"),
+            format!("pending {TREE}"),
+            format!("commit {TREE} Build proposal {id}"),
+            format!("remove {TREE}"),
+            format!("add . {TREE} {CANDIDATE}"),
+            format!("head {TREE}"),
+            format!("pending {TREE}"),
+            format!("remove {TREE}"),
+        ],
+        "the verification's copy is cut at the candidate and held there",
+    );
+    assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
+    assert!(provider.storage.state(&slot(TARGET)).await.is_some(), "the proposal stays staged");
+
+    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
+    assert_eq!(envelope["candidate"], CANDIDATE, "{envelope}");
+    assert_eq!(
+        envelope["written"],
+        json!(["src/exports.mjs"]),
+        "the pair is not written: {envelope}"
+    );
+}
+
+// On a target's first build, the kept permission rule is judged on the
+// candidate like any change: a broken one fails the verdict even when every
+// change passes, the line naming it kept, and no result branch is created.
+#[tokio::test]
+async fn first_build_kept_broken() {
+    let (provider, id) = order_export().await;
+    committing(&provider, TREE);
+    provider.target.verdict(Ok(Verdict {
+        checks: vec![
+            check("REQ-001", None, Status::Passed, "csv answers 404"),
+            check("REQ-002", Some(1), Status::Passed, "ok"),
+            check("REQ-002", Some(2), Status::Passed, "count of 2"),
+            check("REQ-002", Some(3), Status::Passed, "count of 0"),
+            check("ADR-001", None, Status::Passed, "integer orderCount"),
+            check("REQ-003", None, Status::Failed, "a denied operator received orders"),
+        ],
+    }));
+
+    let envelope =
+        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "verify-failed").await;
+
+    assert_text(
+        &envelope,
+        "message",
+        &format!(
+            "the verification of proposal `{id}` did not pass:\n- `REQ-003` (kept): `count` \
+             failed: a denied operator received orders"
+        ),
+    );
+    assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no result branch is created");
+}
+
 // --- refusals ---
 
-// A verification that changed a file the build left, or a file the base
-// tracks, is refused whatever it answered, each path named; the tree is
-// left for inspection and nothing moves.
+// A verification that changed a file the candidate tracks, the build's or
+// the base's, is refused whatever it answered, each path named; the tree is
+// left for inspection on the candidate, and nothing moves.
 #[tokio::test]
 async fn verify_wrote() {
     let (mut provider, id) = order_export().await;
+    committing(&provider, TREE);
     provider.target.writes = files(&[("src/exports.mjs", "export const count = 2;\n")]);
     provider.target.verify_writes = files(&[("src/exports.mjs", "export const count = 0;\n")]);
     let built = [change("src/exports.mjs", ChangeKind::Added)];
-    let verified = [built[0].clone(), change("README.md", ChangeKind::Modified)];
+    let verified = [
+        change("README.md", ChangeKind::Modified),
+        change("src/exports.mjs", ChangeKind::Modified),
+    ];
     pending(&provider, TREE, &built, &verified);
 
     let envelope =
@@ -427,17 +530,24 @@ async fn verify_wrote() {
              refused:\n- README.md\n- src/exports.mjs"
         ),
     );
-    assert_text(&envelope, "message", &format!("the tree is left for inspection at `{TREE}`"));
+    assert_text(
+        &envelope,
+        "message",
+        &format!("the tree is left for inspection at `{TREE}`, on candidate `{CANDIDATE}`"),
+    );
     assert_text(&envelope, "hint", ".emery/vcs/worktrees/");
-    assert_eq!(calls_with(&provider, &format!("remove {TREE}")), [] as [String; 0]);
+    // the build's tree, once committed, and never the candidate's copy
+    assert_eq!(calls_with(&provider, &format!("remove {TREE}")).len(), 1);
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
 }
 
 // A verdict that does not pass is `verify-failed`, naming each failed or
-// skipped check and each record no check judged; the tree is left.
+// skipped check, each record no check judged, and the candidate judged; the
+// tree is left. A failed verdict ends the run: nothing is built again.
 #[tokio::test]
 async fn verify_failed() {
     let (provider, id) = order_export().await;
+    committing(&provider, TREE);
     provider.target.verdict(Ok(Verdict {
         checks: vec![
             check("REQ-002", Some(2), Status::Failed, "expected count 2, got undefined"),
@@ -451,15 +561,25 @@ async fn verify_failed() {
     for line in [
         format!("the verification of proposal `{id}` did not pass:"),
         "- `REQ-002` scenario 2: `count` failed: expected count 2, got undefined".to_owned(),
-        "- `REQ-003`: `count` was skipped".to_owned(),
+        "- `REQ-003` (kept): `count` was skipped".to_owned(),
         "- `REQ-001` has no check".to_owned(),
         "- `REQ-002` scenario 1 has no check".to_owned(),
         "- `REQ-002` scenario 3 has no check".to_owned(),
         "- `ADR-001` has no check".to_owned(),
+        format!("the tree is left for inspection at `{TREE}`, on candidate `{CANDIDATE}`"),
     ] {
         assert_text(&envelope, "message", &line);
     }
-    assert_eq!(calls_with(&provider, &format!("remove {TREE}")), [] as [String; 0]);
+    assert_eq!(provider.target.calls().len(), 1, "one build");
+    assert_eq!(provider.target.verifies().len(), 1, "one verification");
+    assert_eq!(calls_with(&provider, "commit ").len(), 1, "one candidate");
+    assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
+    // the build's tree goes once committed; the candidate's copy stays
+    provider.vcs.assert_subsequence(
+        &[format!("remove {TREE}"), format!("add . {TREE} {CANDIDATE}")],
+        "the copy is cut after the build's tree is removed",
+    );
+    assert_eq!(calls_with(&provider, &format!("remove {TREE}")).len(), 1);
 }
 
 // A verdict whose check judges a record outside the assignment breaks the
@@ -504,6 +624,30 @@ async fn secret_detected() {
 
     assert_text(&envelope, "message", "config/key.pem");
     assert!(provider.target.verifies().is_empty(), "nothing is verified");
+    assert_eq!(calls_with(&provider, "commit "), [] as [String; 0], "nothing is committed");
+}
+
+// Source text reaches the proposed pair, so the documents the engine writes
+// beside the build are held to the secret gate too: a credential in one is
+// refused before anything is committed.
+#[tokio::test]
+async fn secret_in_proposal() {
+    let provider = holding(PAIR_SPEC, PAIR_DESIGN);
+    let mut spec: Value = serde_json::from_slice(PROPOSED_SPEC).expect("the proposed spec");
+    spec["requirements"][0]["statement"] =
+        json!("An authorized operator exports orders with key AKIAABCDEFGHIJKLMNOP.");
+    let mut spec = serde_json::to_vec_pretty(&spec).expect("JSON");
+    spec.push(b'\n');
+    stage(&provider.storage, TARGET, Some(HEAD), None, &spec, PROPOSED_DESIGN).await;
+
+    let envelope =
+        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "secret-detected")
+            .await;
+
+    assert_text(&envelope, "message", "what the proposal wrote carries a credential");
+    assert_text(&envelope, "message", "spec/spec.json: an AWS access key id");
+    assert!(provider.target.verifies().is_empty(), "nothing is verified");
+    assert_eq!(calls_with(&provider, "commit "), [] as [String; 0], "nothing is committed");
 }
 
 // With nothing staged for the target there is nothing to build.

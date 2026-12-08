@@ -66,6 +66,23 @@ const REPORT_LEAK: &str =
     r#"{"covered": ["REQ-002"], "written": ["build/REQ-002.md", "build/leak.pem"]}"#;
 // A build whose turn wrote nothing through `write_files`.
 const REPORT_BARE: &str = r#"{"covered": ["REQ-002"], "written": []}"#;
+// The welcome built beside an ignore file and output it ignores, which no
+// commit carries.
+const WRITE_IGNORED: &str = r##"{"files": [
+    {"path": "build/REQ-002.md", "content": "# REQ-002\n\nWHEN `/welcome` is requested THEN the response is `welcome`\n"},
+    {"path": ".gitignore", "content": "*.cache\n"},
+    {"path": "build/out.cache", "content": "build output\n"}]}"##;
+const REPORT_IGNORED: &str = r#"{"covered": ["REQ-002", "REQ-001"],
+    "written": ["build/REQ-002.md", ".gitignore", "build/out.cache"]}"#;
+// A greeting reworded with its scenario standing, and a build that writes
+// nothing for it yet judges that scenario.
+const EXTRACT_REWORD: &str = r#"{"claims": [{"kind": "requirement", "id": "greeting.behaviour",
+    "statement": "GET /greeting.behaviour returns one fixed string."}]}"#;
+const SCENARIOS_REWORD: &str = r#"{"requirements": [{"subject": "greeting.behaviour", "scenarios": [
+    {"given": [], "when": "it is requested", "then": "it answers"}]}]}"#;
+const REPORT_REWORD: &str = r#"{"covered": ["REQ-001"], "written": []}"#;
+const VERDICT_REWORD: &str = r#"{"checks": [{"name": "greeting answers", "obligation": "REQ-001",
+    "scenario": 1, "command": "test -f spec/spec.json", "status": "passed", "output": ""}]}"#;
 // A token spelled as a symbolic link's target: the text a commit stores of the link.
 const TOKEN: &str = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
@@ -961,14 +978,29 @@ async fn checkout_unmanaged() {
 }
 
 // The tree a build claims for the target `target` under the project: a
-// working copy over a commit, or a new target's throwaway repository.
+// working copy over a commit, or a new target's throwaway repository; and
+// the copy a new target's candidate is verified in beside it.
 const TREE: &str = ".emery/vcs/worktrees/target.1";
+const NEXT_TREE: &str = ".emery/vcs/worktrees/target.2";
+
+// The documents `proposal` staged, by name.
+async fn staged_document(backends: &Bundle, proposal: &str, name: &str) -> Vec<u8> {
+    let container =
+        backends.blobstore.get_container(emery_engine::STAGED_CONTAINER.to_owned()).await.unwrap();
+    container
+        .get_data(format!("{proposal}/{name}"), 0..u64::MAX)
+        .await
+        .unwrap()
+        .expect("the staged document")
+        .to_vec()
+}
 
 // A new target's staged proposal is built in a throwaway repository: the
-// mock target initialises it with its layout, the build turn writes the
-// greeting, and the verify turn checks its one scenario in the same tree.
-// The target's own repository is never created, no branch exists, nothing
-// lands in the project, and the throwaway repository is removed.
+// mock target initialises it with its layout, and the build turn writes the
+// greeting. The candidate is that repository's first commit, and the verify
+// turn checks its one scenario in a working copy cut from it beside it. The
+// target's own repository is never created, no branch exists, nothing lands
+// in the project, and both trees are removed.
 #[tokio::test]
 async fn build_bootstrap() {
     let (roots, backends, proposal) = staged().await;
@@ -979,21 +1011,30 @@ async fn build_bootstrap() {
 
     assert_ok(&run);
     model.assert_exhausted();
-    assert_eq!(
-        run.stdout,
-        format!(
+    assert!(
+        run.stdout.starts_with(&format!(
             "built and verified proposal {proposal} for target target\n  base: none, a new \
              target\n  repository ./{TARGET_REPO}\n  1 change: add REQ-001\n  initialised 2 \
-             files\n  covered 1/1, written 2 files\n  verified: 1 check passed\n  result branch \
-             {BRANCH} not created\n"
-        )
+             files\n  covered 1/1, written 2 files\n  verified: 1 check passed\n  candidate \
+             "
+        )),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.ends_with(&format!(", not published\n  result branch {BRANCH} not created\n")),
+        "{}",
+        run.stdout
     );
     let lent = model.lent();
     assert_eq!(lent.len(), 2, "one build turn, one verify turn: {lent:?}");
-    assert_eq!(lent[0], lent[1], "the verification is lent the tree the build left");
     assert!(
         lent[0].as_ref().is_some_and(|tree| tree.ends_with(TREE)),
         "the build runs in the throwaway repository: {lent:?}"
+    );
+    assert!(
+        lent[1].as_ref().is_some_and(|tree| tree.ends_with(NEXT_TREE)),
+        "the verification runs in a copy of the candidate beside it: {lent:?}"
     );
     let seen = model.seen();
     assert!(
@@ -1006,6 +1047,7 @@ async fn build_bootstrap() {
     assert_eq!(seen[1].tools, ["list_docs", "read_doc"], "the verify turn writes nothing");
     assert!(!roots.repo().exists(), "the target's repository is not created");
     assert!(!mount.join(TREE).exists(), "the throwaway repository is removed");
+    assert!(!mount.join(NEXT_TREE).exists(), "the candidate's copy is removed");
     assert!(roots.project.read("build/index.md").is_none(), "nothing lands in the project");
     assert!(!mount.join(".git").exists(), "the project is no repository");
 
@@ -1015,9 +1057,10 @@ async fn build_bootstrap() {
 
 // A pair on first use is built in a working copy of its repository cut at
 // the proposal's base: the welcome added, the greeting kept and judged, and
-// a tag spelled as the result branch never read as one. Nothing is
-// committed, no branch is created or moved, `HEAD` stays, and the working
-// copy is removed.
+// a tag spelled as the result branch never read as one. The candidate is a
+// child of the base holding the welcome and the proposed pair, which no
+// branch names: no branch is created or moved, `HEAD` stays, and both trees
+// are removed.
 #[tokio::test]
 async fn build_over_pair() {
     let (roots, backends, base, proposal) = welcomed().await;
@@ -1050,19 +1093,22 @@ async fn build_over_pair() {
     assert_eq!(roots.git.branches(&repo), ["main"], "no branch is created");
     assert_eq!(roots.git.head(&repo), base, "`HEAD` stays");
     assert_eq!(roots.git.reflog(&repo), reflog, "`HEAD` never moves");
+    let candidate = receipt["candidate"].as_str().expect("the candidate");
+    assert_eq!(roots.git.run(&repo, &["rev-parse", &format!("{candidate}^")]), base);
+    assert_eq!(roots.git.subject(&repo, candidate), format!("Build proposal {proposal}"));
     assert_eq!(
         roots.git.run(&repo, &["rev-list", "--all", "--count"]),
         "1",
-        "nothing is committed"
+        "no ref reaches the candidate"
     );
     assert!(!mount.join(TREE).exists(), "the working copy is removed");
     let listed = roots.git.run(&repo, &["worktree", "list", "--porcelain"]);
     assert_eq!(listed.matches("worktree ").count(), 1, "{listed}");
 }
 
-// A verify turn whose shell rewrote a file the build left is refused
-// whatever it answered: the path is named, nothing moves, and the working
-// copy stays as the verification left it.
+// A verify turn whose shell rewrote a file the candidate carries is refused
+// whatever it answered: the path is named, nothing moves, and the
+// candidate's copy stays as the verification left it.
 #[tokio::test]
 async fn build_verify_wrote() {
     let (roots, backends, base, proposal) = welcomed().await;
@@ -1095,6 +1141,86 @@ async fn build_verify_wrote() {
         fs::read_to_string(copy.join("build/REQ-002.md")).expect("the copy stays"),
         "# REQ-002, repaired\n",
         "left for inspection"
+    );
+}
+
+// The verification runs in a clean copy of the candidate: output the build
+// left that the repository ignores is not there, and the candidate carries
+// the build's files and the staged documents byte for byte over the base.
+#[tokio::test]
+async fn build_candidate_clean() {
+    let (roots, backends, base, proposal) = welcomed().await;
+    let repo = roots.repo();
+    let copy = roots.project.path().join(TREE);
+
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let (shell, held) = (copy.clone(), seen.clone());
+    let model = ScriptedModel::answering([REPORT_IGNORED])
+        .calling(0, [("write_files", WRITE_IGNORED)])
+        .then(move || {
+            *held.lock().expect("held") =
+                Some((shell.join("build/out.cache").exists(), shell.join(".gitignore").exists()));
+            VERDICT_WELCOME.to_owned()
+        });
+    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+
+    assert_ok(&run);
+    model.assert_exhausted();
+    assert_eq!(
+        *seen.lock().expect("seen"),
+        Some((false, true)),
+        "the copy holds the ignore file and not what it ignores"
+    );
+    let receipt: Value = serde_json::from_str(&run.stdout).expect("one JSON receipt");
+    let candidate = receipt["candidate"].as_str().expect("the candidate");
+    assert_eq!(roots.git.run(&repo, &["cat-file", "-t", candidate]), "commit");
+    assert_eq!(roots.git.run(&repo, &["rev-parse", &format!("{candidate}^")]), base);
+    assert_eq!(
+        roots.git.run(&repo, &["diff", "--name-only", &base, candidate]),
+        ".gitignore\nbuild/REQ-002.md\nspec/spec.json",
+        "the build's files and the specification it changes"
+    );
+    for name in ["spec.json", "design.json"] {
+        let committed = roots.git.output(&repo, &["show", &format!("{candidate}:spec/{name}")]);
+        assert_eq!(
+            committed.stdout,
+            staged_document(&backends, &proposal, name).await,
+            "`spec/{name}` as staged"
+        );
+    }
+    assert_eq!(receipt["written"], serde_json::json!([".gitignore", "build/REQ-002.md"]));
+    assert_eq!(roots.git.branches(&repo), ["main"], "no branch is created");
+    assert_eq!(roots.git.head(&repo), base, "`HEAD` stays");
+    assert!(!copy.exists(), "the candidate's copy is removed");
+}
+
+// A proposal that only rewords a statement is still judged in full: every
+// scenario of the requirement it changes has a check, and when the build
+// writes nothing the candidate differs from the base in the specification
+// alone.
+#[tokio::test]
+async fn editorial_candidate() {
+    let (roots, backends, base) = paired().await;
+    let repo = roots.repo();
+    let model = ScriptedModel::answering([EXTRACT_REWORD, SCENARIOS_REWORD]);
+    let run = roots.run(&["specify", SOURCE, "--config"], &backends, &model).await;
+    assert_ok(&run);
+    model.assert_exhausted();
+    assert!(run.stdout.contains("1 change: change REQ-001"), "{}", run.stdout);
+
+    let model = ScriptedModel::answering([REPORT_REWORD, VERDICT_REWORD]);
+    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+
+    assert_ok(&run);
+    model.assert_exhausted();
+    let receipt: Value = serde_json::from_str(&run.stdout).expect("one JSON receipt");
+    assert_eq!(receipt["checks"][0]["scenario"], 1, "the scenario is judged: {receipt}");
+    assert_eq!(receipt["written"], serde_json::json!([]), "{receipt}");
+    let candidate = receipt["candidate"].as_str().expect("the candidate");
+    assert_eq!(
+        roots.git.run(&repo, &["diff", "--name-only", &base, candidate]),
+        "spec/spec.json",
+        "the code and tests are unchanged"
     );
 }
 

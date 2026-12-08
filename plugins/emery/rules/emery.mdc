@@ -24,7 +24,7 @@ The target is the `[target]` table of the file a run reads (`--config [<path>]`)
 
 A new target has no repository: omit `[target] repository`. The local result branch tip is current once the branch exists; otherwise the selected commit is `HEAD` for a project or managed repository and `origin/HEAD` for a clone. A checkout holding commits the tip lacks is refused before anything changes. Relay the recovery hint and leave selection to the operator. Never hand-edit `spec/` or `.emery/storage`; `emery show` prints the specification.
 
-`emery build` builds the proposal staged for the target through one target adapter, in a working copy cut at the commit the proposal was drafted over (or a throwaway repository for a new target), then verifies the result without changing it. Emery decides the verdict from one result per check. Nothing is committed, the result branch `emery/<name>` does not move, and nothing is pushed. A proposal drafted over anything other than what is current is refused (`proposal-stale`).
+`emery build` builds the proposal staged for the target through one target adapter, in a working copy cut at the commit the proposal was drafted over (or a throwaway repository for a new target), commits the result with the proposed pair as a private candidate that no branch names, then verifies a clean copy of that commit without changing it. Emery decides the verdict from one result per check. The result branch `emery/<name>` does not move, and nothing is pushed; relay the candidate commit the output names. A proposal drafted over anything other than what is current is refused (`proposal-stale`).
 
 ## Tracing and output
 

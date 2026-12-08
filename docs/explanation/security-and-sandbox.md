@@ -111,12 +111,12 @@ All file writes performed by the SDK's `write_files` and `edit_files` tools and 
 
 ## 5. Build gates
 
-Even though the SDK's `write_files` and `edit_files` tools block prohibited paths, a build turn also has access to a shell inside its tree. To guarantee that shell commands cannot smuggle unauthorized changes or credentials into a result, Emery runs two gates (`build::gated` and `secrets::findings`) over what each step wrote, before anything is verified:
+Even though the SDK's `write_files` and `edit_files` tools block prohibited paths, a build turn also has access to a shell inside its tree. To guarantee that shell commands cannot smuggle unauthorized changes or credentials into a result, Emery runs two gates (`build::gated` and `secrets::findings`) over what each step wrote, before anything is committed or verified:
 
 - During `emery build` after `Task::Init`, for a new target.
 - During `emery build` after `Task::Build`.
 
-The verification then runs over the same tree with no write tool. Emery records the bytes the build left at each path it changed, and refuses the verdict (`verify-failed`) when the verification changed one of them or a file the base tracks.
+Emery then writes the proposed pair beside what the build left, holds its two documents to the secret gate as well, and commits everything as the private candidate. The verification runs in a clean copy of that commit with no write tool, and Emery refuses the verdict (`verify-failed`) when the verification changed a file the candidate tracks.
 
 ### The specification guard (`spec-rewritten`)
 

@@ -74,7 +74,7 @@ async fn request_shape() {
     assert!(
         user.starts_with(
             "Verify proposal `5e1fproposal`, bound to adapter `target:probe`.\n\n`$WORKSPACE` is \
-             the tree the build left, lent with the shell for the checks to run in."
+             a clean copy of the candidate commit, lent with the shell for the checks to run in."
         ),
         "{user}"
     );
@@ -197,7 +197,7 @@ async fn order_export_verdict() {
     let scenario = VerifyScenario::new(order_export());
 
     let verdict = verify(&project, &scenario, model.clone()).await.verdict();
-    assert_eq!(verdict.unmet(&order_export()), ["- `REQ-003` has no check"]);
+    assert_eq!(verdict.unmet(&order_export()), ["- `REQ-003` (kept) has no check"]);
     let user = &model.seen()[0].messages[0];
     assert!(
         user.contains(
@@ -248,7 +248,7 @@ async fn doc_refs() {
 }
 
 // The adapter's grants ride the verify turn as they ride a build's: the
-// checks run the same toolchain over the tree the build left.
+// checks run the same toolchain over the candidate the build left.
 #[tokio::test]
 async fn worker_grant() {
     let grants =

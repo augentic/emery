@@ -120,6 +120,28 @@ impl Repo {
         );
     }
 
+    // What the probe observes of the handler `commit` holds, served alone:
+    // its tests are not run, so a candidate whose tests fail can be probed.
+    pub fn probe(&self, commit: &str) -> Value {
+        let snapshot = scratch();
+        snapshot.write("exports.mjs", self.file(commit, "exports.mjs"));
+        let probe = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/journey/probe.mjs");
+        json(&node(snapshot.path(), &[probe]))
+    }
+
+    // The negative control's candidate, probed over HTTP: JSON reports the
+    // count under `field` and denial holds, but the retired CSV route still
+    // answers the owner.
+    pub fn csv_live(&self, commit: &str, field: &str) {
+        let seen = self.probe(commit);
+        assert_eq!(seen["csv"]["status"], 200, "CSV is still live: {seen}");
+        assert_eq!(seen["csv"]["type"], "text/csv", "{seen}");
+        assert_eq!(seen["json"]["body"][field], 2, "{seen}");
+        assert_eq!(seen["zero"]["body"][field], 0, "{seen}");
+        assert_eq!(seen["denied"]["status"], 403, "{seen}");
+        assert_eq!(seen["denied"]["lookups"], json!([]), "{seen}");
+    }
+
     pub fn service(&self, commit: &str, field: Option<&str>) {
         // Serve the committed handler without ever checking it out over the operator's files.
         let snapshot = scratch();
@@ -135,8 +157,7 @@ impl Repo {
             ],
         );
         node(at, &["--test", "exports.test.mjs"]);
-        let probe = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/journey/probe.mjs");
-        let seen = json(&node(at, &[probe]));
+        let seen = self.probe(commit);
         for (key, operator, orders) in
             [("json", "owner", json!([{"id":"a"},{"id":"b"}])), ("zero", "other", json!([]))]
         {

@@ -72,6 +72,7 @@ impl Render for BuildOutput {
         }
         writeln!(w, ", written {}", counted(self.written.len(), "file"))?;
         writeln!(w, "  verified: {} passed", counted(self.checks.len(), "check"))?;
+        writeln!(w, "  candidate {}, not published", short_commit(&self.candidate))?;
         match &self.result {
             Some(tip) => writeln!(
                 w,
