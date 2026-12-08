@@ -49,9 +49,7 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
     match input.artifact {
         Artifact::Amendment => {
             let target = input.required_target()?;
-            let proposal = store::proposal(&target.name)
-                .await?
-                .ok_or_else(|| store::nothing_staged(&target.name))?;
+            let proposal = store::proposal(&target.name).await?;
             tracing::debug!(proposal = %proposal.id, "proposal read");
             let base = baseline(target, &proposal).await?;
             ShowOutput::proposal(&proposal, &Changes::between(&base, &proposal.pair))

@@ -192,27 +192,40 @@ impl Storage {
     }
 }
 
-// The record staged for `target`, `None` when nothing is.
+// The record of the proposal staged for `target`, `None` when nothing is
+// eligible.
 pub async fn staged(storage: &Storage, target: &str) -> Option<Value> {
     staged_at(storage, &format!("{STAGED_KEY}.{target}")).await
 }
 
 async fn staged_at(storage: &Storage, key: &str) -> Option<Value> {
     let raw = storage.state(key).await?;
-    Some(serde_json::from_slice(&raw).expect("staged record JSON"))
+    let record: Value = serde_json::from_slice(&raw).expect("staged record JSON");
+    (record["state"] == "ready").then_some(record)
 }
 
-// The record staged for `target` in the project scoped as `project`.
+// The record of the proposal staged for `target` in the project scoped as
+// `project`.
 pub async fn project_staged(storage: &Storage, project: &str, target: &str) -> Option<Value> {
     staged_at(storage, &format!("{project}/{STAGED_KEY}.{target}")).await
 }
 
-// One document of the proposal `id`, as staged.
+// One document of the proposal `id`, as the latest run that staged it
+// wrote it.
 pub async fn staged_document(storage: &Storage, id: &str, name: &str) -> Vec<u8> {
-    storage
-        .object(STAGED_CONTAINER, &format!("{id}/{name}"))
+    let prefix = format!("{id}/");
+    let suffix = format!("/{name}");
+    let (_, latest) = storage
+        .list_objects(STAGED_CONTAINER)
         .await
-        .unwrap_or_else(|| panic!("proposal `{id}` holds no `{name}`"))
+        .into_iter()
+        .filter_map(|object| {
+            let run = object.strip_prefix(&prefix)?.strip_suffix(&suffix)?;
+            Some((run.parse::<u64>().ok()?, object))
+        })
+        .max()
+        .unwrap_or_else(|| panic!("proposal `{id}` holds no `{name}`"));
+    storage.object(STAGED_CONTAINER, &latest).await.expect("the listed document")
 }
 
 pub async fn container_empty(storage: &Storage, container: &str) -> bool {

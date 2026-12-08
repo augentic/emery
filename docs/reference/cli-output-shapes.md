@@ -39,7 +39,7 @@ This page defines the canonical JSON output schemas, exit codes, recovery error 
 | `2` | `not_found` | Missing revision, nothing staged, or Git repository/revision not found. |
 | `3` | `server_error` | Claim gate or report gate violation, corrupted storage blob, or local I/O error. |
 | `4` | `bad_gateway` | Upstream model backend error, Git remote error, or unreachable adapter registry. |
-| `5` | `conflict` | Loader or store conflict (for example, two different digest pins for the same package). |
+| `5` | `conflict` | Loader or store conflict (for example, two different digest pins for the same package), or a `specify` run a later one superseded. |
 | `64` | *(usage)* | Clap CLI usage error (unknown flag, a removed flag such as `--budget`, or a missing required argument). Printed on `stderr` with no JSON envelope (`EX_USAGE`). |
 
 ---
@@ -85,7 +85,8 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `secret-detected` | `1` | `build` | Secret gate caught a credential filename or token pattern in what the build or the initialisation wrote, or in a document of the staged proposal. A staged document is checked before any adapter loads, and the message then says the proposal `as staged carries a credential`; only a new `specify` clears it. Nothing is committed. |
 | `spec-rewritten` | `1` | `build` | What the build or the initialisation wrote touches root-level `spec/`. |
 | `spec-not-generated` | `2` | `show` | The target is new: its repository is absent or has no commit. The message names a proposal staged for it. |
-| `nothing-staged` | `2` | `show amendment`, `build` | No proposal is staged for the target. |
+| `nothing-staged` | `2` | `show amendment`, `build` | No proposal is staged for the target. Where a run of `specify` claimed the target last, the message names it: one that has not finished or stopped early, or one whose sources change nothing. |
+| `proposal-superseded` | `5` | `specify` | A later run of `specify` for the same target claimed it before this run finished. This run staged nothing, and the later run's claim and documents stand. |
 | `revision-not-found` | `2` | `specify`, `build`, `show` | Remote Git repository URL or `revision` ref could not be found, or (`show amendment`) the target repository no longer holds the commit the proposal was drafted over, which the message names. |
 
 ---

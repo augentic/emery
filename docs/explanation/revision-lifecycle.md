@@ -35,9 +35,16 @@ A proposal holds both documents of the next pair, whole, with the source claims 
 
 ### One slot per target
 
-Each target has one slot, keyed by the target's name. Once a run's arguments are checked and its target resolves, and before any source is extracted, it clears that slot: a run that fails, is interrupted, or changes nothing leaves no proposal of that target ready, and another target's slot is untouched. A slot that cannot be read or cleared stops the run before anything is drafted.
+Each target has one slot, keyed by the target's name, and a run counter beside it. Once a run's arguments are checked and its target resolves, and before any source is extracted, the run takes the target's next run number and **claims** the slot: it records that this run is drafting, which makes any earlier proposal ineligible. Another target's slot is untouched. A slot that cannot be read stops the run before anything is drafted.
 
-A run stages its proposal only into an empty slot, after both documents are written, so a reader never finds a record naming documents that are not there.
+A run finishes only by a conditional write over its own claim, recording either the proposal it staged or that its sources change nothing. A run that fails or is interrupted leaves its claim standing, so nothing is ready; `show amendment` and `build` name the unfinished run.
+
+Runs for one target may overlap, and the latest to claim the target wins:
+
+- A run that finds a later run's claim already in the slot stops before it drafts anything.
+- A run whose claim a later run replaced while it drafted cannot finish. It fails with `proposal-superseded`, stages nothing, and leaves the later run's claim and documents as they stand.
+
+Each run writes its documents under its own run number, after which its record names them. A reader never finds a record naming documents that are not there, and two runs that propose the same pair never write over each other's documents. A build reads its proposal whole before any adapter loads, so a later claim never changes what a running build was given.
 
 ### Each proposal is bound to its base
 

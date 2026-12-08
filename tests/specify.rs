@@ -18,9 +18,9 @@ use omnia_wasi_vcs::Error;
 use serde_json::{Value, json};
 use support::provider::{Provider, Rendezvous, claim, digest, evidence, requirement, retire};
 use support::storage::{container_empty, project_staged, staged, staged_document};
-use support::store::{self as staging, seed, slot};
+use support::store::{self as staging, drafting, ready, record, seed, slot};
 use support::vcs::{HEAD, entry};
-use support::{cli, cli_ok, envelope_bytes, fail};
+use support::{cli, cli_ok, envelope_bytes, fail, fail_claimed};
 
 const SOURCE: &str = "acme:source@1.0.0";
 // A target no commit holds yet: the repository the engine creates for it.
@@ -264,11 +264,12 @@ async fn bootstrap_no_requirement() {
         .evidence
         .insert("source".to_owned(), Ok(evidence(vec![decision("Serve JSON.")])));
 
-    let envelope = fail(
+    let envelope = fail_claimed(
         &provider,
         &["emery", "specify", SOURCE, "--config", CREATED_CONFIG],
         1,
         "bad_request",
+        TARGET,
     )
     .await;
     assert_message(&envelope, "no source contributed a requirement claim");
@@ -482,7 +483,9 @@ async fn decision_withdrawn() {
     ] {
         let mut provider = holding(answers, PAIR_SPEC, PAIR_DESIGN);
         provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![claim])));
-        let envelope = fail(&provider, &argv(&over_pair(&["intent"])), 1, "retire-unmatched").await;
+        let envelope =
+            fail_claimed(&provider, &argv(&over_pair(&["intent"])), 1, "retire-unmatched", TARGET)
+                .await;
         assert_message(&envelope, fragment);
         provider.model.assert_exhausted();
     }
@@ -492,7 +495,9 @@ async fn decision_withdrawn() {
         "intent".to_owned(),
         Ok(evidence(vec![retire("orders.export-response", "Withdraw ADR-001 and ADR-002.")])),
     );
-    let envelope = fail(&provider, &argv(&over_pair(&["intent"])), 1, "proposal-unresolved").await;
+    let envelope =
+        fail_claimed(&provider, &argv(&over_pair(&["intent"])), 1, "proposal-unresolved", TARGET)
+            .await;
     assert_message(&envelope, "withdraws ADR-001, ADR-002; one withdrawal names one decision");
 }
 
@@ -660,6 +665,9 @@ async fn whole_scope() {
         )
     );
     assert!(staged(&provider.storage, TARGET).await.is_none(), "the earlier proposal is gone");
+    let review = ["emery", "show", "amendment", "--config", &path];
+    let envelope = fail(&provider, &review, 2, "nothing-staged").await;
+    assert_message(&envelope, "run 2 of `emery specify` found that its sources change nothing");
     provider.model.assert_exhausted();
 }
 
@@ -676,7 +684,9 @@ async fn ambiguous_subject() {
         Ok(evidence(vec![retire("orders.export-csv", "Retire CSV order export.")])),
     );
 
-    let envelope = fail(&provider, &argv(&over_pair(&["intent"])), 1, "proposal-unresolved").await;
+    let envelope =
+        fail_claimed(&provider, &argv(&over_pair(&["intent"])), 1, "proposal-unresolved", TARGET)
+            .await;
 
     assert_message(
         &envelope,
@@ -821,10 +831,10 @@ async fn retired_ids_held() {
 
 // --- the target's proposal ---
 
-// A target's earlier proposal is cleared once argument checks and target
-// resolution pass and before any source is extracted: a run that fails
-// later leaves none eligible, while a run refused before then, and another
-// target's proposal, are untouched.
+// A run claims its target once argument checks and target resolution pass
+// and before any source is extracted: a run that fails later leaves its
+// claim and no proposal eligible, which a review names, while a run refused
+// before then, and another target's proposal, are untouched.
 #[tokio::test]
 async fn replaced_per_target() {
     let fresh = || async {
@@ -851,11 +861,22 @@ async fn replaced_per_target() {
     let (provider, id) = fresh().await;
     refused(&provider, &argv(&over_pair(&["docs"])), 4, "bad_gateway").await;
     assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is eligible");
+    assert_eq!(record(&provider.storage, TARGET).await, Some(parsed(drafting(2).as_bytes())));
     assert!(
-        provider.storage.object(STAGED_CONTAINER, &format!("{id}/spec.json")).await.is_none(),
+        provider.storage.object(STAGED_CONTAINER, &format!("{id}/1/spec.json")).await.is_none(),
         "the cleared proposal's documents are pruned"
     );
     assert!(staged(&provider.storage, "other").await.is_some(), "another target's stands");
+    let review = ["emery", "show", "amendment", "--config", PROJECT_CONFIG];
+    let envelope = fail(&provider, &review, 2, "nothing-staged").await;
+    assert_message(
+        &envelope,
+        "no proposal is staged for target `builder`: run 2 of `emery specify` claimed the target \
+         and has not finished, or stopped before it staged one",
+    );
+    let built = ["emery", "build", "--config", PROJECT_CONFIG];
+    let envelope = fail(&provider, &built, 2, "nothing-staged").await;
+    assert_message(&envelope, "run 2 of `emery specify` claimed the target");
 
     // the model failing after extraction leaves none eligible either
     let (mut provider, _) = fresh().await;
@@ -906,8 +927,9 @@ async fn ancestor_checkout_failed() {
     assert_eq!(staged(&provider.storage, "other").await.expect("intact")["id"], other);
 }
 
-// A slot that cannot be read, or whose clearing another writer wins, stops
-// the run before any source is extracted, and says nothing was drafted.
+// A slot that cannot be read, or whose claim other writers keep winning,
+// stops the run before any source is extracted, and says nothing was
+// drafted.
 #[tokio::test]
 async fn invalidation_failed() {
     for read in [true, false] {
@@ -917,7 +939,7 @@ async fn invalidation_failed() {
         if read {
             provider.faults.fail_read(&slot(TARGET));
         } else {
-            provider.faults.reject_delete(&slot(TARGET));
+            provider.faults.reject_write(&slot(TARGET));
         }
 
         let envelope = refused(&provider, &argv(&over_pair(&["docs"])), 3, "server_error").await;
@@ -925,12 +947,104 @@ async fn invalidation_failed() {
         let fragment = if read {
             "reading the staged proposal of target `builder`"
         } else {
-            "another writer changed it first, so nothing was drafted"
+            "other writers kept changing its staged proposal, so nothing was drafted"
         };
         assert_message(&envelope, fragment);
         assert!(provider.source.calls().is_empty(), "no source is extracted: {envelope}");
         assert!(staged(&provider.storage, TARGET).await.is_some(), "the slot is as it stood");
     }
+}
+
+// A run a later one overtakes stages nothing, whether it would have
+// proposed or found nothing to change: the later claim and its documents
+// stand, this run's documents are pruned, and another target's proposal is
+// untouched. The two runs propose the same pair, so they share an id.
+#[tokio::test]
+async fn superseded_after_claim() {
+    let retiring = |provider: &mut Provider| {
+        provider.source.evidence.insert(
+            "intent".to_owned(),
+            Ok(evidence(vec![retire("orders.export-csv", "Retire CSV order export.")])),
+        );
+    };
+
+    // the pair this run proposes, as an undisturbed run stages it
+    let mut alone = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+    retiring(&mut alone);
+    cli_ok(&alone, &argv(&over_pair(&["intent"]))).await;
+    let (record_alone, spec, design) = proposal(&alone).await;
+    let id = record_alone["id"].as_str().expect("an id").to_owned();
+
+    for changes in [true, false] {
+        let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+        let monday = staging::stage(
+            &provider.storage,
+            TARGET,
+            Some(HEAD),
+            None,
+            PROPOSED_SPEC,
+            PROPOSED_DESIGN,
+        )
+        .await;
+        let other =
+            staging::stage(&provider.storage, "other", None, None, PAIR_SPEC, PAIR_DESIGN).await;
+        if changes {
+            retiring(&mut provider);
+        } else {
+            provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![])));
+        }
+        // run 3 claims the target just after run 2 does, and stages the same pair
+        let later = ready(3, &id, TARGET, Some(HEAD), None);
+        staging::documents(&provider.storage, &id, 3, &spec, &design, b"{\"later\": []}").await;
+        provider.faults.after_write(&slot(TARGET), later.clone());
+
+        let envelope =
+            refused(&provider, &argv(&over_pair(&["intent"])), 5, "proposal-superseded").await;
+
+        assert_message(
+            &envelope,
+            "run 2 of `emery specify` for target `builder` was superseded by run 3, which claimed \
+             the target after it; this run staged nothing",
+        );
+        assert_eq!(record(&provider.storage, TARGET).await, Some(parsed(later.as_bytes())));
+        assert!(
+            provider.storage.object(STAGED_CONTAINER, &format!("{id}/2/spec.json")).await.is_none(),
+            "this run's documents are pruned"
+        );
+        assert!(
+            provider
+                .storage
+                .object(STAGED_CONTAINER, &format!("{monday}/1/spec.json"))
+                .await
+                .is_none(),
+            "the claim pruned the earlier proposal"
+        );
+        let review = ["emery", "--format", "json", "show", "amendment", "--config", PROJECT_CONFIG];
+        let resp = cli_ok(&provider, &review).await;
+        let shown: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
+        assert_eq!(shown["revision"], id.as_str(), "{shown}");
+        assert_eq!(shown["document"]["citations"], json!({"later": []}), "run 3's own citations");
+        assert_eq!(staged(&provider.storage, "other").await.expect("intact")["id"], other);
+    }
+}
+
+// A later run that claims the target between this run's read of the slot
+// and its claim refuses this run before any source is extracted.
+#[tokio::test]
+async fn superseded_before_claim() {
+    let provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+    staging::stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN)
+        .await;
+    provider.faults.after_read(&slot(TARGET), drafting(3));
+
+    let envelope = refused(&provider, &argv(&over_pair(&["docs"])), 5, "proposal-superseded").await;
+
+    assert_message(
+        &envelope,
+        "run 2 of `emery specify` for target `builder` was superseded by run 3",
+    );
+    assert!(provider.source.calls().is_empty(), "no source is extracted: {envelope}");
+    assert_eq!(record(&provider.storage, TARGET).await, Some(parsed(drafting(3).as_bytes())));
 }
 
 // A slot whose record does not decode is cleared as any record is, so the
@@ -1145,11 +1259,12 @@ async fn extras_missing() {
     bare.extras.clear();
     provider.source.evidence.insert("docs".to_string(), Ok(evidence(vec![bare])));
 
-    let envelope = fail(
+    let envelope = fail_claimed(
         &provider,
         &["emery", "specify", &reference("docs"), "--config", CREATED_CONFIG],
         3,
         "server_error",
+        TARGET,
     )
     .await;
     assert_message(
@@ -1171,7 +1286,7 @@ async fn extract_failed() {
         let mut args = vec!["emery".to_owned(), "specify".to_owned()];
         args.extend(sources);
         args.extend(["--config".to_owned(), CREATED_CONFIG.to_owned()]);
-        let envelope = fail(&provider, &argv(&args), 4, "bad_gateway").await;
+        let envelope = fail_claimed(&provider, &argv(&args), 4, "bad_gateway", TARGET).await;
         assert_message(&envelope, "source `docs`: the adapter exploded");
         assert!(envelope.get("hint").is_none(), "a specify resumes nothing: {envelope}");
     }
@@ -1181,11 +1296,12 @@ async fn extract_failed() {
         .source
         .evidence
         .insert("docs".to_string(), Err(bad_request!("source `docs`: the brief is empty")));
-    let envelope = fail(
+    let envelope = fail_claimed(
         &provider,
         &["emery", "specify", &reference("docs"), "--config", CREATED_CONFIG],
         1,
         "bad_request",
+        TARGET,
     )
     .await;
     assert_message(&envelope, "source `docs`: the brief is empty");
@@ -1205,7 +1321,7 @@ async fn held_source() {
 
     let envelope = tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        fail(
+        fail_claimed(
             &provider,
             &[
                 "emery",
@@ -1217,6 +1333,7 @@ async fn held_source() {
             ],
             1,
             "bad_request",
+            TARGET,
         ),
     )
     .await
@@ -1228,11 +1345,12 @@ async fn held_source() {
 #[tokio::test]
 async fn version_too_new() {
     let provider = Provider::idle();
-    fail(
+    fail_claimed(
         &provider,
         &["emery", "specify", "acme:docsv99@1.0.0", "--config", CREATED_CONFIG],
         1,
         "unsupported-version",
+        TARGET,
     )
     .await;
 }
@@ -1512,8 +1630,13 @@ async fn config_file() {
             format!("{}{TARGET_TABLE}", case.body)
         };
         let config = provider.write_project(case.path, body);
-        let envelope =
-            fail(&provider, &["emery", "specify", "--config", &config], case.exit, case.code).await;
+        // a malformed digest is the loader's to refuse, once the run has claimed the target
+        let argv = ["emery", "specify", "--config", &config];
+        let envelope = if case.code == "invalid" {
+            fail_claimed(&provider, &argv, case.exit, case.code, TARGET).await
+        } else {
+            fail(&provider, &argv, case.exit, case.code).await
+        };
         if !case.fragment.is_empty() {
             assert_message(&envelope, case.fragment);
         }
@@ -1845,8 +1968,14 @@ mod repository {
             .insert("upstream".to_string(), Err(bad_gateway!("the adapter exploded")));
         provider.vcs.adds.script(CHECKOUT, Err(Error::Exists(CHECKOUT.to_owned())));
 
-        let envelope =
-            fail(&provider, &["emery", "specify", "--config", &config], 4, "bad_gateway").await;
+        let envelope = fail_claimed(
+            &provider,
+            &["emery", "specify", "--config", &config],
+            4,
+            "bad_gateway",
+            TARGET,
+        )
+        .await;
 
         assert_message(&envelope, "the adapter exploded");
         provider.vcs.assert_subsequence(
@@ -1869,9 +1998,14 @@ mod repository {
         let config = upstream(&provider, "revision = \"v9\"\n");
 
         provider.vcs.resolves.script(CLONE, Err(Error::NotFound("v9".to_owned())));
-        let envelope =
-            fail(&provider, &["emery", "specify", "--config", &config], 2, "revision-not-found")
-                .await;
+        let envelope = fail_claimed(
+            &provider,
+            &["emery", "specify", "--config", &config],
+            2,
+            "revision-not-found",
+            TARGET,
+        )
+        .await;
         assert_message(&envelope, &format!("repository `{URL}` has no `v9`"));
         assert!(
             envelope["hint"].as_str().is_some_and(|hint| hint.contains("`revision`")),
@@ -1880,8 +2014,14 @@ mod repository {
         assert!(provider.source.calls().is_empty(), "no source is asked");
 
         provider.vcs.clones.script(CLONE, Err(Error::Access("authentication failed".to_owned())));
-        let envelope =
-            fail(&provider, &["emery", "specify", "--config", &config], 4, "bad_gateway").await;
+        let envelope = fail_claimed(
+            &provider,
+            &["emery", "specify", "--config", &config],
+            4,
+            "bad_gateway",
+            TARGET,
+        )
+        .await;
         assert_message(&envelope, &format!("repository `{URL}`: authentication failed"));
         provider.vcs.assert_exhausted();
     }

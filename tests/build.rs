@@ -12,7 +12,7 @@ use omnia_sdk::{bad_gateway, bad_request};
 use omnia_wasi_vcs::{Change, ChangeKind};
 use serde_json::{Value, json};
 use support::provider::Provider;
-use support::store::{seed, slot, stage};
+use support::store::{drafting, record, seed, slot, stage};
 use support::vcs::HEAD;
 use support::{cli_ok, fail};
 
@@ -219,6 +219,36 @@ async fn first_build() {
             &HEAD[..8],
             &CANDIDATE[..8]
         )
+    );
+}
+
+// A later `specify` that claims the target once a build has read its
+// proposal changes nothing the build does: it builds, commits, and verifies
+// the proposal it read, and the later claim stands.
+#[tokio::test]
+async fn pinned_build() {
+    let (provider, id) = order_export().await;
+    committing(&provider, TREE);
+    provider.faults.after_read(&slot(TARGET), drafting(2));
+
+    let resp = cli_ok(&provider, &["emery", "build", "--config", PROJECT_CONFIG]).await;
+
+    let calls = provider.target.calls();
+    assert_eq!(calls.len(), 1, "one build: {calls:?}");
+    let (_, assignment, _) = &calls[0];
+    assert_eq!(assignment.proposal, id, "the proposal the build read");
+    assert_eq!(assignment.base.as_deref(), Some(HEAD));
+    let ids: Vec<&str> = assignment.requirements.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["REQ-002", "REQ-003"], "the pair it read, whole");
+    assert_eq!(calls_with(&provider, "commit "), [format!("commit {TREE} Build proposal {id}")]);
+    assert_eq!(
+        record(&provider.storage, TARGET).await,
+        Some(serde_json::from_str(&drafting(2)).expect("JSON")),
+        "the later claim stands"
+    );
+    assert!(
+        String::from_utf8_lossy(&resp.stdout)
+            .starts_with(&format!("built and verified proposal {id} for target {TARGET}\n"))
     );
 }
 

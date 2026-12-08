@@ -40,8 +40,9 @@ The engine accesses staged proposals exclusively through `StateStore` and `BlobS
 
 | Surface | Capability | Container / Bucket | Key / Object name | Description |
 | --- | --- | --- | --- | --- |
-| Proposal record | `StateStore` | default bucket | `staged.<target>` | JSON record (`id`, and the `binding`: `target`, `commit`, `result`) of the proposal staged for one target. One key per target, cleared with a conditional delete and set only while absent. |
-| Proposal documents | `BlobStore` | `staged` | `<id>/spec.json`, `<id>/design.json`, `<id>/citations.json` | The proposed pair and the claims behind each record it touches, written before the record that names them. |
+| Proposal record | `StateStore` | default bucket | `staged.<target>` | JSON record of the latest run to claim one target: `state` (`drafting`, `unchanged`, or `ready`) and `run`, and for a `ready` record the proposal's `id` and its `binding` (`target`, `commit`, `result`). One key per target. A run claims it with a conditional write and finishes with a conditional write over its own claim. |
+| Run counter | `StateStore` | default bucket | `staged-run.<target>` | Decimal counter that hands out each run of `specify` for one target its number. Never reset. |
+| Proposal documents | `BlobStore` | `staged` | `<id>/<run>/spec.json`, `<id>/<run>/design.json`, `<id>/<run>/citations.json` | The proposed pair and the claims behind each record it touches, written by run `<run>` before the record that names them. |
 
 > [!NOTE]
 > A target's specification does **not** live in `.emery/storage/`. What is current lives in the target Git repository under `spec/` on the target's result branch `emery/<target>`. Nothing in `.emery/storage/` decides it.

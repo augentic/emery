@@ -689,13 +689,7 @@ async fn propose_over_pair() {
     assert!(summary["result"].is_null(), "no result branch yet: {summary}");
     assert_eq!(summary["changes"], serde_json::json!([{"operation": "add", "id": "REQ-006"}]));
     let proposal = summary["proposal"].as_str().expect("staged proposal");
-    let container =
-        backends.blobstore.get_container(emery_engine::STAGED_CONTAINER.to_owned()).await.unwrap();
-    let bytes = container
-        .get_data(format!("{proposal}/spec.json"), 0..u64::MAX)
-        .await
-        .unwrap()
-        .expect("the staged specification");
+    let bytes = staged_document(&backends, proposal, "spec.json").await;
     let staged: Value = serde_json::from_slice(&bytes).unwrap();
     let base: Value = serde_json::from_str(&pair_spec(&[(1, "greeting.behaviour")])).expect("JSON");
     assert_eq!(staged["requirements"][0], base["requirements"][0], "the current greeting stands");
@@ -704,6 +698,76 @@ async fn propose_over_pair() {
     assert_eq!(roots.git.head(project), head, "nothing is committed");
     assert_eq!(roots.git.branches(project), ["main", "side"], "no branch is created");
     assert!(!project.join(".emery/vcs/history").exists(), "the history's copy is removed");
+}
+
+// Two runs of `specify` for one target over one storage: the earlier run
+// claims the target and is held reading its history while a later run
+// claims it and finds nothing to change. Released, the earlier run drafts a
+// change and is refused as superseded, so nothing is eligible, as the later
+// run said.
+#[tokio::test]
+async fn specify_overlapping() {
+    let roots = Roots::new();
+    roots.stored(SOURCE, MOCK_SOURCE);
+    roots.targeted();
+    let repo = roots.repo();
+    fs::create_dir_all(repo.join("spec")).expect("creating `spec/`");
+    fs::write(repo.join("spec/spec.json"), pair_spec(&[(1, "greeting.behaviour")]))
+        .expect("writing the specification");
+    fs::write(repo.join("spec/design.json"), PAIR_DESIGN).expect("writing the design");
+    roots.git.seal(&repo, "the pair");
+
+    // hold the first history read after the claim; the wrapper lives on the
+    // read-only git mount and signals through the writable project mount
+    let held = roots.project.path().join(".emery/history-held");
+    let release = roots.project.path().join(".emery/history-release");
+    let wrapper = roots.git.root.path().join("gated-git");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *'~64'*) if mkdir '{held}' 2>/dev/null; then \
+             n=0; while [ ! -e '{release}' ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done; \
+             fi;; esac\nexec '{git}' \"$@\"\n",
+            held = held.display(),
+            release = release.display(),
+            git = roots.git.binary().display(),
+        ),
+    )
+    .expect("writing the gate");
+    fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("marking the gate executable");
+    let backends = roots.git.backends_over(&wrapper).await;
+
+    let earlier = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
+    let later = ScriptedModel::answering([r#"{"claims": []}"#]);
+    let args = ["--format", "json", "specify", SOURCE, "--config"];
+    let (earlier_run, later_run) = tokio::join!(roots.run(&args, &backends, &earlier), async {
+        for _ in 0..600 {
+            if held.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(held.exists(), "the earlier run reached its history read");
+        let run = roots.run(&args, &backends, &later).await;
+        fs::write(&release, "").expect("releasing the earlier run");
+        run
+    });
+
+    assert_ok(&later_run);
+    let summary: Value = serde_json::from_str(&later_run.stdout).expect("the later summary");
+    assert!(summary["proposal"].is_null(), "the later run stages nothing: {summary}");
+    later.assert_exhausted();
+    let envelope = refused(&earlier_run, 5, "proposal-superseded");
+    assert_message(
+        &envelope,
+        "run 1 of `emery specify` for target `target` was superseded by run 2",
+    );
+    earlier.assert_exhausted();
+
+    let review = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
+    let envelope = refused(&review, 2, "nothing-staged");
+    assert_message(&envelope, "run 2 of `emery specify` found that its sources change nothing");
 }
 
 // A proposal is reviewed against the commit it was drafted over. Moving the
@@ -1002,16 +1066,22 @@ async fn checkout_unmanaged() {
 const TREE: &str = ".emery/vcs/worktrees/target.1";
 const NEXT_TREE: &str = ".emery/vcs/worktrees/target.2";
 
-// The documents `proposal` staged, by name.
+// The document `name` of `proposal`, as the latest run that staged it wrote it.
 async fn staged_document(backends: &Bundle, proposal: &str, name: &str) -> Vec<u8> {
     let container =
         backends.blobstore.get_container(emery_engine::STAGED_CONTAINER.to_owned()).await.unwrap();
-    container
-        .get_data(format!("{proposal}/{name}"), 0..u64::MAX)
-        .await
-        .unwrap()
-        .expect("the staged document")
-        .to_vec()
+    let listed = container.list_objects(format!("{proposal}/"), None).await.unwrap();
+    let suffix = format!("/{name}");
+    let (_, latest) = listed
+        .objects
+        .into_iter()
+        .filter_map(|object| {
+            let run = object.name.strip_prefix(&format!("{proposal}/"))?.strip_suffix(&suffix)?;
+            Some((run.parse::<u64>().ok()?, object.name))
+        })
+        .max()
+        .expect("the staged document");
+    container.get_data(latest, 0..u64::MAX).await.unwrap().expect("the staged document").to_vec()
 }
 
 // A new target's staged proposal is built in a throwaway repository: the

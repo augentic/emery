@@ -45,7 +45,9 @@ You can provide sources on the command line, in [`emery.toml`](../config.md), or
 
 Every run proposes for one target: the `[target]` table of the file the run reads, else of the project-root `emery.toml`. A change file that names only `[[source]]` tables therefore inherits the project's target, and the project's own sources are never read with it. A run that resolves no target is refused with `build-target-required` before any source is extracted.
 
-Each target has one staging slot. Invalid arguments or a target with no valid base leave its earlier proposal intact. Once those checks pass, the run clears only that target's slot, before reading ancestor commits or extracting sources. A failure after that point leaves no earlier proposal ready. If the slot cannot be read or cleared, the run stops before drafting anything.
+Each target has one staging slot. Invalid arguments or a target with no valid base leave its earlier proposal intact. Once those checks pass, the run claims only that target's slot under the target's next run number, before reading ancestor commits or extracting sources. A failure after that point leaves no earlier proposal ready, and `show amendment` names the unfinished run. If the slot cannot be read, the run stops before drafting anything.
+
+When two runs for one target overlap, the later claim wins. An earlier run that finds the later claim, or whose claim the later run replaced while it drafted, fails with `proposal-superseded` and stages nothing.
 
 ### What the target holds
 
@@ -179,7 +181,8 @@ A new target reads `  base: none, a new target`; a target with no result branch 
 | `repository-required` | `1` | `[target] repository = "."` is set, but the project directory is not a Git repository. | For a new specification, omit `repository` from `[target]`. |
 | `base-not-sealed` | `1` | `[target] repository = "."` has no commits. | Omit `repository` from `[target]` so Emery keeps a repository of its own. |
 | `revision-not-found` | `2` | A source `repository` / `revision` or target `repository` URL could not be found. | Verify the URL and branch/tag/commit in `emery.toml`. |
-| `server_error` | `3` | A source adapter emitted claims the claim gate rejected, a local I/O failure, or the target's staging slot could not be read or cleared. | Check `-v` logs; nothing was drafted. |
+| `server_error` | `3` | A source adapter emitted claims the claim gate rejected, a local I/O failure, or the target's staging slot could not be read or claimed. | Check `-v` logs; nothing was drafted. |
+| `proposal-superseded` | `5` | A later `emery specify` for the same target claimed it before this run finished. This run staged nothing. | Review what the later run staged with `emery show amendment`, or run `emery specify` again once it finishes. |
 | `bad_gateway` / `unavailable` | `4` | Upstream model backend error, Git remote failure, or adapter registry unreachable. | Check network connectivity and model credentials, then retry. |
 
 ---

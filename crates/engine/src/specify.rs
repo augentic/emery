@@ -146,8 +146,9 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
     current.modifiable()?;
     let held = current.start(&repo)?;
 
-    // all arguments and the base are valid; even a failed history read supersedes the old proposal
-    store::invalidate(&target.name).await?;
+    // all arguments and the base are valid: claim the target, so even a
+    // failed history read supersedes the old proposal
+    let claim = store::claim(&target.name).await?;
     let binding = Binding::of(&current);
     let used = match (&current.commit, held) {
         (Some(commit), Some(_)) => repo.used(commit).await?,
@@ -167,9 +168,10 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
     citations.retain(|id, _| changes.names(id));
     let proposal = if changes.0.is_empty() {
         tracing::info!(target = %target.name, "the sources change nothing; nothing is staged");
+        claim.unchanged().await?;
         None
     } else {
-        Some(store::stage(binding.clone(), &pair, &citations).await?)
+        Some(claim.stage(binding.clone(), &pair, &citations).await?)
     };
     Ok(SpecifyOutput {
         target: target.name,

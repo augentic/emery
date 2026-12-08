@@ -122,8 +122,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     let current = Current::resolve(&repo, &input.name).await?;
     current.modifiable()?;
     let base = current.start(&repo)?.cloned();
-    let proposal =
-        store::proposal(&input.name).await?.ok_or_else(|| store::nothing_staged(&input.name))?;
+    let proposal = store::proposal(&input.name).await?;
     let binding = &proposal.binding;
     if binding.commit() != current.commit.as_deref()
         || binding.result() != current.result.as_deref()
