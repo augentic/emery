@@ -1072,6 +1072,48 @@ async fn build_bootstrap_ignored_pair() {
     assert!(!roots.repo().exists(), "the candidate stays private");
 }
 
+// A build that plants an executable hook in a new target's throwaway
+// repository, and points that repository's own config at it, runs nothing
+// when the engine commits the candidate: the version-control backend pins
+// hooks off for every command it runs. The harness's global config already
+// disables hooks, so the repository's own `core.hooksPath`, which overrides
+// it, is what would run the hook without the backend's pin.
+#[tokio::test]
+async fn build_bootstrap_hook() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (roots, backends, _) = staged().await;
+    let gitdir = roots.project.path().join(TREE).join(".git");
+    let marker = roots.registry.path().join("hook-ran");
+
+    // the build turn plants the hook; the verify turn answers its verdict
+    let turns = std::sync::atomic::AtomicUsize::new(0);
+    let (planted, ran) = (gitdir.clone(), marker.clone());
+    let model = ScriptedModel::default().then(move || {
+        if turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+            return VERDICT_GREETING.to_owned();
+        }
+        let hooks = planted.join("hooks");
+        fs::create_dir_all(&hooks).expect("creating the hooks directory");
+        for hook in ["pre-commit", "commit-msg", "post-commit"] {
+            let path = hooks.join(hook);
+            fs::write(&path, format!("#!/bin/sh\ntouch '{}'\n", ran.display()))
+                .expect("planting the hook");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        let config = planted.join("config");
+        let text = fs::read_to_string(&config).expect("the repository's config");
+        let text = format!("{text}[core]\n\thooksPath = {}\n", hooks.display());
+        fs::write(&config, text).expect("pointing the config at the hooks");
+        r#"{"covered": ["REQ-001"], "written": []}"#.to_owned()
+    });
+    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+
+    assert_ok(&run);
+    assert_eq!(model.seen().len(), 2, "one build turn, one verify turn");
+    assert!(!marker.exists(), "no hook ran when the candidate was committed");
+}
+
 // A pair on first use is built in a working copy of its repository cut at
 // the proposal's base: the welcome added, the greeting kept and judged, and
 // a tag spelled as the result branch never read as one. The candidate is a
