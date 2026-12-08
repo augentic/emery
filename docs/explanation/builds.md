@@ -55,7 +55,7 @@ Before anything is committed, what the build changed is held to two gates: nothi
 
 ### The candidate
 
-Once the build's changes pass the gates, Emery writes the proposed `spec/spec.json` and `spec/design.json` beside them, byte for byte as staged, and holds the two documents to the secret gate too, since source text reaches them. It then commits everything pending as one commit, `Build proposal <id>`, whose parent is the proposal's base. That commit is the candidate:
+Once the build's changes pass the gates, Emery writes the proposed `spec/spec.json` and `spec/design.json` beside them, byte for byte as staged, and holds the two documents to the secret gate too, since source text reaches them. The staged documents are already checked before any adapter loads, so a credential in the proposal is refused without spending a build; the check after writing them is a safety net. Building again refuses the same documents, so the fix is in the sources and a new `emery specify`. It then commits everything pending as one commit, `Build proposal <id>`, whose parent is the proposal's base. That commit is the candidate:
 
 - No branch of the target repository moves. The operator's checkout is never touched.
 - For an existing target, its objects land in that repository (the operator's own for `repository = "."`). No branch points to the candidate, so Git can eventually prune it.

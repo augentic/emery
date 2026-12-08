@@ -671,8 +671,9 @@ async fn secret_detected() {
 }
 
 // Source text reaches the proposed pair, so the documents the engine writes
-// beside the build are held to the secret gate too: a credential in one is
-// refused before anything is committed.
+// beside the build are held to the secret gate too. No build can change
+// them, so a credential in one is refused before any adapter task or tree,
+// and the hint sends the operator back to the sources.
 #[tokio::test]
 async fn secret_in_proposal() {
     let provider = holding(PAIR_SPEC, PAIR_DESIGN);
@@ -681,15 +682,23 @@ async fn secret_in_proposal() {
         json!("An authorized operator exports orders with key AKIAABCDEFGHIJKLMNOP.");
     let mut spec = serde_json::to_vec_pretty(&spec).expect("JSON");
     spec.push(b'\n');
-    stage(&provider.storage, TARGET, Some(HEAD), None, &spec, PROPOSED_DESIGN).await;
+    let id = stage(&provider.storage, TARGET, Some(HEAD), None, &spec, PROPOSED_DESIGN).await;
 
     let envelope =
         fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "secret-detected")
             .await;
 
-    assert_text(&envelope, "message", "what the proposal wrote carries a credential");
-    assert_text(&envelope, "message", "spec/spec.json: an AWS access key id");
-    assert!(provider.target.verifies().is_empty(), "nothing is verified");
+    assert_text(
+        &envelope,
+        "message",
+        &format!(
+            "proposal `{id}` as staged carries a credential, so nothing was built:\n- \
+             spec/spec.json: an AWS access key id"
+        ),
+    );
+    assert_text(&envelope, "hint", "run `emery specify` again");
+    assert!(provider.target.calls().is_empty(), "no build is dispatched");
+    assert_eq!(calls_with(&provider, &format!("add . {TREE}")), [] as [String; 0], "no tree");
     assert_eq!(calls_with(&provider, "commit "), [] as [String; 0], "nothing is committed");
 }
 

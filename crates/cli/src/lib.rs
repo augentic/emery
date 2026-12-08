@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
-use emery_engine::build::{BuildInput, BuildOutput, build};
+use emery_engine::build::{BuildInput, BuildOutput, STAGED_LEAK, build};
 use emery_engine::is_retryable;
 use emery_engine::show::{Artifact, PROPOSAL_BASE, ShowInput, ShowOutput, show};
 use emery_engine::specify::{SpecifyInput, SpecifyOutput, specify};
@@ -434,6 +434,9 @@ impl Invoked {
             }
             "verify-failed" => {
                 "inspect the tree the message names under `.emery/vcs/worktrees/`, then re-run `emery build`; a needed repair is the build's to make, never the verification's"
+            }
+            "secret-detected" if error.description().contains(STAGED_LEAK) => {
+                "the credential came from the sources into the proposal; remove it from them, run `emery specify` again, then `emery build`"
             }
             "secret-detected" => {
                 "inspect the tree the message names under `.emery/vcs/worktrees/`, keep the credential out of what the build writes or of the sources, and re-run"

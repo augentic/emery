@@ -28,6 +28,12 @@ pub fn findings(at: &str, changes: &[Change]) -> Result<Vec<String>, Error> {
     Ok(findings)
 }
 
+// What credential the file at `path` holding `bytes` carries, by its name
+// or its content; `None` when it carries none.
+pub fn carried_by(path: &str, bytes: &[u8]) -> Option<&'static str> {
+    named(path).or_else(|| carried(bytes))
+}
+
 // The gate's refusal: what `wrote` left changed carries the credentials
 // listed, and none of it is sealed.
 pub fn refusal(wrote: &str, leaks: &[String]) -> Error {

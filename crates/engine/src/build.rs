@@ -97,9 +97,10 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///     commit, since only a repository the engine keeps starts a new target;
 ///   - with code `spec-rewritten`, when a path the initialisation or the
 ///     build changed lies under `spec/`, each listed;
-///   - with code `secret-detected`, when such a path, or a document of the
-///     proposed pair, carries a credential, each listed with what it
-///     carries;
+///   - with code `secret-detected`, when a document of the staged proposal
+///     carries a credential, before any adapter loads, its description
+///     holding [`STAGED_LEAK`]; or when such a path carries one; each
+///     listed with what it carries;
 ///   - with code `verify-failed`, when the copy lacks the exact proposed pair,
 ///     the verification changed the tree it
 ///     judged, naming each path, or its verdict does not pass, naming each
@@ -131,6 +132,27 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     }
     if let Some(commit) = &current.commit {
         repo.base(commit).await?;
+    }
+
+    // the staged documents, which source text reaches, held to the secret
+    // gate before any adapter loads: no build can change them
+    let leaks: Vec<String> = proposal
+        .documents
+        .iter()
+        .filter_map(|(companion, body)| {
+            let path = format!("{SPECIFICATION}/{companion}");
+            secrets::carried_by(&path, body).map(|what| format!("- {path}: {what}"))
+        })
+        .collect();
+    if !leaks.is_empty() {
+        return Err(Error::bad_request(
+            "secret-detected",
+            format!(
+                "proposal `{}` {STAGED_LEAK}, so nothing was built:\n{}",
+                proposal.id,
+                leaks.join("\n")
+            ),
+        ));
     }
 
     let Loaded { id: adapter, .. } =
@@ -198,6 +220,13 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         checks: verdict.checks,
     })
 }
+
+/// The words a `secret-detected` refusal holds when the staged proposal's own documents carry the credential.
+///
+/// [`build`] raises it before any adapter loads. Building again refuses
+/// the same documents, so a caller can key a recovery hint that sends the
+/// operator back to the sources and `specify`.
+pub const STAGED_LEAK: &str = "as staged carries a credential";
 
 /// The target a build runs through, and the repository it builds in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

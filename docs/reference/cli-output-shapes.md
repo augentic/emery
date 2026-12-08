@@ -82,7 +82,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `repository-required` | `1` | `specify`, `build`, `show` | `[target] repository = "."` is set, but the project directory is not a Git repository. |
 | `base-not-sealed` | `1` | `specify`, `build` | `specify` or `build` found a project checkout (`repository = "."`) with no commit, which never starts a new target; or `build` found uncommitted changes outside `.emery/`. |
 | `verify-failed` | `1` | `build` | The candidate copy lacks the exact staged pair, verification changed a tracked file, or the verdict has failed, skipped or missing checks. The message names the document, path or checks at issue, the candidate and its repository, and any copy left for inspection. |
-| `secret-detected` | `1` | `build` | Secret gate caught a credential filename or token pattern in what the build or the initialisation wrote, or in a document of the proposed pair. Nothing is committed. |
+| `secret-detected` | `1` | `build` | Secret gate caught a credential filename or token pattern in what the build or the initialisation wrote, or in a document of the staged proposal. A staged document is checked before any adapter loads, and the message then says the proposal `as staged carries a credential`; only a new `specify` clears it. Nothing is committed. |
 | `spec-rewritten` | `1` | `build` | What the build or the initialisation wrote touches root-level `spec/`. |
 | `spec-not-generated` | `2` | `show` | The target is new: its repository is absent or has no commit. The message names a proposal staged for it. |
 | `nothing-staged` | `2` | `show amendment`, `build` | No proposal is staged for the target. |
