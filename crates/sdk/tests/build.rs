@@ -10,7 +10,7 @@ use std::path::Path;
 
 use emery_sdk::target::{Assignment, Grant, Guarded, Marker, Report, Scaffold, metadata};
 use omnia_sdk::ErrorKind;
-use omnia_test::host::{Scratch, ScriptedModel, scratch};
+use omnia_test::host::{Lent, Scratch, ScriptedModel, scratch};
 use omnia_test::{Seen, SeenFormat, SeenWorker};
 use support::build_fixtures::{VALID, assignment, order_export};
 use support::harness::{DriverRun, build};
@@ -109,7 +109,7 @@ async fn request_shape() {
     let request = &seen[0];
     assert_eq!(request.system.as_deref(), Some("BUILD"));
     assert_eq!(request.workspace.as_deref(), Some(""), "the tree is lent");
-    assert_eq!(model.lent(), [Some(project.path().to_path_buf())], "the tree is lent");
+    assert_eq!(model.lent(), [Some(Lent::at(project.path(), true))], "the tree is lent");
     assert_eq!(request.worker, None, "no grants put no worker grant");
     assert_eq!(request.tools, ["list_docs", "read_doc", "write_files", "edit_files"]);
     assert!(request.check, "acceptance is the check");
@@ -547,7 +547,7 @@ async fn worker_grant() {
     let seen = model.seen();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].workspace.as_deref(), Some(""));
-    assert_eq!(model.lent(), [Some(project.path().to_path_buf())], "the tree is lent");
+    assert_eq!(model.lent(), [Some(Lent::at(project.path(), true))], "the tree is lent");
     assert_eq!(
         seen[0].worker,
         Some(SeenWorker {

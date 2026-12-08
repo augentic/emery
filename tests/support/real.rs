@@ -57,6 +57,10 @@ impl Git {
     pub async fn backends(&self) -> Bundle {
         let client = Client::connect_with(ConnectOptions {
             binary: self.binary().to_str().expect("scratch path is UTF-8").to_owned(),
+            unbounded: false,
+            mirrors: None,
+            timeout_secs: 600,
+            max_output_bytes: 256 << 20,
         })
         .await
         .expect("connecting over the hermetic git");

@@ -9,6 +9,7 @@ This page is the reference for how the `emery` runtime binds WebAssembly System 
 - [The shipped profile: local filesystem and Git](#the-shipped-profile-local-filesystem-and-git)
   - [Filesystem mounts and W^X policy](#filesystem-mounts-and-wx-policy)
   - [Directory layout under `.emery/`](#directory-layout-under-emery)
+  - [What each guest may reach](#what-each-guest-may-reach)
 - [What a build's worker may reach](#what-a-builds-worker-may-reach)
 - [Environment variables](#environment-variables)
   - [Shipped binary (`emery`)](#shipped-binary-emery)
@@ -28,7 +29,7 @@ A deployment profile is defined by a single `omnia::runtime!` macro invocation (
 | Blob store (`wasi:blobstore`) | `omnia_sdk::BlobStore` | `omnia_filesystem::Client` at `.emery/storage/blobstore/` |
 | Version control (`omnia:vcs`) | `omnia_sdk::Vcs` | `omnia_git::Client` (invokes host `git` subprocesses) |
 | Plugin loader (`omnia:plugins/loader`) | `omnia_sdk::Plugins` | Host Wasmtime loader reading `~/.emery/adapters` and routing `emery` -> `augentic.io` |
-| Language model (`omnia:model`) | `omnia_sdk::Model` | `omnia_cursor::Client` (or `omnia_genai::Client` with `--features genai`) |
+| Language model (`omnia:model`) | `omnia_sdk::Model` | `omnia_cursor::Client`, or with `--features genai` the backend `EMERY_MODEL` names (`omnia_genai::Client` by default) |
 | Project filesystem (`wasi:filesystem`) | `emery_engine::Files` | Preopened `.` directory via `std::fs` no-follow helpers |
 
 ---
@@ -55,7 +56,7 @@ The shipped `src/main.rs` profile configures one writable guest mount and one ho
 
 | Location | Host path | Access | Purpose |
 | --- | --- | --- | --- |
-| Project mount (`.`) | Current working directory | Writable by engine guest | Reading workspace sources and managing `.emery/storage/` and `.emery/vcs/`. |
+| Project mount (`.`) | Current working directory | Writable by the engine guest and every adapter ([what each guest may reach](#what-each-guest-may-reach)) | Reading workspace sources and managing `.emery/storage/` and `.emery/vcs/`. |
 | Adapter store | `~/.emery/adapters` | Host-only (unmounted) | Loading `.wasm` adapter components. Unreachable by guests and model workers. |
 
 If you invoke `emery` from `$HOME` itself, the runtime refuses to start because `~/.emery/adapters` would sit inside the writable `.` mount.
@@ -73,6 +74,23 @@ All local state created by Emery inside your project directory sits under `.emer
 | `.emery/vcs/history` | Ephemeral worktree | Temporary Git worktree `specify` reads each earlier commit's `spec/` in, for the highest IDs the target's history held. Removed after each commit is read. |
 | `.emery/vcs/sources/<name>` | Ephemeral worktree | Temporary Git worktree checked out at `[[source]] revision` during `specify`. Removed as soon as extraction finishes. |
 | `.emery/vcs/worktrees/<target>.<n>` | Ephemeral worktree or repository | The tree one build claims for itself, `n` the lowest free: a Git worktree of the target's repository cut at the proposal's base, or, for a new target, a throwaway Git repository. Removed by its own run when the verification passes; kept on disk for inspection when anything fails, and never removed or reused by another run. |
+
+### What each guest may reach
+
+The shipped profile compiles in one grant table for the engine guest and one, `[plugins.grants]`, for every adapter it loads. An adapter runs within both.
+
+| Grant | Engine guest | Adapters |
+| --- | --- | --- |
+| Mounts | `.`, writable | `.`, writable, for the tree a source adapter reads or a target adapter builds in |
+| Hosts | `*`, for a `repository` cloned from any host | `*`, for the egress a target adapter's worker grant names |
+| Guests | `*`, since an adapter is any package the project names | none |
+| Interfaces | `wasi:cli`, `wasi:clocks`, `wasi:random`, `wasi:filesystem`, `wasi:io`, `omnia:otel`, `omnia:keyvalue`, `omnia:blobstore`, `omnia:vcs`, `omnia:plugins`, `omnia:model`, `emery:adapter` | `wasi:cli`, `wasi:clocks`, `wasi:random`, `wasi:filesystem`, `wasi:io`, `omnia:otel`, `omnia:model`, `emery:adapter` |
+
+Three consequences follow:
+
+- Every adapter can write anywhere in the project directory, `.git/` and `.emery/` included, even a source adapter that only reads. omnia 0.39 grants a mount whole, with the deployment's write access, and refuses a read-only mount that overlaps a writable one, so the profile cannot narrow it. An adapter is trusted as the package and digest the project names. Narrowing it is [#483](https://github.com/augentic/emery/issues/483), blocked on [omnia#639](https://github.com/augentic/omnia/issues/639).
+- A host pattern matches host names alone. A `repository` URL whose host is an IP address is refused before anything connects.
+- `omnia-git` holds every local address a clone or fetch dials to the guest's mounts. A local `repository` (a path or a `file://` URL) must lie beneath the project directory. One outside it is refused, and the error carries the backend's reason.
 
 ---
 
@@ -106,15 +124,20 @@ Any grant requesting a path outside `~/`, overlapping a credential directory (`~
 | `CURSOR_MAX_AGENTS` | `8` | Maximum concurrent model turns. |
 | `CURSOR_MAX_TOOL_CALLS` | `128` | Maximum guest tool calls (`write_files`, `edit_files`, `read_doc`, `list_docs`) per turn before failing with `budget-exhausted`. |
 | `EMERY_FORMAT` | `text` | Default CLI output format (`text` or `json`; equivalent to `--format`). |
-| `GIT_BINARY` | `git` (on `PATH`) | Path to the host `git` executable used by `omnia-git` (requires Git 2.5+). |
+| `GIT_BINARY` | `git` (on `PATH`) | Path to the host `git` executable used by `omnia-git` (requires Git 2.5+). `omnia-git` runs it inside the kernel boundary, held to the guest's mounts. |
+| `GIT_TIMEOUT_SECS` | `600` | Longest one version-control call may take, a wait for a mirror included, before it fails as unavailable. |
+| `GIT_MAX_OUTPUT_BYTES` | `268435456` (256 MiB) | Most bytes one `git` process may write to a stream before its call fails as invalid. |
+| `PACKAGE_TIMEOUT_MS` | `30000` | Longest the loader may take to get an adapter from the store or the registry. |
+| `PACKAGE_MAX_BYTES` | `268435456` (256 MiB) | Largest adapter the loader fetches. A larger one is refused while it streams, and nothing is stored. |
 | `RUST_LOG` | `info` | Tracing filter when neither `-v` nor `-q` is passed. |
 
 ### Local-model development binary (`emery-dev`, `--features genai`)
 
-When compiled with `cargo build --release --features genai`, the binary uses `omnia-genai` in place of `omnia-cursor`:
+When compiled with `cargo build --release --features genai`, the binary carries both model backends and connects the one `EMERY_MODEL` names at startup: `omnia-genai` by default, or `omnia-cursor` under `EMERY_MODEL=cursor`. The shipped binary carries Cursor alone and refuses `EMERY_MODEL=genai`.
 
 | Variable | Description |
 | --- | --- |
+| `EMERY_MODEL` | The model backend: `genai` (the default) or `cursor`, which reads the variables of the shipped binary. |
 | `GENAI_MODEL` | Model identifier (bare name for Ollama, or `openai::<name>` for vLLM / OpenAI-compatible servers). |
 | `GENAI_ENDPOINT` | Base URL for the local model server. |
 | `OPENAI_API_KEY` | API key when using an `openai::<name>` model. |

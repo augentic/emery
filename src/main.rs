@@ -4,10 +4,15 @@
 //! adapters loaded from `~/.emery/adapters` or fetched from `augentic.io`,
 //! state under `.emery/storage`, version control via host `git`, and model
 //! workers confined to `.emery/vcs/worktrees`, where every build and verification runs.
+//! The model backend is Cursor, or, in a build with the `genai` feature, the
+//! one `EMERY_MODEL` names (`genai` by default, or `cursor`).
 
 cfg_select! {
     not(target_arch = "wasm32") => {
+        use omnia_cursor::{Client as Cursor, ConnectOptions as CursorOptions};
         use omnia_filesystem::{Client as Filesystem, ConnectOptions as FilesystemOptions};
+        #[cfg(feature = "genai")]
+        use omnia_genai::{Client as Genai, ConnectOptions as GenaiOptions};
         use omnia_git::Client as Git;
         use omnia_wasi_blobstore::WasiBlobStore;
         use omnia_wasi_keyvalue::WasiKeyValue;
@@ -17,12 +22,39 @@ cfg_select! {
 
         const STORAGE_ROOT: &str = ".emery/storage";
 
-        cfg_select! {
-            feature = "genai" => {
-                use omnia_genai::{Client as Model, ConnectOptions as ModelOptions};
-            }
-            not(feature = "genai") => {
-                use omnia_cursor::{Client as Model, ConnectOptions as ModelOptions};
+        // the one directory a model worker is given a shell beneath
+        const SHELL_ROOT: &str = ".emery/vcs/worktrees";
+
+        // The model backend the runtime connects, read once at startup.
+        enum ModelBackend {
+            Cursor,
+            #[cfg(feature = "genai")]
+            Genai,
+        }
+
+        impl ModelBackend {
+            #[cfg(feature = "genai")]
+            const DEFAULT: Self = Self::Genai;
+            #[cfg(not(feature = "genai"))]
+            const DEFAULT: Self = Self::Cursor;
+            const VAR: &str = "EMERY_MODEL";
+
+            fn from_env() -> omnia::anyhow::Result<Self> {
+                match std::env::var(Self::VAR).ok().as_deref() {
+                    None | Some("") => Ok(Self::DEFAULT),
+                    Some("cursor") => Ok(Self::Cursor),
+                    #[cfg(feature = "genai")]
+                    Some("genai") => Ok(Self::Genai),
+                    #[cfg(not(feature = "genai"))]
+                    Some("genai") => omnia::anyhow::bail!(
+                        "`{}` names `genai`, which this build lacks: build with `--features genai`",
+                        Self::VAR
+                    ),
+                    Some(other) => omnia::anyhow::bail!(
+                        "`{}` names `{other}`, which is no model backend: use `cursor` or `genai`",
+                        Self::VAR
+                    ),
+                }
             }
         }
 
@@ -33,13 +65,6 @@ cfg_select! {
             }
         }
 
-        fn model() -> omnia::anyhow::Result<ModelOptions> {
-            Ok(ModelOptions {
-                shell_roots: vec![".emery/vcs/worktrees".into()],
-                ..ModelOptions::load_env()?
-            })
-        }
-
         omnia::runtime!({
             mode: command,
             guests: [{
@@ -48,6 +73,10 @@ cfg_select! {
                 grants: {
                     env: ["EMERY_*", "CURSOR_*", "GENAI_*", "OPENAI_API_KEY", "GIT_BINARY"],
                     mounts: ["."],
+                    // a source or target repository may be cloned from any host
+                    hosts: ["*"],
+                    // an adapter is any package the project names
+                    guests: ["*"],
                     interfaces: [
                         "wasi:cli", "wasi:clocks", "wasi:random", "wasi:filesystem",
                         "wasi:io", "omnia:otel", "omnia:keyvalue", "omnia:blobstore",
@@ -59,9 +88,13 @@ cfg_select! {
                 store: "~/.emery/adapters",
                 registries: include_str!("wasm-pkg.toml"),
                 grants: {
+                    // the tree an adapter reads or builds lies beneath the project
+                    mounts: ["."],
+                    // a target adapter's worker grant names the hosts its toolchain reaches
+                    hosts: ["*"],
                     interfaces: [
                         "wasi:cli", "wasi:clocks", "wasi:random", "wasi:filesystem",
-                        "wasi:io", "omnia:otel", "emery:adapter",
+                        "wasi:io", "omnia:otel", "omnia:model", "emery:adapter",
                     ],
                 },
             },
@@ -73,7 +106,17 @@ cfg_select! {
             },
             hosts: {
                 WasiOtel: OtelDefault,
-                WasiModel: Model(model()?),
+                WasiModel: match ModelBackend::from_env()? {
+                    ModelBackend::Cursor => Cursor(CursorOptions {
+                        shell_roots: vec![SHELL_ROOT.into()],
+                        ..CursorOptions::load_env()?
+                    }),
+                    #[cfg(feature = "genai")]
+                    ModelBackend::Genai => Genai(GenaiOptions {
+                        shell_roots: vec![SHELL_ROOT.into()],
+                        ..GenaiOptions::load_env()?
+                    }),
+                },
                 WasiKeyValue: Filesystem(storage()),
                 WasiBlobStore: Filesystem(storage()),
                 WasiVcs: Git,

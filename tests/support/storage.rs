@@ -106,7 +106,11 @@ impl Storage {
     pub async fn insert_object(&self, container: &str, name: &str, value: &[u8]) {
         let container =
             self.blobstore.create_container(container.to_owned()).await.expect("create container");
-        container.write_data(name.to_owned(), value.to_vec().into()).await.expect("write object");
+        container
+            .write_data(name.to_owned(), value.to_vec().into(), None)
+            .await
+            .expect("write object")
+            .expect("an unconditional write lands");
     }
 
     pub async fn state(&self, key: &str) -> Option<Vec<u8>> {

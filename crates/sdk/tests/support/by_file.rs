@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use futures::FutureExt as _;
 use omnia_test::host::ScriptedModel;
-use omnia_wasi_model::{Answer, Error as ModelError, FutureResult, ModelClient, Request, ToolHost};
+use omnia_wasi_model::{
+    Answer, Error as ModelError, FutureResult, Limits, ModelClient, Request, ToolHost,
+};
 
 #[derive(Clone, Debug)]
 pub enum FailKind {
@@ -67,6 +69,10 @@ impl ModelClient for ScriptFailures {
             step.map(Answer::from).map_err(FailKind::into_error)
         }
         .boxed()
+    }
+
+    fn limits(&self) -> Limits {
+        Limits::default()
     }
 }
 
@@ -218,6 +224,10 @@ impl ModelClient for ByFile {
             outcome
         }
         .boxed()
+    }
+
+    fn limits(&self) -> Limits {
+        Limits::default()
     }
 }
 

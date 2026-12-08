@@ -320,9 +320,11 @@ impl Roots {
     }
 
     // The engine over these roots routing no namespace, as the binary routes
-    // no `acme`.
+    // no `acme`. The git root, where a scenario's remotes stand, is mounted
+    // read-only, since a repository the engine clones lies beneath a mount.
     fn unrouted(&self, args: &[&str]) -> Deployment {
         real::deployment(&self.project, &self.store, args)
+            .mount(self.git.root.mount_as("remotes", false))
     }
 
     // A release copied into the store, as `cp` or `wkg get -o` writes it.
@@ -423,6 +425,23 @@ fn assert_message(envelope: &Value, fragment: &str) {
 fn assert_hint(envelope: &Value, fragment: &str) {
     let hint = envelope["hint"].as_str().unwrap_or("");
     assert!(hint.contains(fragment), "expected `{fragment}` in hint: {envelope}");
+}
+
+// The workspace each turn asked for, in call order, held to a lend the
+// backend opened: a lend records the directory's identity, which a tree the
+// run removed no longer has.
+fn lent(model: &ScriptedModel) -> Vec<String> {
+    let lent = model.lent();
+    let seen = model.seen();
+    assert_eq!(lent.len(), seen.len(), "one lend per turn: {lent:?}");
+    seen.into_iter()
+        .zip(lent)
+        .filter_map(|(turn, lend)| {
+            let workspace = turn.workspace?;
+            assert!(lend.is_some(), "the backend opened the lend of `{workspace}`");
+            Some(workspace)
+        })
+        .collect()
 }
 
 // The specify script: the mock source's one extract turn, then the
@@ -1026,17 +1045,13 @@ async fn build_bootstrap() {
         "{}",
         run.stdout
     );
-    let lent = model.lent();
-    assert_eq!(lent.len(), 2, "one build turn, one verify turn: {lent:?}");
-    assert!(
-        lent[0].as_ref().is_some_and(|tree| tree.ends_with(TREE)),
-        "the build runs in the throwaway repository: {lent:?}"
-    );
-    assert!(
-        lent[1].as_ref().is_some_and(|tree| tree.ends_with(NEXT_TREE)),
-        "the verification runs in a copy of the candidate beside it: {lent:?}"
-    );
     let seen = model.seen();
+    let lent = lent(&model);
+    assert_eq!(
+        lent,
+        [TREE, NEXT_TREE],
+        "the build runs in the throwaway repository, and the verification in a copy of the candidate beside it"
+    );
     assert!(
         seen[0].messages[0].starts_with(&format!(
             "Build proposal `{proposal}`, bound to adapter `acme:target`.\n\n"
@@ -1140,11 +1155,7 @@ async fn build_over_pair() {
     assert_eq!(receipt["keep"], serde_json::json!(["REQ-001"]), "{receipt}");
     assert_eq!(receipt["written"], serde_json::json!(["build/REQ-002.md"]), "{receipt}");
     assert_eq!(receipt["checks"].as_array().map(Vec::len), Some(2), "{receipt}");
-    let lent = model.lent();
-    assert!(
-        lent[0].as_ref().is_some_and(|tree| tree.ends_with(TREE)),
-        "the build runs in a working copy: {lent:?}"
-    );
+    assert_eq!(lent(&model)[0], TREE, "the build runs in a working copy");
     let brief = &model.seen()[0].messages[0];
     assert!(brief.contains("### Add `REQ-002`"), "{brief}");
     assert!(brief.contains("## Kept records"), "{brief}");
@@ -1524,11 +1535,7 @@ async fn build_beside_left() {
     let run = roots.run(&["build"], &backends, &model).await;
 
     assert_ok(&run);
-    let lent = model.lent();
-    assert!(
-        lent[0].as_ref().is_some_and(|tree| tree.ends_with(".emery/vcs/worktrees/target.2")),
-        "the build claims the next name: {lent:?}"
-    );
+    assert_eq!(lent(&model)[0], NEXT_TREE, "the build claims the next name");
     assert!(!mount.join(".emery/vcs/worktrees/target.2").exists(), "the claimed tree is removed");
     assert_eq!(
         fs::read_to_string(mount.join(TREE).join("notes.md")).expect("the earlier tree stands"),
@@ -1750,9 +1757,44 @@ async fn specify_repository() {
     assert_eq!(listed.matches("worktree ").count(), 1, "the working copy is gone: {listed}");
 
     // the extract turn was lent the working copy, not the project
-    let lent = model.lent();
-    let extract = lent.first().cloned().flatten().expect("the extract turn lends a workspace");
-    assert!(extract.ends_with(".emery/vcs/sources/docs"), "{lent:?}");
+    assert_eq!(lent(&model)[0], ".emery/vcs/sources/docs");
+}
+
+// A local repository beneath no mount is out of reach, as one beside the
+// project is to the shipped binary, which mounts the project alone: the run
+// is refused before any adapter loads, and nothing is cloned.
+#[tokio::test]
+async fn specify_repository_unmounted() {
+    let roots = Roots::new();
+    roots.stored(SOURCE, MOCK_SOURCE);
+    let (_, url) = roots.git.published("upstream", &[("docs/greeting.md", GREETING)], "v1");
+    roots.project.write(
+        "emery.toml",
+        format!(
+            "[[source]]\nname = \"docs\"\nadapter = \"{SOURCE}\"\nrepository = \"{url}\"\n\
+             revision = \"v1\"\n\n[target]\nname = \"target\"\nadapter = \"{TARGET}\"\n"
+        ),
+    );
+    let backends = roots.backends().await;
+    let deployment =
+        real::deployment(&roots.project, &roots.store, &["--format", "json", "specify"])
+            .registries(local_registry_toml(roots.registry.path()));
+    let model = ScriptedModel::default();
+
+    let run = emery(deployment, &backends, &model).await;
+
+    model.assert_exhausted();
+    let envelope = refused(&run, 3, "server_error");
+    assert_message(&envelope, "was refused");
+    assert_message(&envelope, "outside the guest's mounts");
+    let repos = roots.project.path().join(".emery/vcs/repos");
+    let cloned: Vec<PathBuf> = fs::read_dir(&repos)
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.expect("a clone").path())
+        .filter(|clone| fs::read_dir(clone).is_ok_and(|mut held| held.next().is_some()))
+        .collect();
+    assert_eq!(cloned, Vec::<PathBuf>::new(), "nothing is cloned");
 }
 
 // A release the store lacks is fetched through the registry its namespace

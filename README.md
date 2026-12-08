@@ -71,7 +71,7 @@ make ci      # full CI gate: fmt-check, lint (host + wasm32-wasip3), tests, doct
 make check   # local advisories: audit, fmt (rewrites), lint, outdated, deps
 ```
 
-To build `emery` against a local model backend through [omnia-genai](https://github.com/augentic/omnia-backends/tree/main/crates/genai) instead of Cursor (`GENAI_MODEL` and `GENAI_ENDPOINT`; see [src/main.rs](src/main.rs)), compile with `--features genai` into a separate target directory and copy the binary as `emery-dev`:
+To build `emery` against a local model backend through [omnia-genai](https://github.com/augentic/omnia-backends/tree/main/crates/genai) instead of Cursor (`GENAI_MODEL` and `GENAI_ENDPOINT`; see [src/main.rs](src/main.rs)), compile with `--features genai` into a separate target directory and copy the binary as `emery-dev`. It connects `omnia-genai` by default, and Cursor under `EMERY_MODEL=cursor`:
 
 ```bash
 cargo build --release --features genai --target-dir target/genai

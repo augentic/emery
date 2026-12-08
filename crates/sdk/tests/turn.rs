@@ -7,7 +7,7 @@ mod support;
 use emery_sdk::{Backing, Claim, Evidence, Lexicon, words};
 use omnia_sdk::ErrorKind;
 use omnia_test::SeenFormat;
-use omnia_test::host::{ScriptedModel, scratch};
+use omnia_test::host::{Lent, ScriptedModel, scratch};
 use omnia_wasi_model::ModelClient;
 use support::by_file::{FailKind, ScriptFailures};
 use support::harness::{DriverRun, extract, extract_in};
@@ -117,7 +117,11 @@ async fn request_shape() {
     assert!(request.check, "acceptance is the check, not the reply text");
     assert_eq!(request.tools, ["list_docs", "read_doc"], "the corpus is offered through tools");
     assert_eq!(request.workspace.as_deref(), Some("docs"), "the lend follows the input");
-    assert_eq!(model.lent(), [Some(project.path().join("docs"))], "the subpath is lent");
+    assert_eq!(
+        model.lent(),
+        [Some(Lent::at(project.path().join("docs"), false))],
+        "the subpath is lent"
+    );
 
     let SeenFormat::Schema { name, schema } = &request.format else {
         panic!("evidence is steered by schema");
