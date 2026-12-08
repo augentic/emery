@@ -68,7 +68,7 @@ Each `[[source]]` entry configures one input for [`emery specify`](cli/specify.m
 | `name` | String (kebab-case) | No | Adapter package name | Source identifier used in citations and diagnostics. Must not be `baseline`, the name the target's current documents contribute under. |
 | `path` | String (relative path) | No | `"."` | Relative directory or file path for workspace-backed sources. Resolved relative to the directory containing the config file (or relative to the repository root when `repository` is set). Cannot be combined with `description`. |
 | `description` | String | No | — | Inline text passed directly to the adapter (equivalent to `--description`). Cannot be combined with `path` or `repository`. |
-| `repository` | String (Git URL) | No | — | Remote or local Git repository URL to clone/fetch under `.emery/vcs/repos/<key>`. Requires `revision`. Cannot be combined with `description`. |
+| `repository` | String (Git URL) | No | — | Remote or local Git repository URL to clone/fetch under `.emery/vcs/repos/<key>`. A remote is named by host, never an IP address; a local repository lies beneath the project directory ([what each guest may reach](deployment-profiles.md#what-each-guest-may-reach)). Requires `revision`. Cannot be combined with `description`. |
 | `revision` | String | Conditional | — | Branch, tag, or commit SHA to check out when `repository` is set. Required when `repository` is set; forbidden otherwise. |
 | `digest` | String (`sha256:<64-hex>`) | No | — | Pins the adapter `.wasm` binary to an exact SHA-256 content hash. Verified by the host loader before execution. |
 | `rank` | Positive integer (`>= 1`) | No | Adapter kind default | Source authority rank (`1` is highest authority). Used to resolve disagreements between sources. |
@@ -112,7 +112,7 @@ The single `[target]` table names the target [`emery specify`](cli/specify.md) p
 | `repository` value | Target repository location | Behaviour |
 | --- | --- | --- |
 | `"."` | Project root directory | Reads what is current from the result branch `emery/<target>` in your project's own Git repository, or its head before the branch exists; a build cuts its working copy there. Requires `.` to be a Git repository. A project of code is no new target for `emery specify` (`target-unmanaged`). |
-| `"<url>"` | `.emery/vcs/repos/<name>` | Clones `<url>` on first use and fetches `origin/HEAD` on subsequent runs. The result branch `emery/<target>` is the clone's own. Never pushes, and never reads the origin's branch of that name. |
+| `"<url>"` | `.emery/vcs/repos/<name>` | Clones `<url>` on first use and fetches `origin/HEAD` on subsequent runs. A remote is named by host, never an IP address; a local repository lies beneath the project directory. The result branch `emery/<target>` is the clone's own. Never pushes, and never reads the origin's branch of that name. |
 | Omitted | `.emery/vcs/repos/<name>` | A local Git repository Emery keeps at `.emery/vcs/repos/<name>`. While it is absent or has no commit, the target is new. Your project directory does not need to be a Git repository. |
 
 See [Revision lifecycle](../explanation/revision-lifecycle.md#target-repository-modes) for details on how Emery manages target repositories.

@@ -5,9 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use omnia::Grants;
 use omnia::futures::FutureExt;
 use omnia_wasi_vcs::{
-    Change, CloneOptions, Entry, Error, FutureResult, Merged, Place, Rule, VcsClient,
+    Change, CloneOptions, Conflict, Error, FutureResult, LogEntry, Merged, Place, Precondition,
+    Rule, VcsClient,
 };
 
 use super::files::Files;
@@ -50,7 +52,7 @@ impl History {
         Some(id.to_owned())
     }
 
-    fn log<'a>(&'a self, mut tip: &'a str, base: &str) -> Vec<Entry> {
+    fn log<'a>(&'a self, mut tip: &'a str, base: &str) -> Vec<LogEntry> {
         let mut entries = Vec::new();
         while !self.reaches(base, tip) {
             let Some((message, parents)) = self.0.get(tip) else { break };
@@ -91,7 +93,7 @@ pub struct VcsScript {
     pub resolves: Queue<String>,
     pub labelleds: Queue<String>,
     pub descends: Queue<bool>,
-    pub logs: Queue<Vec<Entry>>,
+    pub logs: Queue<Vec<LogEntry>>,
     pub commits: Queue<Option<String>>,
     pub fetches: Queue<()>,
     pub inits: Queue<()>,
@@ -115,7 +117,7 @@ pub struct VcsScript {
 }
 
 impl VcsScript {
-    pub fn commit_with_parents(&self, repo: &str, commit: &Entry, parents: &[&str]) {
+    pub fn commit_with_parents(&self, repo: &str, commit: &LogEntry, parents: &[&str]) {
         let parents = parents.iter().map(|id| (*id).to_owned()).collect();
         self.history
             .lock()
@@ -126,7 +128,7 @@ impl VcsScript {
             .insert(commit.id.clone(), (commit.message.clone(), parents));
     }
 
-    pub fn history(&self, repo: &str, tip: &str, base: &str, entries: &[Entry]) {
+    pub fn history(&self, repo: &str, tip: &str, base: &str, entries: &[LogEntry]) {
         let mut histories = self.history.lock().expect("history");
         let history = histories.entry(repo.to_owned()).or_default();
         let mut parent = base;
@@ -298,7 +300,7 @@ impl VcsClient for VcsScript {
             .boxed()
     }
 
-    fn log(&self, repo: Place, revision: String, base: String) -> FutureResult<Vec<Entry>> {
+    fn log(&self, repo: Place, revision: String, base: String) -> FutureResult<Vec<LogEntry>> {
         let key = self.place_key(&repo);
         self.record(format!("log {key} {revision} {base}"));
         let answer = self.logs.take(&format!("{key} {revision} {base}")).unwrap_or_else(|| {
@@ -362,7 +364,9 @@ impl VcsClient for VcsScript {
         async move { answer.map_err(Into::into) }.boxed()
     }
 
-    fn clone_repo(&self, url: String, at: Place, options: CloneOptions) -> FutureResult<()> {
+    fn clone_repo(
+        &self, url: String, at: Place, options: CloneOptions, _grants: Arc<Grants>,
+    ) -> FutureResult<()> {
         assert_eq!(options.depth, None, "a run clones whole: every label must resolve");
         let key = self.place_key(&at);
         self.record(format!("clone {url} {key}"));
@@ -370,20 +374,29 @@ impl VcsClient for VcsScript {
         async move { answer.map_err(Into::into) }.boxed()
     }
 
-    fn fetch(&self, repo: Place, remote: String) -> FutureResult<()> {
+    fn fetch(&self, repo: Place, remote: String, _grants: Arc<Grants>) -> FutureResult<()> {
         let key = self.place_key(&repo);
         self.record(format!("fetch {key} {remote}"));
         let answer = self.fetches.take(&key).unwrap_or(Ok(()));
         async move { answer.map_err(Into::into) }.boxed()
     }
 
-    fn label(&self, repo: Place, name: String, revision: String) -> FutureResult<()> {
+    fn label(
+        &self, repo: Place, name: String, revision: String, when: Option<Precondition>,
+    ) -> FutureResult<Result<(), Conflict>> {
         let key = self.place_key(&repo);
         self.record(format!("label {key} {name} {revision}"));
         let answer = self.labels.take(&key).unwrap_or(Ok(()));
-        if answer.is_ok() {
-            self.branches.lock().expect("branches").insert((key, name), revision);
-        }
+        let mut branches = self.branches.lock().expect("branches");
+        let current = branches.get(&(key.clone(), name.clone())).cloned();
+        let answer = answer.map(|()| match when {
+            Some(when) if !when.holds(current.as_deref()) => Err(Conflict { current }),
+            _ => {
+                branches.insert((key, name), revision);
+                Ok(())
+            }
+        });
+        drop(branches);
         async move { answer.map_err(Into::into) }.boxed()
     }
 
@@ -411,7 +424,9 @@ impl VcsClient for VcsScript {
         async move { panic!("the engine never reads a remote's label, yet {call}") }.boxed()
     }
 
-    fn push(&self, repo: Place, remote: String, label: String) -> FutureResult<()> {
+    fn push(
+        &self, repo: Place, remote: String, label: String, _grants: Arc<Grants>,
+    ) -> FutureResult<()> {
         let key = self.place_key(&repo);
         let call = format!("pushed `{label}` to `{remote}` from `{key}`");
         async move { panic!("the engine never pushes, yet {call}") }.boxed()
@@ -419,8 +434,8 @@ impl VcsClient for VcsScript {
 }
 
 // A commit as `log` answers it.
-pub fn entry(id: &str, message: &str) -> Entry {
-    Entry {
+pub fn entry(id: &str, message: &str) -> LogEntry {
+    LogEntry {
         id: id.to_owned(),
         message: message.to_owned(),
     }

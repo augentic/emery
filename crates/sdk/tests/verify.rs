@@ -5,7 +5,7 @@
 mod support;
 
 use emery_sdk::target::{Grant, Status};
-use omnia_test::host::{Scratch, ScriptedModel, scratch};
+use omnia_test::host::{Lent, Scratch, ScriptedModel, scratch};
 use omnia_test::{Seen, SeenFormat, SeenWorker};
 use support::build_fixtures::{assignment, order_export};
 use support::harness::{DriverRun, verify};
@@ -58,7 +58,7 @@ async fn request_shape() {
     let request = &seen[0];
     assert_eq!(request.system.as_deref(), Some("VERIFY"));
     assert_eq!(request.workspace.as_deref(), Some(""), "the tree is lent");
-    assert_eq!(model.lent(), [Some(project.path().to_path_buf())], "the tree is lent");
+    assert_eq!(model.lent(), [Some(Lent::at(project.path(), true))], "the tree is lent");
     assert_eq!(request.worker, None, "no grants put no worker grant");
     assert_eq!(request.tools, ["list_docs", "read_doc"], "a verify turn carries no write tool");
     assert!(request.check, "acceptance is the check");
@@ -261,7 +261,7 @@ async fn worker_grant() {
     let seen = model.seen();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].workspace.as_deref(), Some(""));
-    assert_eq!(model.lent(), [Some(project.path().to_path_buf())]);
+    assert_eq!(model.lent(), [Some(Lent::at(project.path(), true))]);
     assert_eq!(
         seen[0].worker,
         Some(SeenWorker {
