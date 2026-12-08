@@ -148,7 +148,7 @@ EOF
 "$emery" show amendment --config changes/farewell.toml
 ```
 
-The new proposal replaces the first. Each target has one slot; after the target and arguments pass validation, `specify` clears that slot before reading sources. It starts from the **committed** specification, not the previous proposal. Since `greeting` is still new, this proposal contains the farewell alone. To propose both behaviours, supply both sources in the same run.
+The new proposal replaces the first. Each target has one slot; after the target and arguments pass validation, `specify` claims that slot, so the first proposal is no longer eligible, before reading sources. It starts from the **committed** specification, not the previous proposal. Since `greeting` is still new, this proposal contains the farewell alone. To propose both behaviours, supply both sources in the same run.
 
 ---
 

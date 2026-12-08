@@ -75,7 +75,14 @@ async fn decision_edit_against_withdrawal() {
             );
             assert_eq!(citations(&provider, "ADR-001").await, [winner]);
         } else {
-            let error = fail(&provider, &argv(&over_pair(&names)), 1, "proposal-unresolved").await;
+            let error = fail_claimed(
+                &provider,
+                &argv(&over_pair(&names)),
+                1,
+                "proposal-unresolved",
+                TARGET,
+            )
+            .await;
             for fragment in ["ADR-001", withdrawer, editor] {
                 assert_message(&error, fragment);
             }
@@ -95,8 +102,14 @@ async fn incompatible_decision_peers() {
             vec![decision("In ADR-001 return orderCount as an integer.")],
         );
         source(&mut provider, "wiki", vec![decision("In ADR-001 return orderCount as a string.")]);
-        let envelope =
-            fail(&provider, &argv(&over_pair(&["docs", "wiki"])), 1, "proposal-unresolved").await;
+        let envelope = fail_claimed(
+            &provider,
+            &argv(&over_pair(&["docs", "wiki"])),
+            1,
+            "proposal-unresolved",
+            TARGET,
+        )
+        .await;
         for fragment in ["ADR-001", "docs", "wiki", "integer", "string", "rank 2"] {
             assert_message(&envelope, fragment);
         }
@@ -141,11 +154,12 @@ async fn standing_scenario_outside_the_change() {
 async fn empty_scenarios() {
     let empty = r#"{"requirements":[{"subject":"greeting.behaviour","scenarios":[]}]}"#;
     let provider = Provider::answering([empty; 4]);
-    let envelope = fail(
+    let envelope = fail_claimed(
         &provider,
         &["emery", "specify", SOURCE, "--config", CREATED_CONFIG],
         1,
         "proposal-unresolved",
+        TARGET,
     )
     .await;
     for fragment in ["REQ-001", "greeting.behaviour", "evidence"] {
@@ -212,11 +226,12 @@ async fn withdrawal_during_bootstrap() {
             retire("greeting.farewell", "Withdraw the farewell."),
         ],
     );
-    let envelope = fail(
+    let envelope = fail_claimed(
         &provider,
         &["emery", "specify", SOURCE, "--config", CREATED_CONFIG],
         1,
         "retire-unmatched",
+        TARGET,
     )
     .await;
     assert_message(&envelope, "greeting.farewell");
@@ -301,7 +316,9 @@ async fn historical_document_read() {
         source(&mut provider, "docs", vec![retire("orders.export-csv", "Withdraw CSV export.")]);
         if let Some(path) = path {
             provider.files.unreadable(HISTORY, path);
-            let error = fail(&provider, &argv(&over_pair(&["docs"])), 3, "server_error").await;
+            let error =
+                fail_claimed(&provider, &argv(&over_pair(&["docs"])), 3, "server_error", TARGET)
+                    .await;
             assert_message(&error, path);
             assert_message(&error, ANCESTOR);
             assert!(provider.source.calls().is_empty(), "history failed before extraction");

@@ -1,13 +1,24 @@
 //! Holds each target's staged proposal in the engine's own storage.
 //!
-//! A target has one slot, keyed `staged.<target>`: a record naming the
-//! proposal and the target as `specify` read it, beside the proposal's
-//! documents under its id in the `staged` container.
+//! A target has one slot, keyed `staged.<target>`, and a run counter beside
+//! it, keyed `staged-run.<target>`. The slot holds the record of the latest
+//! run to claim the target:
 //!
-//! - [`invalidate`] clears a target's slot before a run drafts anything, so
-//!   a run that fails, stops, or finds nothing to change leaves nothing of an
-//!   earlier proposal eligible.
-//! - [`stage`] fills an empty slot once every document is written.
+//! - `drafting`: the run has not finished. A run that fails or is
+//!   interrupted leaves its claim standing.
+//! - `unchanged`: the run found that its sources change nothing.
+//! - `ready`: the run staged a proposal, naming it and the target as
+//!   `specify` read it. Its documents stand under `<id>/<run>/` in the
+//!   `staged` container.
+//!
+//! Only a `ready` record is eligible, so nothing an earlier run staged
+//! survives a later run's claim.
+//!
+//! - [`claim`] takes the slot for a run before it drafts anything, under the
+//!   next run number, and refuses when a later run has claimed already.
+//! - [`Claim::stage`] and [`Claim::unchanged`] finish a run, each a
+//!   conditional write over the claim's exact revision, so a run a later one
+//!   superseded changes nothing.
 //! - [`proposal`] reads one back whole, its documents held to its id, so a
 //!   document rewritten beneath the engine is refused rather than served.
 //!
@@ -16,9 +27,8 @@
 use std::collections::BTreeMap;
 
 use anyhow::Context;
-use omnia_sdk::blobstore::{self, Container};
-use omnia_sdk::keyvalue::types::Precondition;
-use omnia_sdk::{Error, keyvalue, server_error};
+use omnia_sdk::keyvalue::{Bucket, Entry, Precondition, Revision};
+use omnia_sdk::{Error, blobstore, keyvalue, server_error};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -29,7 +39,10 @@ use crate::revision::Cited;
 /// The state-store key every target's staged record is kept under, as `staged.<target>`.
 pub const STAGED_KEY: &str = "staged";
 
-/// The blob container holding each staged proposal's documents under `<id>/`.
+/// The state-store key every target's run counter is kept under, as `staged-run.<target>`.
+pub const RUN_KEY: &str = "staged-run";
+
+/// The blob container holding each staged proposal's documents under `<id>/<run>/`.
 pub const STAGED_CONTAINER: &str = "staged";
 
 // The explanation kept beside a proposal: the claims behind each record it
@@ -39,22 +52,29 @@ pub type Citations = BTreeMap<String, Vec<Cited>>;
 
 const CITATIONS: &str = "citations.json";
 
+// How many times a claim or a read starts over when another run wrote the
+// slot in between. Each retry follows another run's write, and a run writes
+// the slot at most twice, so a few suffice.
+const ATTEMPTS: usize = 4;
+
 // The key a target's record is kept under. A target's name is kebab-case,
 // so the key is a portable one.
 fn slot(target: &str) -> String {
     format!("{STAGED_KEY}.{target}")
 }
 
-fn key(id: &str, name: &str) -> String {
-    format!("{id}/{name}")
+fn counter(target: &str) -> String {
+    format!("{RUN_KEY}.{target}")
 }
 
-async fn open_staged() -> Result<Container, Error> {
-    if blobstore::exists(STAGED_CONTAINER).await? {
-        blobstore::open(STAGED_CONTAINER).await
-    } else {
-        blobstore::create(STAGED_CONTAINER).await
-    }
+// Where one run's document of proposal `id` is kept. Two runs proposing the
+// same pair share an id, never a path.
+fn key(id: &str, run: u64, name: &str) -> String {
+    format!("{id}/{run}/{name}")
+}
+
+fn names() -> [String; 3] {
+    [Companion::Spec.to_string(), Companion::Design.to_string(), CITATIONS.to_owned()]
 }
 
 // The target a proposal was drafted for, as `Current` read it then: the
@@ -92,12 +112,49 @@ impl Binding {
     }
 }
 
-// The record at a target's slot.
+// The record at a target's slot: the latest run to claim the target, and
+// how that run stands.
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-struct Record {
-    id: String,
-    binding: Binding,
+#[serde(tag = "state", rename_all = "kebab-case", rename_all_fields = "kebab-case")]
+enum Record {
+    Drafting { run: u64 },
+    Unchanged { run: u64 },
+    Ready { run: u64, id: String, binding: Binding },
+}
+
+impl Record {
+    const fn run(&self) -> u64 {
+        match self {
+            Self::Drafting { run } | Self::Unchanged { run } | Self::Ready { run, .. } => *run,
+        }
+    }
+
+    // The previous slot format had no run to own its documents. It is
+    // ineligible, but unlike a malformed record it is not a storage error.
+    fn decode(entry: &Entry) -> serde_json::Result<Option<Self>> {
+        #[derive(Deserialize)]
+        #[serde(untagged, deny_unknown_fields)]
+        enum Stored {
+            Numbered(Record),
+            Unnumbered {
+                #[serde(rename = "id")]
+                _id: String,
+                #[serde(rename = "binding")]
+                _binding: Binding,
+            },
+        }
+        Ok(match serde_json::from_slice(&entry.value)? {
+            Stored::Numbered(record) => Some(record),
+            Stored::Unnumbered { .. } => None,
+        })
+    }
+
+    // A record that does not decode names no run, so any claim replaces it.
+    fn prior(entry: &Entry) -> Option<Self> {
+        Self::decode(entry)
+            .inspect_err(|error| tracing::warn!(%error, "the staged record did not decode"))
+            .unwrap_or_default()
+    }
 }
 
 // The proposal a target's slot names, read back whole.
@@ -129,138 +186,232 @@ fn identify(binding: &Binding, spec: &[u8], design: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
-// Clears `target`'s slot, so no proposal staged before is eligible, and
-// prunes the documents it named; an empty slot is cleared already.
+// One run's claim on a target's slot, held until the run finishes.
+pub struct Claim {
+    target: String,
+    run: u64,
+    revision: Revision,
+}
+
+// Claims `target`'s slot for a new run under the target's next run number,
+// so no proposal staged before is eligible, and prunes the documents the
+// slot named.
 //
 // # Errors
 //
-// A server error when the slot cannot be read, or another writer changed it
-// before it was cleared: the run stops before it drafts anything, and no
-// earlier proposal is said to be superseded.
-pub async fn invalidate(target: &str) -> Result<(), Error> {
+// - `proposal-superseded` when a later run has claimed the target already.
+// - A server error when storage fails, or other runs keep changing the
+//   slot. Nothing is drafted either way.
+pub async fn claim(target: &str) -> Result<Claim, Error> {
     let bucket = keyvalue::default().await?;
     let key = slot(target);
-    let Some(entry) = bucket.get(key.clone()).await.map_err(|error| {
-        server_error!("reading the staged proposal of target `{target}`: {error}")
-    })?
-    else {
-        return Ok(());
-    };
-    bucket
-        .delete(key, Some(entry.revision))
+    let run = bucket
+        .add(&counter(target), 1, None)
         .await
-        .map_err(|error| {
-            server_error!("clearing the staged proposal of target `{target}`: {error}")
-        })?
-        .map_err(|_conflict| {
-            server_error!(
-                "clearing the staged proposal of target `{target}`: another writer changed it \
-                 first, so nothing was drafted"
-            )
+        .map_err(|error| server_error!("numbering a run of target `{target}`: {error}"))?;
+    let run = u64::try_from(run)
+        .map_err(|_negative| server_error!("the run counter of target `{target}` is negative"))?;
+
+    for _ in 0..ATTEMPTS {
+        let entry = bucket.get(key.clone()).await.map_err(|error| {
+            server_error!("reading the staged proposal of target `{target}`: {error}")
         })?;
-    match serde_json::from_slice::<Record>(&entry.value) {
-        Ok(record) => prune(&record.id).await,
-        Err(error) => tracing::warn!(target, %error, "the cleared record did not decode"),
+        let prior = entry.as_ref().and_then(Record::prior);
+        if let Some(prior) = &prior
+            && prior.run() >= run
+        {
+            return Err(superseded(target, run, Some(prior.run())));
+        }
+        let when = entry
+            .as_ref()
+            .map_or(Precondition::Absent, |entry| Precondition::Matches(entry.revision.clone()));
+        let written = bucket
+            .set_json_if(&key, &Record::Drafting { run }, None, when)
+            .await
+            .map_err(|error| server_error!("claiming target `{target}`: {error}"))?;
+        let Ok(revision) = written else { continue };
+
+        if let Some(Record::Ready { run, id, .. }) = &prior {
+            prune(id, *run).await;
+            tracing::info!(target, "the staged proposal is no longer eligible");
+        }
+        tracing::info!(target, run, "claimed");
+        return Ok(Claim {
+            target: target.to_owned(),
+            run,
+            revision,
+        });
     }
-    tracing::info!(target, "the staged proposal is no longer eligible");
-    Ok(())
+    Err(server_error!(
+        "claiming target `{target}`: other writers kept changing its staged proposal, so nothing \
+         was drafted"
+    ))
+}
+
+impl Claim {
+    // Stages `pair` for the target `binding` names: both documents and the
+    // citations written under this run, then the record set over the claim.
+    // Returns the proposal's id.
+    //
+    // # Errors
+    //
+    // `proposal-superseded` when a later run claimed the target, and a
+    // server error when storage fails.
+    pub async fn stage(
+        self, binding: Binding, pair: &Pair, citations: &Citations,
+    ) -> Result<String, Error> {
+        let [(_, spec), (_, design)] = pair.documents()?;
+        let id = identify(&binding, spec.as_bytes(), design.as_bytes());
+        let cited = serde_json::to_string_pretty(citations).context("serialising the citations")?;
+
+        let container = if blobstore::exists(STAGED_CONTAINER).await? {
+            blobstore::open(STAGED_CONTAINER).await?
+        } else {
+            blobstore::create(STAGED_CONTAINER).await?
+        };
+        for (name, body) in names().iter().zip([spec.as_str(), design.as_str(), cited.as_str()]) {
+            container
+                .write(&key(&id, self.run, name), body.as_bytes())
+                .await
+                .context("writing a staged proposal document")?;
+        }
+
+        let record = Record::Ready {
+            run: self.run,
+            id: id.clone(),
+            binding,
+        };
+        if let Err(error) = self.finish(&record).await {
+            prune(&id, self.run).await;
+            return Err(error);
+        }
+        tracing::info!(target = %self.target, proposal = %id, run = self.run, "staged");
+        Ok(id)
+    }
+
+    // Records that the run's sources change nothing.
+    //
+    // # Errors
+    //
+    // As [`stage`](Self::stage).
+    pub async fn unchanged(self) -> Result<(), Error> {
+        self.finish(&Record::Unchanged { run: self.run }).await
+    }
+
+    async fn finish(&self, record: &Record) -> Result<(), Error> {
+        let target = &self.target;
+        let written = keyvalue::default()
+            .await?
+            .set_json_if(&slot(target), record, None, Precondition::Matches(self.revision.clone()))
+            .await
+            .context("recording the staged proposal")?;
+        written.map(drop).map_err(|conflict| {
+            let later =
+                conflict.current.as_ref().and_then(Record::prior).map(|record| record.run());
+            superseded(target, self.run, later)
+        })
+    }
+}
+
+// The `proposal-superseded` refusal of run `run`, which the run `later`
+// overtook where its record names one.
+fn superseded(target: &str, run: u64, later: Option<u64>) -> Error {
+    let by = later
+        .filter(|later| *later > run)
+        .map_or_else(|| "a later run".to_owned(), |later| format!("run {later}"));
+    Error::conflict(
+        "proposal-superseded",
+        format!(
+            "run {run} of `emery specify` for target `{target}` was superseded by {by}, which \
+             claimed the target after it; this run staged nothing"
+        ),
+    )
 }
 
 // A document that will not delete stays as an inert orphan no record
 // names, so the failure is logged rather than raised.
-async fn prune(id: &str) {
-    let Ok(container) = open_staged().await else { return };
-    for name in [Companion::Spec.to_string(), Companion::Design.to_string(), CITATIONS.to_owned()] {
-        if let Err(error) = container.remove(&key(id, &name)).await {
-            tracing::warn!(%id, name, %error, "a cleared proposal's document could not be pruned");
+async fn prune(id: &str, run: u64) {
+    let Ok(container) = blobstore::open(STAGED_CONTAINER).await else { return };
+    for name in names() {
+        if let Err(error) = container.remove(&key(id, run, &name)).await {
+            tracing::warn!(%id, run, name, %error, "a cleared proposal's document could not be pruned");
         }
     }
 }
 
-// Stages `pair` for the target `binding` names: both documents and the
-// citations written under the proposal's id, then the record set where the
-// slot is empty. Returns the proposal's id.
-//
-// # Errors
-//
-// A server error when storage fails, or another run filled the slot after
-// this one cleared it.
-pub async fn stage(binding: Binding, pair: &Pair, citations: &Citations) -> Result<String, Error> {
-    let [(_, spec), (_, design)] = pair.documents()?;
-    let id = identify(&binding, spec.as_bytes(), design.as_bytes());
-    let cited = serde_json::to_string_pretty(citations).context("serialising the citations")?;
-
-    let container = open_staged().await?;
-    for (name, body) in [
-        (Companion::Spec.to_string(), spec.as_str()),
-        (Companion::Design.to_string(), design.as_str()),
-        (CITATIONS.to_owned(), cited.as_str()),
-    ] {
-        container
-            .write(&key(&id, &name), body.as_bytes())
-            .await
-            .context("writing a staged proposal document")?;
-    }
-
-    let target = binding.target.clone();
-    let record = Record {
-        id: id.clone(),
-        binding,
-    };
-    keyvalue::default()
-        .await?
-        .set_json_if(&slot(&target), &record, None, Precondition::Absent)
-        .await
-        .context("recording the staged proposal")?
-        .map_err(|_conflict| {
-            server_error!(
-                "another run staged a proposal for target `{target}` while this one drafted; this \
-                 proposal was not staged"
-            )
-        })?;
-    tracing::info!(target, proposal = %id, "staged");
-    Ok(id)
-}
-
-// The record at `target`'s slot, `None` when nothing is staged for it.
-async fn record(target: &str) -> Result<Option<Record>, Error> {
-    let Some(entry) = keyvalue::default().await?.get(slot(target)).await.map_err(|error| {
+// The record at `target`'s slot with its revision, `None` when no run has
+// claimed the target under a run number.
+async fn record(bucket: &Bucket, target: &str) -> Result<Option<(Record, Revision)>, Error> {
+    let Some(entry) = bucket.get(slot(target)).await.map_err(|error| {
         server_error!("reading the staged proposal of target `{target}`: {error}")
     })?
     else {
         return Ok(None);
     };
-    Ok(Some(serde_json::from_slice(&entry.value).context("decoding the staged proposal")?))
+    let record = Record::decode(&entry).context("decoding the staged proposal")?;
+    Ok(record.map(|record| (record, entry.revision)))
 }
 
 // The id of the proposal staged for `target`, `None` when nothing is.
 pub async fn proposal_id(target: &str) -> Result<Option<String>, Error> {
-    Ok(record(target).await?.map(|record| record.id))
+    let bucket = keyvalue::default().await?;
+    Ok(match record(&bucket, target).await? {
+        Some((Record::Ready { id, .. }, _)) => Some(id),
+        _ => None,
+    })
 }
 
-// The proposal staged for `target`, read back whole, `None` when nothing
-// is staged for it.
+// The proposal staged for `target`, read back whole. A later run that
+// claims the target while it is read is read again, never served in part.
 //
 // # Errors
 //
-// A server error when storage fails, a document is missing, or the
-// documents no longer read as the pair the id names.
-pub async fn proposal(target: &str) -> Result<Option<Proposal>, Error> {
-    let Some(Record { id, binding }) = record(target).await? else {
-        return Ok(None);
-    };
-    let container = open_staged().await?;
-    let read = async |name: String| -> Result<Vec<u8>, Error> {
-        let bytes = container
-            .read(&key(&id, &name))
-            .await
-            .context("reading a staged proposal document")?
-            .ok_or_else(|| server_error!("staged proposal `{id}` does not contain `{name}`"))?;
-        Ok(bytes.to_vec())
-    };
-    let spec = read(Companion::Spec.to_string()).await?;
-    let design = read(Companion::Design.to_string()).await?;
-    let cited = read(CITATIONS.to_owned()).await?;
+// - `nothing-staged` when no proposal is eligible, naming the run that
+//   claimed the target last where one did.
+// - A server error when storage fails, a document is missing, or the
+//   documents no longer read as the pair the id names.
+pub async fn proposal(target: &str) -> Result<Proposal, Error> {
+    let bucket = keyvalue::default().await?;
+    for _ in 0..ATTEMPTS {
+        let Some((record, revision)) = record(&bucket, target).await? else {
+            return Err(nothing_staged(target, None));
+        };
+        let Record::Ready { run, id, binding } = record else {
+            return Err(nothing_staged(target, Some(&record)));
+        };
+
+        let container = blobstore::open(STAGED_CONTAINER).await.map_err(|error| {
+            server_error!("opening the documents of staged proposal `{id}`: {error}")
+        })?;
+        let mut bodies = Vec::new();
+        for name in names() {
+            let read = container
+                .read(&key(&id, run, &name))
+                .await
+                .context("reading a staged proposal document")?;
+            let Some(bytes) = read else {
+                // pruned beneath this read by a later claim, or missing
+                let now = bucket.get(slot(target)).await.map_err(|error| {
+                    server_error!("reading the staged proposal of target `{target}`: {error}")
+                })?;
+                if now.is_some_and(|entry| entry.revision == revision) {
+                    return Err(server_error!("staged proposal `{id}` does not contain `{name}`"));
+                }
+                break;
+            };
+            bodies.push(bytes.to_vec());
+        }
+        let Ok([spec, design, cited]) = <[Vec<u8>; 3]>::try_from(bodies) else { continue };
+        return assemble(id, binding, spec, design, &cited);
+    }
+    Err(server_error!(
+        "reading the staged proposal of target `{target}`: other runs kept changing it"
+    ))
+}
+
+fn assemble(
+    id: String, binding: Binding, spec: Vec<u8>, design: Vec<u8>, cited: &[u8],
+) -> Result<Proposal, Error> {
     if identify(&binding, &spec, &design) != id {
         return Err(server_error!(
             "staged proposal `{id}` does not hold the documents its id names"
@@ -269,14 +420,14 @@ pub async fn proposal(target: &str) -> Result<Option<Proposal>, Error> {
     let pair = Pair::read(Some(&spec), Some(&design))
         .map_err(|refusal| server_error!("staged proposal `{id}`: {refusal}"))?
         .ok_or_else(|| server_error!("staged proposal `{id}` holds no pair"))?;
-    let citations = serde_json::from_slice(&cited).context("decoding the staged citations")?;
-    Ok(Some(Proposal {
+    let citations = serde_json::from_slice(cited).context("decoding the staged citations")?;
+    Ok(Proposal {
         id,
         binding,
         pair,
         documents: [(Companion::Spec, spec), (Companion::Design, design)],
         citations,
-    }))
+    })
 }
 
 // The `spec-not-generated` refusal of a verb that reads the current
@@ -308,7 +459,18 @@ pub fn target_required(verb: &str) -> Error {
     )
 }
 
-// The `nothing-staged` refusal of a verb that reads `target`'s proposal.
-pub fn nothing_staged(target: &str) -> Error {
-    Error::not_found("nothing-staged", format!("no proposal is staged for target `{target}`"))
+// The `nothing-staged` refusal of a verb that reads `target`'s proposal,
+// naming the run that claimed the target last where `latest` records one.
+fn nothing_staged(target: &str, latest: Option<&Record>) -> Error {
+    let why = match latest {
+        Some(Record::Drafting { run }) => format!(
+            ": run {run} of `emery specify` claimed the target and has not finished, or stopped \
+             before it staged one"
+        ),
+        Some(Record::Unchanged { run }) => {
+            format!(": run {run} of `emery specify` found that its sources change nothing")
+        }
+        Some(Record::Ready { .. }) | None => String::new(),
+    };
+    Error::not_found("nothing-staged", format!("no proposal is staged for target `{target}`{why}"))
 }

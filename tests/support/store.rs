@@ -1,6 +1,7 @@
 //! Seeds staging and revision trees for CLI scenarios.
 
-use emery_engine::{STAGED_CONTAINER, STAGED_KEY};
+use emery_engine::{RUN_KEY, STAGED_CONTAINER, STAGED_KEY};
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use super::files::Files;
@@ -10,32 +11,80 @@ pub fn seed(files: &Files, spec: &[u8], design: &[u8], plan: &[u8]) -> String {
     files.seed(spec, design, plan)
 }
 
-// Stages `spec` and `design` for `target` as `specify` would, drafted over
-// `commit` with the result branch at `result`, `None` for absent. Returns
-// the proposal's id.
+// Stages `spec` and `design` for `target` as a run of `specify` would,
+// under the target's next run number, drafted over `commit` with the result
+// branch at `result`, `None` for absent. Returns the proposal's id.
 pub async fn stage(
     storage: &Storage, target: &str, commit: Option<&str>, result: Option<&str>, spec: &[u8],
     design: &[u8],
 ) -> String {
     let id = proposal(target, commit, spec, design);
-    storage.insert_object(STAGED_CONTAINER, &format!("{id}/spec.json"), spec).await;
-    storage.insert_object(STAGED_CONTAINER, &format!("{id}/design.json"), design).await;
-    storage.insert_object(STAGED_CONTAINER, &format!("{id}/citations.json"), b"{}").await;
-    let mut binding = serde_json::json!({ "target": target });
+    let run = next_run(storage, target).await;
+    documents(storage, &id, run, spec, design, b"{}").await;
+    let record = ready(run, &id, target, commit, result);
+    storage.insert_state(&slot(target), record.as_bytes()).await;
+    id
+}
+
+// Writes one run's documents of proposal `id`, as staging writes them.
+pub async fn documents(
+    storage: &Storage, id: &str, run: u64, spec: &[u8], design: &[u8], citations: &[u8],
+) {
+    for (name, body) in
+        [("spec.json", spec), ("design.json", design), ("citations.json", citations)]
+    {
+        storage.insert_object(STAGED_CONTAINER, &format!("{id}/{run}/{name}"), body).await;
+    }
+}
+
+// The record of run `run`, which staged proposal `id` for `target`.
+pub fn ready(
+    run: u64, id: &str, target: &str, commit: Option<&str>, result: Option<&str>,
+) -> String {
+    let mut binding = json!({ "target": target });
     if let Some(commit) = commit {
         binding["commit"] = commit.into();
     }
     if let Some(result) = result {
         binding["result"] = result.into();
     }
-    let record = serde_json::json!({ "id": id, "binding": binding }).to_string();
-    storage.insert_state(&slot(target), record.as_bytes()).await;
-    id
+    json!({ "state": "ready", "run": run, "id": id, "binding": binding }).to_string()
+}
+
+// The record of run `run`, which claimed its target and has not finished.
+pub fn drafting(run: u64) -> String {
+    json!({ "state": "drafting", "run": run }).to_string()
+}
+
+// The run number `target`'s counter handed out last, `0` before any run.
+pub async fn last_run(storage: &Storage, target: &str) -> u64 {
+    storage.state(&run_key(target)).await.map_or(0, |bytes| {
+        String::from_utf8(bytes).expect("a decimal counter").parse().expect("a run number")
+    })
+}
+
+// Takes `target`'s next run number, as a claim does.
+pub async fn next_run(storage: &Storage, target: &str) -> u64 {
+    let run = last_run(storage, target).await + 1;
+    storage.insert_state(&run_key(target), run.to_string().as_bytes()).await;
+    run
 }
 
 // The key `target`'s staged record is kept under.
 pub fn slot(target: &str) -> String {
     format!("{STAGED_KEY}.{target}")
+}
+
+// The key `target`'s run counter is kept under.
+pub fn run_key(target: &str) -> String {
+    format!("{RUN_KEY}.{target}")
+}
+
+// The record at `target`'s slot whatever the run's state, `None` when no
+// run has claimed the target.
+pub async fn record(storage: &Storage, target: &str) -> Option<Value> {
+    let raw = storage.state(&slot(target)).await?;
+    Some(serde_json::from_slice(&raw).expect("staged record JSON"))
 }
 
 // A proposal's id, as the engine derives it.

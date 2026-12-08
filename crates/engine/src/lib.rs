@@ -31,7 +31,7 @@ pub use authority::Rank;
 pub use files::{Entry, EntryKind};
 pub use omnia_sdk::ErrorKind;
 use omnia_sdk::{Error, bad_request};
-pub use store::{STAGED_CONTAINER, STAGED_KEY, target_required};
+pub use store::{RUN_KEY, STAGED_CONTAINER, STAGED_KEY, target_required};
 
 // How many times a question to the model, a build, or a verification is
 // put when it fails upstream or runs out of the backend's time: the first

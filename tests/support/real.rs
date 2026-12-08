@@ -55,8 +55,13 @@ impl Git {
     }
 
     pub async fn backends(&self) -> Bundle {
+        self.backends_over(&self.binary()).await
+    }
+
+    // Backends whose git is `binary`, a program that runs this hermetic git.
+    pub async fn backends_over(&self, binary: &Path) -> Bundle {
         let client = Client::connect_with(ConnectOptions {
-            binary: self.binary().to_str().expect("scratch path is UTF-8").to_owned(),
+            binary: binary.to_str().expect("scratch path is UTF-8").to_owned(),
             unbounded: false,
             mirrors: None,
             timeout_secs: 600,

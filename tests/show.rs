@@ -9,7 +9,7 @@ use emery_engine::vcs::REVISION;
 use omnia_wasi_vcs::Error;
 use serde_json::{Value, json};
 use support::provider::Provider;
-use support::store::{seed, slot, stage};
+use support::store::{ready, seed, slot, stage};
 use support::vcs::HEAD;
 use support::{cli_ok, fail};
 
@@ -499,7 +499,7 @@ async fn corrupt_proposal() {
     let tampered = String::from_utf8_lossy(PROPOSED_SPEC).replace("as JSON", "as XML");
     provider
         .storage
-        .insert_object(STAGED_CONTAINER, &format!("{id}/spec.json"), tampered.as_bytes())
+        .insert_object(STAGED_CONTAINER, &format!("{id}/1/spec.json"), tampered.as_bytes())
         .await;
     let envelope = fail(&provider, &argv, 3, "server_error").await;
     assert!(
@@ -510,7 +510,19 @@ async fn corrupt_proposal() {
     );
 
     let provider = Provider::idle();
-    let record = json!({"id": "0123456789abcdef", "binding": {"target": TARGET}}).to_string();
+    let record = ready(1, "0123456789abcdef", TARGET, None, None);
     provider.storage.insert_state(&slot(TARGET), record.as_bytes()).await;
     fail(&provider, &argv, 3, "server_error").await;
+
+    provider
+        .storage
+        .insert_object(STAGED_CONTAINER, "0123456789abcdef/1/spec.json", PROPOSED_SPEC)
+        .await;
+    let envelope = fail(&provider, &argv, 3, "server_error").await;
+    assert!(
+        envelope["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("does not contain `design.json`")),
+        "{envelope}"
+    );
 }

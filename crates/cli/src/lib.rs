@@ -412,6 +412,9 @@ impl Invoked {
             "proposal-stale" => {
                 "the target moved after the proposal was drafted; run `emery specify` again to propose against what is current"
             }
+            "proposal-superseded" => {
+                "a later `emery specify` for this target claimed it while this run drafted; review what that run staged with `emery show amendment`, or run `emery specify` again once it finishes"
+            }
             "proposal-unresolved" => {
                 "correct the named sources, or change a source's `rank` in `emery.toml`, then re-run `emery specify` with the same configuration"
             }

@@ -1,6 +1,7 @@
-//! A keyvalue view that fails the reads, or rejects the conditional deletes, of chosen keys.
+//! A keyvalue view that fails the reads of chosen keys, rejects their conditional writes, or
+//! lets a later run claim them in between.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex};
 
@@ -9,15 +10,18 @@ use omnia_wasi_keyvalue::{
     Bucket, Entry, FutureResult, KeyValueClient, Lifetime, Precondition, Revision,
 };
 
-// The keys whose reads fail and whose conditional deletes another writer
-// wins, shared by every run of one provider.
+// The keys whose reads fail, whose conditional writes another writer wins,
+// and the records a later run writes over them, shared by every run of one
+// provider.
 #[derive(Clone, Debug, Default)]
 pub struct Faults(Arc<Mutex<Set>>);
 
 #[derive(Debug, Default)]
 struct Set {
     reads: BTreeSet<String>,
-    deletes: BTreeSet<String>,
+    writes: BTreeSet<String>,
+    after_write: BTreeMap<String, Vec<u8>>,
+    after_read: BTreeMap<String, Vec<u8>>,
 }
 
 impl Faults {
@@ -26,18 +30,38 @@ impl Faults {
         self.0.lock().expect("faults").reads.insert(key.to_owned());
     }
 
-    // A delete of `key` conditional on a revision is rejected, as when
-    // another writer changed the entry first.
-    pub fn reject_delete(&self, key: &str) {
-        self.0.lock().expect("faults").deletes.insert(key.to_owned());
+    // Every conditional write of `key` is rejected, as when another writer
+    // changed the entry first.
+    pub fn reject_write(&self, key: &str) {
+        self.0.lock().expect("faults").writes.insert(key.to_owned());
+    }
+
+    // Once a conditional write of `key` lands, `record` replaces it, as a
+    // later run's claim does.
+    pub fn after_write(&self, key: &str, record: impl Into<Vec<u8>>) {
+        self.0.lock().expect("faults").after_write.insert(key.to_owned(), record.into());
+    }
+
+    // Once a read of `key` answers, `record` replaces it, as a later run's
+    // claim does.
+    pub fn after_read(&self, key: &str, record: impl Into<Vec<u8>>) {
+        self.0.lock().expect("faults").after_read.insert(key.to_owned(), record.into());
     }
 
     fn reads(&self, key: &str) -> bool {
         self.0.lock().expect("faults").reads.contains(key)
     }
 
-    fn deletes(&self, key: &str) -> bool {
-        self.0.lock().expect("faults").deletes.contains(key)
+    fn writes(&self, key: &str) -> bool {
+        self.0.lock().expect("faults").writes.contains(key)
+    }
+
+    fn take_after_write(&self, key: &str) -> Option<Vec<u8>> {
+        self.0.lock().expect("faults").after_write.remove(key)
+    }
+
+    fn take_after_read(&self, key: &str) -> Option<Vec<u8>> {
+        self.0.lock().expect("faults").after_read.remove(key)
     }
 }
 
@@ -82,21 +106,43 @@ impl Bucket for FaultyBucket {
             return async move { Err(anyhow::anyhow!("the store is unreachable reading `{key}`")) }
                 .boxed();
         }
-        self.inner.get(key)
+        let inner = Arc::clone(&self.inner);
+        let faults = self.faults.clone();
+        async move {
+            let entry = inner.get(key.clone()).await?;
+            if let Some(record) = faults.take_after_read(&key) {
+                inner.set(key, record, Lifetime::Keep(None), None).await?.expect("unconditional");
+            }
+            Ok(entry)
+        }
+        .boxed()
     }
 
     fn set(
         &self, key: String, value: Vec<u8>, lifetime: Lifetime, when: Option<Precondition>,
     ) -> FutureResult<std::result::Result<Revision, Option<Entry>>> {
-        self.inner.set(key, value, lifetime, when)
+        if when.is_some() && self.faults.writes(&key) {
+            return async move { Ok(Err(None)) }.boxed();
+        }
+        let inner = Arc::clone(&self.inner);
+        let faults = self.faults.clone();
+        async move {
+            let conditional = when.is_some();
+            let written = inner.set(key.clone(), value, lifetime, when).await?;
+            if conditional
+                && written.is_ok()
+                && let Some(record) = faults.take_after_write(&key)
+            {
+                inner.set(key, record, Lifetime::Keep(None), None).await?.expect("unconditional");
+            }
+            Ok(written)
+        }
+        .boxed()
     }
 
     fn delete(
         &self, key: String, when: Option<Revision>,
     ) -> FutureResult<std::result::Result<(), Option<Entry>>> {
-        if when.is_some() && self.faults.deletes(&key) {
-            return async move { Ok(Err(None)) }.boxed();
-        }
         self.inner.delete(key, when)
     }
 

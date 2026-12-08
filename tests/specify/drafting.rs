@@ -76,11 +76,12 @@ async fn malformed_contract() {
         "source".into(),
         Ok(evidence(vec![requirement("orders.list", "Operators can list orders."), contract])),
     );
-    let error = fail(
+    let error = fail_claimed(
         &provider,
         &["emery", "specify", SOURCE, "--config", CREATED_CONFIG],
         3,
         "server_error",
+        TARGET,
     )
     .await;
     assert_message(&error, "both `route` and `message`");
