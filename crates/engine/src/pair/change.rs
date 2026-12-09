@@ -13,14 +13,14 @@ use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
 
 use emery_adapter::target::{self, Item};
-use serde::Serialize;
 use serde::ser::{SerializeSeq as _, Serializer};
+use serde::{Deserialize, Serialize};
 
 use super::{Decision, Pair, Requirement};
 use crate::revision::{AdrId, ReqId};
 
 /// What a proposal does to one requirement or decision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, strum::Display)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::Display)]
 #[serde(rename_all = "kebab-case")]
 #[strum(serialize_all = "kebab-case")]
 pub enum Operation {
@@ -33,8 +33,8 @@ pub enum Operation {
 }
 
 /// One record a proposal adds, changes, or retires, named by its id.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Change {
     /// What the proposal does to the record.
     pub operation: Operation,
@@ -52,7 +52,7 @@ impl Display for Change {
 ///
 /// It displays as one line, such as `3 changes: retire REQ-001, change
 /// REQ-002, change ADR-001`, or `0 changes`, and serialises as the list.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Summary(pub Vec<Change>);
 
