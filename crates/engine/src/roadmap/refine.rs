@@ -150,7 +150,7 @@ impl Brief for RefineBrief<'_> {
         }
         for (number, flag) in (1..).zip(&answer.flagged) {
             let label = format!("flagged item {number}");
-            review.paragraph(&flag.reason, format_args!("{label} `reason`"));
+            review.line(&flag.reason, format_args!("{label} `reason`"));
             if prior.contains_key(&flag.id) {
                 *accounted.entry(flag.id.as_str()).or_default() += 1;
             } else {

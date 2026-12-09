@@ -745,15 +745,16 @@ async fn renamed() {
 }
 
 // An item left unaccounted for, an id given twice, an id the breakdown
-// does not hold, an id moved to work sharing none of its changes, and an
-// unknown record are findings the model repairs before anything is saved.
+// does not hold, an id moved to work sharing none of its changes, a
+// flag reason over more than one line, and an unknown record are findings
+// the model repairs before anything is saved.
 #[tokio::test]
 async fn refine_corrected() {
     let mut unknown_record = kept(json_item(), "ITEM-002");
     unknown_record["records"] = json!(["REQ-002", "ADR-001", "REQ-009"]);
     let rejected = json!({
         "items": [unknown_record, kept(csv_item(), "ITEM-002")],
-        "flagged": [{ "id": "ITEM-009", "reason": "No longer needed" }],
+        "flagged": [{ "id": "ITEM-009", "reason": "No longer\nneeded" }],
     });
     let (provider, first) = drafted_answering([rejected.to_string(), merge_answer()]).await;
 
@@ -765,6 +766,7 @@ async fn refine_corrected() {
         "`ITEM-001` is not accounted for",
         "`ITEM-002` is given 2 times",
         "flagged item 1 gives `ITEM-009`, which the breakdown does not hold",
+        "flagged item 1 `reason` spans more than one line",
         "item 2 keeps `ITEM-002` but names none of the changes it named before",
         "item 1 names `REQ-009`",
     ] {
