@@ -1,4 +1,4 @@
-//! Verifies the roadmap review's pin, recheck, and saved and refined breakdown of a staged proposal through the engine guest driver.
+//! Verifies the roadmap review's pin, recheck, saved and refined breakdown, and GitHub destination gate through the engine guest driver.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -6,12 +6,15 @@ mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use emery_engine::roadmap::{CONTAINER, HEAD_KEY, Pin};
+use emery_engine::roadmap::{CONTAINER, DESTINATION_KEY, Destination, HEAD_KEY, Pin};
 use emery_engine::vcs::{PROJECT, REVISION, TargetRef};
 use omnia_sdk::bad_gateway;
 use omnia_sdk::command::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use support::github::{
+    Exchange, ISSUE_ID, ISSUE_URL, ITEM_ID, ORGANIZATION, PROJECT as BOARD, REPOSITORY, Resolved,
+};
 use support::provider::{Provider, evidence, requirement};
 use support::storage::staged;
 use support::store::{drafting, record, seed, slot, stage};
@@ -53,6 +56,10 @@ enum Scenario {
     Draft { target: TargetRef, lineage: String },
     Refine { target: TargetRef, lineage: String, revision: String, feedback: String },
     Load { target: String, lineage: String, revision: String },
+    Destination { target: String, destination: Destination },
+    Authorize { target: String, destination: Destination, confirmation: String },
+    Create { target: String, destination: Destination, title: String, body: String },
+    Add { target: String, destination: Destination, issue: String },
 }
 
 // The operator's feedback asking for the order-export work as one item.
@@ -1030,4 +1037,366 @@ async fn recheck_moved() {
 
     let refusal = recheck_refused(&provider, view.pin, 1, "proposal-stale").await;
     refusal.assert_mentions("now stands at");
+}
+
+// --- GitHub destination ---
+
+// The issue title and body the gated writes send.
+const TITLE: &str = "Remove CSV export";
+const BODY: &str = "Operators can no longer download their visible orders as CSV.";
+
+fn named() -> Destination {
+    Destination {
+        organization: ORGANIZATION.to_owned(),
+        project: BOARD,
+        repository: REPOSITORY.to_owned(),
+        lineage: LINEAGE.to_owned(),
+    }
+}
+
+fn destination_key() -> String {
+    format!("{DESTINATION_KEY}.{TARGET}.{LINEAGE}")
+}
+
+fn standing_of() -> Scenario {
+    Scenario::Destination {
+        target: TARGET.to_owned(),
+        destination: named(),
+    }
+}
+
+fn create_of(title: &str, body: &str) -> Scenario {
+    Scenario::Create {
+        target: TARGET.to_owned(),
+        destination: named(),
+        title: title.to_owned(),
+        body: body.to_owned(),
+    }
+}
+
+fn add_of() -> Scenario {
+    Scenario::Add {
+        target: TARGET.to_owned(),
+        destination: named(),
+        issue: ISSUE_ID.to_owned(),
+    }
+}
+
+fn authorize_of(confirmation: &str) -> Scenario {
+    Scenario::Authorize {
+        target: TARGET.to_owned(),
+        destination: named(),
+        confirmation: confirmation.to_owned(),
+    }
+}
+
+// Runs one destination operation over exactly `exchanges`, holding it to
+// write no storage, working copy, or `spec/`, and to send the operations
+// `sent` and no others.
+async fn gated(
+    provider: &Provider, scenario: Scenario, exchanges: impl IntoIterator<Item = Exchange>,
+    sent: &[&str],
+) -> Response {
+    let before = provider.github.sent().len();
+    provider.github.expect(exchanges);
+    let resp = drive(provider, scenario).await;
+    provider.github.assert_exhausted();
+    assert_eq!(provider.github.sent()[before..], *sent, "the GitHub requests sent");
+    assert!(provider.files.writes().is_empty(), "no `spec/` write");
+    assert!(provider.files.worktree_writes().is_empty(), "no working-copy write");
+    resp
+}
+
+fn ok_json(resp: &Response) -> Value {
+    assert_eq!(resp.exit, 0, "{}", String::from_utf8_lossy(&resp.stderr));
+    serde_json::from_slice(&resp.stdout).expect("one JSON answer")
+}
+
+// The lineage's standing for the destination as `resolved` describes it.
+async fn standing(provider: &Provider, resolved: &Resolved) -> Value {
+    let resp = gated(provider, standing_of(), [Exchange::resolve(resolved)], &["Resolve"]).await;
+    ok_json(&resp)
+}
+
+// Confirms the destination as `resolved` describes it, holding the
+// authorization to write the lineage's destination key alone.
+async fn authorized(provider: &Provider, resolved: &Resolved) -> Value {
+    let challenge = standing(provider, resolved).await["challenge"].clone();
+    let confirmation = challenge["confirmation"].as_str().expect("a confirmation");
+
+    let before = provider.storage.snapshot().await;
+    provider.github.expect([Exchange::resolve(resolved)]);
+    let resp = run(provider, authorize_of(confirmation)).await;
+    provider.github.assert_exhausted();
+    let after = provider.storage.snapshot().await;
+    assert_eq!(changed(&before.state, &after.state), [destination_key()], "only the authorization");
+    assert_eq!(changed(&before.objects, &after.objects), Vec::<String>::new());
+    let authorized = ok_json(&resp);
+    assert_eq!(authorized["challenge"], challenge, "the challenge confirmed");
+    authorized
+}
+
+// A write through the destination, refused with `code` before any write
+// request: only the resolves of the standing check and of the gate's
+// recheck, as `resolves` lists them, are sent.
+async fn write_refused(
+    provider: &Provider, scenario: Scenario, resolves: &[Resolved], exit: u8, code: &str,
+) -> Refusal {
+    let exchanges: Vec<Exchange> = resolves.iter().map(Exchange::resolve).collect();
+    let sent = vec!["Resolve"; exchanges.len()];
+    let resp = gated(provider, scenario, exchanges, &sent).await;
+    parse_refusal(&resp, exit, code)
+}
+
+fn private_repository() -> Resolved {
+    Resolved {
+        repository_visibility: "PRIVATE",
+        ..Resolved::default()
+    }
+}
+
+// A private board over a public issue repository: the challenge shows
+// both visibilities and flags the public issues, and nothing is written.
+#[tokio::test]
+async fn public_issues() {
+    let provider = Provider::idle();
+
+    let answer = standing(&provider, &Resolved::default()).await;
+
+    assert_eq!(answer["standing"], "unconfirmed");
+    assert_eq!(answer["reason"], json!({ "reason": "absent" }));
+    let challenge = &answer["challenge"];
+    assert_eq!(challenge["target"], TARGET);
+    assert_eq!(challenge["requested"]["lineage"], LINEAGE);
+    assert_eq!(challenge["repository"]["name"], REPOSITORY);
+    assert_eq!(challenge["repository"]["visibility"], "public");
+    assert_eq!(challenge["project"]["visibility"], "private");
+    assert_eq!(challenge["public-issues"], true);
+    assert_eq!(challenge["confirmation"].as_str().map(str::len), Some(64));
+
+    let private = standing(&provider, &private_repository()).await;
+    assert_eq!(private["challenge"]["public-issues"], false);
+    assert_ne!(private["challenge"]["confirmation"], challenge["confirmation"]);
+}
+
+// With no authorization saved, neither write is attempted.
+#[tokio::test]
+async fn unauthorized() {
+    let provider = Provider::idle();
+    let resolved = [Resolved::default()];
+
+    let refusal =
+        write_refused(&provider, create_of(TITLE, BODY), &resolved, 1, "destination-unconfirmed")
+            .await;
+    refusal.assert_mentions("no confirmation is saved");
+    refusal.assert_mentions("its issues are public");
+    write_refused(&provider, add_of(), &resolved, 1, "destination-unconfirmed").await;
+}
+
+// An authorized destination stays eligible with no renewed confirmation,
+// and each write rechecks it before going through.
+#[tokio::test]
+async fn authorized_destination() {
+    let provider = Provider::idle();
+    let resolved = Resolved::default();
+    let confirmed = authorized(&provider, &resolved).await;
+
+    let answer = standing(&provider, &resolved).await;
+    assert_eq!(answer["standing"], "authorized");
+    assert_eq!(answer["challenge"], confirmed["challenge"]);
+
+    let issue = gated(
+        &provider,
+        create_of(TITLE, BODY),
+        [Exchange::resolve(&resolved), Exchange::resolve(&resolved), Exchange::create(TITLE, BODY)],
+        &["Resolve", "Resolve", "Create"],
+    )
+    .await;
+    assert_eq!(ok_json(&issue), json!({ "id": ISSUE_ID, "url": ISSUE_URL }));
+
+    let added = gated(
+        &provider,
+        add_of(),
+        [Exchange::resolve(&resolved), Exchange::resolve(&resolved), Exchange::membership()],
+        &["Resolve", "Resolve", "Membership"],
+    )
+    .await;
+    assert_eq!(ok_json(&added), json!({ "item": ITEM_ID }));
+}
+
+// A confirmation of the destination as it stood before is refused, and so
+// is one no challenge gave; nothing is stored.
+#[tokio::test]
+async fn stale_confirmation() {
+    let provider = Provider::idle();
+    let earlier = standing(&provider, &private_repository()).await;
+    let stale = earlier["challenge"]["confirmation"].as_str().expect("a confirmation").to_owned();
+
+    for confirmation in [stale.as_str(), UNSAVED] {
+        let resp = gated(
+            &provider,
+            authorize_of(confirmation),
+            [Exchange::resolve(&Resolved::default())],
+            &["Resolve"],
+        )
+        .await;
+        let refusal = parse_refusal(&resp, 1, "destination-unconfirmed");
+        refusal.assert_mentions("does not match the destination");
+    }
+    assert!(!provider.storage.snapshot().await.state.contains_key(&destination_key()));
+}
+
+// A destination whose visibility cannot be verified, from an answer that
+// lacks it or a read that fails, is refused before any write.
+#[tokio::test]
+async fn unverified_visibility() {
+    let provider = Provider::idle();
+    let resolved = Resolved::default();
+    authorized(&provider, &resolved).await;
+
+    let mut unstated = Exchange::resolve(&resolved);
+    unstated.response["data"]["repository"]
+        .as_object_mut()
+        .expect("the repository")
+        .remove("visibility");
+    for failing in [unstated, Exchange::resolve(&resolved).answered(503)] {
+        let resp = gated(&provider, create_of(TITLE, BODY), [failing.clone()], &["Resolve"]).await;
+        parse_refusal(&resp, 4, "bad_gateway");
+
+        let resp = gated(
+            &provider,
+            create_of(TITLE, BODY),
+            [Exchange::resolve(&resolved), failing],
+            &["Resolve", "Resolve"],
+        )
+        .await;
+        parse_refusal(&resp, 4, "bad_gateway");
+    }
+}
+
+// A changed node id or visibility of either destination stands
+// unconfirmed, naming what changed, and no write is attempted.
+#[tokio::test]
+async fn changed_destination() {
+    let provider = Provider::idle();
+    authorized(&provider, &Resolved::default()).await;
+
+    // a public repository turned private no longer has public issues
+    let cases = [
+        (
+            vec!["repository.id"],
+            Resolved {
+                repository_id: "R_2",
+                ..Resolved::default()
+            },
+        ),
+        (
+            vec!["project.id"],
+            Resolved {
+                project_id: "PVT_2",
+                ..Resolved::default()
+            },
+        ),
+        (vec!["public-issues", "repository.visibility"], private_repository()),
+        (
+            vec!["project.visibility"],
+            Resolved {
+                project_public: true,
+                ..Resolved::default()
+            },
+        ),
+    ];
+    for (fields, changed) in cases {
+        let field = fields[fields.len() - 1];
+        let answer = standing(&provider, &changed).await;
+        assert_eq!(answer["standing"], "unconfirmed", "{field}");
+        assert_eq!(answer["reason"]["reason"], "changed", "{field}");
+        let mut reported: Vec<&str> = answer["reason"]["fields"]
+            .as_array()
+            .expect("the changed fields")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        reported.sort_unstable();
+        assert_eq!(reported, fields);
+
+        let refusal = write_refused(
+            &provider,
+            create_of(TITLE, BODY),
+            std::slice::from_ref(&changed),
+            1,
+            "destination-unconfirmed",
+        )
+        .await;
+        refusal.assert_mentions(field);
+        write_refused(&provider, add_of(), &[changed], 1, "destination-unconfirmed").await;
+    }
+
+    // a change between the standing check and the write stops the write
+    let moved = Resolved {
+        repository_id: "R_2",
+        ..Resolved::default()
+    };
+    let refusal = write_refused(
+        &provider,
+        create_of(TITLE, BODY),
+        &[Resolved::default(), moved],
+        1,
+        "destination-unconfirmed",
+    )
+    .await;
+    refusal.assert_mentions("repository.id");
+}
+
+// A credential in the outgoing title or body is refused before the write
+// rechecks or sends anything, and the refusal never repeats it.
+#[tokio::test]
+async fn secret_in_issue() {
+    let provider = Provider::idle();
+    authorized(&provider, &Resolved::default()).await;
+    let token = format!("ghp_{}", "a1".repeat(18));
+
+    for (field, scenario) in [
+        ("title", create_of(&format!("Rotate {token}"), BODY)),
+        ("body", create_of(TITLE, &format!("The key is {token}."))),
+    ] {
+        let resp =
+            gated(&provider, scenario, [Exchange::resolve(&Resolved::default())], &["Resolve"])
+                .await;
+        assert!(!String::from_utf8_lossy(&resp.stderr).contains(&token), "the value stays out");
+        let refusal = parse_refusal(&resp, 1, "secret-detected");
+        refusal.assert_mentions(&format!("the issue {field} carries a GitHub token"));
+    }
+}
+
+// A malformed request is refused before GitHub is asked anything.
+#[tokio::test]
+async fn malformed_destination() {
+    let provider = Provider::idle();
+    let malformed = [
+        Destination {
+            repository: "sandbox".to_owned(),
+            ..named()
+        },
+        Destination {
+            organization: "-disposable".to_owned(),
+            ..named()
+        },
+        Destination {
+            project: 0,
+            ..named()
+        },
+        Destination {
+            lineage: "Review".to_owned(),
+            ..named()
+        },
+    ];
+    for destination in malformed {
+        let scenario = Scenario::Destination {
+            target: TARGET.to_owned(),
+            destination,
+        };
+        let resp = gated(&provider, scenario, [], &[]).await;
+        parse_refusal(&resp, 1, "bad_request");
+    }
 }

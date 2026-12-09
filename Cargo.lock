@@ -1164,6 +1164,7 @@ dependencies = [
  "strum 0.28.0",
  "tokio",
  "tracing",
+ "wit-bindgen 0.64.0",
 ]
 
 [[package]]

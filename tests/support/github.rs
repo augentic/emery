@@ -1,0 +1,167 @@
+//! A strict scripted GitHub transport behind the production GitHub host.
+//!
+//! Every run links the real `src/github.rs` host over a [`GithubScript`]:
+//! each request must be the next scripted exchange, so a request no test
+//! expects fails the test, and a test asserts it used every exchange.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use omnia::futures::future::BoxFuture;
+use reqwest::header::HeaderValue;
+use serde_json::{Value, json};
+
+#[path = "../../src/github.rs"]
+mod host;
+
+pub use host::{Failure, Github, Transport, WasiGithub};
+
+// The credential the scripted host holds, which no request body carries.
+const TOKEN: &str = "emery-test-credential";
+
+// The repository and project the scripted destination names.
+pub const ORGANIZATION: &str = "disposable";
+pub const REPOSITORY: &str = "disposable/sandbox";
+pub const PROJECT: u32 = 1;
+pub const REPOSITORY_ID: &str = "R_1";
+pub const PROJECT_ID: &str = "PVT_1";
+pub const ISSUE_ID: &str = "I_12";
+pub const ISSUE_URL: &str = "https://github.com/disposable/sandbox/issues/12";
+pub const ITEM_ID: &str = "PVTI_12";
+
+// One GraphQL request the script expects, and the answer it gives.
+#[derive(Debug, Clone)]
+pub struct Exchange {
+    pub operation: &'static str,
+    pub variables: Value,
+    pub status: u16,
+    pub response: Value,
+}
+
+impl Exchange {
+    // A resolve of the scripted destination answering with the repository
+    // and project as `resolved` describes them.
+    pub fn resolve(resolved: &Resolved) -> Self {
+        Self {
+            operation: "Resolve",
+            variables: json!({
+                "owner": "disposable", "repo": "sandbox", "org": ORGANIZATION, "number": PROJECT,
+            }),
+            status: 200,
+            response: json!({"data": {
+                "repository": {
+                    "id": resolved.repository_id,
+                    "nameWithOwner": resolved.repository_name,
+                    "visibility": resolved.repository_visibility,
+                },
+                "organization": { "login": ORGANIZATION, "projectV2": {
+                    "id": resolved.project_id,
+                    "number": PROJECT,
+                    "url": "https://github.com/orgs/disposable/projects/1",
+                    "public": resolved.project_public,
+                }},
+            }}),
+        }
+    }
+
+    // A create in the scripted repository of an issue titled `title` with
+    // `body`, which GitHub answers as issue #12.
+    pub fn create(title: &str, body: &str) -> Self {
+        Self {
+            operation: "Create",
+            variables: json!({"id": REPOSITORY_ID, "title": title, "body": body}),
+            status: 200,
+            response: json!({"data": {"createIssue": {"issue": {"id": ISSUE_ID, "url": ISSUE_URL}}}}),
+        }
+    }
+
+    // Puts issue #12 on the scripted project.
+    pub fn membership() -> Self {
+        Self {
+            operation: "Membership",
+            variables: json!({"project": PROJECT_ID, "issue": ISSUE_ID}),
+            status: 200,
+            response: json!({"data": {"addProjectV2ItemById": {"item": {"id": ITEM_ID}}}}),
+        }
+    }
+
+    // The same request answered with `status` and no body.
+    #[must_use]
+    pub fn answered(mut self, status: u16) -> Self {
+        self.status = status;
+        self.response = Value::Null;
+        self
+    }
+}
+
+// The repository and project a scripted resolve reports.
+#[derive(Debug, Clone)]
+pub struct Resolved {
+    pub repository_id: &'static str,
+    pub repository_name: &'static str,
+    pub repository_visibility: &'static str,
+    pub project_id: &'static str,
+    pub project_public: bool,
+}
+
+impl Default for Resolved {
+    // A public issue repository on a private board.
+    fn default() -> Self {
+        Self {
+            repository_id: REPOSITORY_ID,
+            repository_name: REPOSITORY,
+            repository_visibility: "PUBLIC",
+            project_id: PROJECT_ID,
+            project_public: false,
+        }
+    }
+}
+
+// The exchanges a run may consume, in order, and the operations it sent.
+#[derive(Clone, Default)]
+pub struct GithubScript {
+    expected: Arc<Mutex<VecDeque<Exchange>>>,
+    sent: Arc<Mutex<Vec<String>>>,
+}
+
+impl GithubScript {
+    pub fn expect(&self, exchanges: impl IntoIterator<Item = Exchange>) {
+        self.expected.lock().expect("github script").extend(exchanges);
+    }
+
+    // The operation of every request sent so far, in order.
+    pub fn sent(&self) -> Vec<String> {
+        self.sent.lock().expect("github sent").clone()
+    }
+
+    pub fn assert_exhausted(&self) {
+        let left = self.expected.lock().expect("github script").clone();
+        assert!(left.is_empty(), "unused GitHub exchanges: {left:?}");
+    }
+
+    // The production client over this script, holding the test credential.
+    pub fn client(&self) -> Github {
+        Github::new(self.clone(), Some(TOKEN)).expect("the scripted GitHub client")
+    }
+}
+
+impl Transport for GithubScript {
+    fn send(
+        &self, authorization: HeaderValue, request: Value,
+    ) -> BoxFuture<'_, Result<(u16, Value), Failure>> {
+        assert!(authorization.is_sensitive());
+        assert!(!request.to_string().contains(TOKEN), "no request carries the credential");
+        let query = request["query"].as_str().expect("a GraphQL query");
+        let operation = query.split([' ', '(']).nth(1).expect("a named operation").to_owned();
+        self.sent.lock().expect("github sent").push(operation.clone());
+        let exchange = self
+            .expected
+            .lock()
+            .expect("github script")
+            .pop_front()
+            .unwrap_or_else(|| panic!("unexpected GitHub request `{operation}`: {request}"));
+        assert_eq!(operation, exchange.operation, "the next scripted GitHub request");
+        assert_eq!(request["variables"], exchange.variables, "`{operation}` variables");
+        Box::pin(std::future::ready(Ok((exchange.status, exchange.response))))
+    }
+}
