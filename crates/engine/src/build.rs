@@ -23,7 +23,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::adapter::{self, AdapterRef, Loaded};
 use crate::files::{self, EntryKind};
-use crate::pair::{Changes, Companion, Pair, Summary};
+use crate::pair::{Changes, Companion, Pair, Summary, bound};
 use crate::store::Eligible;
 use crate::vcs::{Bootstrap, BuildRepo, WorkingCopy};
 use crate::{RETRIES, is_retryable, secrets, vcs};
@@ -185,6 +185,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         target: &input.name,
         repo: &repo,
         assignment: &assignment,
+        pair: &proposal.pair,
         documents: &proposal.documents,
     };
     let Built {
@@ -309,6 +310,7 @@ struct Run<'a> {
     target: &'a str,
     repo: &'a BuildRepo,
     assignment: &'a Assignment,
+    pair: &'a Pair,
     documents: &'a [(Companion, Vec<u8>); 2],
 }
 
@@ -561,6 +563,17 @@ impl Run<'_> {
                          the repository's ignore and checkout rules. Verification was not run"
                     ),
                 ));
+            }
+        }
+        for (id, pin) in bound::pins(self.pair) {
+            let refusal = |why: String| {
+                Error::bad_request(
+                    "verify-failed",
+                    format!("{id}: {why}; verification was not run"),
+                )
+            };
+            if let Some(pin) = pin.map_err(refusal)? {
+                bound::check(&pin, Some(at)).map_err(refusal)?;
             }
         }
         Ok(())

@@ -47,6 +47,7 @@ pub fn standing(spec: &Spec) -> Vec<Contributor<'_>> {
             withdraws: false,
             target: None,
             record: Some(requirement.id),
+            fact: None,
             index,
         })
         .collect()
@@ -89,7 +90,7 @@ impl<'a> ChangeSet<'a> {
     //
     // `retire-unmatched` when a `retire` matches no standing requirement.
     pub fn derive(
-        spec: &'a Spec, bases: Vec<Basis<'a>>, used: Option<ReqId>,
+        spec: &'a Spec, bases: Vec<Basis<'a>>, used: Option<ReqId>, target: Option<&'a str>,
     ) -> Result<Self, Error> {
         let unmatched: Vec<&Contributor<'_>> = bases
             .iter()
@@ -102,6 +103,7 @@ impl<'a> ChangeSet<'a> {
 
         let mut placing = Placing {
             spec,
+            target,
             free: Box::new(ReqId::free_after(
                 spec.requirements.iter().map(|requirement| requirement.id).chain(used),
             )),
@@ -182,6 +184,8 @@ impl<'a> ChangeSet<'a> {
 // A change set as `derive` places each group of the grouping into it.
 struct Placing<'a> {
     spec: &'a Spec,
+    // The target base's checkout, where a reference must find its file.
+    target: Option<&'a str>,
     free: Box<dyn Iterator<Item = ReqId> + 'a>,
     set: ChangeSet<'a>,
 }
@@ -235,6 +239,10 @@ impl<'a> Placing<'a> {
             self.set.unresolved.push(conflict(&basis, None));
             return Ok(());
         }
+        if let Err(reason) = basis.bind(self.target) {
+            self.set.unresolved.push(unbound(&basis, None, &reason));
+            return Ok(());
+        }
         let id =
             self.free.next().ok_or_else(|| server_error!("the requirement ids are exhausted"))?;
         let sources = sources(&basis);
@@ -266,12 +274,17 @@ impl<'a> Placing<'a> {
             return Ok(());
         }
         let sources = sources(&basis);
-        let Some(after) = basis.statement() else {
+        if basis.statement().is_none() {
             self.set.unresolved.push(conflict(&basis, Some(id)));
             self.set.changes.push(kept(id, base));
             return Ok(());
-        };
-        let same = after == base.statement
+        }
+        if let Err(reason) = basis.bind(self.target) {
+            self.set.unresolved.push(unbound(&basis, Some(id), &reason));
+            self.set.changes.push(kept(id, base));
+            return Ok(());
+        }
+        let same = basis.stated().as_ref() == Some(&base.statement)
             && basis.subject == base.subject
             && (basis.trigger.is_none() || basis.trigger == base.trigger)
             && !basis.covered();
@@ -349,6 +362,13 @@ fn conflict(basis: &Basis<'_>, record: Option<ReqId>) -> String {
         basis.subject,
         basis.competing().join(" | ")
     )
+}
+
+// A gap in bound data as the operator supplies it: the subject, the record
+// where one stands, and why its winning claim's data cannot be stated.
+fn unbound(basis: &Basis<'_>, record: Option<ReqId>, reason: &str) -> String {
+    let at = record.map_or_else(|| "a new requirement".to_owned(), |id| id.to_string());
+    format!("`{}` ({at}) binds data its readers cannot be given: {reason}", basis.subject)
 }
 
 // The `retire-unmatched` refusal: `retires` withdraw behaviours no

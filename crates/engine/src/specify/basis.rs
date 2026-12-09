@@ -18,6 +18,7 @@ use crate::Rank;
 use crate::brief::{Brief, Review};
 use crate::pair::{Scenario, Spec};
 use crate::revision::{self, Cited, ReqId, Status};
+use crate::specify::facts::{Data, Fact};
 use crate::specify::{Extract, reconcile};
 
 // The reserved source name the current pair's requirements contribute under.
@@ -68,7 +69,7 @@ impl<'a> GroupingBrief<'a> {
             .collect();
 
         for extract in extracts {
-            for claim in &extract.evidence.claims {
+            for (position, claim) in extract.evidence.claims.iter().enumerate() {
                 // a contract binds by its id or its anchor, so it needs no id
                 if claim.kind == ClaimKind::Contract {
                     if let Some(Ok(trigger)) = claim.trigger() {
@@ -115,6 +116,7 @@ impl<'a> GroupingBrief<'a> {
                     }
                     _ => continue,
                 };
+
                 contributors.push(Contributor {
                     source: &extract.source,
                     kind: extract.kind,
@@ -126,6 +128,7 @@ impl<'a> GroupingBrief<'a> {
                     withdraws,
                     target,
                     record: None,
+                    fact: extract.facts.get(&position),
                     index: contributors.len(),
                 });
             }
@@ -658,6 +661,9 @@ pub struct Basis<'a> {
     // Agreement classes, with the winning class first.
     pub classes: Vec<Vec<Contributor<'a>>>,
     pub scenarios: &'a [Scenario],
+    // The data the winning claims bind, which the record states after the
+    // statement; kept apart so drafting checks the statement alone.
+    pub bound: Option<&'a Data>,
 }
 
 impl<'a> Basis<'a> {
@@ -694,6 +700,7 @@ impl<'a> Basis<'a> {
             trigger,
             classes,
             scenarios: &[],
+            bound: None,
         })
     }
 
@@ -744,6 +751,7 @@ impl<'a> Basis<'a> {
             trigger,
             classes: self.classes,
             scenarios,
+            bound: self.bound,
         })
     }
 
@@ -827,6 +835,30 @@ impl<'a> Basis<'a> {
         }
     }
 
+    // The classes are in authority order. Only a settled winning class may
+    // bind data, a reference only to a file the target base `target` holds.
+    pub fn bind(&mut self, target: Option<&str>) -> Result<(), String> {
+        let class = &self.classes[0];
+        let top = class[0].authority();
+        let winners = class
+            .iter()
+            .take_while(|m| m.authority() == top)
+            .filter_map(|m| Some((m.source, m.fact?)));
+        self.bound = Fact::resolve(winners, target)?;
+        Ok(())
+    }
+
+    // Returns the requirement's statement as its record states it: the
+    // winning statement, then any data it binds.
+    #[must_use]
+    pub fn stated(&self) -> Option<String> {
+        let mut statement = self.statement()?.to_owned();
+        if let Some(data) = self.bound {
+            data.append_to(&mut statement);
+        }
+        Some(statement)
+    }
+
     // Returns whether the winning claim withdraws the requirement.
     //
     // A `retire` claim leading the winning class withdraws the behaviour
@@ -881,6 +913,7 @@ pub struct Contributor<'a> {
     // The standing requirement this contributor is, from `BASELINE`; `None`
     // for a claim of the run's sources.
     pub record: Option<ReqId>,
+    pub fact: Option<&'a Fact>,
     // Position in source order, used to break authority ties.
     pub index: usize,
 }

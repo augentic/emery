@@ -2117,6 +2117,456 @@ async fn build_source_only() {
     model.assert_exhausted();
 }
 
+// --- bound data ---
+
+const ZONES_SOURCE: &str = "acme:zones@0.1.0";
+const ZONE_TARGET: &str = "acme:zone-target@0.1.0";
+const ZONE_POLICY: &str = include_str!("runtime/zones/policy.md");
+const ZONES_A: &str = include_str!("runtime/zones/zones-a.csv");
+const ZONES_B: &str = include_str!("runtime/zones/zones-b.csv");
+const ZONE_GROUPING: &str =
+    r#"{"groups": [{"claims": [0], "classes": [[0]]}, {"claims": [1], "classes": [[1]]}]}"#;
+const ZONE_SCENARIOS: &str = r#"{"requirements": [{"subject": "delivery.zone", "scenarios": [
+    {"given": ["a postcode the bound table lists"], "when": "a delivery to that postcode is priced",
+     "then": "it is charged the zone the bound table assigns to that postcode"}]}]}"#;
+
+// The statement of the `delivery.zone` requirement `spec` holds.
+fn zone_statement(spec: &Value) -> String {
+    spec["requirements"]
+        .as_array()
+        .expect("the proposed requirements")
+        .iter()
+        .find(|requirement| requirement["subject"] == "delivery.zone")
+        .and_then(|requirement| requirement["statement"].as_str())
+        .unwrap_or_else(|| panic!("no delivery.zone requirement: {spec}"))
+        .to_owned()
+}
+
+// The zone the candidate `commit` of `repo` answers for `postcode`.
+fn answered(git: &Git, repo: &Path, commit: &str, postcode: &str) -> String {
+    let lookup = git.run(repo, &["show", &format!("{commit}:{}", test_programs::script::LOOKUP)]);
+    let zones: Value = serde_json::from_str(&lookup).expect("the candidate's lookup");
+    zones[postcode].as_str().unwrap_or_else(|| panic!("no zone for {postcode}: {zones}")).to_owned()
+}
+
+// The greeting pair on first use, with a repository source `upstream` whose
+// `main` holds the zone policy and table A under `delivery/`, bound at
+// `path = "delivery"`, and the zone target. The scripted source answers one
+// requirement anchored at the policy that binds `zones.csv`. Returns the
+// roots, the backends, the base, the source's checkout and URL, and the
+// commit `main` holds.
+async fn zoned() -> (Roots, Bundle, String, PathBuf, String, String) {
+    use test_programs::script::{CALLS_DIR, FAILURES_DIR, MOUNT, STATE, VERIFIES_DIR};
+
+    let (roots, backends, base) = paired().await;
+    roots.stored(ZONES_SOURCE, test_programs::ADAPTER_SCRIPT_SOURCE);
+    roots.stored(ZONE_TARGET, test_programs::ADAPTER_POSTCODE_TARGET);
+    let (upstream, url) = roots.git.published(
+        "upstream",
+        &[("delivery/policy.md", ZONE_POLICY), ("delivery/zones.csv", ZONES_A)],
+        "v1",
+    );
+    let first = roots.git.head(&upstream);
+    roots.project.write(
+        "emery.toml",
+        format!(
+            "[[source]]\nname = \"delivery\"\nadapter = \"{ZONES_SOURCE}\"\nrepository = \"{url}\"\n\
+             revision = \"main\"\npath = \"delivery\"\n\n[target]\nname = \"target\"\n\
+             adapter = \"{ZONE_TARGET}\"\n"
+        ),
+    );
+    for dir in [CALLS_DIR, FAILURES_DIR, VERIFIES_DIR] {
+        fs::create_dir_all(roots.project.path().join(MOUNT).join(dir)).expect("the call logs");
+    }
+    roots.project.write(
+        &format!("{MOUNT}/{STATE}"),
+        serde_json::json!({"source": {"evidence": {"delivery": {"claims": [{
+            "kind": "requirement",
+            "id": "delivery.zone",
+            "path": "policy.md#L3",
+            "backing": {"path": "zones.csv"},
+            "statement": "A delivery is charged the zone the published postcode table assigns to its postcode.",
+            "binding": true,
+        }]}}}, "target": {}})
+        .to_string(),
+    );
+    (roots, backends, base, upstream, url, first)
+}
+
+// The candidate a failed build's message names.
+fn named_candidate(message: &str) -> String {
+    message.split_once("candidate `").and_then(|(_, rest)| rest.split_once('`')).map_or_else(
+        || panic!("the failure names its candidate: {message}"),
+        |(commit, _)| commit.to_owned(),
+    )
+}
+
+// A requirement bound to a postcode table in a repository source: the
+// directive in `delivery/policy.md`, the rows in `delivery/zones.csv`, the
+// source bound at `path = "delivery"`. The source branch then moves so
+// EC1A's zone changes from A to B. The reviewer, a correct build and its
+// verification all hold A, and a candidate answering B fails verification
+// on EC1A. The scripted target reads the table only from the record it is
+// assigned, and checks the candidate by executing its lookup, never by a
+// scripted verdict.
+#[tokio::test]
+async fn binding_table_after_branch_move() {
+    use test_programs::script::{MOUNT, ZONES, bound_data, zone_rows};
+
+    let (roots, backends, base, upstream, url, first) = zoned().await;
+
+    // the proposal, drafted while main holds table A
+    let model = ScriptedModel::answering([ZONE_GROUPING, ZONE_SCENARIOS]);
+    let run = roots.run(&["specify"], &backends, &model).await;
+    assert_ok(&run);
+    model.assert_exhausted();
+    assert!(run.stdout.contains("1 change: add REQ-002"), "{}", run.stdout);
+
+    // the source branch moves: EC1A is rezoned from A to B
+    fs::write(upstream.join("delivery/zones.csv"), ZONES_B).expect("rezoning EC1A");
+    let moved = roots.git.committed(&upstream, "delivery/zones.csv", "rezone EC1A");
+    assert_ne!(moved, first);
+    assert_eq!(roots.git.run(&upstream, &["rev-parse", "main"]), moved, "main has moved");
+
+    // the reviewer reads table A, named by the commit it was read at
+    let review = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
+    assert_ok(&review);
+    let reviewed: Value = serde_json::from_str(&review.stdout).expect("the review");
+    let statement = zone_statement(&reviewed["document"]["spec"]);
+    let digest = {
+        use sha2::Digest as _;
+        hex::encode(sha2::Sha256::digest(ZONES_A.as_bytes()))
+    };
+    assert!(
+        statement.contains(&format!(
+            "Bound data (v1): `delivery/zones.csv` at commit `{first}` of `{url}`, {} bytes, \
+             sha256 `{digest}`:",
+            ZONES_A.len()
+        )),
+        "the engine names the table by repository, commit, and repository path: {statement}"
+    );
+    let pinned = roots.git.output(&upstream, &["show", &format!("{first}:delivery/zones.csv")]);
+    assert_eq!(
+        bound_data(&statement).map(str::as_bytes),
+        Some(pinned.stdout.as_slice()),
+        "the record holds the bytes its reference names"
+    );
+    assert_eq!(zone_rows(bound_data(&statement).unwrap_or(""))["EC1A"], "A");
+    assert!(!statement.contains(ZONES_B), "the moved branch's table is not the record's");
+
+    // a candidate answering B for EC1A fails its verification on EC1A
+    roots.project.write(&format!("{MOUNT}/{ZONES}"), r#"{"overrides": {"EC1A": "B"}}"#);
+    let control = roots.run_idle(&["--format", "json", "build"], &backends).await;
+    let envelope = refused(&control, 1, "verify-failed");
+    assert_message(&envelope, "postcode EC1A: the record binds zone A, the candidate answers B");
+    let message = envelope["message"].as_str().unwrap_or("");
+    assert!(!message.contains("postcode N1"), "only EC1A disagrees: {message}");
+    let wrong = named_candidate(message);
+    assert_eq!(answered(&roots.git, &roots.repo(), &wrong, "EC1A"), "B");
+
+    // the correct candidate answers A for EC1A, and its verification passes
+    fs::remove_file(roots.project.path().join(MOUNT).join(ZONES)).expect("no overrides");
+    let built = roots.run_idle(&["--format", "json", "build"], &backends).await;
+    assert_ok(&built);
+    let output: Value = serde_json::from_str(&built.stdout).expect("the build envelope");
+    let candidate = output["candidate"].as_str().expect("the candidate").to_owned();
+    let checks = output["checks"].as_array().expect("the checks");
+    assert!(
+        checks.iter().any(|check| check["obligation"] == "REQ-002"
+            && check["command"] == "zone lookup"
+            && check["status"] == "passed"),
+        "the bound requirement was checked by its lookup: {output}"
+    );
+    assert_eq!(answered(&roots.git, &roots.repo(), &candidate, "EC1A"), "A");
+    let parent = roots.git.run(&roots.repo(), &["rev-parse", &format!("{candidate}^")]);
+    assert_eq!(parent, base, "the candidate is a child of the base");
+    let committed: Value = serde_json::from_str(
+        &roots.git.run(&roots.repo(), &["show", &format!("{candidate}:spec/spec.json")]),
+    )
+    .expect("the candidate's specification");
+    assert_eq!(
+        zone_statement(&committed),
+        statement,
+        "the builder and verifier held the review's record"
+    );
+}
+
+// Even a candidate that changes both the lookup and its input cannot
+// replace the digest in the assignment.
+#[tokio::test]
+async fn binding_table_target_copy() {
+    use std::fmt::Write as _;
+
+    use sha2::Digest as _;
+    use test_programs::script::{MOUNT, ZONES};
+
+    const PATH: &str = "delivery/zones.csv";
+    let (roots, backends, _, upstream, url, _) = zoned().await;
+    let mut table = ZONES_A.to_owned();
+    for n in 0..3000 {
+        writeln!(table, "EX{n:04},A").expect("a postcode row");
+    }
+    assert!(table.len() > emery_engine::specify::BOUND_BYTES);
+    fs::write(upstream.join(PATH), &table).expect("source table");
+    let first = roots.git.committed(&upstream, PATH, "publish full table");
+    let repo = roots.repo();
+    fs::create_dir_all(repo.join("delivery")).expect("target data");
+    fs::write(repo.join(PATH), table.replace("EC1A,A", "EC1A,B"))
+        .expect("different bytes, same size");
+    roots.git.committed(&repo, PATH, "different target table");
+
+    // the reference is refused as it is chosen, so no scenario is drafted
+    let model = ScriptedModel::answering([ZONE_GROUPING]);
+    let refused_pin = roots.run(&["--format", "json", "specify"], &backends, &model).await;
+    let envelope = refused(&refused_pin, 1, "proposal-unresolved");
+    assert_message(&envelope, "the target base cannot supply `delivery/zones.csv`");
+    assert_message(
+        &envelope,
+        &format!("does not match the reviewed digest: it holds {} bytes", table.len()),
+    );
+    model.assert_exhausted();
+    fs::write(repo.join(PATH), &table).expect("target table");
+    let base = roots.git.committed(&repo, PATH, "adopt published table");
+    let model = ScriptedModel::answering([ZONE_GROUPING, ZONE_SCENARIOS]);
+    assert_ok(&roots.run(&["specify"], &backends, &model).await);
+    model.assert_exhausted();
+    fs::write(upstream.join(PATH), table.replace("EC1A,A", "EC1A,B")).expect("rezone source");
+    roots.git.committed(&upstream, PATH, "rezone EC1A");
+
+    let review = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
+    assert_ok(&review);
+    let reviewed: Value = serde_json::from_str(&review.stdout).expect("the review");
+    let statement = zone_statement(&reviewed["document"]["spec"]);
+    let bytes = roots.git.output(&repo, &["show", &format!("{base}:{PATH}")]).stdout;
+    assert_eq!(bytes, roots.git.output(&upstream, &["show", &format!("{first}:{PATH}")]).stdout);
+    let digest = hex::encode(sha2::Sha256::digest(&bytes));
+    assert!(
+        statement.contains(&format!(
+            "`{PATH}` in the target tree, {} bytes, sha256 `{digest}`",
+            bytes.len()
+        )),
+        "{statement}"
+    );
+    assert!(statement.contains(&format!("`{PATH}` at commit `{first}` of `{url}`")));
+    assert!(!statement.contains("EC1A,A"), "the reference has no inline fallback");
+
+    roots
+        .project
+        .write(&format!("{MOUNT}/{ZONES}"), r#"{"overrides":{"EC1A":"B"},"replace_table":true}"#);
+    let wrong = roots.run_idle(&["--format", "json", "build"], &backends).await;
+    let envelope = refused(&wrong, 1, "verify-failed");
+    assert_message(&envelope, "`delivery/zones.csv` does not match the reviewed digest");
+    let commit = named_candidate(envelope["message"].as_str().unwrap_or(""));
+    assert_eq!(answered(&roots.git, &repo, &commit, "EC1A"), "B");
+
+    fs::remove_file(roots.project.path().join(MOUNT).join(ZONES)).expect("no overrides");
+    let built = roots.run_idle(&["--format", "json", "build"], &backends).await;
+    assert_ok(&built);
+    let output: Value = serde_json::from_str(&built.stdout).expect("the build");
+    assert_eq!(
+        answered(&roots.git, &repo, output["candidate"].as_str().expect("a commit"), "EC1A"),
+        "A"
+    );
+}
+
+#[tokio::test]
+async fn binding_table_target_conversion() {
+    use test_programs::script::{MOUNT, ZONES};
+
+    const PATH: &str = "delivery/zones.csv";
+    let lf = format!("{ZONES_A}{}", "EX00,A\n".repeat(3000));
+    let crlf = lf.replace('\n', "\r\n");
+    for converting_base in [true, false] {
+        let (roots, backends, _, upstream, _, _) = zoned().await;
+        fs::write(upstream.join(PATH), &crlf).expect("the reviewed CRLF source");
+        roots.git.committed(&upstream, PATH, "publish the CRLF table");
+        assert_eq!(
+            roots.git.output(&upstream, &["show", &format!("HEAD:{PATH}")]).stdout,
+            crlf.as_bytes()
+        );
+
+        let repo = roots.repo();
+        fs::create_dir_all(repo.join("delivery")).expect("target data");
+        if converting_base {
+            fs::write(repo.join(".gitattributes"), "*.csv text eol=crlf\n")
+                .expect("target attributes");
+            roots.git.committed(&repo, ".gitattributes", "check out CRLF");
+        }
+        fs::write(repo.join(PATH), &crlf).expect("the identical checkout bytes");
+        let base = roots.git.committed(&repo, PATH, "adopt postcode table");
+        let (refusal, commit) = if converting_base {
+            let model = ScriptedModel::answering([ZONE_GROUPING]);
+            let run = roots.run(&["--format", "json", "specify"], &backends, &model).await;
+            let refusal = refused(&run, 1, "proposal-unresolved");
+            assert_message(&refusal, "the target base cannot supply");
+            model.assert_exhausted();
+            (refusal, base)
+        } else {
+            let model = ScriptedModel::answering([ZONE_GROUPING, ZONE_SCENARIOS]);
+            assert_ok(&roots.run(&["specify"], &backends, &model).await);
+            model.assert_exhausted();
+            roots.project.write(&format!("{MOUNT}/{ZONES}"), r#"{"convert_table":true}"#);
+            let run = roots.run_idle(&["--format", "json", "build"], &backends).await;
+            let refusal = refused(&run, 1, "verify-failed");
+            assert_message(&refusal, "verification was not run");
+            let candidate = named_candidate(refusal["message"].as_str().expect("the refusal"));
+            (refusal, candidate)
+        };
+        assert_message(&refusal, "`delivery/zones.csv` cannot be bound exactly");
+        assert_message(&refusal, "the attribute `eol=crlf`");
+        assert_eq!(
+            roots.git.output(&repo, &["show", &format!("{commit}:{PATH}")]).stdout,
+            lf.as_bytes()
+        );
+    }
+}
+
+// A record's bytes are the ones `git show` reads at the commit it names. A
+// `.gitattributes` that converts the bound file at checkout refuses the
+// proposal, since the bytes Emery reads would not be the committed ones;
+// one whose pattern cannot match the file binds it as committed.
+#[tokio::test]
+async fn binding_table_checkout_conversion() {
+    use test_programs::script::bound_data;
+
+    for (attributes, converts) in [
+        ("*.csv text eol=crlf\n", true),
+        ("*.psd filter=lfs diff=lfs merge=lfs -text\n", false),
+        ("*.csv text eol=lf\n", false),
+    ] {
+        let (roots, backends, _, upstream, _, _) = zoned().await;
+        if attributes.contains("eol=lf") {
+            // commit CRLF before introducing the clean-side normalization rule
+            fs::write(upstream.join("delivery/zones.csv"), ZONES_A.replace('\n', "\r\n"))
+                .expect("the CRLF table");
+            roots.git.committed(&upstream, "delivery/zones.csv", "publish CRLF rows");
+        }
+        fs::write(upstream.join(".gitattributes"), attributes).expect("the attributes");
+        let commit = roots.git.committed(&upstream, ".gitattributes", "set checkout attributes");
+        if converts {
+            let model = ScriptedModel::answering([ZONE_GROUPING]);
+            let run = roots.run(&["--format", "json", "specify"], &backends, &model).await;
+            let envelope = refused(&run, 1, "proposal-unresolved");
+            assert_message(
+                &envelope,
+                &format!(
+                    "`delivery/zones.csv` at commit `{commit}` cannot be bound exactly: \
+                     `.gitattributes` line 1 gives `*.csv` the attribute `eol=crlf`"
+                ),
+            );
+            model.assert_exhausted();
+            continue;
+        }
+        let model = ScriptedModel::answering([ZONE_GROUPING, ZONE_SCENARIOS]);
+        assert_ok(&roots.run(&["specify"], &backends, &model).await);
+        model.assert_exhausted();
+        let review = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
+        assert_ok(&review);
+        let reviewed: Value = serde_json::from_str(&review.stdout).expect("the review");
+        let statement = zone_statement(&reviewed["document"]["spec"]);
+        let committed =
+            roots.git.output(&upstream, &["show", &format!("{commit}:delivery/zones.csv")]);
+        if attributes.contains("eol=lf") {
+            assert_eq!(committed.stdout, ZONES_A.replace('\n', "\r\n").as_bytes());
+        }
+        assert_eq!(bound_data(&statement).map(str::as_bytes), Some(committed.stdout.as_slice()));
+    }
+}
+
+#[tokio::test]
+async fn binding_table_byte_glob() {
+    converting_pattern("é.csv", "??.csv").await;
+}
+
+#[tokio::test]
+async fn binding_table_literal_nbsp() {
+    let name = "zone\u{a0}table.csv";
+    converting_pattern(name, name).await;
+}
+
+#[tokio::test]
+async fn binding_table_attributes_bom() {
+    converting_attributes("bom.csv", "*.csv", "\u{feff}").await;
+}
+
+async fn converting_pattern(name: &str, pattern: &str) {
+    converting_attributes(name, pattern, "").await;
+}
+
+async fn converting_attributes(name: &str, pattern: &str, prefix: &str) {
+    use test_programs::script::{MOUNT, STATE};
+
+    let (roots, backends, _, upstream, _, _) = zoned().await;
+    let path = format!("delivery/{name}");
+    fs::write(upstream.join(&path), ZONES_A).expect("the postcode table");
+    roots.git.committed(&upstream, &path, "publish the table");
+    fs::write(upstream.join(".gitattributes"), format!("{prefix}{pattern} text eol=crlf\n"))
+        .expect("the attributes");
+    roots.git.committed(&upstream, ".gitattributes", "convert the table on checkout");
+    let object = format!("HEAD:{path}");
+    assert_eq!(roots.git.output(&upstream, &["show", &object]).stdout, ZONES_A.as_bytes());
+    assert_eq!(
+        roots.git.output(&upstream, &["cat-file", "--filters", &object]).stdout,
+        ZONES_A.replace('\n', "\r\n").as_bytes()
+    );
+    let state = roots.project.path().join(MOUNT).join(STATE);
+    let mut script: Value =
+        serde_json::from_slice(&fs::read(&state).expect("the script")).expect("JSON");
+    script["source"]["evidence"]["delivery"]["claims"][0]["backing"]["path"] = name.into();
+    fs::write(state, script.to_string()).expect("the script");
+    let model = ScriptedModel::answering([ZONE_GROUPING]);
+    let run = roots.run(&["--format", "json", "specify"], &backends, &model).await;
+    let refusal = refused(&run, 1, "proposal-unresolved");
+    assert_message(&refusal, &format!("gives `{pattern}` the attribute `eol=crlf`"));
+    model.assert_exhausted();
+}
+
+// Two equal-ranked claims bind identical tables at different paths, and
+// the target base holds only the second: the record references the one
+// the target can supply rather than refusing the first.
+#[tokio::test]
+async fn binding_table_equal_paths() {
+    use test_programs::script::{MOUNT, STATE};
+
+    let (roots, backends, _, upstream, _, _) = zoned().await;
+    let table = format!("{ZONES_A}{}", "EX00,A\n".repeat(3000));
+    assert!(table.len() > emery_engine::specify::BOUND_BYTES);
+    let repo = roots.repo();
+    fs::create_dir_all(repo.join("delivery")).expect("the target's data");
+    for (tree, path) in [
+        (&upstream, "delivery/archive.csv"),
+        (&upstream, "delivery/zones.csv"),
+        (&repo, "delivery/zones.csv"),
+    ] {
+        fs::write(tree.join(path), &table).expect("the table");
+        roots.git.committed(tree, path, "publish the table");
+    }
+    let state = roots.project.path().join(MOUNT).join(STATE);
+    let mut script: Value =
+        serde_json::from_slice(&fs::read(&state).expect("the script")).expect("JSON");
+    let claims = script["source"]["evidence"]["delivery"]["claims"]
+        .as_array_mut()
+        .expect("the scripted claims");
+    let mut archived = claims[0].clone();
+    archived["backing"]["path"] = "archive.csv".into();
+    claims.push(archived);
+    fs::write(&state, script.to_string()).expect("the script");
+
+    let grouping = r#"{"groups": [{"claims": [0, 1], "classes": [[0, 1]]}, {"claims": [2], "classes": [[2]]}]}"#;
+    let model = ScriptedModel::answering([grouping, ZONE_SCENARIOS]);
+    assert_ok(&roots.run(&["specify"], &backends, &model).await);
+    model.assert_exhausted();
+    let review = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
+    assert_ok(&review);
+    let reviewed: Value = serde_json::from_str(&review.stdout).expect("the review");
+    let statement = zone_statement(&reviewed["document"]["spec"]);
+    assert!(
+        statement.contains("Bound file (v1): `delivery/zones.csv` in the target tree"),
+        "{statement}"
+    );
+    assert!(!statement.contains("archive.csv"), "{statement}");
+}
+
 // A store beneath the writable project mount is refused at assembly, present
 // or absent: a guest could rewrite what the deployment loads.
 #[tokio::test]

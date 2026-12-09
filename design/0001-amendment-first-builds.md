@@ -100,6 +100,8 @@ This milestone ends at verification. The result ref and checkout have not moved.
 
 Use [the postcode-to-zone table (#455)](https://github.com/augentic/emery/issues/455) to check that review, build and verify inspect identical data even after the source branch moves. Settle the reference spelling and inline-size limit against that fixture, not as prerequisites for order export. From the first experiment onward, required data that cannot be supplied exactly under existing grants is a gap: refuse the proposal, never paraphrase the data or widen access.
 
+The [postcode experiment](../tests/runtime/zones/README.md) demonstrates two routes under existing grants: inline text, and a whole repository file already present at the same path in the target base. For the latter, all three readers use the reviewed digest rather than trusting the candidate's own table. The 16 KiB inline cap is a policy choice exercised at its boundary, not a measured model limit. One gap remains: the version-control capability reads a commit only through a checkout, so Emery refuses repository files whose attributes convert them, and cannot see conversions in the host's own Git configuration.
+
 ### Publication and concurrent use
 
 The single-writer experiment makes no claim about two CLI processes. Keep these guarantees as separate work before shipping a publishing build:

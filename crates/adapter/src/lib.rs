@@ -5,7 +5,8 @@
 //! Supplies the shared Rust types and `wasm32` guest bindings for the
 //! `emery:adapter` WIT package: [`source`] for claim extraction and
 //! [`target`] for workspace initialisation, the build of an assignment, and
-//! its read-only verification.
+//! its read-only verification. [`bound`] reads and writes the data block a
+//! record carries for the source data it binds.
 //!
 //! # Examples
 //!
@@ -46,6 +47,7 @@
 //!   grammar [`Route::parse`] reads, or a message by name, a broker topic or
 //!   a socket event, as [`Trigger`] carries either.
 
+pub mod bound;
 mod path;
 mod route;
 pub mod source;

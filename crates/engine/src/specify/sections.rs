@@ -72,6 +72,12 @@ impl<'a, B: Borrow<Basis<'a>>> Display for BasesSection<'a, B> {
                     )?;
                 }
             }
+            if let Some(data) = basis.bound {
+                writeln!(
+                    f,
+                    "  - bound data, which the engine appends to the statement:\n\n{data}\n"
+                )?;
+            }
             for (number, scenario) in (1..).zip(basis.scenarios) {
                 writeln!(f, "  - Standing scenario {number}:{scenario}")?;
             }

@@ -1119,10 +1119,12 @@ dependencies = [
 name = "emery-adapter"
 version = "0.39.0"
 dependencies = [
+ "hex",
  "omnia-sdk",
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "strum 0.28.0",
  "tempfile",
  "wit-bindgen 0.64.0",

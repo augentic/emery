@@ -42,6 +42,11 @@ path = "programs/adapter/github_environment.rs"
 crate-type = ["cdylib"]
 
 [[example]]
+name = "adapter_postcode_target"
+path = "programs/adapter/postcode_target.rs"
+crate-type = ["cdylib"]
+
+[[example]]
 name = "adapter_script_source"
 path = "programs/adapter/script_source.rs"
 crate-type = ["cdylib"]

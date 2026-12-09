@@ -82,6 +82,8 @@ Each `[[source]]` entry operates in one of three mutually exclusive content mode
 - **Inline text (`description`):** Passes the inline string directly to the adapter without lending any filesystem directory.
 - **Remote Git repository (`repository` + `revision`, optional `path`):** Clones or fetches the repository into `.emery/vcs/repos/<key>`, creates a temporary Git worktree at `.emery/vcs/sources/<name>` checked out at `revision`, lends `<worktree>/<path>` to the adapter, and removes the worktree when extraction finishes.
 
+SSH repository addresses (`ssh://`, `git+ssh://`, and `ssh+git://`) may name a login. For HTTP(S), Emery accepts a username-only URL but removes the username before cloning, logging, or recording it: even a username can be a token. For example, `https://org@dev.azure.com/org/project/_git/shop` is read as `https://dev.azure.com/org/project/_git/shop`. Configure transport credentials on the host. Passwords in URLs, queries, and fragments are refused.
+
 ### Authority rank defaults
 
 When `rank` is omitted, Emery assigns the default rank for the source adapter's declared kind:

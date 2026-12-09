@@ -56,6 +56,12 @@ A `retire` claim states that a behaviour no longer applies: the source itself wi
 
 A `retire` can also withdraw a design decision the current design holds: `Withdraw ADR-001, the JSON order export response decision.` Make the record being withdrawn the explicit object of the withdrawal. Merely mentioning a decision that remains in force does not withdraw it. The claim's `id` is still a claim id under the seam's stem (`orders.export-response`), never the decision's id. A withdrawal of a decision may name what it chose; a source that changes the choice states a `decision`.
 
+## Bound data
+
+Where a requirement or decision says to match source data exactly, give it `binding: true`. For a workspace source, `backing.path` names the data file or line range relative to `$SOURCE_DIR`; do not transcribe it into a payload. The claim's own `path` still locates the directive, which can live in another file. For an inline source only, `backing.payload` may identify the complete original input verbatim; the engine checks equality. Describe the rule in `statement` or `decision`. The engine supplies the data.
+
+Bind data only where the source makes it an obligation. A table a program happens to read, a storage layout, a schema, or a cache the code keeps is evidence of how the source works: carry it in an `excerpt` or `type`, never as bound data. Only a `requirement` or a `decision` binds; `binding` on any other kind, `binding` set to anything but `true`, and `binding` without a `backing` are findings.
+
 ## The fail-closed gate
 
 - Required body fields are a closed table: `requirement` → `statement`, `criterion` → `criterion`, `retire` → `statement`, `example` → `replay-digest`. A claim missing its required field, carrying an `id` outside the grammar, or carrying a `path` outside the grammar or the tree, fails the **whole run** closed as a typed `bad_request` naming the source, claim, and key. There is no partial acceptance and no fallback to `synopsis`.
