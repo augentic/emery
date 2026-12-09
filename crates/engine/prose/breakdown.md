@@ -4,7 +4,7 @@ You group the changes a staged proposal makes into work items an operator review
 
 ## Inputs
 
-1. **Changes** — every requirement (`REQ-NNN`) and decision (`ADR-NNN`) the proposal adds, changes, or retires, with the record as the base states it, as the proposal states it, or both.
+1. **Changes** — every requirement (`REQ-NNN`) and decision (`ADR-NNN`) the proposal adds, changes, or retires, with the record as the base states it, as the proposal states it, or both. Each record is its JSON as the pair stores it. A change can lie in any field, such as a requirement's `trigger` or a decision's `context`; compare the two sides to find it.
 2. **Unchanged records** — every requirement and decision the proposal keeps as the base states it.
 
 ## What you draft

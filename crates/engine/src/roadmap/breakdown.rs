@@ -188,31 +188,16 @@ enum Record<'a> {
     Decision(&'a Decision),
 }
 
+// The record as the pair stores it, one JSON line. The change list
+// compares whole records, so every field it compares reaches the model and
+// no change reads the same before and after.
 impl Display for Record<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Requirement(requirement) => {
-                write!(f, "`{}`: {}", requirement.subject, requirement.statement)?;
-                for scenario in &requirement.scenarios {
-                    f.write_str("\n    - ")?;
-                    if !scenario.given.is_empty() {
-                        write!(f, "given {}, ", scenario.given.join("; "))?;
-                    }
-                    write!(f, "when {}, then {}", scenario.when, scenario.then)?;
-                }
-                Ok(())
-            }
-            Self::Decision(decision) => {
-                write!(f, "{}: {}", decision.title, decision.decision)?;
-                if decision.requirements.is_empty() {
-                    f.write_str(" (applies across every requirement)")
-                } else {
-                    let governed: Vec<String> =
-                        decision.requirements.iter().map(ToString::to_string).collect();
-                    write!(f, " (governs {})", governed.join(", "))
-                }
-            }
-        }
+        let json = match self {
+            Self::Requirement(requirement) => serde_json::to_string(requirement),
+            Self::Decision(decision) => serde_json::to_string(decision),
+        };
+        f.write_str(&json.map_err(|_unserialisable| fmt::Error)?)
     }
 }
 

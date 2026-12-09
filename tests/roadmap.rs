@@ -406,6 +406,28 @@ async fn uncovered() {
     provider.model.assert_exhausted();
 }
 
+// A change in a field no summary line carries, here a requirement's
+// trigger, still reaches the model as both sides state it.
+#[tokio::test]
+async fn trigger_change() {
+    let mut item = json_item();
+    item["records"] = json!(["REQ-002"]);
+    let provider = holding_answering([json!({ "items": [item] }).to_string()]);
+    let mut spec: Value = serde_json::from_slice(PAIR_SPEC).expect("spec JSON");
+    spec["requirements"][1]["trigger"]["http"]["path"] = json!("/orders/export.json");
+    let spec = serde_json::to_vec_pretty(&spec).expect("spec JSON");
+    stage(&provider.storage, TARGET, Some(HEAD), None, &spec, PAIR_DESIGN).await;
+
+    let saved = drafted(&provider, project_target()).await;
+
+    assert_eq!(listed(&saved.covered), ["change REQ-002"]);
+    let brief = provider.model.seen()[0].messages.join("\n");
+    for path in ["/orders/export/json", "/orders/export.json"] {
+        assert!(brief.contains(path), "the brief carries `{path}`: {brief}");
+    }
+    provider.model.assert_exhausted();
+}
+
 // A record the proposal neither states nor retires, and an item that
 // changes nothing, are findings the model repairs before anything is saved.
 #[tokio::test]
