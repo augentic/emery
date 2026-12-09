@@ -10,12 +10,15 @@
 //! - [`draft`] asks the model to group the pinned proposal's changes into
 //!   work items, checks every record each item names, and saves the result
 //!   as an immutable revision under the target's roadmap lineage.
+//! - [`refine`] revises the lineage's saved breakdown from the operator's
+//!   feedback, keeping the id of every item that survives.
 //! - [`load`] reads a saved revision back without another model turn.
 //!
 //! Neither [`pin`] nor [`Pin::recheck`] writes storage. Nothing here writes
 //! a branch, the staged proposal, `spec/`, or GitHub.
 
 mod breakdown;
+mod refine;
 mod saved;
 
 use emery_adapter::is_kebab;
@@ -27,6 +30,10 @@ use self::breakdown::Breakdown;
 #[cfg(test)]
 pub(crate) use self::breakdown::BreakdownBrief;
 pub use self::breakdown::Coverage;
+#[cfg(test)]
+pub(crate) use self::refine::RefineBrief;
+use self::refine::Refinement;
+pub use self::refine::{Ask, Question};
 pub use self::saved::{CONTAINER, HEAD_KEY};
 use self::saved::{Head, Stored};
 use crate::brief::Brief as _;
@@ -244,6 +251,103 @@ pub async fn draft(target: TargetRef, lineage: &str) -> Result<Saved, Error> {
     Ok(head.install(breakdown).await?.into())
 }
 
+/// Refines the breakdown revision `revision` saved for `target`'s roadmap `lineage` from the operator's `feedback`.
+///
+/// Refinement regroups and rewords work; it never changes an obligation.
+/// The model is given the pinned proposal's records, the items of
+/// `revision`, and `feedback`, and answers one of two ways:
+///
+/// - A revised breakdown. Every item of `revision` is accounted for once:
+///   kept under its id, possibly retitled, reworded, merged with other work,
+///   or split, or flagged as no longer standing alone. A kept item still
+///   names a change it named before. Only new work gets a fresh id, above
+///   every id the lineage held. A flagged item keeps its content and id for
+///   the operator to reconcile, and covers no change. The revision is saved
+///   as [`draft`] saves one, naming `revision` as its parent.
+/// - A question, when the feedback cannot be grounded in the records or
+///   would change a requirement or decision, which goes through
+///   [`specify`](crate::specify::specify) instead. Nothing is saved.
+///
+/// The staged proposal, the pair, and every branch are left as they were.
+///
+/// # Errors
+///
+/// - Returns every error class [`pin`] raises, and those [`Pin::recheck`]
+///   raises when the proposal was cleared, replaced, or its target moved
+///   while the model answered; nothing is saved.
+/// - Returns [`omnia_sdk::ErrorKind::BadRequest`]:
+///   - with code `proposal-stale`, when `revision` was drafted for another
+///     proposal or target standing than the one staged;
+///   - when `lineage` is not kebab-case, `revision` is not a revision id,
+///     `feedback` is blank, or the model's answers ran out before one passed
+///     the checks.
+/// - Returns [`omnia_sdk::ErrorKind::NotFound`] when no breakdown is saved
+///   for the lineage.
+/// - Returns [`omnia_sdk::ErrorKind::Conflict`] when `revision` is not the
+///   lineage's head, or another draft moved the head while the model
+///   answered; the head stands and nothing is saved.
+/// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage fails, or no
+///   answer of the model has the answer's shape.
+/// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when the model fails
+///   upstream.
+pub async fn refine(
+    target: TargetRef, lineage: &str, revision: &str, feedback: &str,
+) -> Result<Refined, Error> {
+    if !is_kebab(lineage) {
+        return Err(bad_request!("lineage `{lineage}` is not a kebab-case name"));
+    }
+    if feedback.trim().is_empty() {
+        return Err(bad_request!("the feedback to refine the breakdown with is blank"));
+    }
+    let pinned = pin(target).await?;
+    let head = Head::read(&pinned.pin.target.name, lineage).await?;
+    let prior = head.require(revision)?;
+    if prior.breakdown.pin() != &pinned.pin {
+        let drafted = prior.breakdown.pin();
+        return Err(Error::bad_request(
+            "proposal-stale",
+            format!(
+                "breakdown revision `{revision}` was drafted for proposal `{}`, which is no \
+                 longer staged for target `{}` as it was: draft a breakdown of proposal `{}`",
+                drafted.proposal, pinned.pin.target.name, pinned.pin.proposal,
+            ),
+        ));
+    }
+
+    let entries = match refine::RefineBrief::new(&pinned, prior, feedback).judge().await? {
+        Refinement::Asked(question) => {
+            return Ok(Refined::Asked {
+                revision: revision.to_owned(),
+                question,
+            });
+        }
+        Refinement::Revised(entries) => entries,
+    };
+    pinned.recheck().await?;
+
+    let breakdown = Breakdown::new(&pinned, lineage, Some(prior), entries)?;
+    Ok(Refined::Saved(Box::new(head.install(breakdown).await?.into())))
+}
+
+/// The outcome of a [`refine`]: a saved revision, or a question for the operator.
+///
+/// Serialises with `outcome` naming the variant: `saved` with the fields of
+/// [`Saved`], or `asked` with the `revision` that still stands and the
+/// [`Question`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case", tag = "outcome")]
+pub enum Refined {
+    /// The refined breakdown, saved as the lineage's head.
+    Saved(Box<Saved>),
+    /// A question in place of a revision; nothing was saved.
+    Asked {
+        /// The revision that still stands as the lineage's head.
+        revision: String,
+        /// The question in place of a revision.
+        question: Question,
+    },
+}
+
 /// Reads the breakdown revision `revision` saved for `target`'s roadmap `lineage`.
 ///
 /// No model turn is taken and the staged proposal is not read, so a
@@ -271,7 +375,9 @@ pub async fn load(target: &str, lineage: &str, revision: &str) -> Result<Saved, 
 /// and its `items`. Each item has an engine-allocated `id` (`ITEM-NNN`), a
 /// `title`, an `outcome`, its `done-when` conditions, and the `records` it
 /// names, each an `id` with its `effect`: `add`, `change`, `retire`, or
-/// `keep` for an unchanged record the item must preserve.
+/// `keep` for an unchanged record the item must preserve. An item a
+/// refinement found no longer standing alone also carries `flagged`, the
+/// reason, and covers no change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Saved {

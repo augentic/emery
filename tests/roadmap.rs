@@ -1,4 +1,4 @@
-//! Verifies the roadmap review's pin, recheck, and saved breakdown of a staged proposal through the engine guest driver.
+//! Verifies the roadmap review's pin, recheck, and saved and refined breakdown of a staged proposal through the engine guest driver.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -51,7 +51,20 @@ enum Scenario {
     Pin { target: TargetRef },
     Recheck { pin: Pin },
     Draft { target: TargetRef, lineage: String },
+    Refine { target: TargetRef, lineage: String, revision: String, feedback: String },
     Load { target: String, lineage: String, revision: String },
+}
+
+// The operator's feedback asking for the order-export work as one item.
+const COMBINE: &str = "Combine the export changes into one item.";
+
+fn refine_of(revision: &str, feedback: &str) -> Scenario {
+    Scenario::Refine {
+        target: project_target(),
+        lineage: LINEAGE.to_owned(),
+        revision: revision.to_owned(),
+        feedback: feedback.to_owned(),
+    }
 }
 
 fn draft_of(target: TargetRef) -> Scenario {
@@ -133,12 +146,33 @@ struct ItemView {
     outcome: String,
     done_when: Vec<String>,
     records: Vec<ReferenceView>,
+    flagged: Option<String>,
 }
 
 impl ItemView {
     fn records(&self) -> Vec<String> {
         self.records.iter().map(|record| format!("{} {}", record.effect, record.id)).collect()
     }
+}
+
+impl BreakdownView {
+    fn ids(&self) -> Vec<&str> {
+        self.items.iter().map(|item| item.id.as_str()).collect()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuestionView {
+    ask: String,
+    text: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "outcome")]
+enum RefinedView {
+    Saved(Box<SavedView>),
+    Asked { revision: String, question: QuestionView },
 }
 
 #[derive(Debug, Deserialize)]
@@ -271,21 +305,49 @@ fn head_record(revision: &str) -> Vec<u8> {
 // Drafts a breakdown, holding it to write the lineage's head and the one
 // revision it names, and nothing else: no staged proposal, pair, or branch.
 async fn drafted(provider: &Provider, target: TargetRef) -> SavedView {
+    let (stdout, revision) = saves(provider, draft_of(target)).await;
+    let saved: SavedView = serde_json::from_slice(&stdout).expect("the saved view");
+    assert_eq!(saved.revision, revision);
+    saved
+}
+
+// Refines the revision `revision` from `feedback`, holding the refinement
+// to save as a draft does.
+async fn refined(provider: &Provider, revision: &str, feedback: &str) -> SavedView {
+    let (stdout, saved_as) = saves(provider, refine_of(revision, feedback)).await;
+    let RefinedView::Saved(saved) = serde_json::from_slice(&stdout).expect("the refined view")
+    else {
+        panic!("a saved refinement: {}", String::from_utf8_lossy(&stdout));
+    };
+    assert_eq!(saved.revision, saved_as);
+    assert_eq!(saved.breakdown.parent.as_deref(), Some(revision), "it names what it refined");
+    *saved
+}
+
+async fn refine_refused(provider: &Provider, revision: &str, exit: u8, code: &str) -> Refusal {
+    let resp = drive(provider, refine_of(revision, COMBINE)).await;
+    parse_refusal(&resp, exit, code)
+}
+
+// Runs `scenario`, holding it to write the lineage's head and the one
+// revision it names; returns its stdout and that revision.
+async fn saves(provider: &Provider, scenario: Scenario) -> (Vec<u8>, String) {
     let before = provider.storage.snapshot().await;
-    let resp = run(provider, draft_of(target)).await;
+    let resp = run(provider, scenario).await;
     assert_eq!(resp.exit, 0, "{}", String::from_utf8_lossy(&resp.stderr));
-    let saved: SavedView = serde_json::from_slice(&resp.stdout).expect("the saved view");
+    let saved: Value = serde_json::from_slice(&resp.stdout).expect("the saved view");
+    let revision = saved["revision"].as_str().expect("a saved revision").to_owned();
 
     let after = provider.storage.snapshot().await;
-    let object = format!("{CONTAINER}/{}.json", saved.revision);
+    let object = format!("{CONTAINER}/{revision}.json");
     assert_eq!(
         changed(&before.state, &after.state),
         [head_key()],
         "only the lineage's head changes"
     );
-    assert_eq!(after.state[&head_key()], head_record(&saved.revision));
+    assert_eq!(after.state[&head_key()], head_record(&revision));
     assert_eq!(changed(&before.objects, &after.objects), [object], "only the revision is added");
-    saved
+    (resp.stdout, revision)
 }
 
 fn changed(before: &BTreeMap<String, Vec<u8>>, after: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
@@ -366,7 +428,7 @@ async fn order_export() {
     assert_eq!(breakdown.pin.commit(), Some(HEAD));
     assert_eq!(breakdown.pin.result(), None);
     assert_eq!(listed(&breakdown.changes), ["retire REQ-001", "change REQ-002", "change ADR-001"]);
-    assert_eq!((breakdown.version, breakdown.lineage.as_str()), (1, LINEAGE));
+    assert_eq!((breakdown.version, breakdown.lineage.as_str()), (2, LINEAGE));
     assert_eq!(breakdown.parent, None);
 
     let [csv, json] = &breakdown.items[..] else {
@@ -428,12 +490,14 @@ async fn trigger_change() {
     provider.model.assert_exhausted();
 }
 
-// A record the proposal neither states nor retires, and an item that
-// changes nothing, are findings the model repairs before anything is saved.
+// A record the proposal neither states nor retires, an id the model
+// gives, and an item that changes nothing, are findings the model repairs
+// before anything is saved.
 #[tokio::test]
 async fn corrected() {
     let mut unknown = csv_item();
     unknown["records"] = json!(["REQ-001", "REQ-009"]);
+    unknown["id"] = json!("ITEM-001");
     let mut constraint = json_item();
     constraint["records"] = json!(["REQ-003"]);
     let rejected = json!({ "items": [unknown, constraint] }).to_string();
@@ -445,6 +509,7 @@ async fn corrected() {
     let exchanges = provider.model.exchanges();
     let correction = exchanges[0].outcome.as_ref().expect_err("the first answer is rejected");
     assert!(correction.contains("item 1 names `REQ-009`"), "{correction}");
+    assert!(correction.contains("item 1 gives the id `ITEM-001`"), "{correction}");
     assert!(correction.contains("item 2 names no record the proposal adds"), "{correction}");
     assert_eq!(saved.breakdown.items.len(), 2);
     provider.model.assert_exhausted();
@@ -551,6 +616,252 @@ async fn unsaved_revisions() {
         parse_refusal(&resp, exit, code);
     }
     provider.model.assert_exhausted();
+}
+
+// --- refining ---
+
+// The JSON item, kept under `id`, now covering the CSV retirement too.
+fn combined_item(id: &str) -> Value {
+    let mut item = json_item();
+    item["id"] = json!(id);
+    item["title"] = json!("Replace CSV export with a counted JSON export");
+    item["records"] = json!(["REQ-001", "REQ-002", "ADR-001", "REQ-003"]);
+    item
+}
+
+// The refinement `COMBINE` asks for: the JSON item takes over the CSV
+// retirement, and the CSV item is flagged.
+fn merge_answer() -> String {
+    json!({
+        "items": [combined_item("ITEM-002")],
+        "flagged": [{ "id": "ITEM-001", "reason": "ITEM-002 now covers the CSV retirement" }],
+    })
+    .to_string()
+}
+
+fn kept(mut item: Value, id: &str) -> Value {
+    item["id"] = json!(id);
+    item
+}
+
+// A provider holding the order-export breakdown as the lineage's head,
+// whose model then gives `answers`; returns the head's revision.
+async fn drafted_answering<T: Into<String>>(
+    answers: impl IntoIterator<Item = T>,
+) -> (Provider, String) {
+    let answers = std::iter::once(breakdown_answer()).chain(answers.into_iter().map(Into::into));
+    let provider = holding_answering(answers);
+    stage_order_export(&provider).await;
+    let revision = drafted(&provider, project_target()).await.revision;
+    (provider, revision)
+}
+
+// Combining the two items keeps the JSON item's id on the combined work,
+// which covers the CSV retirement and keeps the permission rule, and flags
+// the CSV item with its content. No new id is allocated, and the revision
+// refined still reads.
+#[tokio::test]
+async fn merged() {
+    let (provider, first) = drafted_answering([merge_answer()]).await;
+
+    let saved = refined(&provider, &first, COMBINE).await;
+
+    let breakdown = &saved.breakdown;
+    assert_eq!(breakdown.ids(), ["ITEM-002", "ITEM-001"]);
+    let [json, csv] = &breakdown.items[..] else {
+        panic!("two items: {:?}", breakdown.items);
+    };
+    assert_eq!(
+        json.records(),
+        ["retire REQ-001", "change REQ-002", "change ADR-001", "keep REQ-003"]
+    );
+    assert_eq!(json.title, "Replace CSV export with a counted JSON export");
+    assert_eq!(json.flagged, None);
+    assert_eq!(csv.flagged.as_deref(), Some("ITEM-002 now covers the CSV retirement"));
+    assert_eq!(
+        (csv.title.as_str(), csv.records()),
+        ("Remove CSV export", vec!["retire REQ-001".to_owned()])
+    );
+    assert_eq!(listed(&saved.covered), listed(&breakdown.changes));
+    assert!(saved.uncovered.is_empty(), "{saved:?}");
+    assert_eq!(loaded(&provider, LINEAGE, &first).await["revision"], first);
+
+    let brief = provider.model.seen()[1].messages.join("\n");
+    for fragment in [COMBINE, &format!("Revision `{first}`"), "\"id\":\"ITEM-001\""] {
+        assert!(brief.contains(fragment), "the brief carries `{fragment}`: {brief}");
+    }
+    provider.model.assert_exhausted();
+}
+
+// A flagged item covers nothing, so a change only it names is uncovered.
+#[tokio::test]
+async fn flagged_uncovered() {
+    let flag_csv = json!({
+        "items": [kept(json_item(), "ITEM-002")],
+        "flagged": [{ "id": "ITEM-001", "reason": "The operator defers the CSV retirement" }],
+    });
+    let (provider, first) = drafted_answering([flag_csv.to_string()]).await;
+
+    let saved = refined(&provider, &first, "Set the CSV removal aside.").await;
+
+    assert_eq!(listed(&saved.uncovered), ["retire REQ-001"]);
+    provider.model.assert_exhausted();
+}
+
+// Splitting the JSON item keeps its id on the part the answer names and
+// numbers the other above every id the lineage held.
+#[tokio::test]
+async fn split() {
+    let mut count = kept(json_item(), "ITEM-002");
+    count["records"] = json!(["REQ-002", "REQ-003"]);
+    let mut decision = json_item();
+    decision["title"] = json!("Record the count decision");
+    decision["records"] = json!(["ADR-001"]);
+    let answer = json!({ "items": [kept(csv_item(), "ITEM-001"), count, decision] });
+    let (provider, first) = drafted_answering([answer.to_string()]).await;
+
+    let saved = refined(&provider, &first, "Split the decision from the count.").await;
+
+    assert_eq!(saved.breakdown.ids(), ["ITEM-001", "ITEM-002", "ITEM-003"]);
+    assert_eq!(saved.breakdown.items[2].records(), ["change ADR-001"]);
+    assert!(saved.uncovered.is_empty(), "{saved:?}");
+    provider.model.assert_exhausted();
+}
+
+// Retitling and reordering keep every id, and the items follow the
+// answer's order.
+#[tokio::test]
+async fn renamed() {
+    let mut csv = kept(csv_item(), "ITEM-001");
+    csv["title"] = json!("Retire the CSV export");
+    let answer = json!({ "items": [kept(json_item(), "ITEM-002"), csv] });
+    let (provider, first) = drafted_answering([answer.to_string()]).await;
+
+    let saved = refined(&provider, &first, "Put the JSON work first; say retire.").await;
+
+    assert_eq!(saved.breakdown.ids(), ["ITEM-002", "ITEM-001"]);
+    assert_eq!(saved.breakdown.items[1].title, "Retire the CSV export");
+    provider.model.assert_exhausted();
+}
+
+// An item left unaccounted for, an id given twice, an id the breakdown
+// does not hold, an id moved to work sharing none of its changes, and an
+// unknown record are findings the model repairs before anything is saved.
+#[tokio::test]
+async fn refine_corrected() {
+    let mut unknown_record = kept(json_item(), "ITEM-002");
+    unknown_record["records"] = json!(["REQ-002", "ADR-001", "REQ-009"]);
+    let rejected = json!({
+        "items": [unknown_record, kept(csv_item(), "ITEM-002")],
+        "flagged": [{ "id": "ITEM-009", "reason": "No longer needed" }],
+    });
+    let (provider, first) = drafted_answering([rejected.to_string(), merge_answer()]).await;
+
+    let saved = refined(&provider, &first, COMBINE).await;
+
+    let exchanges = provider.model.exchanges();
+    let correction = exchanges[1].outcome.as_ref().expect_err("the first answer is rejected");
+    for finding in [
+        "`ITEM-001` is not accounted for",
+        "`ITEM-002` is given 2 times",
+        "flagged item 1 gives `ITEM-009`, which the breakdown does not hold",
+        "item 2 keeps `ITEM-002` but names none of the changes it named before",
+        "item 1 names `REQ-009`",
+    ] {
+        assert!(correction.contains(finding), "`{finding}` in {correction}");
+    }
+    assert_eq!(saved.breakdown.ids(), ["ITEM-002", "ITEM-001"]);
+    provider.model.assert_exhausted();
+}
+
+// Answers that never pass the checks save nothing, and the head stands.
+#[tokio::test]
+async fn refine_refused_answers() {
+    let unaccounted = json!({ "items": [kept(json_item(), "ITEM-002")] });
+    let (provider, first) = drafted_answering([unaccounted.to_string()]).await;
+
+    refine_refused(&provider, &first, 1, "exhausted").await;
+
+    assert_eq!(provider.storage.state(&head_key()).await, Some(head_record(&first)));
+    provider.model.assert_exhausted();
+}
+
+// A revision that is not the head, a lineage with no head, a head drafted
+// for another proposal, and blank feedback are refused before the model
+// is asked.
+#[tokio::test]
+async fn refine_stale() {
+    let (provider, first) = drafted_answering(Vec::<String>::new()).await;
+    let refusal = refine_refused(&provider, UNSAVED, 5, "conflict").await;
+    refusal.assert_mentions(&format!("is revision `{first}`"));
+    let resp = drive(&provider, refine_of(&first, "  ")).await;
+    parse_refusal(&resp, 1, "bad_request");
+
+    let replacement =
+        stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, EMPTY_DESIGN).await;
+    let refusal = refine_refused(&provider, &first, 1, "proposal-stale").await;
+    refusal.assert_mentions(&format!("proposal `{replacement}`"));
+    provider.model.assert_exhausted();
+
+    let (provider, _) = staged_order_export().await;
+    refine_refused(&provider, UNSAVED, 2, "not_found").await;
+    roadmap_untouched(&provider).await;
+}
+
+// Another draft moving the head while the model answers keeps its head,
+// and the refinement's revision is not left behind.
+#[tokio::test]
+async fn refine_head_moved() {
+    let (provider, first) = drafted_answering([merge_answer()]).await;
+    provider.faults.after_read(&head_key(), head_record(UNSAVED));
+
+    let resp = run(&provider, refine_of(&first, COMBINE)).await;
+
+    parse_refusal(&resp, 5, "conflict").assert_mentions(&format!("revision `{UNSAVED}`"));
+    assert_eq!(provider.storage.state(&head_key()).await, Some(head_record(UNSAVED)));
+    assert_eq!(provider.storage.list_objects(CONTAINER).await.len(), 1, "only the draft stands");
+    provider.model.assert_exhausted();
+}
+
+// A later `specify` claiming the target while the model answers leaves
+// the refinement nothing to stand on, and the head stands.
+#[tokio::test]
+async fn refine_superseded() {
+    let (provider, first) = drafted_answering([merge_answer()]).await;
+    provider.faults.after_read(&slot(TARGET), drafting(2));
+
+    let resp = run(&provider, refine_of(&first, COMBINE)).await;
+
+    parse_refusal(&resp, 2, "nothing-staged");
+    assert_eq!(provider.storage.state(&head_key()).await, Some(head_record(&first)));
+    assert_eq!(provider.storage.list_objects(CONTAINER).await.len(), 1, "only the draft stands");
+    provider.model.assert_exhausted();
+}
+
+// Feedback that would change an obligation, or that the records cannot
+// ground, comes back as a question; nothing is saved.
+#[tokio::test]
+async fn obligation_feedback() {
+    for ask in ["specify", "clarify"] {
+        let text = "Keeping the CSV export changes REQ-001, which the proposal retires.";
+        let answer = json!({ "question": { "ask": ask, "text": text } });
+        let (provider, first) = drafted_answering([answer.to_string()]).await;
+
+        let resp = drive(&provider, refine_of(&first, "Keep the CSV export after all.")).await;
+
+        assert_eq!(resp.exit, 0, "{}", String::from_utf8_lossy(&resp.stderr));
+        let RefinedView::Asked { revision, question } =
+            serde_json::from_slice(&resp.stdout).expect("the refined view")
+        else {
+            panic!("a question: {}", String::from_utf8_lossy(&resp.stdout));
+        };
+        assert_eq!(
+            (revision.as_str(), question.ask.as_str(), question.text.as_str()),
+            (first.as_str(), ask, text)
+        );
+        assert!(staged(&provider.storage, TARGET).await.is_some(), "the proposal stands");
+        provider.model.assert_exhausted();
+    }
 }
 
 // --- pinning ---

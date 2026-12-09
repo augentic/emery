@@ -4,7 +4,8 @@
 //! proposal adds, changes, or retires, and each one it keeps unchanged. The
 //! [`BreakdownBrief`] asks the model to group that change list into
 //! outcomes. The engine checks each item's references, allocates its id, and
-//! derives which changes no item covers.
+//! derives which changes no item covers. A refinement
+//! ([`refine`](super::refine)) builds its revision from the same parts.
 
 use std::collections::BTreeSet;
 use std::fmt::{self, Display, Formatter};
@@ -22,7 +23,7 @@ use crate::revision::ItemId;
 
 // The stored shape of a breakdown revision. A change to it moves this
 // stamp, and a revision under another is refused on load.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 // What a proposal does to a record a breakdown item names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::Display)]
@@ -64,7 +65,9 @@ pub struct Reference {
 }
 
 // One outcome of a breakdown: what to deliver, when it is done, and the
-// records it answers to.
+// records it answers to. A flagged item no longer stands as work of its
+// own; it keeps its id and content for the operator to reconcile, and
+// covers no change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Item {
@@ -73,6 +76,27 @@ pub struct Item {
     outcome: String,
     done_when: Vec<String>,
     records: Vec<Reference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    flagged: Option<String>,
+}
+
+impl Item {
+    pub const fn id(&self) -> ItemId {
+        self.id
+    }
+
+    // The ids of the records the item adds, changes, or retires.
+    pub fn changes(&self) -> impl Iterator<Item = &str> {
+        self.records
+            .iter()
+            .filter(|reference| reference.effect.is_change())
+            .map(|reference| reference.id.as_str())
+    }
+
+    pub fn flagged(mut self, reason: String) -> Self {
+        self.flagged = Some(reason);
+        self
+    }
 }
 
 // A breakdown of one pinned proposal for one roadmap lineage of its
@@ -105,8 +129,18 @@ impl Accepted {
             outcome: self.outcome,
             done_when: self.done_when,
             records: self.records,
+            flagged: None,
         }
     }
+}
+
+// One item of a breakdown being built: new work the engine numbers, an
+// item of the parent kept under its id, or a parent's item as it stood,
+// flagged.
+pub enum Entry {
+    New(Accepted),
+    Kept(ItemId, Accepted),
+    Flagged(Item),
 }
 
 /// The changes of a pinned proposal its breakdown's items name, and those none does.
@@ -134,19 +168,24 @@ impl Coverage {
 }
 
 impl Breakdown {
-    // The breakdown the `accepted` items make of `pinned`, each numbered
-    // above every item `parent` held so no id names two outcomes.
+    // The breakdown the `entries` make of `pinned`, in their order. New
+    // work is numbered above every item `parent` held, so no id names two
+    // outcomes.
     pub fn new(
-        pinned: &Pinned, lineage: &str, parent: Option<&Stored>, accepted: Vec<Accepted>,
+        pinned: &Pinned, lineage: &str, parent: Option<&Stored>, entries: Vec<Entry>,
     ) -> Result<Self, Error> {
-        let used =
-            parent.into_iter().flat_map(|prior| prior.breakdown.items.iter().map(|item| item.id));
+        let used = parent.into_iter().flat_map(|prior| prior.breakdown.items.iter().map(Item::id));
         let mut free = ItemId::free_after(used);
-        let items = accepted
+        let items = entries
             .into_iter()
-            .map(|accepted| {
-                let id = free.next().ok_or_else(|| server_error!("the item ids are exhausted"))?;
-                Ok(accepted.numbered(id))
+            .map(|entry| match entry {
+                Entry::New(accepted) => {
+                    let id =
+                        free.next().ok_or_else(|| server_error!("the item ids are exhausted"))?;
+                    Ok(accepted.numbered(id))
+                }
+                Entry::Kept(id, accepted) => Ok(accepted.numbered(id)),
+                Entry::Flagged(item) => Ok(item),
             })
             .collect::<Result<_, Error>>()?;
         Ok(Self {
@@ -164,13 +203,24 @@ impl Breakdown {
         self.pin.target().name == target && self.lineage == lineage
     }
 
+    pub const fn pin(&self) -> &Pin {
+        &self.pin
+    }
+
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    pub fn item(&self, id: ItemId) -> Option<&Item> {
+        self.items.iter().find(|item| item.id == id)
+    }
+
     pub fn coverage(&self) -> Coverage {
         let named: BTreeSet<&str> = self
             .items
             .iter()
-            .flat_map(|item| &item.records)
-            .filter(|reference| reference.effect.is_change())
-            .map(|reference| reference.id.as_str())
+            .filter(|item| item.flagged.is_none())
+            .flat_map(Item::changes)
             .collect();
         let (covered, uncovered) =
             self.changes.0.iter().cloned().partition(|change| named.contains(change.id.as_str()));
@@ -213,7 +263,7 @@ struct Fact<'a> {
 // Every record a breakdown of a pinned proposal may name: the change list
 // first, in its order, then each record the proposal keeps unchanged,
 // requirements before decisions.
-struct Ledger<'a> {
+pub struct Ledger<'a> {
     facts: Vec<Fact<'a>>,
 }
 
@@ -233,7 +283,7 @@ impl<'a> Record<'a> {
 }
 
 impl<'a> Ledger<'a> {
-    fn of(pinned: &'a Pinned) -> Self {
+    pub fn of(pinned: &'a Pinned) -> Self {
         let (base, proposed) = (&pinned.base, &pinned.proposed);
         let summary = pinned.summary();
         let edited = summary.0.iter().map(|change| Fact {
@@ -265,6 +315,98 @@ impl<'a> Ledger<'a> {
     fn kept(&self) -> impl Iterator<Item = &Fact<'a>> {
         self.facts.iter().filter(|fact| !fact.effect.is_change())
     }
+
+    pub fn ids(&self) -> Vec<&str> {
+        self.facts.iter().map(|fact| fact.id.as_str()).collect()
+    }
+
+    // Records `draft`'s findings under `label`, and returns the ids of the
+    // changes it names.
+    pub fn check<'d>(
+        &self, draft: &'d ItemDraft, label: &str, review: &mut Review,
+    ) -> BTreeSet<&'d str> {
+        review.line(&draft.title, format_args!("{label} `title`"));
+        review.paragraph(&draft.outcome, format_args!("{label} `outcome`"));
+        if draft.done_when.is_empty() {
+            review.note(format_args!("{label} states no `done_when` condition"));
+        }
+        for condition in &draft.done_when {
+            review.line(condition, format_args!("{label} `done_when`"));
+        }
+
+        let mut named = BTreeSet::new();
+        let mut changes = BTreeSet::new();
+        for record in &draft.records {
+            match self.effect(record) {
+                None => review.note(format_args!(
+                    "{label} names `{record}`, which the proposed pair does not state and the \
+                     proposal does not retire"
+                )),
+                Some(_) if !named.insert(record) => {
+                    review.note(format_args!("{label} names `{record}` twice"));
+                }
+                Some(effect) if effect.is_change() => {
+                    changes.insert(record.as_str());
+                }
+                Some(_) => {}
+            }
+        }
+        if changes.is_empty() {
+            review.note(format_args!(
+                "{label} names no record the proposal adds, changes, or retires; an unchanged \
+                 record constrains an item but is no work of its own"
+            ));
+        }
+        changes
+    }
+
+    // The item `draft` states, once `check` found nothing. Any id it
+    // gives is the caller's to read first.
+    pub fn accept(&self, draft: ItemDraft) -> Result<Accepted, Error> {
+        let records = draft
+            .records
+            .into_iter()
+            .map(|id| {
+                let effect = self
+                    .effect(&id)
+                    .ok_or_else(|| server_error!("an accepted item names unknown record `{id}`"))?;
+                Ok(Reference { id, effect })
+            })
+            .collect::<Result<_, Error>>()?;
+        Ok(Accepted {
+            title: draft.title.trim().to_owned(),
+            outcome: draft.outcome.trim().to_owned(),
+            done_when: draft.done_when.iter().map(|line| line.trim().to_owned()).collect(),
+            records,
+        })
+    }
+}
+
+// The changes, each as both sides state it, then the unchanged records.
+impl Display for Ledger<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("## Changes\n")?;
+        for fact in self.changes() {
+            write!(f, "\n- {} ({})", fact.id, fact.effect)?;
+            match (fact.old, fact.new) {
+                (Some(old), Some(new)) => write!(f, "\n  - before: {old}\n  - after: {new}")?,
+                (Some(old), None) => write!(f, "\n  - as the base states it: {old}")?,
+                (None, Some(new)) => write!(f, "\n  - as proposed: {new}")?,
+                (None, None) => {}
+            }
+        }
+        f.write_str("\n\n## Unchanged records\n")?;
+        let mut kept = self.kept().peekable();
+        if kept.peek().is_none() {
+            f.write_str("\n(none)")?;
+        }
+        for fact in kept {
+            if let Some(record) = fact.new {
+                write!(f, "\n- {}: {record}", fact.id)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 // The typed question for a first breakdown of a pinned proposal.
@@ -282,19 +424,20 @@ impl<'a> BreakdownBrief<'a> {
 
 impl Brief for BreakdownBrief<'_> {
     type Answer = BreakdownAnswer;
-    type Output = Vec<Accepted>;
+    type Output = Vec<Entry>;
 
     const NAME: &'static str = "breakdown-draft";
     const PROSE: &'static [&'static str] = &["breakdown.md"];
 
     fn tighten(&self, schema: &mut Value) -> Result<(), Error> {
         Self::at(schema, "/properties/items")?.insert("minItems".to_owned(), json!(1));
-        let ids: Vec<&str> = self.ledger.facts.iter().map(|fact| fact.id.as_str()).collect();
         let records = Self::at(schema, "/$defs/ItemDraft/properties/records")?;
         records.insert("minItems".to_owned(), json!(1));
-        records.insert("items".to_owned(), json!({ "enum": ids }));
+        records.insert("items".to_owned(), json!({ "enum": self.ledger.ids() }));
         Self::at(schema, "/$defs/ItemDraft/properties/done_when")?
             .insert("minItems".to_owned(), json!(1));
+        // a first draft keeps no item, so it is asked for none
+        Self::at(schema, "/$defs/ItemDraft/properties")?.remove("id");
         Ok(())
     }
 
@@ -304,88 +447,21 @@ impl Brief for BreakdownBrief<'_> {
         }
         for (number, item) in (1..).zip(&answer.items) {
             let label = format!("item {number}");
-            review.line(&item.title, format_args!("{label} `title`"));
-            review.paragraph(&item.outcome, format_args!("{label} `outcome`"));
-            if item.done_when.is_empty() {
-                review.note(format_args!("{label} states no `done_when` condition"));
+            if let Some(id) = &item.id {
+                review.note(format_args!("{label} gives the id `{id}`; the engine numbers items"));
             }
-            for condition in &item.done_when {
-                review.line(condition, format_args!("{label} `done_when`"));
-            }
-
-            let mut named = BTreeSet::new();
-            let mut changes = 0;
-            for record in &item.records {
-                match self.ledger.effect(record) {
-                    None => review.note(format_args!(
-                        "{label} names `{record}`, which the proposed pair does not state and \
-                         the proposal does not retire"
-                    )),
-                    Some(_) if !named.insert(record) => {
-                        review.note(format_args!("{label} names `{record}` twice"));
-                    }
-                    Some(effect) if effect.is_change() => changes += 1,
-                    Some(_) => {}
-                }
-            }
-            if changes == 0 {
-                review.note(format_args!(
-                    "{label} names no record the proposal adds, changes, or retires; an \
-                     unchanged record constrains an item but is no work of its own"
-                ));
-            }
+            self.ledger.check(item, &label, review);
         }
     }
 
-    fn into_output(self, answer: BreakdownAnswer) -> Result<Vec<Accepted>, Error> {
-        answer
-            .items
-            .into_iter()
-            .map(|draft| {
-                let records = draft
-                    .records
-                    .into_iter()
-                    .map(|id| {
-                        let effect = self.ledger.effect(&id).ok_or_else(|| {
-                            server_error!("an accepted item names unknown record `{id}`")
-                        })?;
-                        Ok(Reference { id, effect })
-                    })
-                    .collect::<Result<_, Error>>()?;
-                Ok(Accepted {
-                    title: draft.title.trim().to_owned(),
-                    outcome: draft.outcome.trim().to_owned(),
-                    done_when: draft.done_when.iter().map(|line| line.trim().to_owned()).collect(),
-                    records,
-                })
-            })
-            .collect()
+    fn into_output(self, answer: BreakdownAnswer) -> Result<Vec<Entry>, Error> {
+        answer.items.into_iter().map(|item| self.ledger.accept(item).map(Entry::New)).collect()
     }
 }
 
 impl Display for BreakdownBrief<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str("## Changes\n")?;
-        for fact in self.ledger.changes() {
-            write!(f, "\n- {} ({})", fact.id, fact.effect)?;
-            match (fact.old, fact.new) {
-                (Some(old), Some(new)) => write!(f, "\n  - before: {old}\n  - after: {new}")?,
-                (Some(old), None) => write!(f, "\n  - as the base states it: {old}")?,
-                (None, Some(new)) => write!(f, "\n  - as proposed: {new}")?,
-                (None, None) => {}
-            }
-        }
-        f.write_str("\n\n## Unchanged records\n")?;
-        let mut kept = self.ledger.kept().peekable();
-        if kept.peek().is_none() {
-            f.write_str("\n(none)")?;
-        }
-        for fact in kept {
-            if let Some(record) = fact.new {
-                write!(f, "\n- {}: {record}", fact.id)?;
-            }
-        }
-        Ok(())
+        self.ledger.fmt(f)
     }
 }
 
@@ -397,9 +473,12 @@ pub struct BreakdownAnswer {
     items: Vec<ItemDraft>,
 }
 
+// One item as the model states it, in a first draft or a refinement.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ItemDraft {
+    /// The breakdown's item this one keeps, `ITEM-NNN`; absent for new work.
+    pub id: Option<String>,
     /// A one-line title naming the outcome.
     title: String,
     /// What the item delivers, as a paragraph.

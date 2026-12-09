@@ -5,7 +5,8 @@
 //! id a digest of those bytes. Each lineage of a target has one head, keyed
 //! `<HEAD_KEY>.<target>.<lineage>`, naming the revision that stands for it.
 //!
-//! - [`Head::read`] reads the head a draft will replace.
+//! - [`Head::read`] reads the head a draft will replace, and [`Head::require`]
+//!   holds a refinement to the revision it was asked to refine.
 //! - [`Head::install`] saves a revision, then moves the head to it by a
 //!   conditional write over the head as read, so a draft another one
 //!   overtook installs nothing.
@@ -164,6 +165,31 @@ impl Head {
     // The revision the head names, if any.
     pub const fn standing(&self) -> Option<&Stored> {
         self.standing.as_ref()
+    }
+
+    // The revision the head names, required to be `expected`.
+    //
+    // # Errors
+    //
+    // - A bad request when `expected` is not a revision id.
+    // - Not found when the lineage has no head.
+    // - A `conflict` when the head names another revision.
+    pub fn require(&self, expected: &str) -> Result<&Stored, Error> {
+        if !is_revision_id(expected) {
+            return Err(bad_request!("`{expected}` is not a breakdown revision id"));
+        }
+        let (target, lineage) = (&self.target, &self.lineage);
+        let standing = self.standing.as_ref().ok_or_else(|| {
+            not_found!("no breakdown is saved for target `{target}`, lineage `{lineage}`")
+        })?;
+        if standing.id != expected {
+            return Err(conflict!(
+                "the breakdown head of target `{target}`, lineage `{lineage}`, is revision `{}`, \
+                 not revision `{expected}`; refine the revision that stands",
+                standing.id
+            ));
+        }
+        Ok(standing)
     }
 
     // Saves `breakdown` and moves the head to it.
