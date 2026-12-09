@@ -2484,14 +2484,23 @@ async fn binding_table_literal_nbsp() {
     converting_pattern(name, name).await;
 }
 
+#[tokio::test]
+async fn binding_table_attributes_bom() {
+    converting_attributes("bom.csv", "*.csv", "\u{feff}").await;
+}
+
 async fn converting_pattern(name: &str, pattern: &str) {
+    converting_attributes(name, pattern, "").await;
+}
+
+async fn converting_attributes(name: &str, pattern: &str, prefix: &str) {
     use test_programs::script::{MOUNT, STATE};
 
     let (roots, backends, _, upstream, _, _) = zoned().await;
     let path = format!("delivery/{name}");
     fs::write(upstream.join(&path), ZONES_A).expect("the postcode table");
     roots.git.committed(&upstream, &path, "publish the table");
-    fs::write(upstream.join(".gitattributes"), format!("{pattern} text eol=crlf\n"))
+    fs::write(upstream.join(".gitattributes"), format!("{prefix}{pattern} text eol=crlf\n"))
         .expect("the attributes");
     roots.git.committed(&upstream, ".gitattributes", "convert the table on checkout");
     let object = format!("HEAD:{path}");

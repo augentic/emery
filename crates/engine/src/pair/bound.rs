@@ -80,6 +80,8 @@ pub fn unconverted(checkout: &str, path: &str) -> Result<(), String> {
         };
         let mut text = String::new();
         file.read_to_string(&mut text).map_err(unreadable)?;
+        // Git drops a UTF-8 byte-order mark before the first line.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         for (number, line) in (1..).zip(text.lines()) {
             let mut fields = line.split([' ', '\t', '\r', '\n']).filter(|field| !field.is_empty());
             let Some(pattern) = fields.next().filter(|p| !p.starts_with('#')) else { continue };
