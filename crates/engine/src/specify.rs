@@ -543,7 +543,8 @@ impl SourceRepository {
         let userinfo = url.split_once("://").and_then(|(scheme, rest)| {
             let authority = rest.split('/').next()?;
             let (user, _) = authority.rsplit_once('@')?;
-            Some(!scheme.eq_ignore_ascii_case("ssh") || user.contains(':'))
+            let ssh = ["ssh", "git+ssh", "ssh+git"].iter().any(|s| scheme.eq_ignore_ascii_case(s));
+            Some(!ssh || user.contains(':'))
         });
         if userinfo == Some(true)
             || url.contains(['?', '#', '`', '\\'])

@@ -199,6 +199,7 @@ async fn binding_repository_identity() {
     for address in [
         "https://example.invalid/repo?private-parameter",
         "https://private-user@example.invalid/repo",
+        "git+ssh://git:private-password@example.invalid/repo",
     ] {
         let config = provider.write_project("repo.toml", format!(
             "[[source]]\nname = \"docs\"\nadapter = \"{}\"\nrepository = \"{address}\"\nrevision = \"main\"\n{TARGET_TABLE}", reference("docs")));
@@ -206,6 +207,19 @@ async fn binding_repository_identity() {
             fail(&provider, &["emery", "specify", "--config", &config], 1, "bad_request").await;
         assert_message(&failure, "repository identity without credentials");
         assert!(!failure.to_string().contains("private-"), "the disputed address is never echoed");
+    }
+}
+
+#[tokio::test]
+async fn repository_ssh_aliases() {
+    for scheme in ["ssh", "git+ssh", "ssh+git"] {
+        let provider = Provider::answering([GREETING_DRAFT]);
+        let address = format!("{scheme}://git@example.invalid/repo");
+        let config = provider.write_project("repo.toml", format!(
+            "[[source]]\nname = \"docs\"\nadapter = \"{}\"\nrepository = \"{address}\"\nrevision = \"main\"\n{TARGET_TABLE}", reference("docs")));
+        let response = cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
+        assert!(String::from_utf8_lossy(&response.stdout).contains(&address));
+        provider.model.assert_exhausted();
     }
 }
 
