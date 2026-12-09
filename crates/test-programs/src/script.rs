@@ -33,6 +33,40 @@ pub const FAILURES_DIR: &str = "failures";
 pub const VERIFIES_DIR: &str = "verifies";
 /// Directory guests mark so parallel barriers can rendezvous.
 pub const ARRIVED: &str = "arrived";
+/// Relative path of the zone target's script beneath [`MOUNT`]; absent builds the bound table as it stands.
+pub const ZONES: &str = "zones.json";
+/// The file the zone target builds its lookup into, at the workspace root.
+pub const LOOKUP: &str = "zones.json";
+
+/// What the zone target builds in place of the bound table, staged under [`ZONES`].
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct ZoneScript {
+    /// Zones the build answers in place of the bound table's, by postcode.
+    #[serde(default)]
+    pub overrides: BTreeMap<String, String>,
+    /// Replace the target's table as well as its lookup, to challenge the verification oracle.
+    #[serde(default)]
+    pub replace_table: bool,
+}
+
+/// Returns the data a record's text states in its inline bound-data block, `None` where it states none.
+#[must_use]
+pub fn bound_data(text: &str) -> Option<&str> {
+    match emery_adapter::bound::Bound::split(text) {
+        Ok((_, Some(emery_adapter::bound::Bound::Inline { data, .. }))) => Some(data),
+        _ => None,
+    }
+}
+
+/// Returns the zone each postcode of a `postcode,zone` table names, its header row passed over.
+#[must_use]
+pub fn zone_rows(data: &str) -> BTreeMap<String, String> {
+    data.lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(','))
+        .map(|(postcode, zone)| (postcode.trim().to_owned(), zone.trim().to_owned()))
+        .collect()
+}
 
 /// Maps a source identifier onto a filesystem-safe path component.
 #[must_use]

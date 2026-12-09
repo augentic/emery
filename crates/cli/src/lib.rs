@@ -200,8 +200,9 @@ const SPECIFY_DESC: &str = "Propose the next spec.json and design.json for a tar
     its id, a new one takes an id the target never held, and a `retire` withdraws the \
     requirement it matches or the decision its statement names (`ADR-NNN`). Silence \
     retires nothing, except under a behaviour source with `scope = \"whole\"`. Sources \
-    tied at the top rank that disagree, a claim that could revise two records, or a \
-    scenario no source evidences refuse the run (`proposal-unresolved`), naming each; a \
+    tied at the top rank that disagree, a claim that could revise two records, a \
+    scenario no source evidences, or a winning claim's bound data no record can state \
+    refuse the run (`proposal-unresolved`), naming each; a \
     withdrawal matching nothing is `retire-unmatched`. Otherwise both documents are staged \
     whole for the target, outside its repository, for `emery show amendment` to review. A \
     run that changes nothing stages nothing.";
@@ -416,7 +417,7 @@ impl Invoked {
                 "a later `emery specify` for this target claimed it while this run drafted; review what that run staged with `emery show amendment`, or run `emery specify` again once it finishes"
             }
             "proposal-unresolved" => {
-                "correct the named sources, or change a source's `rank` in `emery.toml`, then re-run `emery specify` with the same configuration"
+                "correct the named sources or change a source's `rank` in `emery.toml`; for a large bound file, supply the identical file at the same path in the target base, then re-run `emery specify`"
             }
             "retire-unmatched" => {
                 "compare the claim against `emery show spec` and `emery show design`, then remove or reword the withdrawal"

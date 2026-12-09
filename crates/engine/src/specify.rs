@@ -9,6 +9,7 @@
 
 mod basis;
 mod decisions;
+mod facts;
 mod reconcile;
 mod sections;
 mod shape;
@@ -31,6 +32,9 @@ pub(crate) use self::basis::GroupingBrief;
 #[cfg(test)]
 pub(crate) use self::decisions::DecisionBrief;
 use self::decisions::{Intents, Listed};
+pub use self::facts::BOUND_BYTES;
+pub(crate) use self::facts::Fact;
+use self::facts::{Origin, Pinned, TargetBase};
 use self::reconcile::{ChangeSet, Class};
 pub use self::spec::SPEC_CHUNK;
 pub(crate) use self::spec::SpecBrief;
@@ -100,8 +104,10 @@ use crate::{Rank, preopen_path, vcs};
 ///   - a `retire` matching no standing requirement or decision, with code
 ///     `retire-unmatched`;
 ///   - sources tied at the top rank that disagree, a claim that could revise
-///     or withdraw two standing records, or a scenario no claim evidences an
-///     outcome for, each named, with code `proposal-unresolved`;
+///     or withdraw two standing records, a scenario no claim evidences an
+///     outcome for, or a winning claim binding data no record can state
+///     (unreadable, empty, or over [`BOUND_BYTES`] without a matching target file), each named, with code
+///     `proposal-unresolved`;
 ///   - a target whose name is not kebab-case;
 ///   - a malformed or repeated source name, or one named `baseline`;
 ///   - a workspace path outside the project, or outside the repository a
@@ -160,7 +166,19 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
     } = Bound::extract_all(&bound, adapters).await?;
     let empty = Pair::empty();
     let base = held.unwrap_or(&empty);
-    let Drafted { pair, mut citations } = draft(base, held.is_none(), &extracts, used).await?;
+
+    // the proposal, held to the target base its references name, which is
+    // removed whether or not drafting succeeds
+    let target_base = TargetBase::open(&repo, current.commit.as_deref(), base, &extracts).await?;
+    let drafted = async {
+        let drafted = draft(base, held.is_none(), &extracts, used, target_base.root()).await?;
+        target_base.check(&drafted.pair)?;
+        Ok::<_, Error>(drafted)
+    }
+    .await;
+    let closed = target_base.close().await;
+    let Drafted { pair, mut citations } = drafted?;
+    closed?;
 
     // a citation explains a record the proposal changes, and no other: a
     // redraft can reproduce its base
@@ -191,17 +209,18 @@ struct Drafted {
 }
 
 // Drafts the pair `extracts` propose over `base`, `used` holding the
-// highest ids the target's history held. The scenario and decision turns
-// run together; a refusal names everything unresolved at once.
+// highest ids the target's history held and `target` the checkout of the
+// target base a reference must find its file in. The scenario and decision
+// turns run together; a refusal names everything unresolved at once.
 async fn draft(
-    base: &Pair, bootstrap: bool, extracts: &[Extract], used: Used,
+    base: &Pair, bootstrap: bool, extracts: &[Extract], used: Used, target: Option<&str>,
 ) -> Result<Drafted, Error> {
     let mut intents = Intents::of(extracts, &base.design)?;
 
     // the requirements, each claim matched to what it lands on
     let grouping = GroupingBrief::new(extracts, (!bootstrap).then_some(&base.spec))?;
     let bases = grouping.derive().await?;
-    let mut change_set = ChangeSet::derive(&base.spec, bases, used.requirement)?;
+    let mut change_set = ChangeSet::derive(&base.spec, bases, used.requirement, target)?;
     change_set.retire_by_scope(extracts);
     let ChangeSet {
         changes,
@@ -241,6 +260,7 @@ async fn draft(
         edits,
         &retired,
         used.decision,
+        target,
         &mut citations,
         &mut unresolved,
     )?;
@@ -332,13 +352,13 @@ impl Proposed {
                             ));
                         }
                     }
-                    let statement = basis.statement().ok_or_else(|| {
+                    let statement = basis.stated().ok_or_else(|| {
                         server_error!("requirement {} was drafted with no statement", change.id)
                     })?;
                     proposed.requirements.push(Requirement {
                         id: change.id,
                         subject: basis.subject.to_owned(),
-                        statement: statement.to_owned(),
+                        statement,
                         trigger: basis.trigger.clone(),
                         scenarios,
                     });
@@ -432,26 +452,37 @@ impl SourceConfig {
         if !is_kebab(&name) {
             return Err(bad_request!("source `{name}` is not a kebab-case name"));
         }
+        if let Some(repository) = &repository {
+            repository.check_identity(&name)?;
+        }
 
         // spell a lent root beneath the `.` mount: the project root or the
-        // source's working copy itself, or `<root>/<path>`
+        // source's working copy itself, or `<root>/<path>`, and the lend's
+        // path within the project or the repository
+        let mut within = String::new();
         let content = match (content, &repository) {
             (SourceContent::Workspace(relative), None) => {
                 let relative = preopen_path(&relative)?.display().to_string();
-                let root = if relative == "." { relative } else { format!("./{relative}") };
+                let root = if relative == "." {
+                    relative
+                } else {
+                    within.clone_from(&relative);
+                    format!("./{relative}")
+                };
                 SourceContent::Workspace(root)
             }
             (SourceContent::Workspace(relative), Some(_)) => {
-                let Ok(within) = preopen_path(&relative) else {
+                let Ok(within_repository) = preopen_path(&relative) else {
                     return Err(bad_request!(
                         "source `{name}`: path `{relative}` must lie within the repository"
                     ));
                 };
                 let checkout = vcs::source_checkout(&name);
-                let root = if within == Path::new(".") {
+                let root = if within_repository == Path::new(".") {
                     checkout
                 } else {
-                    format!("{checkout}/{}", within.display())
+                    within = within_repository.display().to_string();
+                    format!("{checkout}/{within}")
                 };
                 SourceContent::Workspace(root)
             }
@@ -470,6 +501,7 @@ impl SourceConfig {
             repository,
             rank,
             scope,
+            within,
             input: SourceInput { name, content },
         })
     }
@@ -501,6 +533,28 @@ pub struct SourceRepository {
     pub url: String,
     /// The label, tag, or commit the source is read at, resolved each run.
     pub revision: String,
+}
+
+impl SourceRepository {
+    // The locator becomes part of the target's specification, not just an
+    // address the VCS capability dials. Credentials belong to the host.
+    fn check_identity(&self, source: &str) -> Result<(), Error> {
+        let url = self.url.trim();
+        let userinfo = url.split_once("://").and_then(|(scheme, rest)| {
+            let authority = rest.split('/').next()?;
+            let (user, _) = authority.rsplit_once('@')?;
+            Some(!scheme.eq_ignore_ascii_case("ssh") || user.contains(':'))
+        });
+        if userinfo == Some(true)
+            || url.contains(['?', '#', '`', '\\'])
+            || url.chars().any(char::is_control)
+        {
+            return Err(bad_request!(
+                "source `{source}` needs a repository identity without credentials, query, fragment, or markup"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// What a successful [`specify`] proposed.
@@ -550,6 +604,8 @@ pub(crate) struct Bound {
     repository: Option<SourceRepository>,
     rank: Option<Rank>,
     scope: Scope,
+    // The lend's path within the project or the repository, empty at its root.
+    within: String,
     input: SourceInput,
 }
 
@@ -587,9 +643,24 @@ impl Bound {
         let extracted =
             future::try_join_all(bound.iter().map(|source| source.extract(&loaded))).await;
         let removed = checkouts.remove().await;
+        let mut extracts = extracted?;
+        let repositories = removed?;
+        for (source, extract) in bound.iter().zip(&mut extracts) {
+            let pinned = repositories.iter().find(|r| r.source == extract.source).map(|r| Pinned {
+                url: &r.repository,
+                commit: &r.commit,
+            });
+            let origin = Origin {
+                source: source.name(),
+                content: &source.input.content,
+                within: &source.within,
+                pinned,
+            };
+            extract.facts = origin.capture(&extract.evidence).await?;
+        }
         Ok(Extracted {
-            extracts: extracted?,
-            repositories: removed?,
+            extracts,
+            repositories,
         })
     }
 
@@ -622,13 +693,13 @@ impl Bound {
             stems = shape::stems(&evidence),
             "extracted"
         );
-
         Ok(Extract {
             source: source.clone(),
             kind,
             rank,
             scope: self.scope,
             evidence,
+            facts: BTreeMap::new(),
         })
     }
 }
@@ -649,6 +720,9 @@ pub(crate) struct Extract {
     pub(crate) rank: Rank,
     pub(crate) scope: Scope,
     pub(crate) evidence: Evidence,
+    // What a record holds of the data each binding claim binds, by the
+    // claim's index in `evidence`.
+    pub(crate) facts: BTreeMap<usize, Fact>,
 }
 
 // The working copies the repository sources are read in, one per source,

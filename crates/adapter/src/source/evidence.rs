@@ -180,6 +180,8 @@ impl Evidence {
     /// Findings come in claim order and name the claim by its index. An empty
     /// result means the document passes the claim gate: every id is in the
     /// grammar, every required extra is present, no refused extra is carried,
+    /// a [`Claim::BINDING`] extra is `true` on a `requirement` or `decision`
+    /// carrying a backing and absent elsewhere,
     /// every `path` parses as an [`Anchor`], and every `contract`'s `route`
     /// or `message` extra parses as a [`Trigger`], one of the two apiece.
     ///
@@ -269,6 +271,8 @@ pub struct Claim {
 }
 
 impl Claim {
+    /// The extra a `requirement` or `decision` sets to `true` when its [`backing`](Self::backing) is data the record must hold exactly.
+    pub const BINDING: &'static str = "binding";
     /// The extra a `call` names what it reaches in, as `<package>:<member>`.
     pub const CALLEE: &'static str = "callee";
     /// The extra a `criterion` states its condition in.
@@ -403,6 +407,15 @@ impl Claim {
     #[must_use]
     pub fn extra(&self, key: &str) -> Option<&str> {
         self.extras.get(key)?.as_str()
+    }
+
+    /// Returns whether the claim binds its backing: its [`BINDING`](Self::BINDING) extra is `true`.
+    ///
+    /// A bound backing is data the requirement or decision the claim lands on
+    /// must hold exactly, rather than evidence beside it.
+    #[must_use]
+    pub fn binds(&self) -> bool {
+        self.extras.get(Self::BINDING) == Some(&serde_json::Value::Bool(true))
     }
 
     /// Returns the `statement` extra as text, with whitespace collapsed.
@@ -595,6 +608,27 @@ impl Claim {
                 findings.push(format!(
                     "- claim {index}: `{kind}` `{label}` carries extra `{key}`, which belongs to \
                      another kind"
+                ));
+            }
+        }
+
+        // the binding rule
+        if let Some(value) = self.extras.get(Self::BINDING) {
+            if !matches!(kind, ClaimKind::Requirement | ClaimKind::Decision) {
+                findings.push(format!(
+                    "- claim {index}: `{kind}` `{label}` carries extra `{}`; only a `requirement` \
+                     or a `decision` binds data",
+                    Self::BINDING
+                ));
+            } else if value != &serde_json::Value::Bool(true) {
+                findings.push(format!(
+                    "- claim {index}: `{kind}` `{label}` sets extra `{}` to {value}; it is `true` \
+                     or absent",
+                    Self::BINDING
+                ));
+            } else if self.backing.is_none() {
+                findings.push(format!(
+                    "- claim {index}: `{kind}` `{label}` binds data but carries no `backing`"
                 ));
             }
         }

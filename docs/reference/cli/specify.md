@@ -71,6 +71,11 @@ The checkout is held to the branch too: a repository whose head holds commits th
 - A `retire` claim withdraws the requirement it matches, or the decision its statement names (`Withdraw ADR-001, …`), which leaves the behaviour standing. A decision whose last requirement retires is retired with it.
 - Silence retires nothing, except under a behaviour source with `scope = "whole"`: an untouched requirement under a stem its requirement claims cover is retired (see [Retire requirements](../../how-to/retire-requirements.md)).
 - `decision` claims revise standing decisions under their IDs or state new ones.
+- A `requirement` or `decision` with `binding: true` makes its `backing` mandatory. The claim's `path` locates the directive; `backing.path` locates the data file or line range. For inline input only, `backing.payload` must match the complete supplied value. An observed `type` or `excerpt`, an ordinary backing, and a losing claim impose no such obligation.
+- Emery compares the highest-ranked claims' data independently of the model. Different bytes at that rank are a conflict; equal bytes from different sources are stated once. Where equal files stand at different paths, the record names the first path the target base holds.
+- UTF-8 text up to 16,384 bytes is included verbatim in a `Bound data (v1):` block with its origin, byte count and SHA-256. Repository data is read in a fresh checkout of the resolved commit. A larger **whole repository file** can be named by a `Bound file (v1):` block if a regular file at the same repository-relative path in the target base matches its length and digest. `show amendment` names the source commit and path; the build and verification read their own target copies, not the source branch. A larger local file or line range has no reference route.
+- The block is the last part of the record's text, after a blank line. A paragraph that opens with the unversioned words `Bound data:` or `Bound file:` is ordinary text.
+- Emery reads a commit's files through a checkout. A repository file that a `.gitattributes` on its path could convert at checkout (`eol=crlf`, `filter`, `ident`, or `working-tree-encoding`) is refused, since its bytes would not be the committed ones. Emery cannot see the host's Git configuration: with `core.autocrlf=true`, `core.eol=crlf`, or a global attributes file that converts it, the recorded bytes can differ from `git show <commit>:<path>`.
 
 Every source ranks above the current documents, whatever its configured rank.
 
@@ -80,9 +85,11 @@ The run is refused and nothing is staged when the sources leave the proposal unr
 
 - sources tied at the top rank that disagree, with their statements, sources, and ranks;
 - a claim that could revise or withdraw two standing records sharing a subject, with their IDs;
-- a scenario whose outcome no source evidences.
+- a scenario whose outcome no source evidences;
+- a winning claim whose data cannot be supplied: for example, a missing or linked file, a payload not confirmed by its source, text that cannot be inlined, a repository file its attributes convert at checkout, or a referenced file absent from the target base, unreadable there, or present there with different bytes;
+- a record whose `Bound data (v1):` or `Bound file (v1):` block is not one Emery writes.
 
-Correct the named sources, or change a source's `rank`, and run `emery specify` again. A withdrawal that matches no standing requirement or decision is `retire-unmatched`.
+Correct the named sources or their ranks. For a large file, supply the identical file at the same path in the target base or select a small relevant range to inline. Then run `emery specify` again. A withdrawal that matches no standing requirement or decision is `retire-unmatched`.
 
 The proposed pair is compared with the base by record ID: each requirement or decision only the proposal holds is an `add`, each both hold differently a `change`, and each only the base holds a `retire`. A record both hold equal is no change, and neither is reordering records. The summary names every operation by ID. A run with no operations stages nothing and says nothing is ready to build; the target's earlier proposal stays cleared.
 
@@ -168,7 +175,7 @@ A new target reads `  base: none, a new target`; a target with no result branch 
 | --- | --- | --- | --- |
 | `specify-source-required` | `1` | No sources passed on the CLI and no `emery.toml` found at the project root. | Pass `<adapter>...` or create `emery.toml`. |
 | `build-target-required` | `1` | No `[target]` table in the file the run read or the project-root `emery.toml`. | Add a `[target]` table to `emery.toml`, or pass `--config <path>` naming one. |
-| `proposal-unresolved` | `1` | The sources leave the proposal unresolved; each item is named. | Correct the named sources, or change a source's `rank` in `emery.toml`, then rerun with the same configuration. |
+| `proposal-unresolved` | `1` | The sources conflict, leave a gap, or require data unavailable to the target. | Correct the named sources or ranks, inline a smaller range, or supply the matching file in the target base. |
 | `retire-unmatched` | `1` | A `retire` withdraws a requirement or decision the target does not hold. | Compare the claim against `emery show spec` and `emery show design`, then reword or drop the withdrawal. |
 | `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
 | `spec-legacy` | `1` | The target holds a grammar 10 revision. | Name a new `[target]` with no `repository` key. |

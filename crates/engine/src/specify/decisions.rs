@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
 
+use emery_adapter::bound::{FILE, INLINE};
 use emery_adapter::source::{Claim, ClaimKind};
 use omnia_sdk::{Error, server_error};
 use schemars::JsonSchema;
@@ -13,12 +14,15 @@ use crate::brief::{Brief, Review};
 use crate::pair::{Decision, Design};
 use crate::revision::{AdrId, Cited, ReqId};
 use crate::specify::Extract;
+use crate::specify::facts::Fact;
 use crate::store::Citations;
 
 #[derive(Clone, Copy)]
 struct Support<'a> {
     extract: &'a Extract,
     claim: &'a Claim,
+    // What the decision holds of the data the claim binds, when it binds any.
+    fact: Option<&'a Fact>,
 }
 
 impl Support<'_> {
@@ -59,8 +63,12 @@ impl<'a> Intents<'a> {
         };
         let mut unmatched = Vec::new();
         for extract in extracts {
-            for claim in &extract.evidence.claims {
-                let support = Support { extract, claim };
+            for (position, claim) in extract.evidence.claims.iter().enumerate() {
+                let support = Support {
+                    extract,
+                    claim,
+                    fact: extract.facts.get(&position),
+                };
                 if claim.kind == ClaimKind::Decision {
                     intents.claims.push(support);
                     continue;
@@ -108,9 +116,13 @@ impl<'a> Intents<'a> {
         })
     }
 
+    // A reference a winning claim binds must find its file in the target
+    // base `target`.
+    #[expect(clippy::too_many_arguments, reason = "the one call drafts the design whole")]
     pub fn assemble(
         self, base: &Design, edits: Vec<DecisionDraft>, retired: &BTreeMap<ReqId, Vec<Cited>>,
-        used: Option<AdrId>, citations: &mut Citations, unresolved: &mut Vec<String>,
+        used: Option<AdrId>, target: Option<&str>, citations: &mut Citations,
+        unresolved: &mut Vec<String>,
     ) -> Result<Design, Error> {
         let mut choices: BTreeMap<AdrId, Vec<Choice<'_>>> = self
             .withdrawals
@@ -167,7 +179,7 @@ impl<'a> Intents<'a> {
             let (mut record, mut sources) = match choices.remove(&id) {
                 None => (standing.cloned(), Vec::new()),
                 Some(candidates) => {
-                    let Some(winner) = Choice::resolve(id, candidates, unresolved) else {
+                    let Some(winner) = Choice::resolve(id, candidates, target, unresolved) else {
                         continue;
                     };
                     let changed = winner.record.as_ref() != standing;
@@ -217,11 +229,13 @@ struct Choice<'a> {
 }
 
 impl Choice<'_> {
-    fn resolve(id: AdrId, choices: Vec<Self>, unresolved: &mut Vec<String>) -> Option<Self> {
+    fn resolve(
+        id: AdrId, choices: Vec<Self>, target: Option<&str>, unresolved: &mut Vec<String>,
+    ) -> Option<Self> {
         let top = choices.iter().flat_map(|c| &c.support).map(|s| s.extract.rank).min()?;
         let mut winners =
             choices.into_iter().filter(|c| c.support.iter().any(|s| s.extract.rank == top));
-        let first = winners.next()?;
+        let mut first = winners.next()?;
         if let Some(other) = winners.next() {
             let reasons: Vec<_> = [first, other]
                 .into_iter()
@@ -235,6 +249,24 @@ impl Choice<'_> {
                 reasons.join(" | ")
             ));
             return None;
+        }
+
+        // a winner binding data no record can hold leaves the decision unresolved
+        let winning = first
+            .support
+            .iter()
+            .filter(|s| s.extract.rank == top)
+            .filter_map(|s| Some((s.extract.source.as_str(), s.fact?)));
+        if let Some(record) = &mut first.record {
+            match Fact::resolve(winning, target) {
+                Ok(Some(data)) => data.append_to(&mut record.decision),
+                Ok(None) => {}
+                Err(reason) => {
+                    unresolved
+                        .push(format!("{id} binds data its readers cannot be given: {reason}"));
+                    return None;
+                }
+            }
         }
         Some(first)
     }
@@ -313,6 +345,12 @@ impl Brief for DecisionBrief<'_> {
                 review.paragraph(context, format_args!("{label} `context`"));
             }
             review.paragraph(&draft.decision, format_args!("{label} `decision`"));
+            if draft.decision.contains(INLINE) || draft.decision.contains(FILE) {
+                review.note(format_args!(
+                    "{label} `decision` carries a bound-data block; leave bound data out, since \
+                     the engine appends it"
+                ));
+            }
             let mut linked = BTreeSet::new();
             for req in draft.requirements.iter().flatten() {
                 if !self.requirements.iter().any(|r| r.id.to_string() == *req) {
@@ -338,10 +376,15 @@ impl Brief for DecisionBrief<'_> {
 impl Display for DecisionBrief<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str("## Decision claims\n\n")?;
-        for (i, Support { extract, claim }) in self.claims.iter().enumerate() {
+        for (i, Support { extract, claim, fact }) in self.claims.iter().enumerate() {
+            let bound = if fact.is_some() {
+                " — binds data, which the engine appends after the decision"
+            } else {
+                ""
+            };
             writeln!(
                 f,
-                "- {i}: `{}` {} — {}",
+                "- {i}: `{}` {} — {}{bound}",
                 extract.source,
                 claim.path.as_deref().unwrap_or("-"),
                 claim.decision().unwrap_or_default()

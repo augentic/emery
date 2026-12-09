@@ -44,6 +44,22 @@ pub fn read(at: &str, path: &str) -> Result<Vec<u8>, Error> {
         .map_err(|error| server_error!("reading `{path}` under `{at}`: {error}"))
 }
 
+// Check from the preopen: a symbolic link in the configured root is no
+// more a file of the source than a symbolic link beneath that root.
+pub(crate) fn open_regular(at: &str, path: &str) -> io::Result<Option<fs::File>> {
+    let path = Path::new(at).join(path);
+    let relative = path.strip_prefix(".").unwrap_or(&path);
+    match standing(
+        Path::new("."),
+        relative.to_str().ok_or_else(|| io::Error::other("non-UTF-8 path"))?,
+    )
+    .map_err(io::Error::other)?
+    {
+        emery_adapter::Standing::Absent => Ok(None),
+        emery_adapter::Standing::File => fs::File::open(path).map(Some),
+    }
+}
+
 pub(crate) fn read_optional(at: &str, path: &str) -> Result<Option<Vec<u8>>, Error> {
     Ok(read_entry(at, path)?.map(|(_, bytes)| bytes))
 }

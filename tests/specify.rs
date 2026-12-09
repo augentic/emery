@@ -4,6 +4,8 @@
 
 mod support;
 
+#[path = "specify/binding.rs"]
+mod binding;
 #[path = "specify/drafting.rs"]
 mod drafting;
 #[path = "specify/reconciliation.rs"]

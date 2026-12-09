@@ -67,6 +67,8 @@ The proposed specification and design come whole beside them, for reference. On 
 
 A verification that times out or fails upstream is retried once, in a fresh working copy of the same candidate. A build that passes removes its trees. A failure after commit names the full candidate ID and its repository, and identifies a working copy left for inspection if one remains. Remove a tree you are done with yourself: `git -C <repository> worktree remove <tree>` for a working copy, or the directory for a throwaway repository.
 
+For a record with a `Bound file (v1):` reference, the builder and verifier read the named target-relative file. Before dispatching verification, Emery checks the clean candidate's copy against the size and SHA-256 in the reviewed assignment. Replacing the table alongside the implementation cannot change the expected result. The refusal says whether the file is absent, cannot be read, or holds other bytes, and gives both sizes and digests. Target adapters read the block with `emery_adapter::bound::Bound::split`.
+
 For the design behind this, see [Building and verifying a proposal](../../explanation/builds.md).
 
 ### Worker sandbox and gates
@@ -158,7 +160,7 @@ built and verified proposal 5e1f9a0c… for target shop
 | `spec-mismatch` / other `spec-*` | `1` | `spec/` is inconsistent, malformed, unsupported, or ambiguous. | Fix what the message names on a branch you own, then select that commit. |
 | `spec-rewritten` | `1` | What the build wrote touches root-level `spec/`. | Correct the target adapter or its prompt and re-run `emery build`. |
 | `secret-detected` | `1` | What the build wrote carries a credential file or token, or a document of the staged proposal does (`as staged carries a credential`, refused before any adapter loads). Nothing is committed. | For the build's files, inspect the named path in the tree the message names under `.emery/vcs/worktrees/`, keep the credential out, and re-run. For the proposal, remove the credential from the sources and run `emery specify` again: building again refuses the same documents. |
-| `verify-failed` | `1` | The candidate copy lacks the exact staged pair, the verification changed a tracked file, or the verdict has failed, skipped or missing checks. | Inspect the named candidate and copy. For a missing or changed document, check the repository's ignore and checkout rules before re-running `emery build`. |
+| `verify-failed` | `1` | The candidate copy lacks the exact staged pair or a file it binds by digest, the verification changed a tracked file, or the verdict has failed, skipped or missing checks. | Inspect the named candidate and copy. Check the bound file, ignore rules and checkout rules before re-running `emery build`. |
 | `bad_gateway` | `4` | The model backend failed twice on one turn, or the remote Git repository failed. | Re-run `emery build`, which builds the same proposal from its base again. |
 
 ---

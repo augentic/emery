@@ -13,6 +13,7 @@
 //!   the pair it was drafted over; `specify` stages a proposal only when it
 //!   is not empty, and `show amendment` renders it.
 
+pub mod bound;
 mod change;
 mod design;
 mod spec;

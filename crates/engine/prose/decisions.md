@@ -23,3 +23,4 @@ A decision claim that explicitly keeps a standing decision is a choice too: give
 - **The technology is the decision's.** Unlike a requirement, a decision names the product, protocol, format, or field the sources prescribe, spelled as they spell it.
 - **Links name behaviour the decision governs.** A decision governs the requirements whose implementation must respect it. Name only ids the request lists. A decision whose requirements are all retired is retired with them by the engine unless you name its links again.
 - **Plain text.** `title` is one line. `context` and `decision` are paragraphs whose lines do not open with `#`.
+- **Bound data is the engine's.** A standing decision may end with a `Bound data (v1):` block (inline bytes) or a `Bound file (v1):` block (a digest-checked reference). Never draft or copy either block, or write either marker. State the choice; the engine selects and appends its winning data.
