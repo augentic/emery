@@ -444,7 +444,7 @@ impl SourceConfig {
             name,
             adapter,
             content,
-            repository,
+            mut repository,
             digest,
             rank,
             scope,
@@ -452,8 +452,8 @@ impl SourceConfig {
         if !is_kebab(&name) {
             return Err(bad_request!("source `{name}` is not a kebab-case name"));
         }
-        if let Some(repository) = &repository {
-            repository.check_identity(&name)?;
+        if let Some(repository) = &mut repository {
+            repository.prepare_identity(&name)?;
         }
 
         // spell a lent root beneath the `.` mount: the project root or the
@@ -537,22 +537,33 @@ pub struct SourceRepository {
 
 impl SourceRepository {
     // The locator becomes part of the target's specification, not just an
-    // address the VCS capability dials. Credentials belong to the host.
-    fn check_identity(&self, source: &str) -> Result<(), Error> {
+    // address the VCS capability dials. Git saves the latter as remote.origin.url,
+    // so discard a potential HTTP token before either sees it.
+    fn prepare_identity(&mut self, source: &str) -> Result<(), Error> {
         let url = self.url.trim();
-        let userinfo = url.split_once("://").and_then(|(scheme, rest)| {
-            let authority = rest.split('/').next()?;
-            let (user, _) = authority.rsplit_once('@')?;
-            let ssh = ["ssh", "git+ssh", "ssh+git"].iter().any(|s| scheme.eq_ignore_ascii_case(s));
-            Some(!ssh || user.contains(':'))
-        });
-        if userinfo == Some(true)
-            || url.contains(['?', '#', '`', '\\'])
-            || url.chars().any(char::is_control)
-        {
-            return Err(bad_request!(
+        let refusal = || {
+            bad_request!(
                 "source `{source}` needs a repository identity without credentials, query, fragment, or markup"
-            ));
+            )
+        };
+        if url.contains(['?', '#', '`', '\\']) || url.chars().any(char::is_control) {
+            return Err(refusal());
+        }
+        if let Some((scheme, rest)) = url.split_once("://") {
+            let authority = rest.split('/').next().unwrap_or_default();
+            if let Some((user, host)) = authority.rsplit_once('@') {
+                if host.is_empty() || user.contains([':', '@']) {
+                    return Err(refusal());
+                }
+                if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+                    self.url = format!("{scheme}://{host}{}", &rest[authority.len()..]);
+                } else if !["ssh", "git+ssh", "ssh+git"]
+                    .iter()
+                    .any(|s| scheme.eq_ignore_ascii_case(s))
+                {
+                    return Err(refusal());
+                }
+            }
         }
         Ok(())
     }

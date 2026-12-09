@@ -198,7 +198,7 @@ async fn binding_repository_identity() {
     let provider = Provider::idle();
     for address in [
         "https://example.invalid/repo?private-parameter",
-        "https://private-user@example.invalid/repo",
+        "https://user:private-password@example.invalid/repo",
         "git+ssh://git:private-password@example.invalid/repo",
     ] {
         let config = provider.write_project("repo.toml", format!(
@@ -208,6 +208,31 @@ async fn binding_repository_identity() {
         assert_message(&failure, "repository identity without credentials");
         assert!(!failure.to_string().contains("private-"), "the disputed address is never echoed");
     }
+}
+
+#[tokio::test]
+async fn binding_repository_http_login() {
+    let mut provider = Provider::answering([scenarios(&["delivery.zone"])]);
+    let identity = "https://dev.azure.com/org/product/_git/shop";
+    let config = provider.write_project("repo.toml", format!(
+        "[[source]]\nname = \"docs\"\nadapter = \"{}\"\nrepository = \"https://transport-login@dev.azure.com/org/product/_git/shop\"\nrevision = \"main\"\n{TARGET_TABLE}", reference("docs")));
+    provider.files.holds("./.emery/vcs/sources/docs", "zones.csv", ZONE_A);
+    provider.files.commit("./.emery/vcs/sources/docs", "main-commit");
+    provider.source.evidence.insert(
+        "docs".to_owned(),
+        Ok(evidence(vec![bound(Backing::Path("zones.csv".to_owned()))])),
+    );
+    let response =
+        cli_ok(&provider, &["emery", "--format", "json", "specify", "--config", &config]).await;
+    let output = parsed(&response.stdout);
+    assert_eq!(output["repositories"][0]["repository"], identity);
+    let calls = provider.vcs.calls();
+    assert!(calls.iter().any(|call| call.starts_with(&format!("clone {identity} "))));
+    let spec = parsed(&proposal(&provider).await.1);
+    let statement = spec["requirements"][0]["statement"].as_str().expect("a requirement");
+    assert!(statement.contains(&format!("at commit `main-commit` of `{identity}`")));
+    assert!(!format!("{calls:?}{output}{spec}").contains("transport-login"));
+    provider.model.assert_exhausted();
 }
 
 #[tokio::test]

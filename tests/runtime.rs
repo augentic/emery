@@ -2369,6 +2369,58 @@ async fn binding_table_target_copy() {
     );
 }
 
+#[tokio::test]
+async fn binding_table_target_conversion() {
+    use test_programs::script::{MOUNT, ZONES};
+
+    const PATH: &str = "delivery/zones.csv";
+    let lf = format!("{ZONES_A}{}", "EX00,A\n".repeat(3000));
+    let crlf = lf.replace('\n', "\r\n");
+    for converting_base in [true, false] {
+        let (roots, backends, _, upstream, _, _) = zoned().await;
+        fs::write(upstream.join(PATH), &crlf).expect("the reviewed CRLF source");
+        roots.git.committed(&upstream, PATH, "publish the CRLF table");
+        assert_eq!(
+            roots.git.output(&upstream, &["show", &format!("HEAD:{PATH}")]).stdout,
+            crlf.as_bytes()
+        );
+
+        let repo = roots.repo();
+        fs::create_dir_all(repo.join("delivery")).expect("target data");
+        if converting_base {
+            fs::write(repo.join(".gitattributes"), "*.csv text eol=crlf\n")
+                .expect("target attributes");
+            roots.git.committed(&repo, ".gitattributes", "check out CRLF");
+        }
+        fs::write(repo.join(PATH), &crlf).expect("the identical checkout bytes");
+        let base = roots.git.committed(&repo, PATH, "adopt postcode table");
+        let (refusal, commit) = if converting_base {
+            let model = ScriptedModel::answering([ZONE_GROUPING]);
+            let run = roots.run(&["--format", "json", "specify"], &backends, &model).await;
+            let refusal = refused(&run, 1, "proposal-unresolved");
+            assert_message(&refusal, "the target base cannot supply");
+            model.assert_exhausted();
+            (refusal, base)
+        } else {
+            let model = ScriptedModel::answering([ZONE_GROUPING, ZONE_SCENARIOS]);
+            assert_ok(&roots.run(&["specify"], &backends, &model).await);
+            model.assert_exhausted();
+            roots.project.write(&format!("{MOUNT}/{ZONES}"), r#"{"convert_table":true}"#);
+            let run = roots.run_idle(&["--format", "json", "build"], &backends).await;
+            let refusal = refused(&run, 1, "verify-failed");
+            assert_message(&refusal, "verification was not run");
+            let candidate = named_candidate(refusal["message"].as_str().expect("the refusal"));
+            (refusal, candidate)
+        };
+        assert_message(&refusal, "`delivery/zones.csv` cannot be bound exactly");
+        assert_message(&refusal, "the attribute `eol=crlf`");
+        assert_eq!(
+            roots.git.output(&repo, &["show", &format!("{commit}:{PATH}")]).stdout,
+            lf.as_bytes()
+        );
+    }
+}
+
 // A record's bytes are the ones `git show` reads at the commit it names. A
 // `.gitattributes` that converts the bound file at checkout refuses the
 // proposal, since the bytes Emery reads would not be the committed ones;
@@ -2377,10 +2429,18 @@ async fn binding_table_target_copy() {
 async fn binding_table_checkout_conversion() {
     use test_programs::script::bound_data;
 
-    for (attributes, converts) in
-        [("*.csv text eol=crlf\n", true), ("*.psd filter=lfs diff=lfs merge=lfs -text\n", false)]
-    {
+    for (attributes, converts) in [
+        ("*.csv text eol=crlf\n", true),
+        ("*.psd filter=lfs diff=lfs merge=lfs -text\n", false),
+        ("*.csv text eol=lf\n", false),
+    ] {
         let (roots, backends, _, upstream, _, _) = zoned().await;
+        if attributes.contains("eol=lf") {
+            // commit CRLF before introducing the clean-side normalization rule
+            fs::write(upstream.join("delivery/zones.csv"), ZONES_A.replace('\n', "\r\n"))
+                .expect("the CRLF table");
+            roots.git.committed(&upstream, "delivery/zones.csv", "publish CRLF rows");
+        }
         fs::write(upstream.join(".gitattributes"), attributes).expect("the attributes");
         let commit = roots.git.committed(&upstream, ".gitattributes", "set checkout attributes");
         if converts {
@@ -2406,6 +2466,9 @@ async fn binding_table_checkout_conversion() {
         let statement = zone_statement(&reviewed["document"]["spec"]);
         let committed =
             roots.git.output(&upstream, &["show", &format!("{commit}:delivery/zones.csv")]);
+        if attributes.contains("eol=lf") {
+            assert_eq!(committed.stdout, ZONES_A.replace('\n', "\r\n").as_bytes());
+        }
         assert_eq!(bound_data(&statement).map(str::as_bytes), Some(committed.stdout.as_slice()));
     }
 }

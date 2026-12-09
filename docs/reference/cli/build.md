@@ -67,7 +67,7 @@ The proposed specification and design come whole beside them, for reference. On 
 
 A verification that times out or fails upstream is retried once, in a fresh working copy of the same candidate. A build that passes removes its trees. A failure after commit names the full candidate ID and its repository, and identifies a working copy left for inspection if one remains. Remove a tree you are done with yourself: `git -C <repository> worktree remove <tree>` for a working copy, or the directory for a throwaway repository.
 
-For a record with a `Bound file (v1):` reference, the builder and verifier read the named target-relative file. Before dispatching verification, Emery checks the clean candidate's copy against the size and SHA-256 in the reviewed assignment. Replacing the table alongside the implementation cannot change the expected result. The refusal says whether the file is absent, cannot be read, or holds other bytes, and gives both sizes and digests. Target adapters read the block with `emery_adapter::bound::Bound::split`.
+For a record with a `Bound file (v1):` reference, the builder and verifier read the named target-relative file. Before dispatching verification, Emery refuses a candidate whose repository attributes could convert that file on checkout, even if the checkout matches the reviewed bytes. Otherwise it checks the file against the size and SHA-256 in the reviewed assignment. Replacing the table alongside the implementation cannot change the expected result. A digest mismatch reports both sizes and digests. Target adapters read the block with `emery_adapter::bound::Bound::split`.
 
 For the design behind this, see [Building and verifying a proposal](../../explanation/builds.md).
 

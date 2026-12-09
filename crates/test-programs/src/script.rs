@@ -47,6 +47,9 @@ pub struct ZoneScript {
     /// Replace the target's table as well as its lookup, to challenge the verification oracle.
     #[serde(default)]
     pub replace_table: bool,
+    /// Commit LF rows and request CRLF on checkout for the candidate's table.
+    #[serde(default)]
+    pub convert_table: bool,
 }
 
 /// Returns the data a record's text states in its inline bound-data block, `None` where it states none.

@@ -84,11 +84,20 @@ fn build(workspace: &str, assignment: &Assignment) -> Result<Report, Error> {
 
     let root = Path::new(workspace);
     let mut written = Vec::new();
-    if script.replace_table
-        && let Some(path) = path
+    if let Some(path) = path
+        && (script.replace_table || script.convert_table)
     {
-        fs::write(root.join(&path), text.replace("EC1A,A", "EC1A,B"))
-            .map_err(|e| server_error!("{e}"))?;
+        let mut text = text;
+        if script.replace_table {
+            text = text.replace("EC1A,A", "EC1A,B");
+        }
+        if script.convert_table {
+            fs::write(root.join(".gitattributes"), "*.csv text eol=crlf\n")
+                .map_err(|e| server_error!("{e}"))?;
+            written.push(".gitattributes".to_owned());
+            text = text.replace("\r\n", "\n");
+        }
+        fs::write(root.join(&path), text).map_err(|e| server_error!("{e}"))?;
         written.push(path);
     }
     let file = beneath(LOOKUP).map_err(|bad| server_error!("`{LOOKUP}` {bad}"))?;

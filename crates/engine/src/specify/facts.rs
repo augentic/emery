@@ -320,7 +320,7 @@ impl Origin<'_> {
         }
         Anchor::parse(&shown).map_err(|bad| format!("`{shown}` cannot be bound: {bad}"))?;
         if let (Some(checkout), Some(Pinned { commit, .. })) = (checkout, self.pinned) {
-            unconverted(checkout, &path).map_err(|why| {
+            bound::unconverted(checkout, &path).map_err(|why| {
                 format!("`{path}` at commit `{commit}` cannot be bound exactly: {why}")
             })?;
         }
@@ -379,83 +379,6 @@ impl Origin<'_> {
 struct Tree<'a> {
     root: &'a str,
     checkout: Option<&'a str>,
-}
-
-// The attributes with which a checkout writes a file other than as its
-// commit holds it: on a host whose git writes LF, `eol=crlf` alone among
-// the end-of-line ones.
-const CONVERTING: [&str; 3] = ["filter", "ident", "working-tree-encoding"];
-
-// HACK: the version-control capability reads a commit's files only through
-// a checkout, which git writes through the repository's attributes and the
-// host's configuration. Until it reads a blob as committed, refuse a file
-// any `.gitattributes` on its way could convert. Patterns are matched
-// only where a basename glob of `*` and `?` decides it, case-insensitively,
-// and every other pattern is taken to match. The host's own configuration
-// (`core.autocrlf`, `core.eol`, a global attributes file) is out of reach.
-fn unconverted(checkout: &str, path: &str) -> Result<(), String> {
-    let (dirs, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let mut dir = String::new();
-    for segment in std::iter::once("").chain(dirs.split('/').filter(|s| !s.is_empty())) {
-        if !segment.is_empty() {
-            if !dir.is_empty() {
-                dir.push('/');
-            }
-            dir.push_str(segment);
-        }
-        let attributes = if dir.is_empty() {
-            ".gitattributes".to_owned()
-        } else {
-            format!("{dir}/.gitattributes")
-        };
-        let unreadable = |error: io::Error| format!("`{attributes}` cannot be read: {error}");
-        let Some(mut file) = files::open_regular(checkout, &attributes).map_err(unreadable)? else {
-            continue;
-        };
-        let mut text = String::new();
-        file.read_to_string(&mut text).map_err(unreadable)?;
-        for (number, line) in (1..).zip(text.lines()) {
-            let mut fields = line.split_whitespace();
-            let Some(pattern) = fields.next().filter(|p| !p.starts_with('#')) else { continue };
-            let Some(attribute) = fields.find(|a| converts(a)) else { continue };
-            if pattern.starts_with("[attr]") || may_match(pattern, name) {
-                return Err(format!(
-                    "`{attributes}` line {number} gives `{pattern}` the attribute `{attribute}`, \
-                     which a checkout applies, so the bytes read may not be the bytes committed"
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-// Whether a `.gitattributes` entry sets an attribute that converts at checkout.
-fn converts(attribute: &str) -> bool {
-    if attribute.starts_with(['-', '!']) {
-        return false;
-    }
-    let (name, value) = attribute.split_once('=').unwrap_or((attribute, ""));
-    CONVERTING.contains(&name) || (name == "eol" && value == "crlf")
-}
-
-// Whether `pattern` may match a file named `name`. Only a slash-free glob
-// of literal characters, `*`, and `?` is matched; any other pattern may.
-fn may_match(pattern: &str, name: &str) -> bool {
-    if pattern.contains(['/', '\\', '[', '"']) {
-        return true;
-    }
-    let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
-    let name: Vec<char> = name.to_lowercase().chars().collect();
-    glob(&pattern, &name)
-}
-
-fn glob(pattern: &[char], name: &[char]) -> bool {
-    match pattern.split_first() {
-        None => name.is_empty(),
-        Some(('*', rest)) => (0..=name.len()).any(|skip| glob(rest, &name[skip..])),
-        Some(('?', rest)) => !name.is_empty() && glob(rest, &name[1..]),
-        Some((literal, rest)) => name.first() == Some(literal) && glob(rest, &name[1..]),
-    }
 }
 
 fn selected(file: File, range: Option<(u64, u64)>) -> io::Result<Vec<u8>> {

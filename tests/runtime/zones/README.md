@@ -18,6 +18,8 @@ The target is `crates/test-programs/programs/adapter/postcode_target.rs`. Its bu
 
 The target reads the file from its build tree and checks its digest against the assignment. A candidate that changes both the lookup and its table to B fails the engine's digest check **before** the verifier can trust the changed table. The correct candidate answers A and passes verification from a clean checkout. If the target base cannot supply the file, `specify` refuses the proposal instead (`binding_table_unavailable`).
 
+`binding_table_target_conversion` exercises the same boundary for a target that stores LF rows but checks them out as the reviewed CRLF rows. A converting target base is refused at `specify`; a candidate that introduces the conversion is refused before verification. `git show` confirms that the rejected commits contain LF.
+
 ## Record spelling and limit
 
 Both blocks are written and read by `emery_adapter::bound` alone. The block is the last part of the record, after a blank line; the version in its marker keeps ordinary prose that opens a paragraph with `Bound file:` from being read as one (`binding_record_prose`).
