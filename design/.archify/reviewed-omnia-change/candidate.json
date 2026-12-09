@@ -1,0 +1,52 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "One Emery workflow, two ways in · RFC 0004 proposal",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "output": "design/.archify/reviewed-omnia-change/reviewed-omnia-change.html",
+    "legend": {"mode": "hidden"}
+  },
+  "lanes": [
+    {"id": "clients", "label": "Front ends · present choices and results"},
+    {"id": "draft", "label": "/draft · shared Emery operations"},
+    {"id": "approval", "label": "/implement · approval to build"},
+    {"id": "build", "label": "Build and verification"},
+    {"id": "publish", "label": "/merge · existing PR workflow"}
+  ],
+  "mainPath": ["delta", "specify", "issue", "plan", "pin", "adapter", "verify", "submit", "head", "land"],
+  "nodes": [
+    {"id":"delta","lane":"clients","col":0,"type":"frontend","label":"Thin Delta skills","sublabel":"Call Emery through its CLI"},
+    {"id":"acp","lane":"clients","col":1,"type":"frontend","label":"Editor via ACP v2","sublabel":"Optional experiment","explanation":"An alternative front end for the same operations, not a dependency of the Delta pilot or a second planner."},
+    {"id":"specify","lane":"draft","col":0,"type":"backend","label":"Emery: specify","sublabel":"Propose behaviour and design"},
+    {"id":"issue","lane":"draft","col":1,"type":"database","label":"Write the GitHub issue","sublabel":"One authorized Emery operation","explanation":"Both clients use this writer. GitHub owns the issue and board; an edit to a card does not amend the spec."},
+    {"id":"plan","lane":"approval","col":1,"type":"external","icon":"person","label":"Maintainer approves","sublabel":"This plan, proposal and base"},
+    {"id":"pin","lane":"approval","col":2,"type":"security","icon":"decision","label":"Emery checks eligibility","sublabel":"Still the approved proposal?"},
+    {"id":"stale","lane":"approval","col":3,"type":"external","icon":"stop","label":"Return for review","sublabel":"No adapter runs","explanation":"If B replaced A or the base moved, refuse A. Never transfer its approval to B."},
+    {"id":"adapter","lane":"build","col":2,"type":"backend","label":"Omnia target adapter","sublabel":"Implement and run checks","explanation":"Emery assigns the approved amendment and assembles the private candidate. Verification runs on a clean copy of its exact commit. The adapter reports outcomes, not a pass of its own."},
+    {"id":"verify","lane":"build","col":3,"type":"security","label":"Emery judges evidence","sublabel":"Required checks on this commit"},
+    {"id":"stop","lane":"build","col":4,"type":"external","icon":"stop","label":"Report unmet checks","sublabel":"No verified handoff"},
+    {"id":"submit","lane":"publish","col":3,"yOffset":-46,"type":"frontend","label":"Submit verified work","sublabel":"Maintainer invokes /merge","explanation":"The handoff names the issue, proposal, base, candidate and results. Only the publishing workflow submits work and follows remote CI and reviews."},
+    {"id":"head","lane":"publish","col":3,"yOffset":46,"type":"security","label":"Check the PR head","sublabel":"New commit? Verify it again.","explanation":"The candidate verdict is not evidence for a different head. A repair that changes an obligation goes back to planning."},
+    {"id":"land","lane":"publish","col":4,"type":"external","icon":"person","label":"Maintainer decides","sublabel":"Merge or request changes"}
+  ],
+  "edges": [
+    {"from":"delta","to":"specify"},
+    {"from":"acp","to":"specify"},
+    {"from":"specify","to":"issue"},
+    {"from":"issue","to":"plan"},
+    {"from":"plan","to":"pin","label":"approved"},
+    {"from":"pin","to":"stale","label":"stale","role":"error","variant":"security"},
+    {"from":"pin","to":"adapter","label":"eligible"},
+    {"from":"adapter","to":"verify","label":"results"},
+    {"from":"verify","to":"stop","label":"unmet","role":"error","variant":"security"},
+    {"from":"verify","to":"submit","label":"passed"},
+    {"from":"submit","to":"head"},
+    {"from":"head","to":"land","label":"verified"}
+  ],
+  "cards": [
+    {"dot":"cyan","title":"Why the engine owns the gate","items":["Review A, then stage B before choosing Build. Emery refuses A and does not dispatch B.","The rule holds whichever client presents the decision. Neither client enforces it."]},
+    {"dot":"amber","title":"Order-export pilot","items":["Through Delta: retire CSV, count JSON orders and preserve permission. A live CSV route must fail verification.","Explore ACP in parallel: same reviewed amendment, same refusal and same candidate evidence."]}
+  ]
+}

@@ -13,6 +13,14 @@ A Rust workspace producing the `emery` binary:
 
 Never `git commit`, `git push`, open or close a pull request, or delete a branch — in this repository or in any sibling checkout — unless the maintainer lifts this for the session, explicitly and for named work. Leave every change uncommitted in the working tree; the maintainer reviews and commits. No plan or to-do list carries a commit, push, or PR step, and an instruction to complete every step does not override this.
 
+## Issues
+
+Use [`/draft`](.agents/skills/draft/SKILL.md) and the [Emery glossary](https://github.com/augentic/emery/blob/main/docs/glossary.md). Name any shared conflict files the change touches in Scope: `wit/emery.wit`, `Cargo.lock` and `RELEASES.md`.
+
+- Plan breaking, cross-repository, security and multi-area changes with the maintainer, whether labelled or not. No label is required to request a local plan.
+- Follow the [Augentic security policy](https://github.com/augentic/.github/blob/main/SECURITY.md). Report suspected vulnerabilities privately; do not put advisory details in an issue.
+- If evidence changes the agreed fix or an acceptance criterion, stop and ask the maintainer. If the decision must wait, record the blocker on the issue (in the private advisory for an embargoed finding). For incidental drift that changes neither, note it in the handoff and continue.
+
 ## Vocabulary
 
 - **source adapter** — a WebAssembly component exporting the WIT `source-adapter` world (`metadata` + `extract`): a `SourceInput` in, an `Evidence` document of typed claims out. See [wit/emery.wit](wit/emery.wit).
@@ -95,12 +103,18 @@ Comments follow the conventions `std`, `serde`, and `tokio` converge on: docs st
 - The adapter boundary (store, fetch, pin, loader refusals, real components) and the repository boundary (commits, result branches, clones, dirty checkouts) are asserted in `tests/runtime.rs` under the real runtime, with a hermetic git as the oracle.
 - Crate suites survive only for independent library contracts (`sdk`, `prose`); unit tests only for CLI-unreachable branches.
 
+## Pull request checks
+
+During implementation, run `make ci` before handing off as ready. During `/merge`, report those results with the tested revision; do not require a second local suite for submission or repair. A blocked implementation stays blocked. The following checks must pass on the actual PR head: `ci / Format`, `ci / Clippy`, `ci / Test`, `ci / Docs`, `ci / Deny` and `ci / Vet`.
+
+CodeQL and automated reviews (Claude Code Review, Cursor Bugbot and Codex) are informational. Read their findings even when the check is neutral. Wait for reviews in progress and address actionable findings before reporting green. Green checks do not replace maintainer approval.
+
 ## Commands
 
 Run the standard checks from the repository root through `make` ([`Makefile`](Makefile) → mise). The tasks come from [`augentic/toolkit`](https://github.com/augentic/toolkit), pinned in [`mise.toml`](mise.toml) to the tag `.github/workflows/` uses; bump both together.
 
 ```bash
-make ci # exactly the CI jobs — run before handing over
+make ci # full local suite during implementation
 make check # local advisories: audit, fmt, lint, outdated, deps
 make test # cargo nextest run --locked --workspace --all-features
 make lint # clippy natively and per feature, then the wasm32-wasip3 guest pass
