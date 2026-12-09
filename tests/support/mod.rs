@@ -4,6 +4,7 @@
 
 pub mod faults;
 pub mod files;
+pub mod github;
 pub mod guest;
 pub mod prefix;
 pub mod provider;

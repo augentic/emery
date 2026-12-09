@@ -13,11 +13,16 @@
 //! - [`refine`] revises the lineage's saved breakdown from the operator's
 //!   feedback, keeping the id of every item that survives.
 //! - [`load`] reads a saved revision back without another model turn.
+//! - [`destination`] resolves the GitHub issue repository and project a
+//!   lineage names and answers whether the operator confirmed them, and
+//!   [`authorize`] stores that confirmation. Only an [`Authorized`]
+//!   destination writes to GitHub, rechecking it before each write.
 //!
 //! Neither [`pin`] nor [`Pin::recheck`] writes storage. Nothing here writes
-//! a branch, the staged proposal, `spec/`, or GitHub.
+//! a branch, the staged proposal, or `spec/`.
 
 mod breakdown;
+mod destination;
 mod refine;
 mod saved;
 
@@ -30,6 +35,9 @@ use self::breakdown::Breakdown;
 #[cfg(test)]
 pub(crate) use self::breakdown::BreakdownBrief;
 pub use self::breakdown::Coverage;
+pub use self::destination::{
+    Authorized, Challenge, DESTINATION_KEY, Destination, Reason, Standing, authorize, destination,
+};
 #[cfg(test)]
 pub(crate) use self::refine::RefineBrief;
 use self::refine::Refinement;
@@ -37,6 +45,7 @@ pub use self::refine::{Ask, Question};
 pub use self::saved::{CONTAINER, HEAD_KEY};
 use self::saved::{Head, Stored};
 use crate::brief::Brief as _;
+pub use crate::github::Issue;
 use crate::pair::{Changes, Design, Pair, Spec, Summary};
 use crate::store::{Binding, Eligible};
 use crate::vcs::TargetRef;

@@ -7,7 +7,8 @@
 //! the proposal staged for a target through a target adapter, and verifies
 //! the tree the build leaves without changing it. [`roadmap`] pins a
 //! target's staged proposal for roadmap review, rechecks that pin, and
-//! drafts and saves a typed work breakdown of it.
+//! drafts and saves a typed work breakdown of it, and holds its GitHub
+//! destination to the operator's confirmation.
 //!
 //! Command-line parsing and presentation are handled outside this crate.
 
@@ -17,6 +18,7 @@ mod brief;
 pub mod build;
 mod current;
 pub mod files;
+mod github;
 mod pair;
 mod revision;
 pub mod roadmap;

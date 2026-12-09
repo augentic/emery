@@ -137,3 +137,23 @@ Eligibility follows from `specify` claiming the target's slot, which leaves no e
 - **A flagged item.** It keeps its ID, title, outcome, conditions and record references for the operator to reconcile, and carries `flagged`: the reason it no longer stands alone. It covers no change, so a change only a flagged item names is reported as `uncovered`. A later refinement can keep it flagged or let it stand again. For the order-export merge, `ITEM-002` covers the CSV retirement and the JSON count under `REQ-003`, and `ITEM-001` (Remove CSV export) is flagged.
 - **Regrouping, not obligations.** Refinement changes how work is grouped and described, never what a record obliges. Feedback that would change a requirement or decision comes back as a question with `ask: specify`, and feedback the records cannot ground comes back with `ask: clarify`. Either way nothing is saved and the head stands. The operator runs `specify` and drafts the new proposal.
 - **Order of writes.** As for a draft: the pin is rechecked after the model answers, and the revision is saved naming the refined revision as `parent`, with the head moved by the same conditional write. The refined revision still loads. The stored shape gained `flagged`, so the breakdown version stamp is now 2.
+
+### Destination authorization (#470)
+
+`roadmap::destination` and `roadmap::authorize` hold a lineage to the GitHub destination its operator confirmed. No operator command reaches them yet, and no `emery.toml` table carries a destination; #474 wires both.
+
+- **What the operator names.** Four explicit fields, and nothing inferred from `origin`, a checkout path or a target's name:
+
+  | Field | Meaning |
+  | --- | --- |
+  | `organization` | The organization that owns the Projects v2 board. |
+  | `project` | The board's number within that organization. |
+  | `repository` | The issue repository, as `owner/name`. |
+  | `lineage` | The roadmap lineage the destination serves, kebab-case. |
+
+- **Two visibility checks.** Each use resolves the destination fresh through the native host and reads two visibilities separately: the issue repository's (`public`, `private` or `internal`) and the board's (`public` or `private`). A private board does not hide its issues, so a public repository is flagged as `public-issues` whatever the board's visibility.
+- **The challenge.** `roadmap::destination` answers `authorized`, or `unconfirmed` with a challenge and a reason. The challenge holds the target, the request, the resolved node IDs, canonical names and both visibilities, `public-issues`, and `confirmation`: a SHA-256 digest of all of these. The reason is `absent`, or `changed` with each field that differs from what was confirmed. Nothing is written.
+- **Confirmation.** `roadmap::authorize` resolves again and accepts only the `confirmation` of the destination as it stands now. A stale confirmation, or one no challenge gave, refuses with `destination-unconfirmed` and stores nothing. The confirmed challenge is stored under `roadmap-destination.<target>.<lineage>`, apart from the staged proposal and every breakdown.
+- **Per destination, not per refinement.** A lineage stays authorized while a fresh challenge equals the stored one, so later writes to an unchanged destination need no renewed confirmation. Any difference asks again: another node ID, a renamed repository under the same ID, a changed visibility of either destination, or a changed request. Pointing a lineage at another repository yields a new challenge; refusing that once issues exist is the binding's (#471), since a changed repository is never an implicit migration.
+- **The write gate.** Only an authorized destination writes, through its issue create and project membership calls. Before a create, the exact title and body are held to the content rule of the existing secret gate (`secret-detected`, naming the field and the kind of credential, never the value). Before either write, the destination is resolved again and held to the stored confirmation (`destination-unconfirmed`). A failed or unverifiable read refuses with the probe's failure class and no GitHub response text.
+- **Not a security boundary.** Under Omnia 0.39 every trusted adapter can write the project's storage, so a persisted confirmation guards against operator mistakes, not against an untrusted adapter. Narrower adapter mounts are #483.
