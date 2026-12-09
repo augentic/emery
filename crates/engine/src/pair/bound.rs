@@ -105,21 +105,26 @@ fn converts(attribute: &str) -> bool {
 }
 
 // Only a slash-free glob of literal characters, `*`, and `?` can rule a
-// file out. Treat unsupported pattern syntax conservatively.
+// file out. Git's `?` consumes a byte, not a Unicode scalar. Treat
+// unsupported pattern syntax conservatively.
 fn may_match(pattern: &str, name: &str) -> bool {
     if pattern.contains(['/', '\\', '[', '"']) {
         return true;
     }
-    let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
-    let name: Vec<char> = name.to_lowercase().chars().collect();
-    glob(&pattern, &name)
-}
-
-fn glob(pattern: &[char], name: &[char]) -> bool {
-    match pattern.split_first() {
-        None => name.is_empty(),
-        Some(('*', rest)) => (0..=name.len()).any(|skip| glob(rest, &name[skip..])),
-        Some(('?', rest)) => !name.is_empty() && glob(rest, &name[1..]),
-        Some((literal, rest)) => name.first() == Some(literal) && glob(rest, &name[1..]),
+    let bytes = name.as_bytes();
+    let mut matched = vec![false; bytes.len() + 1];
+    matched[0] = true;
+    for token in pattern.bytes() {
+        if token == b'*' {
+            for i in 0..bytes.len() {
+                matched[i + 1] |= matched[i];
+            }
+        } else {
+            for (i, byte) in bytes.iter().enumerate().rev() {
+                matched[i + 1] = matched[i] && (token == b'?' || byte.eq_ignore_ascii_case(&token));
+            }
+            matched[0] = false;
+        }
     }
+    matched[bytes.len()]
 }

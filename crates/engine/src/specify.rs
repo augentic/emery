@@ -557,6 +557,7 @@ impl SourceRepository {
                 }
                 if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
                     self.url = format!("{scheme}://{host}{}", &rest[authority.len()..]);
+                    tracing::warn!(%source, "ignoring the HTTP repository login; configure Git credentials on the host if this source requires authentication");
                 } else if !["ssh", "git+ssh", "ssh+git"]
                     .iter()
                     .any(|s| scheme.eq_ignore_ascii_case(s))

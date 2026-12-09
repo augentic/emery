@@ -77,6 +77,8 @@ The checkout is held to the branch too: a repository whose head holds commits th
 - The block is the last part of the record's text, after a blank line. A paragraph that opens with the unversioned words `Bound data:` or `Bound file:` is ordinary text.
 - Emery reads a commit's files through a checkout. A repository file that a `.gitattributes` on its path could convert at checkout (`eol=crlf`, `filter`, `ident`, or `working-tree-encoding`) is refused, since its bytes would not be the committed ones. Emery cannot see the host's Git configuration: with `core.autocrlf=true`, `core.eol=crlf`, or a global attributes file that converts it, the recorded bytes can differ from `git show <commit>:<path>`.
 
+Until Emery can read committed blobs directly ([#488](https://github.com/augentic/emery/issues/488)), this guard can refuse an unrelated file. It can rule out simple basename patterns such as `*.psd`; it treats a conversion on a path pattern such as `assets/**`, a bracket expression, or an attribute macro as potentially applicable. This applies to the source, the target base, and the clean candidate. A refusal does not mean Git actually converted the file.
+
 Every source ranks above the current documents, whatever its configured rank.
 
 ### When nothing is proposed
