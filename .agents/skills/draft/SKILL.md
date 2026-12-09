@@ -130,7 +130,7 @@ A change across repos is one issue per repo, each linking the others. A downstre
 1. Check every claim against the current `main`, and record the commit under Scope. Check a claim about what a library does in the source of the version the lockfile pins.
 2. Count the visible words, headings included: `awk '/^<details>/{exit} {n+=NF} END{print n}' issue.md`. Over the budget, cut, or move the detail into the agent instructions.
 3. Run the cold-reader check, and revise until it passes.
-4. Post from a file: `gh issue create --body-file <file>` or `gh issue edit <n> --body-file <file>`.
+4. Create from a file with the reviewed title: `gh issue create --title "$title" --body-file "$file"`. For an edit, use `gh issue edit "$number" --body-file "$file"` and add `--title "$title"` only if the title changed. Read back the saved title and body.
 
 Post only when the maintainer asked you to file or update the issue, directly or through a skill such as `/implement`. Otherwise show the draft and stop.
 

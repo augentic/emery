@@ -34,7 +34,7 @@ When you modify files under `plugins/emery/`, bump the version in both `.cursor-
 
 - Format code with nightly rustfmt: `make fmt`
 - Run host and WebAssembly (`wasm32-wasip3`) clippy passes: `make lint`
-- Run the full CI gate before submitting: `make ci`
+- Verify the implementation before handing it off: `make ci`
 
 ### Documentation and Cursor skills
 
@@ -98,8 +98,8 @@ For legal reasons, anonymous or pseudonymous contributions cannot be accepted. P
 Target all pull requests at the `main` branch:
 
 1. Create a feature branch from `main`.
-2. [Rebase](https://git-scm.com/book/en/Git-Branching-Rebasing) your branch onto the latest `main`.
-3. Run `make ci` (`fmt-check`, `lint`, `test`, `test-docs`, `docs`, `vet`, `deny`) and confirm every check passes.
+2. Run `make ci` during implementation and report any blocker before requesting review.
+3. [Rebase](https://git-scm.com/book/en/Git-Branching-Rebasing) the unpublished branch onto the latest `main`. In the PR, say which revision each result covers. Submission and repair rely on the [checks on the published head](AGENTS.md#pull-request-checks), not a repeat of the local suite.
 4. Sign off all commits with `Signed-off-by:` (DCO).
 
 Every pull request requires at least one maintainer review and passing CI before merge. Include tests at the public boundary for any behavioral change:
