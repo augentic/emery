@@ -81,7 +81,7 @@ pub fn unconverted(checkout: &str, path: &str) -> Result<(), String> {
         let mut text = String::new();
         file.read_to_string(&mut text).map_err(unreadable)?;
         for (number, line) in (1..).zip(text.lines()) {
-            let mut fields = line.split_whitespace();
+            let mut fields = line.split([' ', '\t', '\r', '\n']).filter(|field| !field.is_empty());
             let Some(pattern) = fields.next().filter(|p| !p.starts_with('#')) else { continue };
             let Some(attribute) = fields.find(|a| converts(a)) else { continue };
             if pattern.starts_with("[attr]") || may_match(pattern, name) {

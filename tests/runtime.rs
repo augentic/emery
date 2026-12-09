@@ -2475,13 +2475,24 @@ async fn binding_table_checkout_conversion() {
 
 #[tokio::test]
 async fn binding_table_byte_glob() {
+    converting_pattern("é.csv", "??.csv").await;
+}
+
+#[tokio::test]
+async fn binding_table_literal_nbsp() {
+    let name = "zone\u{a0}table.csv";
+    converting_pattern(name, name).await;
+}
+
+async fn converting_pattern(name: &str, pattern: &str) {
     use test_programs::script::{MOUNT, STATE};
 
     let (roots, backends, _, upstream, _, _) = zoned().await;
-    let path = "delivery/é.csv";
-    fs::write(upstream.join(path), ZONES_A).expect("the postcode table");
-    roots.git.committed(&upstream, path, "publish the table");
-    fs::write(upstream.join(".gitattributes"), "??.csv text eol=crlf\n").expect("the byte glob");
+    let path = format!("delivery/{name}");
+    fs::write(upstream.join(&path), ZONES_A).expect("the postcode table");
+    roots.git.committed(&upstream, &path, "publish the table");
+    fs::write(upstream.join(".gitattributes"), format!("{pattern} text eol=crlf\n"))
+        .expect("the attributes");
     roots.git.committed(&upstream, ".gitattributes", "convert the table on checkout");
     let object = format!("HEAD:{path}");
     assert_eq!(roots.git.output(&upstream, &["show", &object]).stdout, ZONES_A.as_bytes());
@@ -2492,12 +2503,12 @@ async fn binding_table_byte_glob() {
     let state = roots.project.path().join(MOUNT).join(STATE);
     let mut script: Value =
         serde_json::from_slice(&fs::read(&state).expect("the script")).expect("JSON");
-    script["source"]["evidence"]["delivery"]["claims"][0]["backing"]["path"] = "é.csv".into();
+    script["source"]["evidence"]["delivery"]["claims"][0]["backing"]["path"] = name.into();
     fs::write(state, script.to_string()).expect("the script");
     let model = ScriptedModel::answering([ZONE_GROUPING]);
     let run = roots.run(&["--format", "json", "specify"], &backends, &model).await;
     let refusal = refused(&run, 1, "proposal-unresolved");
-    assert_message(&refusal, "gives `??.csv` the attribute `eol=crlf`");
+    assert_message(&refusal, &format!("gives `{pattern}` the attribute `eol=crlf`"));
     model.assert_exhausted();
 }
 
