@@ -21,6 +21,8 @@
 //!   superseded changes nothing.
 //! - [`proposal`] reads one back whole, its documents held to its id, so a
 //!   document rewritten beneath the engine is refused rather than served.
+//! - [`Eligible`] holds a staged proposal to what is current for its target,
+//!   the rule [`build`](crate::build) and [`roadmap`](crate::roadmap) share.
 //!
 //! Another target's slot is never read or written.
 
@@ -35,6 +37,7 @@ use sha2::{Digest as _, Sha256};
 use crate::current::Current;
 use crate::pair::{Companion, Pair};
 use crate::revision::Cited;
+use crate::vcs::BuildRepo;
 
 /// The state-store key every target's staged record is kept under, as `staged.<target>`.
 pub const STAGED_KEY: &str = "staged";
@@ -109,6 +112,14 @@ impl Binding {
 
     pub fn result(&self) -> Option<&str> {
         self.result.as_deref()
+    }
+
+    // Where the target stood when read: its commit and its result branch.
+    pub fn standing(&self, branch: &str) -> String {
+        let commit =
+            self.commit().map_or_else(|| "no commit".to_owned(), |commit| format!("`{commit}`"));
+        let result = self.result().map_or_else(|| "absent".to_owned(), |tip| format!("at `{tip}`"));
+        format!("{commit}, `{branch}` {result}")
     }
 }
 
@@ -428,6 +439,62 @@ fn assemble(
         documents: [(Companion::Spec, spec), (Companion::Design, design)],
         citations,
     })
+}
+
+// The proposal staged for a target, held to what is current for it: the
+// rule `build` and the roadmap review apply before they act on a proposal.
+pub struct Eligible {
+    pub current: Current,
+    // The pair the proposal was drafted over, `None` for a new target.
+    pub base: Option<Pair>,
+    pub proposal: Proposal,
+}
+
+impl Eligible {
+    // Reads what is current for `target` in `repo`, then the proposal staged
+    // for it, and requires that proposal to have been drafted over that
+    // commit and that standing of the result branch.
+    //
+    // # Errors
+    //
+    // - What `Current::resolve`, `Current::modifiable`, and `Current::start`
+    //   refuse, before the slot is read.
+    // - `nothing-staged` when no proposal is staged for `target`.
+    // - `proposal-stale` when the proposal was drafted over another commit
+    //   or result-branch standing than what is current.
+    // - A server error when storage fails or the staged documents no longer
+    //   read as the pair the proposal's id names.
+    pub async fn resolve(repo: &BuildRepo, target: &str) -> Result<Self, Error> {
+        let current = Current::resolve(repo, target).await?;
+        current.modifiable()?;
+        let base = current.start(repo)?.cloned();
+        let proposal = proposal(target).await?;
+        let expected = Binding::of(&current);
+        if proposal.binding != expected {
+            return Err(stale(&proposal, &current.branch, &expected));
+        }
+        Ok(Self {
+            current,
+            base,
+            proposal,
+        })
+    }
+}
+
+// The `proposal-stale` refusal: the proposal was drafted over another
+// standing of the target than what is current.
+fn stale(proposal: &Proposal, branch: &str, current: &Binding) -> Error {
+    Error::bad_request(
+        "proposal-stale",
+        format!(
+            "proposal `{}` was drafted over {}, but target `{}` now stands at {}; it is no longer \
+             eligible",
+            proposal.id,
+            proposal.binding.standing(branch),
+            current.target(),
+            current.standing(branch),
+        ),
+    )
 }
 
 // The `spec-not-generated` refusal of a verb that reads the current

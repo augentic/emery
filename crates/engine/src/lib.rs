@@ -5,7 +5,8 @@
 //! proposed pair for that target. [`show`] renders any one document of what
 //! is current for a target, or the proposal staged for it. [`build`] builds
 //! the proposal staged for a target through a target adapter, and verifies
-//! the tree the build leaves without changing it.
+//! the tree the build leaves without changing it. [`roadmap`] pins a
+//! target's staged proposal for roadmap review and rechecks that pin.
 //!
 //! Command-line parsing and presentation are handled outside this crate.
 
@@ -17,6 +18,7 @@ mod current;
 pub mod files;
 mod pair;
 mod revision;
+pub mod roadmap;
 mod secrets;
 pub mod show;
 pub mod specify;

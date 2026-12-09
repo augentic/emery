@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+emery-engine.workspace = true
 emery-prose.workspace = true
 futures.workspace = true
 wasip3.workspace = true
@@ -48,6 +49,11 @@ crate-type = ["cdylib"]
 [[example]]
 name = "adapter_script_target"
 path = "programs/adapter/script_target.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "engine_roadmap"
+path = "programs/engine/roadmap.rs"
 crate-type = ["cdylib"]
 
 [[example]]
