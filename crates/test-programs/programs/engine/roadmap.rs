@@ -1,4 +1,4 @@
-//! Test-only command guest driving the engine's roadmap pin and recheck, one per invocation.
+//! Test-only command guest driving the engine's roadmap operations, one per invocation.
 
 #![cfg(target_arch = "wasm32")]
 
@@ -11,12 +11,15 @@ use test_programs::helpers::scenario;
 
 omnia_sdk::command::export!(run);
 
-// One operation: pin the proposal staged for `target`, or recheck `pin`.
+// One operation: pin the proposal staged for `target`, recheck `pin`,
+// draft and save a breakdown under `lineage`, or load a saved `revision`.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "op")]
 enum Scenario {
     Pin { target: TargetRef },
     Recheck { pin: Pin },
+    Draft { target: TargetRef, lineage: String },
+    Load { target: String, lineage: String, revision: String },
 }
 
 #[derive(Serialize)]
@@ -47,6 +50,14 @@ async fn run() -> Response {
                 rechecked: pin.proposal().to_owned(),
             })
         }),
+        Scenario::Draft { target, lineage } => {
+            roadmap::draft(target, &lineage).await.map(|saved| json_line(&saved))
+        }
+        Scenario::Load {
+            target,
+            lineage,
+            revision,
+        } => roadmap::load(&target, &lineage, &revision).await.map(|saved| json_line(&saved)),
     };
     match outcome {
         Ok(line) => Response::success(line),

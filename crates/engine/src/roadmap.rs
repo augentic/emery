@@ -1,4 +1,4 @@
-//! Pins a target's staged proposal for roadmap review, and rechecks that pin.
+//! Pins a target's staged proposal for roadmap review, and drafts and saves its work breakdown.
 //!
 //! A review describes the proposal the operator staged, and no other:
 //!
@@ -7,13 +7,29 @@
 //!   and where the target stood.
 //! - [`Pin::recheck`] stops a later step once that proposal was cleared or
 //!   replaced, or the target moved, without selecting a replacement.
+//! - [`draft`] asks the model to group the pinned proposal's changes into
+//!   work items, checks every record each item names, and saves the result
+//!   as an immutable revision under the target's roadmap lineage.
+//! - [`load`] reads a saved revision back without another model turn.
 //!
-//! Neither writes storage, a branch, or `spec/`.
+//! Neither [`pin`] nor [`Pin::recheck`] writes storage. Nothing here writes
+//! a branch, the staged proposal, `spec/`, or GitHub.
 
-use omnia_sdk::Error;
+mod breakdown;
+mod saved;
+
+use emery_adapter::is_kebab;
+use omnia_sdk::{Error, bad_request};
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 
+use self::breakdown::Breakdown;
+#[cfg(test)]
+pub(crate) use self::breakdown::BreakdownBrief;
+pub use self::breakdown::Coverage;
+pub use self::saved::{CONTAINER, HEAD_KEY};
+use self::saved::{Head, Stored};
+use crate::brief::Brief as _;
 use crate::pair::{Changes, Design, Pair, Spec, Summary};
 use crate::store::{Binding, Eligible};
 use crate::vcs::TargetRef;
@@ -182,6 +198,110 @@ impl Pinned {
 impl From<Pinned> for Pin {
     fn from(pinned: Pinned) -> Self {
         pinned.pin
+    }
+}
+
+/// Drafts a work breakdown of the proposal staged for `target` and saves it under the roadmap `lineage`.
+///
+/// The proposal is pinned as [`pin`] pins it. The model groups its change
+/// list into items, each naming the records it delivers and the unchanged
+/// records it must preserve. The engine checks every name against the
+/// proposed pair and the records the proposal retires, and numbers each
+/// item above every item the lineage held before. A change no item names
+/// is reported in [`Saved`] as uncovered, never invented or dropped.
+///
+/// The pin is rechecked after the model answers. Only then is the
+/// revision saved and the lineage's head moved to it, conditionally on the
+/// head the draft read. The staged proposal, the pair, and every branch
+/// are left as they were.
+///
+/// # Errors
+///
+/// - Returns every error class [`pin`] raises, and those [`Pin::recheck`]
+///   raises when the proposal was cleared, replaced, or its target moved
+///   while the model answered; nothing is saved.
+/// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when `lineage` is not
+///   kebab-case, or the model's answers ran out before one passed the
+///   checks.
+/// - Returns [`omnia_sdk::ErrorKind::Conflict`] when another draft moved the
+///   lineage's head meanwhile; its revision stands and this one is not
+///   saved.
+/// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage fails, or no
+///   answer of the model has the answer's shape.
+/// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when the model fails
+///   upstream.
+pub async fn draft(target: TargetRef, lineage: &str) -> Result<Saved, Error> {
+    if !is_kebab(lineage) {
+        return Err(bad_request!("lineage `{lineage}` is not a kebab-case name"));
+    }
+    let pinned = pin(target).await?;
+    let head = Head::read(&pinned.pin.target.name, lineage).await?;
+
+    let accepted = breakdown::BreakdownBrief::new(&pinned).judge().await?;
+    pinned.recheck().await?;
+
+    let breakdown = Breakdown::new(&pinned, lineage, head.standing(), accepted)?;
+    Ok(head.install(breakdown).await?.into())
+}
+
+/// Reads the breakdown revision `revision` saved for `target`'s roadmap `lineage`.
+///
+/// No model turn is taken and the staged proposal is not read, so a
+/// revision reads back the same after its proposal is cleared.
+///
+/// # Errors
+///
+/// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when `target` or `lineage`
+///   is not kebab-case, or `revision` is not a revision id.
+/// - Returns [`omnia_sdk::ErrorKind::NotFound`] when no such revision is
+///   saved for that target and lineage.
+/// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage fails, or the
+///   revision no longer matches its id or is stored under another version.
+pub async fn load(target: &str, lineage: &str, revision: &str) -> Result<Saved, Error> {
+    Ok(Stored::load(target, lineage, revision).await?.into())
+}
+
+/// A saved breakdown revision, with the changes its items cover and those none does.
+///
+/// Serialises as `revision`, the `breakdown` as stored, `covered`, and
+/// `uncovered`, each change list in the proposal's order.
+///
+/// The stored breakdown carries its `version`, `lineage`, the [`Pin`], the
+/// `parent` revision it replaced where one stood, the proposal's `changes`,
+/// and its `items`. Each item has an engine-allocated `id` (`ITEM-NNN`), a
+/// `title`, an `outcome`, its `done-when` conditions, and the `records` it
+/// names, each an `id` with its `effect`: `add`, `change`, `retire`, or
+/// `keep` for an unchanged record the item must preserve.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Saved {
+    revision: String,
+    breakdown: Breakdown,
+    #[serde(flatten)]
+    coverage: Coverage,
+}
+
+impl Saved {
+    /// Returns the id of the saved revision.
+    #[must_use]
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    /// Returns which changes of the pinned proposal the items name, and which none does.
+    #[must_use]
+    pub const fn coverage(&self) -> &Coverage {
+        &self.coverage
+    }
+}
+
+impl From<Stored> for Saved {
+    fn from(Stored { id, breakdown }: Stored) -> Self {
+        Self {
+            revision: id,
+            coverage: breakdown.coverage(),
+            breakdown,
+        }
     }
 }
 

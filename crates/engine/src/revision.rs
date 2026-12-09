@@ -23,7 +23,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub use self::design::{Design, TYPE};
-pub use self::id::{AdrId, BadId, PartId, ReqId, leads, stem};
+pub use self::id::{AdrId, BadId, ItemId, PartId, ReqId, leads, stem};
 pub use self::plan::{DEPENDS_ON, Plan, REQUIREMENTS, TYPES, USES};
 pub use self::spec::{Cited, HEADING, ID, MESSAGE, ROUTE, Spec, Status};
 use self::spec::{NOTE, SOURCES, STATUS};

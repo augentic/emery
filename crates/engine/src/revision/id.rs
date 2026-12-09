@@ -1,7 +1,8 @@
 //! Defines the identifiers a revision's records carry.
 //!
-//! [`ReqId`] numbers requirements, [`PartId`] grammar 10 plan parts, and
-//! [`AdrId`] design decisions. Each is assigned from one
+//! [`ReqId`] numbers requirements, [`PartId`] grammar 10 plan parts,
+//! [`AdrId`] design decisions, and [`ItemId`] the items of a roadmap
+//! breakdown. Each is assigned from one
 //! in the order the engine fixes, rendered behind its own prefix, and stored
 //! as that rendering. A requirement's subject is a dotted claim id, and its
 //! stem is the first segment.
@@ -141,6 +142,11 @@ numbered! {
     AdrId, "ADR-"
 }
 
+// A roadmap breakdown's work item identifier rendered as `ITEM-NNN`.
+numbered! {
+    ItemId, "ITEM-"
+}
+
 // The ids in order above the highest id `used` holds, or from `FIRST` when
 // `used` is empty, for an id type whose values an amendment never reuses.
 macro_rules! permanent {
@@ -158,7 +164,7 @@ macro_rules! permanent {
     };
 }
 
-permanent!(ReqId, AdrId);
+permanent!(ReqId, AdrId, ItemId);
 
 pub fn stem(id: &str) -> &str {
     id.split_once('.').map_or(id, |(stem, _)| stem)
