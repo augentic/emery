@@ -22,10 +22,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::adapter::{self, AdapterRef, Loaded};
-use crate::current::Current;
 use crate::files::{self, EntryKind};
 use crate::pair::{Changes, Companion, Pair, Summary};
-use crate::store::{self, Proposal};
+use crate::store::Eligible;
 use crate::vcs::{Bootstrap, BuildRepo, WorkingCopy};
 use crate::{RETRIES, is_retryable, secrets, vcs};
 
@@ -119,16 +118,11 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     // what is current, and the proposal staged over it
     let repo = BuildRepo::settle(&input.name, input.repository.as_deref())?;
-    let current = Current::resolve(&repo, &input.name).await?;
-    current.modifiable()?;
-    let base = current.start(&repo)?.cloned();
-    let proposal = store::proposal(&input.name).await?;
-    let binding = &proposal.binding;
-    if binding.commit() != current.commit.as_deref()
-        || binding.result() != current.result.as_deref()
-    {
-        return Err(stale(&proposal, &current));
-    }
+    let Eligible {
+        current,
+        base,
+        proposal,
+    } = Eligible::resolve(&repo, &input.name).await?;
     if let Some(commit) = &current.commit {
         repo.base(commit).await?;
     }
@@ -169,7 +163,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     };
     let assignment = Assignment {
         proposal: proposal.id.clone(),
-        base: binding.commit().map(str::to_owned),
+        base: proposal.binding.commit().map(str::to_owned),
         operations: changes.operations(),
         keep,
         requirements: proposal.pair.spec.requirements.iter().map(Into::into).collect(),
@@ -713,27 +707,6 @@ fn untouched(proposed: &Pair, summary: &Summary) -> Vec<String> {
         .chain(proposed.design.decisions.iter().map(|decision| decision.id.to_string()))
         .filter(|id| !summary.names(id))
         .collect()
-}
-
-// The `proposal-stale` refusal: the proposal was drafted over another
-// standing of the target than what is current.
-fn stale(proposal: &Proposal, current: &Current) -> Error {
-    let standing = |commit: Option<&str>, result: Option<&str>| {
-        let commit = commit.map_or_else(|| "no commit".to_owned(), |commit| format!("`{commit}`"));
-        let result = result.map_or_else(|| "absent".to_owned(), |tip| format!("at `{tip}`"));
-        format!("{commit}, `{}` {result}", current.branch)
-    };
-    Error::bad_request(
-        "proposal-stale",
-        format!(
-            "proposal `{}` was drafted over {}, but target `{}` now stands at {}; nothing was \
-             built",
-            proposal.id,
-            standing(proposal.binding.commit(), proposal.binding.result()),
-            current.target,
-            standing(current.commit.as_deref(), current.result.as_deref()),
-        ),
-    )
 }
 
 // What stands at `path` beneath the working copy at `at`, walked a directory

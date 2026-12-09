@@ -105,3 +105,13 @@ Grant access to the selected repository so resolution can succeed in all three c
 - With a fine-grained token that could write repository issues and read organization projects, GitHub created [test issue #2](https://github.com/augentic/emery-github-probe/issues/2) but refused to add it to the project. Emery reported `membership: denied` and the issue URL. A separate read confirmed issue #2 remained open and off the board.
 
 These runs demonstrate the two permission checks independently. They do not establish the minimum permissions for every credential type.
+
+### Proposal eligibility (#467)
+
+The engine's `roadmap` module pins the proposal a review describes. No operator command reaches it yet; #474 wires one.
+
+- **Pin.** `roadmap::pin` takes the target as `specify` and `show amendment` do, and applies the rule `build` applies before it acts on a proposal. The target must be one a proposal may stand over, and its proposal must be staged and drafted over the commit and result-branch standing that are current. Otherwise it refuses as `build` does: `nothing-staged`, `proposal-stale`, `checkout-ahead`, `checkout-diverged`, `target-unmanaged`, `spec-legacy`, `base-not-sealed` and the other `spec-*` codes. There is no fallback to the current pair or a legacy plan. The pin records the target, the proposal ID and the commit and result-branch standing it was drafted over. Beside it the engine returns the base pair, which is empty for a new target, the proposed pair and the change list.
+- **Recheck.** `Pin::recheck` reruns that rule, then requires the staged proposal to carry the pinned ID and the same standing. The ID hashes the target, the base commit and both documents, not the result branch, so an ID match alone is not enough. A cleared slot is `nothing-staged`. A replacement, or the same proposal restaged over another result-branch standing, is `proposal-stale`, naming both proposals. A recheck never selects the replacement. Its operator hint ("run `emery specify` again") is wrong when a newer proposal is staged; #474 settles it. Later steps recheck after the model turn and before each write (#468, #471).
+- **Writes.** Neither writes storage, a branch, a commit or `spec/`. Resolving a target given by URL fetches into Emery's own clone, as every verb does.
+
+Eligibility follows from `specify` claiming the target's slot, which leaves no earlier proposal eligible, once its arguments, target and base are valid and before it reads history or sources. A run that then fails or changes nothing leaves no proposal to pin. One refused earlier leaves the old proposal pinnable. These checks rely on the one-writer rule and leave the in-flight race described under [the operator's workflow](#the-operators-workflow) open.

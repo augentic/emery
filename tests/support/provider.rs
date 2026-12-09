@@ -9,10 +9,10 @@ use emery_adapter::source::{Backing, Claim, ClaimKind, Evidence, SourceInput};
 use emery_adapter::target::{Assignment, Report, Verdict};
 use futures::FutureExt as _;
 use futures::executor::block_on;
-use omnia::{Digest, RegistryConfig};
+use omnia::{Digest, RegistryConfig, SourceSpec};
 use omnia_sdk::Error;
 use omnia_sdk::command::Response;
-use omnia_test::host::{Backends, Deployment, Run, Scratch, ScriptedModel, scratch};
+use omnia_test::host::{Backends, Deployment, Run, Scratch, ScriptedModel, precompiled, scratch};
 use omnia_wasi_blobstore::WasiBlobStore;
 use omnia_wasi_keyvalue::WasiKeyValue;
 use omnia_wasi_model::{
@@ -245,13 +245,26 @@ impl Provider {
     }
 
     pub async fn cli(&self, argv: &[&str]) -> Response {
+        let (command, command_args) = deployment_command(argv);
+        self.run(self.deployment(engine_guest(), command, command_args)).await
+    }
+
+    // Runs the guest driver compiled at `driver` in the engine guest's place,
+    // with its grants and over the same hosts, `args` its arguments.
+    pub async fn drive(
+        &self, driver: impl AsRef<Path>, args: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Response {
+        self.run(self.deployment(precompile_driver(driver.as_ref()), "emery", args)).await
+    }
+
+    async fn run(&self, deployment: Deployment) -> Response {
         self.stage_script();
         self.files.mark_run_start();
         let model = self.model_override.as_ref().map_or_else(
             || HostModel::Scripted(self.model.clone()),
             |failing| HostModel::Failing(failing.clone()),
         );
-        let captured = self.deployment(argv).captured();
+        let captured = deployment.captured();
         let run = if let Some(scope) = &self.store_scope {
             let backends = self
                 .backends
@@ -316,15 +329,17 @@ impl Provider {
         }
     }
 
-    fn deployment(&self, argv: &[&str]) -> Deployment {
-        let (command_name, command_args) = deployment_command(argv);
+    fn deployment(
+        &self, guest: SourceSpec, command: impl Into<String>,
+        args: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Deployment {
         Deployment::new()
-            .guest("emery", engine_guest())
-            .command(command_name)
+            .guest("emery", guest)
+            .command(command)
             .mount(self.project.mount(true))
             .store(self.store.path())
             .registries(local_registry(self.registry.path()))
-            .args(command_args.iter().copied())
+            .args(args)
     }
 
     fn stage_script(&self) {
@@ -457,6 +472,18 @@ impl Provider {
             }
         }
     }
+}
+
+static DRIVERS: Mutex<BTreeMap<PathBuf, SourceSpec>> = Mutex::new(BTreeMap::new());
+
+// The guest driver compiled at `path`, precompiled once per test binary.
+fn precompile_driver(path: &Path) -> SourceSpec {
+    DRIVERS
+        .lock()
+        .expect("drivers")
+        .entry(path.to_path_buf())
+        .or_insert_with(|| precompiled(path).expect("precompiling the driver"))
+        .clone()
 }
 
 pub async fn cli(provider: &Provider, argv: &[&str]) -> Response {
