@@ -12,13 +12,15 @@ use test_programs::helpers::scenario;
 omnia_sdk::command::export!(run);
 
 // One operation: pin the proposal staged for `target`, recheck `pin`,
-// draft and save a breakdown under `lineage`, or load a saved `revision`.
+// draft and save a breakdown under `lineage`, refine its `revision` from
+// `feedback`, or load a saved `revision`.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "op")]
 enum Scenario {
     Pin { target: TargetRef },
     Recheck { pin: Pin },
     Draft { target: TargetRef, lineage: String },
+    Refine { target: TargetRef, lineage: String, revision: String, feedback: String },
     Load { target: String, lineage: String, revision: String },
 }
 
@@ -53,6 +55,14 @@ async fn run() -> Response {
         Scenario::Draft { target, lineage } => {
             roadmap::draft(target, &lineage).await.map(|saved| json_line(&saved))
         }
+        Scenario::Refine {
+            target,
+            lineage,
+            revision,
+            feedback,
+        } => roadmap::refine(target, &lineage, &revision, &feedback)
+            .await
+            .map(|refined| json_line(&refined)),
         Scenario::Load {
             target,
             lineage,
