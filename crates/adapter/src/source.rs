@@ -12,6 +12,8 @@
 mod bindings;
 mod capability;
 mod evidence;
+#[cfg(not(target_arch = "wasm32"))]
+mod unlinked;
 
 #[cfg(target_arch = "wasm32")]
 pub use bindings::export;
@@ -23,6 +25,11 @@ pub use evidence::{
 };
 use omnia_sdk::Error;
 
+#[cfg(target_arch = "wasm32")]
+use self::bindings as host;
+#[cfg(not(target_arch = "wasm32"))]
+use self::unlinked as host;
+
 /// Returns the metadata the adapter registered as `id` declares.
 ///
 /// # Panics
@@ -30,15 +37,7 @@ use omnia_sdk::Error;
 /// Panics when called off `wasm32`, where the host import is not linked.
 #[must_use]
 pub fn metadata(id: &str) -> SourceMetadata {
-    #[cfg(target_arch = "wasm32")]
-    {
-        bindings::metadata(id)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = id;
-        unreachable!("source adapters are invoked only from wasm32 guests")
-    }
+    host::metadata(id)
 }
 
 /// Extracts evidence from `input` using the adapter registered as `id`.
@@ -54,21 +53,6 @@ pub fn metadata(id: &str) -> SourceMetadata {
 /// # Panics
 ///
 /// Panics when called off `wasm32`, where the host import is not linked.
-#[cfg_attr(
-    not(target_arch = "wasm32"),
-    expect(
-        clippy::unused_async,
-        reason = "native builds keep the wasm32 signature until the host links the import"
-    )
-)]
 pub async fn extract(id: &str, input: &SourceInput) -> Result<Evidence, Error> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        bindings::extract(id, input).await
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = (id, input);
-        unreachable!("source adapters are invoked only from wasm32 guests")
-    }
+    host::extract(id, input).await
 }

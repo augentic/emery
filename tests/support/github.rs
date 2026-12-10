@@ -32,7 +32,7 @@ pub const ITEM_ID: &str = "PVTI_12";
 // One GraphQL request the script expects, and the answer it gives.
 #[derive(Debug, Clone)]
 pub struct Exchange {
-    pub operation: &'static str,
+    pub operation: String,
     pub variables: Value,
     pub status: u16,
     pub response: Value,
@@ -42,10 +42,11 @@ impl Exchange {
     // A resolve of the scripted destination answering with the repository
     // and project as `resolved` describes them.
     pub fn resolve(resolved: &Resolved) -> Self {
+        let (owner, repo) = REPOSITORY.split_once('/').expect("an `owner/name` repository");
         Self {
-            operation: "Resolve",
+            operation: "Resolve".to_owned(),
             variables: json!({
-                "owner": "disposable", "repo": "sandbox", "org": ORGANIZATION, "number": PROJECT,
+                "owner": owner, "repo": repo, "org": ORGANIZATION, "number": PROJECT,
             }),
             status: 200,
             response: json!({"data": {
@@ -68,7 +69,7 @@ impl Exchange {
     // `body`, which GitHub answers as issue #12.
     pub fn create(title: &str, body: &str) -> Self {
         Self {
-            operation: "Create",
+            operation: "Create".to_owned(),
             variables: json!({"id": REPOSITORY_ID, "title": title, "body": body}),
             status: 200,
             response: json!({"data": {"createIssue": {"issue": {"id": ISSUE_ID, "url": ISSUE_URL}}}}),
@@ -78,7 +79,7 @@ impl Exchange {
     // Puts issue #12 on the scripted project.
     pub fn membership() -> Self {
         Self {
-            operation: "Membership",
+            operation: "Membership".to_owned(),
             variables: json!({"project": PROJECT_ID, "issue": ISSUE_ID}),
             status: 200,
             response: json!({"data": {"addProjectV2ItemById": {"item": {"id": ITEM_ID}}}}),
@@ -97,10 +98,10 @@ impl Exchange {
 // The repository and project a scripted resolve reports.
 #[derive(Debug, Clone)]
 pub struct Resolved {
-    pub repository_id: &'static str,
-    pub repository_name: &'static str,
-    pub repository_visibility: &'static str,
-    pub project_id: &'static str,
+    pub repository_id: String,
+    pub repository_name: String,
+    pub repository_visibility: String,
+    pub project_id: String,
     pub project_public: bool,
 }
 
@@ -108,10 +109,10 @@ impl Default for Resolved {
     // A public issue repository on a private board.
     fn default() -> Self {
         Self {
-            repository_id: REPOSITORY_ID,
-            repository_name: REPOSITORY,
-            repository_visibility: "PUBLIC",
-            project_id: PROJECT_ID,
+            repository_id: REPOSITORY_ID.to_owned(),
+            repository_name: REPOSITORY.to_owned(),
+            repository_visibility: "PUBLIC".to_owned(),
+            project_id: PROJECT_ID.to_owned(),
             project_public: false,
         }
     }

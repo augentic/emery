@@ -14,6 +14,8 @@
 //! Neither [`destination`] nor a write reads or writes the staged proposal,
 //! a breakdown, `spec/`, or a branch.
 
+use std::fmt::{self, Display};
+
 use omnia_sdk::{Error, bad_gateway, bad_request, keyvalue, server_error};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -49,8 +51,12 @@ pub struct Destination {
 }
 
 impl Destination {
+    // The highest project number GitHub's GraphQL API, a signed 32-bit `Int`,
+    // can name.
+    const MAX_PROJECT: u32 = i32::MAX.unsigned_abs();
+
     // The repository's owner and name, once every field is well formed.
-    fn check(&self) -> Result<(&str, &str), Error> {
+    fn validate(&self) -> Result<(&str, &str), Error> {
         if !emery_adapter::is_kebab(&self.lineage) {
             return Err(bad_request!("lineage `{}` is not a kebab-case name", self.lineage));
         }
@@ -60,7 +66,7 @@ impl Destination {
                 self.organization
             ));
         }
-        if !(1..=i32::MAX.unsigned_abs()).contains(&self.project) {
+        if !(1..=Self::MAX_PROJECT).contains(&self.project) {
             return Err(bad_request!("project `{}` is not a Projects v2 number", self.project));
         }
         match self.repository.split_once('/') {
@@ -123,7 +129,7 @@ impl Challenge {
         if !emery_adapter::is_kebab(target) {
             return Err(bad_request!("target `{target}` is not a kebab-case name"));
         }
-        let (owner, name) = request.check()?;
+        let (owner, name) = request.validate()?;
         let resolved = github::resolve(owner, name, &request.organization, request.project).await?;
         let (repository, project) = (resolved.repository, resolved.project);
         if !repository.name.eq_ignore_ascii_case(&request.repository)
@@ -150,17 +156,22 @@ impl Challenge {
             project,
             confirmation: String::new(),
         };
-        let bytes = serde_json::to_vec(&challenge).map_err(|error| server_error!("{error}"))?;
-        let mut hasher = Sha256::new();
-        hasher.update(b"emery destination\n");
-        hasher.update(&bytes);
-        challenge.confirmation = hex::encode(hasher.finalize());
+        challenge.confirmation = challenge.digest()?;
         Ok(challenge)
     }
 
+    // The digest of every field, taken while `confirmation` is still empty.
+    fn digest(&self) -> Result<String, Error> {
+        let bytes = serde_json::to_vec(self).map_err(|error| server_error!("{error}"))?;
+        let mut hasher = Sha256::new();
+        hasher.update(b"emery destination\n");
+        hasher.update(&bytes);
+        Ok(hex::encode(hasher.finalize()))
+    }
+
     // Where `self`, resolved fresh, stands against the authorization `stored`.
-    fn standing(self, stored: Option<Self>) -> Standing {
-        match stored {
+    fn standing(self, stored: Option<Self>) -> Result<Standing, Error> {
+        let standing = match stored {
             None => Standing::Unconfirmed {
                 challenge: self,
                 reason: Reason::Absent,
@@ -168,15 +179,16 @@ impl Challenge {
             Some(stored) if stored == self => Standing::Authorized(Authorized { challenge: self }),
             Some(stored) => Standing::Unconfirmed {
                 reason: Reason::Changed {
-                    fields: self.differences(&stored),
+                    fields: self.differences(&stored)?,
                 },
                 challenge: self,
             },
-        }
+        };
+        Ok(standing)
     }
 
     // Every field, dotted, where `self` and `other` differ, the digest aside.
-    fn differences(&self, other: &Self) -> Vec<String> {
+    fn differences(&self, other: &Self) -> Result<Vec<String>, Error> {
         fn walk(path: &str, ours: &Value, theirs: &Value, found: &mut Vec<String>) {
             match (ours, theirs) {
                 (Value::Object(ours), Value::Object(theirs)) => {
@@ -191,15 +203,16 @@ impl Challenge {
             }
         }
         let value = |challenge: &Self| {
-            let mut value = serde_json::to_value(challenge).unwrap_or_default();
+            let mut value =
+                serde_json::to_value(challenge).map_err(|error| server_error!("{error}"))?;
             if let Value::Object(fields) = &mut value {
                 fields.remove("confirmation");
             }
-            value
+            Ok::<_, Error>(value)
         };
         let mut found = Vec::new();
-        walk("", &value(self), &value(other), &mut found);
-        found
+        walk("", &value(self)?, &value(other)?, &mut found);
+        Ok(found)
     }
 
     fn lineage(&self) -> &str {
@@ -208,7 +221,7 @@ impl Challenge {
 
     // The refusal of a write to this destination, which stands unconfirmed
     // for the reason `why`.
-    fn refusal(&self, why: &str) -> Error {
+    fn refusal(&self, why: impl Display) -> Error {
         let (target, lineage) = (&self.target, self.lineage());
         let public = if self.public_issues { "; its issues are public" } else { "" };
         Error::bad_request(
@@ -218,20 +231,12 @@ impl Challenge {
                  authorized: {why}. Confirm repository `{}` ({}) and project `{}` #{} ({}){public} \
                  before Emery writes to them",
                 self.repository.name,
-                visibility(self.repository.visibility),
+                self.repository.visibility,
                 self.project.organization,
                 self.project.number,
-                visibility(self.project.visibility),
+                self.project.visibility,
             ),
         )
-    }
-}
-
-const fn visibility(visibility: Visibility) -> &'static str {
-    match visibility {
-        Visibility::Public => "public",
-        Visibility::Private => "private",
-        Visibility::Internal => "internal",
     }
 }
 
@@ -264,7 +269,7 @@ impl Standing {
     pub fn authorized(self) -> Result<Authorized, Error> {
         match self {
             Self::Authorized(authorized) => Ok(authorized),
-            Self::Unconfirmed { challenge, reason } => Err(challenge.refusal(&reason.why())),
+            Self::Unconfirmed { challenge, reason } => Err(challenge.refusal(reason)),
         }
     }
 }
@@ -285,12 +290,12 @@ pub enum Reason {
     },
 }
 
-impl Reason {
-    fn why(&self) -> String {
+impl Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Absent => "no confirmation is saved for it".to_owned(),
+            Self::Absent => f.write_str("no confirmation is saved for it"),
             Self::Changed { fields } => {
-                format!("it changed since it was confirmed: {}", fields.join(", "))
+                write!(f, "it changed since it was confirmed: {}", fields.join(", "))
             }
         }
     }
@@ -330,13 +335,14 @@ impl Authorized {
     ///   repository or project.
     /// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when GitHub is
     ///   unavailable or answers in an unexpected shape.
-    /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage fails.
+    /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage or
+    ///   comparing the destination with its confirmation fails.
     pub async fn create_issue(&self, title: &str, body: &str) -> Result<Issue, Error> {
         for (field, text) in [("title", title), ("body", body)] {
-            if let Some(what) = secrets::carried(text.as_bytes()) {
+            if let Some(credential) = secrets::carried(text.as_bytes()) {
                 return Err(Error::bad_request(
                     "secret-detected",
-                    format!("the issue {field} carries {what}, so nothing is sent to GitHub"),
+                    format!("the issue {field} carries {credential}, so nothing is sent to GitHub"),
                 ));
             }
         }
@@ -364,14 +370,12 @@ impl Authorized {
         let checked = &self.challenge;
         let fresh = Challenge::resolve(&checked.target, &checked.requested).await?;
         let stored = Grant::read(&checked.target, checked.lineage()).await?;
-        match fresh.standing(stored) {
-            Standing::Authorized(now) if now.challenge == *checked => Ok(()),
-            Standing::Authorized(now) => {
-                let fields = now.challenge.differences(checked);
-                Err(now.challenge.refusal(&Reason::Changed { fields }.why()))
-            }
-            Standing::Unconfirmed { challenge, reason } => Err(challenge.refusal(&reason.why())),
+        let now = fresh.standing(stored)?.authorized()?.challenge;
+        if now == *checked {
+            return Ok(());
         }
+        let fields = now.differences(checked)?;
+        Err(now.refusal(Reason::Changed { fields }))
     }
 }
 
@@ -392,11 +396,12 @@ impl Authorized {
 /// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when GitHub is
 ///   unavailable, answers in an unexpected shape, or resolves another
 ///   destination than the one named.
-/// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage fails.
+/// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage or comparing
+///   the destination with its confirmation fails.
 pub async fn destination(target: &str, request: &Destination) -> Result<Standing, Error> {
     let fresh = Challenge::resolve(target, request).await?;
     let stored = Grant::read(target, &request.lineage).await?;
-    Ok(fresh.standing(stored))
+    fresh.standing(stored)
 }
 
 /// Authorizes `target`'s lineage to write to the destination `request` names, as the operator confirmed it.

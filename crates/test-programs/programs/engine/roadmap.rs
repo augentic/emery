@@ -2,7 +2,7 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use emery_engine::roadmap::{self, Destination, Pin};
+use emery_engine::roadmap::{self, Authorized, Destination, Pin};
 use emery_engine::vcs::TargetRef;
 use omnia_sdk::Error;
 use omnia_sdk::command::Response;
@@ -94,33 +94,25 @@ async fn run() -> Response {
             destination,
             title,
             body,
-        } => match roadmap::destination(&target, &destination)
+        } => async { authorized(&target, &destination).await?.create_issue(&title, &body).await }
             .await
-            .and_then(roadmap::Standing::authorized)
-        {
-            Ok(authorized) => {
-                authorized.create_issue(&title, &body).await.map(|issue| json_line(&issue))
-            }
-            Err(error) => Err(error),
-        },
+            .map(|issue| json_line(&issue)),
         Scenario::Add {
             target,
             destination,
             issue,
-        } => match roadmap::destination(&target, &destination)
+        } => async { authorized(&target, &destination).await?.ensure_membership(&issue).await }
             .await
-            .and_then(roadmap::Standing::authorized)
-        {
-            Ok(authorized) => {
-                authorized.ensure_membership(&issue).await.map(|item| json_line(&Added { item }))
-            }
-            Err(error) => Err(error),
-        },
+            .map(|item| json_line(&Added { item })),
     };
     match outcome {
         Ok(line) => Response::success(line),
         Err(error) => Response::failure(json_line(&Refusal::from(&error)), error.exit_code()),
     }
+}
+
+async fn authorized(target: &str, destination: &Destination) -> Result<Authorized, Error> {
+    roadmap::destination(target, destination).await?.authorized()
 }
 
 fn json_line(value: &impl Serialize) -> String {
