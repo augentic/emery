@@ -2268,6 +2268,15 @@ async fn trace_replacement() {
     provider.model.assert_exhausted();
 }
 
+// Has the operator publish the result branch at `PUBLISHED`, a child of
+// the checkout's head holding `spec` beside the proposed design.
+fn publish_result_branch(provider: &Provider, spec: &[u8]) {
+    provider.files.holds_bytes(REVISION, "spec/spec.json", spec);
+    provider.files.holds_bytes(REVISION, "spec/design.json", PROPOSED_DESIGN);
+    provider.vcs.labelleds.script(".", Ok(PUBLISHED.to_owned()));
+    provider.vcs.commit_with_parents(".", &entry(PUBLISHED, "the published pair"), &[HEAD]);
+}
+
 // Once the result branch holds `REQ-004` exactly as it was published, a
 // proposal changing it is a change to a current record: the audit issue is
 // carried with no confirmation, and the items it delivered are report-only.
@@ -2281,10 +2290,7 @@ async fn trace_continuity() {
         ],
     });
     let (provider, published) = published_audit([refinement.to_string()]).await;
-    provider.files.holds_bytes(REVISION, "spec/spec.json", &audited_spec(AUDITED));
-    provider.files.holds_bytes(REVISION, "spec/design.json", PROPOSED_DESIGN);
-    provider.vcs.labelleds.script(".", Ok(PUBLISHED.to_owned()));
-    provider.vcs.commit_with_parents(".", &entry(PUBLISHED, "the audited pair"), &[HEAD]);
+    publish_result_branch(&provider, &audited_spec(AUDITED));
     stage(
         &provider.storage,
         TARGET,
@@ -2445,5 +2451,38 @@ async fn refine_unflagged() {
     assert_eq!(saved.breakdown.ids(), ["ITEM-001", "ITEM-002"]);
     assert_eq!(saved.breakdown.items[1].flagged, None);
     assert_eq!(saved.breakdown.items[1].records(), ["keep REQ-002", "retire REQ-001"]);
+    provider.model.assert_exhausted();
+}
+
+// Another proposal's `REQ-004` became current, and the staged proposal
+// withdraws it. The record the audit issue was published with never became
+// current, so carrying the issue across the withdrawal still waits for the
+// operator's confirmation.
+#[tokio::test]
+async fn trace_replaced_withdrawal() {
+    let refinement = json!({
+        "items": [kept(audit_item(), "ITEM-003")],
+        "flagged": [
+            { "id": "ITEM-001", "reason": "The CSV export is retired" },
+            { "id": "ITEM-002", "reason": "The JSON count is delivered" },
+        ],
+    });
+    let (provider, published) = published_audit([refinement.to_string()]).await;
+    publish_result_branch(&provider, &audited_spec(NOTIFIED));
+    stage(
+        &provider.storage,
+        TARGET,
+        Some(PUBLISHED),
+        Some(PUBLISHED),
+        PROPOSED_SPEC,
+        PROPOSED_DESIGN,
+    )
+    .await;
+    let revision = refined(&provider, &published, CARRY).await.revision;
+
+    let trace = traced(&provider, &revision).await;
+
+    assert_eq!(traced_issue(&trace, "ITEM-003")["action"], "confirm");
+    assert_eq!(findings(&trace, "ITEM-003"), ["replacement REQ-004"]);
     provider.model.assert_exhausted();
 }

@@ -348,20 +348,20 @@ impl Tracer {
         let Some(now) = self.records.get(id) else {
             return Some(Finding::Absent { record });
         };
-        if now.effect == Effect::Retire && published.effect != Effect::Retire {
-            return Some(Finding::Withdrawn { record });
-        }
-        if now.fingerprint == published.fingerprint {
-            return None;
-        }
 
         // a provisional id is continuous only once the record as published
-        // stands in the base; a staged or built candidate is no evidence
+        // stands in the base; a staged or built candidate is no evidence,
+        // and a withdrawal of other content under the id is no continuity
         let proposal = self.pin.proposal();
+        let differs = now.fingerprint != published.fingerprint;
         let provisional = published.effect == Effect::Add && binding.proposal != proposal;
         let current = self.base.get(id) == Some(&published.fingerprint);
-        if !provisional || current {
-            return Some(Finding::Changed { record });
+        if !(differs && provisional && !current) {
+            return if now.effect == Effect::Retire && published.effect != Effect::Retire {
+                Some(Finding::Withdrawn { record })
+            } else {
+                differs.then_some(Finding::Changed { record })
+            };
         }
         let confirmation = carried.then(|| {
             let issue = binding.issue.as_ref().map_or("", |issue| issue.id.as_str());
