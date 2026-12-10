@@ -451,6 +451,9 @@ impl Invoked {
             "projection-missing" => {
                 "publish from the workspace that holds this lineage's publishing state, or restore that workspace's saved state here; Emery creates nothing over issues it already published"
             }
+            "issue-conflict" => {
+                "Emery overwrites no edit made on GitHub: restore the issue's title, body and card as Emery last applied them, or refine the breakdown so the item is flagged, then publish again"
+            }
             "spec-rewritten" => {
                 "the build may not write `spec/`; correct the target adapter or its prompt and re-run `emery build`"
             }

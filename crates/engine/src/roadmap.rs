@@ -18,9 +18,11 @@
 //!   lineage names and answers whether the operator confirmed them, and
 //!   [`authorize`] stores that confirmation. Only an [`Authorized`]
 //!   destination writes to GitHub, rechecking it before each write.
-//! - [`publish`] creates an issue for each item of a saved revision and
-//!   puts it on the destination's project, journaling each write first so
-//!   an interrupted run resumes without creating an issue twice.
+//! - [`publish`] creates an issue for each new item of a saved revision and
+//!   puts it on the destination's project, and updates the title and body
+//!   of each surviving issue that still stands as Emery last applied it,
+//!   journaling each write first so an interrupted run resumes without
+//!   creating an issue twice or overwriting an edit.
 //! - [`trace`] reports which published issues a saved revision affects and
 //!   why, without writing, and [`confirm`] stores the operator's
 //!   confirmation to carry an issue across a reused record id.
@@ -345,18 +347,31 @@ pub async fn refine(
     Ok(Refined::Saved(Box::new(head.install(breakdown).await?.into())))
 }
 
-/// Publishes the breakdown revision `revision` of `target`'s roadmap lineage as new issues on the authorized `destination`.
+/// Publishes the breakdown revision `revision` of `target`'s roadmap lineage to the authorized `destination`, creating new issues and updating surviving ones.
 ///
 /// The lineage is the one `destination` names. Each item that stands as
-/// work becomes one issue in the destination's repository, put on its
-/// project; a flagged item is reported and never published. The issue's
-/// title is the item's; its body holds the outcome, the conditions that
-/// show it done, the records it adds, changes, withdraws, or preserves, and
-/// a hidden marker naming the project, target, lineage, and item.
+/// work has one issue in the destination's repository, put on its project.
+/// The issue's title is the item's; its body holds the outcome, the
+/// conditions that show it done, the records it adds, changes, withdraws,
+/// or preserves, and a hidden marker naming the project, target, lineage,
+/// and item.
+///
+/// - An item Emery never started to publish gets a new issue.
+/// - An item whose issue the revision would change, as [`trace`] reports
+///   with [`Action::Update`], has its title and body updated in place, and
+///   nothing else: no comment, label, field, state, or card is touched.
+/// - A flagged or dropped item's issue is reported, never read or written.
+///
+/// Before any write, every issue to update is read, and must stand as
+/// Emery last applied it: the same title and body, in the pinned
+/// repository, with the card Emery added on the project, not archived.
+/// It is read again just before its update is sent. GitHub offers no
+/// compare-and-swap, so an edit landing between that read and the update
+/// is not caught.
 ///
 /// Every write is announced in the lineage's publishing state before it is
-/// sent, and its outcome saved after. Calling `publish` again with the same
-/// revision resumes where a run stopped, and once every item is published
+/// sent, and its outcome saved after. Calling `publish` again resumes where
+/// a run stopped, and once every issue reads as the revision renders it,
 /// it writes nothing. No model turn is taken.
 ///
 /// - An issue whose create may have landed is taken only from exactly one
@@ -364,14 +379,22 @@ pub async fn refine(
 ///   project or not. A create is never sent twice.
 /// - An issue whose card may be missing is put on the project only once a
 ///   read finds no card.
+/// - An issue whose update may have landed is read: showing the update, it
+///   is settled; showing what Emery applied before, the update is sent
+///   again.
 /// - A lineage this workspace holds no state for is first held to carry no
 ///   marker in the repository.
+///
+/// A create or add left pending by a stopped run resumes under whichever
+/// revision is the head. Its issue then still reads as it was created, and
+/// a later `publish` updates it.
 ///
 /// Before each item, the proposal is rechecked as [`Pin::recheck`] does
 /// and `revision` must still be the lineage's head; before each write, the
 /// destination is rechecked and the outgoing text screened for credentials.
-/// A stop names, in its message, how far each item got. The staged
-/// proposal, the pair, and every branch are left as they were.
+/// A stop names, in its message, how far each item got; nothing is rolled
+/// back. The staged proposal, the pair, and every branch are left as they
+/// were.
 ///
 /// # Errors
 ///
@@ -394,9 +417,13 @@ pub async fn refine(
 ///   - with code `projection-missing`, when this workspace holds no
 ///     publishing state for the lineage and issues of the repository carry
 ///     its markers, or more issues match them than one search reads;
+///   - with code `issue-conflict`, when an issue to update, or whose
+///     update may have landed, no longer stands as Emery last applied it,
+///     or an issue waits for [`confirm`]; found before any write, nothing
+///     is written;
 ///   - when `revision` is not the lineage's head, the lineage publishes to
-///     another project or repository, issues stand published from another
-///     revision, or another run changed the publishing state.
+///     another project or repository, or another run changed the publishing
+///     state.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage fails.
 /// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when GitHub is
 ///   unavailable or answers in an unexpected shape.
@@ -410,12 +437,11 @@ pub async fn publish(
     let pinned = pin(target).await?;
     let name = pinned.pin.target.name.clone();
     let head = Head::read(&name, lineage).await?;
-    let stored = head.require(revision)?;
+    let stored = head.require(revision)?.clone();
     stored.drafted_for(&pinned)?;
-    let breakdown = stored.breakdown.clone();
 
     let authorized = self::destination(&name, destination).await?.authorized()?;
-    Publisher::open(pinned, revision, breakdown, authorized).await?.run().await
+    Publisher::open(pinned, stored, authorized).await?.run().await
 }
 
 /// Reports which issues published for `target`'s roadmap `lineage` the breakdown revision `revision` affects, and why.

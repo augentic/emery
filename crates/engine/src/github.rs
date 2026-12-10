@@ -8,9 +8,13 @@
 use serde::{Deserialize, Serialize};
 
 #[cfg(target_arch = "wasm32")]
-pub use self::linked::{create_issue, ensure_membership, find_issues, project_item, resolve};
+pub use self::linked::{
+    create_issue, ensure_membership, find_issues, project_item, read_issue, resolve, update_issue,
+};
 #[cfg(not(target_arch = "wasm32"))]
-pub use self::unlinked::{create_issue, ensure_membership, find_issues, project_item, resolve};
+pub use self::unlinked::{
+    create_issue, ensure_membership, find_issues, project_item, read_issue, resolve, update_issue,
+};
 
 // Who can see an issue repository or a project, as GitHub reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::Display)]
@@ -83,12 +87,22 @@ pub struct Card {
     pub archived: bool,
 }
 
+// An issue as GitHub holds it now: its managed title and body, the node
+// id of the repository holding it, and its card on one project.
+#[derive(Debug)]
+pub struct Observed {
+    pub repository_id: String,
+    pub title: String,
+    pub body: String,
+    pub card: Option<Card>,
+}
+
 #[cfg(target_arch = "wasm32")]
 mod linked {
     use omnia_sdk::{Error, bad_gateway, bad_request, not_found};
 
     use self::generated::emery::github::projection as wit;
-    use super::{Card, Found, Issue, Matches, Project, Repository, Resolved, Visibility};
+    use super::{Card, Found, Issue, Matches, Observed, Project, Repository, Resolved, Visibility};
 
     mod generated {
         #![allow(
@@ -175,10 +189,41 @@ mod linked {
         let card = wit::project_item(project.to_owned(), issue.to_owned())
             .await
             .map_err(|failure| refused("reading the issue's project card", failure))?;
-        Ok(card.map(|card| Card {
-            id: card.id,
-            archived: card.archived,
-        }))
+        Ok(card.map(Card::from))
+    }
+
+    // The issue with node id `issue` as it stands now, with its card on the
+    // project with node id `project`.
+    pub async fn read_issue(project: &str, issue: &str) -> Result<Observed, Error> {
+        let observed = wit::read_issue(project.to_owned(), issue.to_owned())
+            .await
+            .map_err(|failure| refused("reading the issue", failure))?;
+        Ok(Observed {
+            repository_id: observed.repository_id,
+            title: observed.title,
+            body: observed.body,
+            card: observed.card.map(Card::from),
+        })
+    }
+
+    // Sets the title and body of the issue with node id `issue`.
+    pub async fn update_issue(issue: &str, title: &str, body: &str) -> Result<Issue, Error> {
+        let issue = wit::update_issue(issue.to_owned(), title.to_owned(), body.to_owned())
+            .await
+            .map_err(|failure| refused("updating an issue", failure))?;
+        Ok(Issue {
+            id: issue.id,
+            url: issue.url,
+        })
+    }
+
+    impl From<wit::Card> for Card {
+        fn from(card: wit::Card) -> Self {
+            Self {
+                id: card.id,
+                archived: card.archived,
+            }
+        }
     }
 
     impl From<wit::Visibility> for Visibility {
@@ -224,7 +269,7 @@ mod unlinked {
 
     use omnia_sdk::{Error, server_error};
 
-    use super::{Card, Issue, Matches, Resolved};
+    use super::{Card, Issue, Matches, Observed, Resolved};
 
     pub fn resolve(_: &str, _: &str, _: &str, _: u32) -> Ready<Result<Resolved, Error>> {
         refused()
@@ -243,6 +288,14 @@ mod unlinked {
     }
 
     pub fn project_item(_: &str, _: &str) -> Ready<Result<Option<Card>, Error>> {
+        refused()
+    }
+
+    pub fn read_issue(_: &str, _: &str) -> Ready<Result<Observed, Error>> {
+        refused()
+    }
+
+    pub fn update_issue(_: &str, _: &str, _: &str) -> Ready<Result<Issue, Error>> {
         refused()
     }
 

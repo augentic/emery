@@ -5,6 +5,8 @@
 //! and issue repository by node id and holds one [`Binding`] per work item
 //! Emery started to publish. A binding moves through its [`Phase`]s only
 //! forward, and each move is saved before the GitHub write it announces.
+//! A binding holds the [`Content`] Emery last applied to its issue, and,
+//! while an update of it may be in flight, the content that update sends.
 //!
 //! Every save is conditional on the state as this run last read or wrote
 //! it, so a second writer is caught at its next save. That is no lease
@@ -56,7 +58,8 @@ impl Applied {
 }
 
 // How far an item's publication got. Each phase is saved before the write
-// it names is sent.
+// it names is sent. An update of a published issue is announced by the
+// binding's `update`, not by a phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::Display)]
 #[serde(rename_all = "kebab-case")]
 #[strum(serialize_all = "kebab-case")]
@@ -69,28 +72,56 @@ pub enum Phase {
     Published,
 }
 
-// One work item's issue, as Emery last wrote it or is about to.
+// What an item's issue says, with the proposal and the records it was
+// rendered from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub struct Binding {
-    pub item: ItemId,
-    pub phase: Phase,
-    // The proposal the issue's content was rendered from.
+pub struct Content {
     pub proposal: String,
     pub title: String,
     pub body: String,
     // Each record the item names, by id, with what the proposal did to it
     // and its digest.
     pub records: BTreeMap<String, RecordStamp>,
+}
+
+impl Content {
+    // Whether the issue's managed fields, its title and body, read `title`
+    // and `body`.
+    pub fn reads(&self, title: &str, body: &str) -> bool {
+        self.title == title && self.body == body
+    }
+}
+
+// One work item's issue, as Emery last wrote it or is about to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Binding {
+    pub item: ItemId,
+    pub phase: Phase,
+    // What the issue says, as created or last updated.
+    pub content: Content,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<Issue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_item: Option<String>,
+    // The content an update of the published issue sends, saved before it
+    // is sent and cleared once its outcome is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<Content>,
+}
+
+impl Binding {
+    // Records `content` as applied, with no update in flight.
+    pub fn apply(&mut self, content: Content) {
+        self.content = content;
+        self.update = None;
+    }
 }
 
 // A lineage's publishing state as stored: the destination it is bound to
-// by node id, the breakdown revision being published, and each item's
-// binding.
+// by node id, the breakdown revision whose writes it last saved, and each
+// item's binding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct State {
@@ -105,7 +136,7 @@ struct State {
 
 impl State {
     // The shape of a stored publishing state.
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
 
     // The state stored under `key` for `target`'s `lineage`, if any, and
     // the version it was read at.
@@ -158,11 +189,13 @@ impl State {
     }
 }
 
-// A lineage's publishing state as this run last read or saved it, and the
-// precondition its next save holds to.
+// A lineage's publishing state as this run last read or saved it, the
+// revision each of its saves records, and the precondition its next save
+// holds to.
 pub struct Journal {
     key: String,
     state: State,
+    revision: String,
     when: Precondition,
 }
 
@@ -173,14 +206,14 @@ impl Journal {
     // # Errors
     //
     // - A `conflict` when the state binds another project or issue
-    //   repository, or holds issues published from another revision.
+    //   repository.
     // - A server error when storage fails, or the state is stored under
     //   another version, does not decode, or names another lineage.
     pub async fn open(authorized: &Authorized, revision: &str) -> Result<Self, Error> {
         let (target, lineage) = (authorized.target(), authorized.lineage());
         let (project, repository) = (&authorized.project().id, &authorized.repository().id);
         let key = key(target, lineage);
-        let Some((mut state, stored_at)) = State::read(&key, target, lineage).await? else {
+        let Some((state, stored_at)) = State::read(&key, target, lineage).await? else {
             let state = State {
                 version: State::VERSION,
                 target: target.to_owned(),
@@ -193,11 +226,12 @@ impl Journal {
             return Ok(Self {
                 key,
                 state,
+                revision: revision.to_owned(),
                 when: Precondition::Absent,
             });
         };
 
-        // a lineage keeps its destination and, once published, its revision
+        // a lineage keeps its destination
         if (&state.project, &state.repository) != (project, repository) {
             return Err(conflict!(
                 "target `{target}`, lineage `{lineage}`, publishes to project `{}` and \
@@ -207,19 +241,20 @@ impl Journal {
                 state.repository
             ));
         }
-        if state.revision != revision && !state.items.is_empty() {
-            return Err(conflict!(
-                "target `{target}`, lineage `{lineage}`, has issues published from breakdown \
-                 revision `{}`; publishing revision `{revision}` over them would update them, \
-                 which Emery does not do yet",
-                state.revision
-            ));
-        }
-        revision.clone_into(&mut state.revision);
         Ok(Self {
             key,
             state,
+            revision: revision.to_owned(),
             when: Precondition::Matches(stored_at),
+        })
+    }
+
+    // What the lineage's stored state applied, once one is stored.
+    pub fn applied(&self) -> Option<Applied> {
+        (!self.is_new()).then(|| Applied {
+            project: self.state.project.clone(),
+            revision: self.state.revision.clone(),
+            items: self.state.items.clone(),
         })
     }
 
@@ -254,14 +289,16 @@ impl Journal {
         self.save(state).await
     }
 
-    // Saves `state` over the state as this run last read or saved it.
+    // Saves `state`, as written by this run's revision, over the state as
+    // this run last read or saved it.
     //
     // # Errors
     //
     // - A `conflict` when another writer changed the state since; nothing
     //   is saved.
     // - A server error when storage fails.
-    async fn save(&mut self, state: State) -> Result<(), Error> {
+    async fn save(&mut self, mut state: State) -> Result<(), Error> {
+        self.revision.clone_into(&mut state.revision);
         let written = keyvalue::default()
             .await?
             .set_json_if(&self.key, &state, None, self.when.clone())

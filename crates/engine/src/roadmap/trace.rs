@@ -24,7 +24,7 @@ use super::breakdown::{Effect, Item, Ledger, RecordStamp};
 use super::projection::{Applied, Binding};
 use super::publish::{digest, render};
 use super::saved::{Head, Stored};
-use super::{Pin, pin};
+use super::{Pin, Pinned, pin};
 use crate::github::Issue;
 use crate::revision::ItemId;
 use crate::vcs::TargetRef;
@@ -50,6 +50,10 @@ pub struct Trace {
 }
 
 impl Trace {
+    pub(crate) fn issues(&self) -> &[Traced] {
+        &self.issues
+    }
+
     // Whether `confirmation` confirms a carry across a replacement this
     // trace gives, confirmed or not.
     fn gives(&self, confirmation: &str) -> bool {
@@ -92,7 +96,7 @@ pub enum Action {
     Confirm,
     /// The item is flagged or gone, so the issue is potentially redundant; its binding is kept and nothing is planned for it.
     ReportOnly,
-    /// The item's create may have landed with its issue not yet found; publishing the revision it was started from resumes it, and nothing else is planned for it.
+    /// The item's create may have landed with its issue not yet found; publishing resumes it, and nothing else is planned for it.
     Pending,
 }
 
@@ -155,6 +159,20 @@ pub enum Finding {
     },
 }
 
+impl Traced {
+    pub(crate) const fn item(&self) -> ItemId {
+        self.item
+    }
+
+    pub(crate) const fn issue(&self) -> Option<&Issue> {
+        self.issue.as_ref()
+    }
+
+    pub(crate) const fn action(&self) -> Action {
+        self.action
+    }
+}
+
 /// A work item, with its issue where one is known.
 ///
 /// Serialises as `item` and, where known, `issue`.
@@ -190,17 +208,45 @@ impl Tracer {
         let name = pinned.pin.target.name.clone();
         let stored = Head::read(&name, lineage).await?.require(revision)?.clone();
         stored.drafted_for(&pinned)?;
+        let applied = Applied::read(&name, lineage).await?;
+        Self::new(pinned, stored, applied).await
+    }
 
+    // Compares `revision`, drafted for `pinned`, with `applied`, what its
+    // lineage last published.
+    //
+    // # Errors
+    //
+    // A server error when a record does not serialise, storage fails, or the
+    // confirmations do not read.
+    pub async fn new(
+        pinned: Pinned, revision: Stored, applied: Option<Applied>,
+    ) -> Result<Self, Error> {
         let ledger = Ledger::of(&pinned);
         let (records, base) = (ledger.records()?, ledger.base_fingerprints()?);
+        let confirmations =
+            Confirmations::read(&pinned.pin.target.name, revision.breakdown.lineage()).await?;
         Ok(Self {
             pin: pinned.into_pin(),
-            revision: stored,
+            revision,
             records,
             base,
-            applied: Applied::read(&name, lineage).await?,
-            confirmations: Confirmations::read(&name, lineage).await?,
+            applied,
+            confirmations,
         })
+    }
+
+    pub const fn pin(&self) -> &Pin {
+        &self.pin
+    }
+
+    pub const fn revision(&self) -> &Stored {
+        &self.revision
+    }
+
+    // The record `id` as the staged proposal stands on it.
+    pub fn stamp(&self, id: &str) -> Option<&RecordStamp> {
+        self.records.get(id)
     }
 
     // Each published issue, what the revision would do with it and why, and
@@ -282,7 +328,7 @@ impl Tracer {
         let names = |id: &str| stands.is_some_and(|item| item.names(id));
 
         // the records it was published with: their content, then their link
-        for (id, published) in &binding.records {
+        for (id, published) in &binding.content.records {
             findings.extend(self.content(binding, id, published, names(id)));
             if !names(id) {
                 let to: Vec<Holder> = self
@@ -302,13 +348,15 @@ impl Tracer {
         // the records it names now and was not published with
         for reference in stands.map_or(&[][..], Item::records) {
             let id = reference.id();
-            if binding.records.contains_key(id) {
+            if binding.content.records.contains_key(id) {
                 continue;
             }
             let from = self
                 .bindings()
                 .iter()
-                .filter(|other| other.item != binding.item && other.records.contains_key(id))
+                .filter(|other| {
+                    other.item != binding.item && other.content.records.contains_key(id)
+                })
                 .map(|other| self.holder(other.item))
                 .collect();
             findings.push(Finding::Linked {
@@ -323,7 +371,7 @@ impl Tracer {
             Some(_) if findings.iter().any(Finding::is_unconfirmed) => Action::Confirm,
             Some(item) => {
                 let body = render(item, &applied.project, self.target(), self.lineage());
-                if item.title() == binding.title && body == binding.body {
+                if binding.content.reads(item.title(), &body) {
                     Action::Unchanged
                 } else {
                     Action::Update
@@ -333,7 +381,7 @@ impl Tracer {
         Traced {
             item: binding.item,
             issue: binding.issue.clone(),
-            proposal: binding.proposal.clone(),
+            proposal: binding.content.proposal.clone(),
             action,
             findings,
         }
@@ -354,7 +402,7 @@ impl Tracer {
         // and a withdrawal of other content under the id is no continuity
         let proposal = self.pin.proposal();
         let differs = now.fingerprint != published.fingerprint;
-        let provisional = published.effect == Effect::Add && binding.proposal != proposal;
+        let provisional = published.effect == Effect::Add && binding.content.proposal != proposal;
         let current = self.base.get(id) == Some(&published.fingerprint);
         if !(differs && provisional && !current) {
             return if now.effect == Effect::Retire && published.effect != Effect::Retire {
@@ -372,7 +420,7 @@ impl Tracer {
                     self.lineage(),
                     &binding.item.to_string(),
                     issue,
-                    &binding.proposal,
+                    &binding.content.proposal,
                     proposal,
                     id,
                     &published.fingerprint,

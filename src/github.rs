@@ -24,7 +24,8 @@ mod bindings {
 
 pub use self::bindings::emery::github::projection::Failure;
 use self::bindings::emery::github::projection::{
-    self, Card, Destination, Found, HostWithStore, Issue, Matches, Project, Repository, Visibility,
+    self, Card, Destination, Found, HostWithStore, Issue, Matches, Observed, Project, Repository,
+    Visibility,
 };
 
 const RESOLVE: &str = "\
@@ -59,6 +60,23 @@ const CARD: &str = "\
           }
         }
       }
+    }";
+const ISSUE: &str = "\
+    query Issue($issue: ID!) {
+      node(id: $issue) {
+        ... on Issue {
+          id url title body repository { id }
+          projectItems(first: 100, includeArchived: true) {
+            pageInfo { hasNextPage }
+            nodes { id isArchived project { id } }
+          }
+        }
+      }
+    }";
+// Only the title and body: no label, assignee, state, or other field.
+const UPDATE: &str = "\
+    mutation Update($id: ID!, $title: String!, $body: String!) {
+      updateIssue(input: {id: $id, title: $title, body: $body}) { issue { id url } }
     }";
 
 /// The native host for the GitHub projection WIT package.
@@ -125,6 +143,20 @@ impl<B: Send + 'static> HostWithStore<StoreCtx<B>> for WasiGithub {
     ) -> ResultValue<Option<Card>> {
         let github = accessor.with(|mut access| access.get().clone());
         github.card(&project, &issue).await
+    }
+
+    async fn read_issue(
+        accessor: &Accessor<StoreCtx<B>, Self>, project: String, issue: String,
+    ) -> ResultValue<Observed> {
+        let github = accessor.with(|mut access| access.get().clone());
+        github.read_issue(&project, &issue).await
+    }
+
+    async fn update_issue(
+        accessor: &Accessor<StoreCtx<B>, Self>, issue: String, title: String, body: String,
+    ) -> ResultValue<Issue> {
+        let github = accessor.with(|mut access| access.get().clone());
+        github.update(&issue, &title, &body).await
     }
 }
 
@@ -273,17 +305,30 @@ impl Github {
 
     async fn card(&self, project: &str, issue: &str) -> ResultValue<Option<Card>> {
         let read: CardRead = self.query(CARD, json!({"issue": issue})).await?;
-        let items = read.node.ok_or(Failure::NotFound)?.project_items;
-        let card = items.nodes.into_iter().find(|item| item.project.id == project);
-        match card {
-            Some(card) => Ok(Some(Card {
-                id: card.id,
-                archived: card.is_archived,
-            })),
-            // a card past the first page may still exist
-            None if items.page_info.has_next_page => Err(Failure::UnexpectedResponse),
-            None => Ok(None),
-        }
+        read.node.ok_or(Failure::NotFound)?.project_items.card(project)
+    }
+
+    async fn read_issue(&self, project: &str, issue: &str) -> ResultValue<Observed> {
+        let read: IssueRead = self.query(ISSUE, json!({"issue": issue})).await?;
+        let issue = read.node.ok_or(Failure::NotFound)?;
+        Ok(Observed {
+            card: issue.project_items.card(project)?,
+            id: issue.id,
+            url: issue.url,
+            repository_id: issue.repository.id,
+            title: issue.title,
+            body: issue.body,
+        })
+    }
+
+    async fn update(&self, issue: &str, title: &str, body: &str) -> ResultValue<Issue> {
+        let updated: Updated =
+            self.query(UPDATE, json!({"id": issue, "title": title, "body": body})).await?;
+        let issue = updated.update_issue.issue;
+        Ok(Issue {
+            id: issue.id,
+            url: issue.url,
+        })
     }
 
     async fn query<T: serde::de::DeserializeOwned>(
@@ -508,6 +553,43 @@ struct CardIssue {
 struct CardItems {
     page_info: PageInfo,
     nodes: Vec<CardItem>,
+}
+
+impl CardItems {
+    // The card on the project with node id `project`, archived or not.
+    fn card(self, project: &str) -> ResultValue<Option<Card>> {
+        match self.nodes.into_iter().find(|item| item.project.id == project) {
+            Some(card) => Ok(Some(Card {
+                id: card.id,
+                archived: card.is_archived,
+            })),
+            // a card past the first page may still exist
+            None if self.page_info.has_next_page => Err(Failure::UnexpectedResponse),
+            None => Ok(None),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct IssueRead {
+    node: Option<ReadIssue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReadIssue {
+    id: String,
+    url: String,
+    title: String,
+    body: String,
+    repository: NodeId,
+    project_items: CardItems,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Updated {
+    update_issue: IssuePayload,
 }
 
 #[derive(Deserialize)]
