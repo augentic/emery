@@ -8,9 +8,9 @@
 use serde::{Deserialize, Serialize};
 
 #[cfg(target_arch = "wasm32")]
-pub use self::linked::{create_issue, ensure_membership, resolve};
+pub use self::linked::{create_issue, ensure_membership, find_issues, project_item, resolve};
 #[cfg(not(target_arch = "wasm32"))]
-pub use self::unlinked::{create_issue, ensure_membership, resolve};
+pub use self::unlinked::{create_issue, ensure_membership, find_issues, project_item, resolve};
 
 // Who can see an issue repository or a project, as GitHub reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::Display)]
@@ -50,9 +50,9 @@ pub struct Resolved {
     pub project: Project,
 }
 
-/// An issue GitHub created.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+/// An issue on GitHub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Issue {
     /// The issue's node id.
     pub id: String,
@@ -60,12 +60,35 @@ pub struct Issue {
     pub url: String,
 }
 
+// An issue a search found, with the node id of the repository holding it.
+#[derive(Debug)]
+pub struct Found {
+    pub issue: Issue,
+    pub repository_id: String,
+    pub body: String,
+}
+
+// The issues a search found; `complete` when they are every issue it
+// matched.
+#[derive(Debug)]
+pub struct Matches {
+    pub issues: Vec<Found>,
+    pub complete: bool,
+}
+
+// An issue's card on a project.
+#[derive(Debug)]
+pub struct Card {
+    pub id: String,
+    pub archived: bool,
+}
+
 #[cfg(target_arch = "wasm32")]
 mod linked {
     use omnia_sdk::{Error, bad_gateway, bad_request, not_found};
 
     use self::generated::emery::github::projection as wit;
-    use super::{Issue, Project, Repository, Resolved, Visibility};
+    use super::{Card, Found, Issue, Matches, Project, Repository, Resolved, Visibility};
 
     mod generated {
         #![allow(
@@ -123,6 +146,41 @@ mod linked {
             .map_err(|failure| refused("adding an issue to the project", failure))
     }
 
+    // The issues of `repository`, `owner/name`, open or closed, whose body
+    // holds the word `phrase`.
+    pub async fn find_issues(repository: &str, phrase: &str) -> Result<Matches, Error> {
+        let matches = wit::find_issues(repository.to_owned(), phrase.to_owned())
+            .await
+            .map_err(|failure| refused("searching the issues", failure))?;
+        Ok(Matches {
+            issues: matches
+                .issues
+                .into_iter()
+                .map(|found| Found {
+                    issue: Issue {
+                        id: found.id,
+                        url: found.url,
+                    },
+                    repository_id: found.repository_id,
+                    body: found.body,
+                })
+                .collect(),
+            complete: matches.complete,
+        })
+    }
+
+    // The card the issue with node id `issue` has on the project with node
+    // id `project`, archived or not.
+    pub async fn project_item(project: &str, issue: &str) -> Result<Option<Card>, Error> {
+        let card = wit::project_item(project.to_owned(), issue.to_owned())
+            .await
+            .map_err(|failure| refused("reading the issue's project card", failure))?;
+        Ok(card.map(|card| Card {
+            id: card.id,
+            archived: card.archived,
+        }))
+    }
+
     impl From<wit::Visibility> for Visibility {
         fn from(visibility: wit::Visibility) -> Self {
             match visibility {
@@ -166,7 +224,7 @@ mod unlinked {
 
     use omnia_sdk::{Error, server_error};
 
-    use super::{Issue, Resolved};
+    use super::{Card, Issue, Matches, Resolved};
 
     pub fn resolve(_: &str, _: &str, _: &str, _: u32) -> Ready<Result<Resolved, Error>> {
         refused()
@@ -177,6 +235,14 @@ mod unlinked {
     }
 
     pub fn ensure_membership(_: &str, _: &str) -> Ready<Result<String, Error>> {
+        refused()
+    }
+
+    pub fn find_issues(_: &str, _: &str) -> Ready<Result<Matches, Error>> {
+        refused()
+    }
+
+    pub fn project_item(_: &str, _: &str) -> Ready<Result<Option<Card>, Error>> {
         refused()
     }
 

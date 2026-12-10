@@ -17,12 +17,17 @@
 //!   lineage names and answers whether the operator confirmed them, and
 //!   [`authorize`] stores that confirmation. Only an [`Authorized`]
 //!   destination writes to GitHub, rechecking it before each write.
+//! - [`publish`] creates an issue for each item of a saved revision and
+//!   puts it on the destination's project, journaling each write first so
+//!   an interrupted run resumes without creating an issue twice.
 //!
 //! Neither [`pin`] nor [`Pin::recheck`] writes storage. Nothing here writes
 //! a branch, the staged proposal, or `spec/`.
 
 mod breakdown;
 mod destination;
+mod projection;
+mod publish;
 mod refine;
 mod saved;
 
@@ -38,6 +43,9 @@ pub use self::breakdown::Coverage;
 pub use self::destination::{
     Authorized, Challenge, DESTINATION_KEY, Destination, Reason, Standing, authorize, destination,
 };
+pub use self::projection::PROJECTION_KEY;
+use self::publish::Publisher;
+pub use self::publish::{Progress, Publication, Published};
 #[cfg(test)]
 pub(crate) use self::refine::RefineBrief;
 use self::refine::Refinement;
@@ -311,17 +319,7 @@ pub async fn refine(
     let pinned = pin(target).await?;
     let head = Head::read(&pinned.pin.target.name, lineage).await?;
     let prior = head.require(revision)?;
-    if prior.breakdown.pin() != &pinned.pin {
-        let drafted = prior.breakdown.pin();
-        return Err(Error::bad_request(
-            "proposal-stale",
-            format!(
-                "breakdown revision `{revision}` was drafted for proposal `{}`, which is no \
-                 longer staged for target `{}` as it was: draft a breakdown of proposal `{}`",
-                drafted.proposal, pinned.pin.target.name, pinned.pin.proposal,
-            ),
-        ));
-    }
+    prior.drafted_for(&pinned)?;
 
     let entries = match refine::RefineBrief::new(&pinned, prior, feedback).judge().await? {
         Refinement::Asked(question) => {
@@ -336,6 +334,79 @@ pub async fn refine(
 
     let breakdown = Breakdown::new(&pinned, lineage, Some(prior), entries)?;
     Ok(Refined::Saved(Box::new(head.install(breakdown).await?.into())))
+}
+
+/// Publishes the breakdown revision `revision` of `target`'s roadmap lineage as new issues on the authorized `destination`.
+///
+/// The lineage is the one `destination` names. Each item that stands as
+/// work becomes one issue in the destination's repository, put on its
+/// project; a flagged item is reported and never published. The issue's
+/// title is the item's; its body holds the outcome, the conditions that
+/// show it done, the records it adds, changes, withdraws, or preserves, and
+/// a hidden marker naming the project, target, lineage, and item.
+///
+/// Every write is announced in the lineage's publishing state before it is
+/// sent, and its outcome saved after. Calling `publish` again with the same
+/// revision resumes where a run stopped, and once every item is published
+/// it writes nothing. No model turn is taken.
+///
+/// - An issue whose create may have landed is taken only from exactly one
+///   issue of the repository carrying its marker, open or closed, on the
+///   project or not. A create is never sent twice.
+/// - An issue whose card may be missing is put on the project only once a
+///   read finds no card.
+/// - A lineage this workspace holds no state for is first held to carry no
+///   marker in the repository.
+///
+/// Before each item, the proposal is rechecked as [`Pin::recheck`] does
+/// and `revision` must still be the lineage's head; before each write, the
+/// destination is rechecked and the outgoing text screened for credentials.
+/// A stop names, in its message, how far each item got. The staged
+/// proposal, the pair, and every branch are left as they were.
+///
+/// # Errors
+///
+/// - Returns every error class [`pin`] and [`destination`] raise, those
+///   [`Pin::recheck`] raises when the proposal was cleared, replaced, or its
+///   target moved, and those [`Authorized::create_issue`] raises.
+/// - Returns [`omnia_sdk::ErrorKind::BadRequest`]:
+///   - with code `proposal-stale`, when `revision` was drafted for another
+///     proposal or target standing than the one staged;
+///   - with code `destination-unconfirmed`, when the destination stands
+///     unconfirmed;
+///   - when the lineage is not kebab-case or `revision` is not a revision
+///     id.
+/// - Returns [`omnia_sdk::ErrorKind::NotFound`] when no breakdown is saved
+///   for the lineage.
+/// - Returns [`omnia_sdk::ErrorKind::Conflict`]:
+///   - with code `publish-uncertain`, when an issue whose create may have
+///     landed is carried by no issue, by several, or cannot be searched for,
+///     or its card on the project is archived;
+///   - with code `projection-missing`, when this workspace holds no
+///     publishing state for the lineage and issues of the repository carry
+///     its markers, or more issues match them than one search reads;
+///   - when `revision` is not the lineage's head, the lineage publishes to
+///     another project or repository, issues stand published from another
+///     revision, or another run changed the publishing state.
+/// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage fails.
+/// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when GitHub is
+///   unavailable or answers in an unexpected shape.
+pub async fn publish(
+    target: TargetRef, revision: &str, destination: &Destination,
+) -> Result<Published, Error> {
+    let lineage = destination.lineage.as_str();
+    if !is_kebab(lineage) {
+        return Err(bad_request!("lineage `{lineage}` is not a kebab-case name"));
+    }
+    let pinned = pin(target).await?;
+    let name = pinned.pin.target.name.clone();
+    let head = Head::read(&name, lineage).await?;
+    let stored = head.require(revision)?;
+    stored.drafted_for(&pinned)?;
+    let breakdown = stored.breakdown.clone();
+
+    let authorized = self::destination(&name, destination).await?.authorized()?;
+    Publisher::open(pinned, revision, breakdown, authorized).await?.run().await
 }
 
 /// The outcome of a [`refine`]: a saved revision, or a question for the operator.

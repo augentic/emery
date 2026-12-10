@@ -24,7 +24,7 @@ mod bindings {
 
 pub use self::bindings::emery::github::projection::Failure;
 use self::bindings::emery::github::projection::{
-    self, Destination, HostWithStore, Issue, Project, Repository, Visibility,
+    self, Card, Destination, Found, HostWithStore, Issue, Matches, Project, Repository, Visibility,
 };
 
 const RESOLVE: &str = "\
@@ -40,6 +40,25 @@ const CREATE: &str = "\
 const MEMBERSHIP: &str = "\
     mutation Membership($project: ID!, $issue: ID!) {
       addProjectV2ItemById(input: {projectId: $project, contentId: $issue}) { item { id } }
+    }";
+// Closed issues match too: the query names no state.
+const FIND: &str = "\
+    query Find($query: String!) {
+      search(query: $query, type: ISSUE, first: 100) {
+        pageInfo { hasNextPage }
+        nodes { ... on Issue { id url body repository { id } } }
+      }
+    }";
+const CARD: &str = "\
+    query Card($issue: ID!) {
+      node(id: $issue) {
+        ... on Issue {
+          projectItems(first: 100, includeArchived: true) {
+            pageInfo { hasNextPage }
+            nodes { id isArchived project { id } }
+          }
+        }
+      }
     }";
 
 /// The native host for the GitHub projection WIT package.
@@ -92,6 +111,20 @@ impl<B: Send + 'static> HostWithStore<StoreCtx<B>> for WasiGithub {
     ) -> ResultValue<String> {
         let github = accessor.with(|mut access| access.get().clone());
         github.membership(&project, &issue).await
+    }
+
+    async fn find_issues(
+        accessor: &Accessor<StoreCtx<B>, Self>, repository: String, phrase: String,
+    ) -> ResultValue<Matches> {
+        let github = accessor.with(|mut access| access.get().clone());
+        github.find(&repository, &phrase).await
+    }
+
+    async fn project_item(
+        accessor: &Accessor<StoreCtx<B>, Self>, project: String, issue: String,
+    ) -> ResultValue<Option<Card>> {
+        let github = accessor.with(|mut access| access.get().clone());
+        github.card(&project, &issue).await
     }
 }
 
@@ -203,6 +236,56 @@ impl Github {
         Ok(added.add_project_v2_item_by_id.item.id)
     }
 
+    // `phrase` is one word of letters and digits, so it cannot widen the
+    // search beyond the repository.
+    async fn find(&self, repository: &str, phrase: &str) -> ResultValue<Matches> {
+        let is_part = |part: &str| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        };
+        let well_formed =
+            repository.split_once('/').is_some_and(|(owner, name)| is_part(owner) && is_part(name));
+        if !well_formed
+            || phrase.is_empty()
+            || !phrase.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        {
+            return Err(Failure::InvalidRequest);
+        }
+        let query = format!("repo:{repository} is:issue in:body {phrase}");
+        let searched: Searched = self.query(FIND, json!({"query": query})).await?;
+        let search = searched.search;
+        Ok(Matches {
+            issues: search
+                .nodes
+                .into_iter()
+                .map(|issue| Found {
+                    id: issue.id,
+                    url: issue.url,
+                    repository_id: issue.repository.id,
+                    body: issue.body,
+                })
+                .collect(),
+            complete: !search.page_info.has_next_page,
+        })
+    }
+
+    async fn card(&self, project: &str, issue: &str) -> ResultValue<Option<Card>> {
+        let read: CardRead = self.query(CARD, json!({"issue": issue})).await?;
+        let items = read.node.ok_or(Failure::NotFound)?.project_items;
+        let card = items.nodes.into_iter().find(|item| item.project.id == project);
+        match card {
+            Some(card) => Ok(Some(Card {
+                id: card.id,
+                archived: card.is_archived,
+            })),
+            // a card past the first page may still exist
+            None if items.page_info.has_next_page => Err(Failure::UnexpectedResponse),
+            None => Ok(None),
+        }
+    }
+
     async fn query<T: serde::de::DeserializeOwned>(
         &self, query: &str, variables: Value,
     ) -> ResultValue<T> {
@@ -226,6 +309,8 @@ impl Github {
                 Some("FORBIDDEN" | "INSUFFICIENT_SCOPES") => Failure::Denied,
                 Some("NOT_FOUND") => Failure::NotFound,
                 Some("RATE_LIMITED") => Failure::Unavailable,
+                // a validation refusal: a mutation it answers made no change
+                Some("UNPROCESSABLE") => Failure::InvalidRequest,
                 _ => Failure::UnexpectedResponse,
             });
         }
@@ -374,4 +459,61 @@ struct ItemPayload {
 #[derive(Deserialize)]
 struct ProjectItem {
     id: String,
+}
+
+#[derive(Deserialize)]
+struct Searched {
+    search: Search,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Search {
+    page_info: PageInfo,
+    nodes: Vec<SearchedIssue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+}
+
+#[derive(Deserialize)]
+struct SearchedIssue {
+    id: String,
+    url: String,
+    body: String,
+    repository: NodeId,
+}
+
+#[derive(Deserialize)]
+struct NodeId {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct CardRead {
+    node: Option<CardIssue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CardIssue {
+    project_items: CardItems,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CardItems {
+    page_info: PageInfo,
+    nodes: Vec<CardItem>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CardItem {
+    id: String,
+    is_archived: bool,
+    project: NodeId,
 }

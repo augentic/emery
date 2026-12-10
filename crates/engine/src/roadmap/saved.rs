@@ -10,7 +10,8 @@
 //! - [`Head::install`] saves a revision, then moves the head to it by a
 //!   conditional write over the head as read, so a draft another one
 //!   overtook installs nothing.
-//! - [`Stored::load`] reads a revision back whole, held to its id.
+//! - [`Stored::load`] reads a revision back whole, held to its id, and
+//!   [`Stored::drafted_for`] holds it to the proposal staged now.
 //!
 //! Nothing here reads or writes the staged proposal, `spec/`, or GitHub.
 
@@ -20,6 +21,7 @@ use omnia_sdk::{Error, bad_request, blobstore, conflict, keyvalue, not_found, se
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use super::Pinned;
 use super::breakdown::{Breakdown, VERSION};
 
 /// The state-store key every lineage's head is kept under, as `roadmap.<target>.<lineage>`.
@@ -114,6 +116,27 @@ impl Stored {
             id: id.to_owned(),
             breakdown,
         })
+    }
+
+    // Requires the revision to have been drafted for the proposal `pinned`
+    // names, over the same target standing.
+    //
+    // # Errors
+    //
+    // A bad request with code `proposal-stale` otherwise.
+    pub fn drafted_for(&self, pinned: &Pinned) -> Result<(), Error> {
+        let drafted = self.breakdown.pin();
+        if drafted == &pinned.pin {
+            return Ok(());
+        }
+        Err(Error::bad_request(
+            "proposal-stale",
+            format!(
+                "breakdown revision `{}` was drafted for proposal `{}`, which is no longer staged \
+                 for target `{}` as it was: draft a breakdown of proposal `{}`",
+                self.id, drafted.proposal, pinned.pin.target.name, pinned.pin.proposal,
+            ),
+        ))
     }
 }
 

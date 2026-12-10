@@ -22,6 +22,16 @@ struct Set {
     writes: BTreeSet<String>,
     after_write: BTreeMap<String, Vec<u8>>,
     after_read: BTreeMap<String, Vec<u8>>,
+    after_nth_write: BTreeMap<String, Overwrite>,
+}
+
+// What replaces another key once a trigger key's conditional writes run
+// out.
+#[derive(Debug)]
+struct Overwrite {
+    writes_left: usize,
+    key: String,
+    record: Vec<u8>,
 }
 
 impl Faults {
@@ -46,6 +56,30 @@ impl Faults {
     // claim does.
     pub fn after_read(&self, key: &str, record: impl Into<Vec<u8>>) {
         self.0.lock().expect("faults").after_read.insert(key.to_owned(), record.into());
+    }
+
+    // Once the `nth` conditional write of `trigger` lands, `record`
+    // replaces `key`, as another run writing between two steps does.
+    pub fn after_nth_write(
+        &self, trigger: &str, nth: usize, key: &str, record: impl Into<Vec<u8>>,
+    ) {
+        assert!(nth > 0, "writes are counted from the first");
+        let overwrite = Overwrite {
+            writes_left: nth,
+            key: key.to_owned(),
+            record: record.into(),
+        };
+        self.0.lock().expect("faults").after_nth_write.insert(trigger.to_owned(), overwrite);
+    }
+
+    fn take_after_nth_write(&self, trigger: &str) -> Option<Overwrite> {
+        let mut set = self.0.lock().expect("faults");
+        let overwrite = set.after_nth_write.get_mut(trigger)?;
+        overwrite.writes_left -= 1;
+        if overwrite.writes_left > 0 {
+            return None;
+        }
+        set.after_nth_write.remove(trigger)
     }
 
     fn reads(&self, key: &str) -> bool {
@@ -132,6 +166,15 @@ impl Bucket for FaultyBucket {
             if conditional
                 && written.is_ok()
                 && let Some(record) = faults.take_after_write(&key)
+            {
+                inner
+                    .set(key.clone(), record, Lifetime::Keep(None), None)
+                    .await?
+                    .expect("unconditional");
+            }
+            if conditional
+                && written.is_ok()
+                && let Some(Overwrite { key, record, .. }) = faults.take_after_nth_write(&key)
             {
                 inner.set(key, record, Lifetime::Keep(None), None).await?.expect("unconditional");
             }
