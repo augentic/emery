@@ -7,9 +7,9 @@
 //!
 //! An issue whose title or body the revision changes is updated in place,
 //! and only those two fields, once it stands as Emery last applied it:
-//! same title, same body, the card Emery added on the project and not
-//! archived. The preflight reads every issue to update before any write,
-//! and each is read again just before its update. An issue standing
+//! same title, same body, a card on the project and not archived. The
+//! preflight reads every issue to update before any write, and each is
+//! read again just before its update. An issue standing
 //! otherwise stops the run with `issue-conflict`, and so does an issue
 //! waiting for the operator's confirmation. Flagged and dropped items'
 //! issues are neither read nor written.
@@ -32,7 +32,7 @@
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
 
-use omnia_sdk::{Error, server_error};
+use omnia_sdk::{Error, ErrorKind, server_error};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
@@ -42,7 +42,7 @@ use super::destination::{Authorized, CreateFailure};
 use super::projection::{Binding, Content, Journal, Phase};
 use super::saved::{Head, Stored};
 use super::trace::{Action, Trace, Tracer};
-use crate::github::{Found, Issue, Observed};
+use crate::github::{Found, Issue, Observed, Repository};
 use crate::pair::Summary;
 use crate::revision::ItemId;
 
@@ -224,11 +224,11 @@ enum Matched {
 enum Drift {
     // It is no longer in the pinned repository, named here.
     Moved(String),
+    // GitHub no longer finds it.
+    Gone,
     // It has no card on the project.
     Unlisted,
     Archived,
-    // Its card on the project is not the one Emery added.
-    Replaced,
     // Its title, body, or both read otherwise than what Emery applied,
     // and than the update in flight where there is one.
     Edited { title: bool, body: bool, in_flight: bool },
@@ -241,9 +241,9 @@ impl Display for Drift {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Moved(repository) => write!(f, "it is no longer in repository `{repository}`"),
+            Self::Gone => f.write_str("GitHub no longer finds it"),
             Self::Unlisted => f.write_str("its card is no longer on the project"),
             Self::Archived => f.write_str("its card on the project is archived"),
-            Self::Replaced => f.write_str("its card on the project is not the one Emery added"),
             Self::Edited {
                 title,
                 body,
@@ -295,8 +295,9 @@ impl Publisher {
     }
 
     // Publishes every item that stands as work, in the breakdown's order,
-    // once every issue to update stands as Emery last left it. A stop
-    // names how far each item got.
+    // once every issue to update stands as Emery last left it, then resumes
+    // the creates and adds a stopped run left pending for items that no
+    // longer stand. A stop names how far each item got.
     pub async fn run(mut self) -> Result<Published, Error> {
         if self.journal.is_new() {
             self.require_unclaimed().await?;
@@ -313,6 +314,23 @@ impl Publisher {
             };
             if let Err(error) = step {
                 return Err(self.stopped(&error, item.id()));
+            }
+        }
+
+        // pending writes of items flagged or dropped since
+        let standing: Vec<ItemId> = items.iter().map(Item::id).collect();
+        let stranded: Vec<ItemId> = self
+            .journal
+            .bindings()
+            .iter()
+            .filter(|binding| {
+                binding.phase != Phase::Published && !standing.contains(&binding.item)
+            })
+            .map(|binding| binding.item)
+            .collect();
+        for item in stranded {
+            if let Err(error) = self.resume(item).await {
+                return Err(self.stopped(&error, item));
             }
         }
         Ok(self.report())
@@ -404,8 +422,9 @@ impl Publisher {
             if !read {
                 continue;
             }
-            let observed = self.authorized.read_issue(&issue.id).await?;
-            match self.matched(binding, &observed) {
+            let observed = self.observe(issue).await?;
+            match observed.ok_or(Drift::Gone).and_then(|observed| self.matched(binding, &observed))
+            {
                 Ok(matched) => {
                     plan.insert(binding.item, matched);
                 }
@@ -426,7 +445,7 @@ impl Publisher {
     // Which content `observed`, `binding`'s issue, stands on, or why it
     // stands on neither.
     fn matched(&self, binding: &Binding, observed: &Observed) -> Result<Matched, Drift> {
-        self.require_in_place(binding, observed)?;
+        Self::require_in_place(observed, self.authorized.repository())?;
         let (title, body) = (observed.title.as_str(), observed.body.as_str());
         if binding.content.reads(title, body) {
             return Ok(Matched::Applied);
@@ -436,47 +455,72 @@ impl Publisher {
         }
         Err(Drift::Edited {
             title: binding.content.title != title,
-            body: binding.content.body != body,
+            body: !binding.content.reads(&binding.content.title, body),
             in_flight: binding.update.is_some(),
         })
     }
 
-    // Requires `observed`, `binding`'s issue, to stand where Emery put it:
-    // in the pinned repository, with the card Emery added on the project,
-    // not archived.
-    fn require_in_place(&self, binding: &Binding, observed: &Observed) -> Result<(), Drift> {
-        let repository = self.authorized.repository();
+    // Requires `observed` to stand where Emery put it: in the pinned
+    // repository, with a card on the project, not archived. A card the
+    // operator added again in place of Emery's stands too.
+    fn require_in_place(observed: &Observed, repository: &Repository) -> Result<(), Drift> {
         if observed.repository_id != repository.id {
             return Err(Drift::Moved(repository.name.clone()));
         }
         match &observed.card {
             None => Err(Drift::Unlisted),
             Some(card) if card.archived => Err(Drift::Archived),
-            Some(card) if binding.project_item.as_ref() != Some(&card.id) => Err(Drift::Replaced),
             Some(_) => Ok(()),
         }
     }
 
+    // The issue `issue` as it stands now, or `None` once GitHub no longer
+    // finds it.
+    async fn observe(&self, issue: &Issue) -> Result<Option<Observed>, Error> {
+        match self.authorized.read_issue(&issue.id).await {
+            Ok(observed) => Ok(Some(observed)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     // Takes `item` from the phase its binding saved to published. A
-    // published item no update is planned for is left alone.
+    // published item no update is planned for keeps its issue as it reads,
+    // and records the revision's proposal and records as applied.
     async fn publish_item(&mut self, item: &Item) -> Result<(), Error> {
         match self.journal.binding(item.id()).map(|binding| binding.phase) {
-            Some(Phase::Published) => Ok(()),
+            Some(Phase::Published) => self.refresh(item).await,
             None => {
                 self.recheck().await?;
                 self.create(item).await?;
                 self.add(item.id()).await
             }
-            Some(Phase::PendingCreate) => {
-                self.recheck().await?;
-                self.recover(item.id()).await?;
-                self.resume_add(item.id()).await
-            }
-            Some(Phase::PendingMembership) => {
-                self.recheck().await?;
-                self.resume_add(item.id()).await
-            }
+            Some(_) => self.resume(item.id()).await,
         }
+    }
+
+    // Resumes the create or add a stopped run left pending for `item`.
+    async fn resume(&mut self, item: ItemId) -> Result<(), Error> {
+        self.recheck().await?;
+        if self.binding(item)?.phase == Phase::PendingCreate {
+            self.recover(item).await?;
+        }
+        self.resume_add(item).await
+    }
+
+    // Saves the revision's content as applied to `item`'s issue, which
+    // already reads as the revision renders it, with no GitHub write.
+    async fn refresh(&mut self, item: &Item) -> Result<(), Error> {
+        let mut binding = self.binding(item.id())?;
+        let desired = self.content(item)?;
+        if binding.update.is_some()
+            || binding.content == desired
+            || !binding.content.reads(&desired.title, &desired.body)
+        {
+            return Ok(());
+        }
+        binding.apply(desired);
+        self.journal.bind(binding).await
     }
 
     // Updates the title and body of `item`'s issue, which the preflight
@@ -496,7 +540,8 @@ impl Publisher {
         }
         let desired = self.content(item)?;
         if binding.content.reads(&desired.title, &desired.body) {
-            if binding.update.take().is_some() {
+            if binding.update.is_some() || binding.content != desired {
+                binding.apply(desired);
                 self.journal.bind(binding).await?;
             }
             return Ok(());
@@ -508,11 +553,12 @@ impl Publisher {
             .authorized
             .prepare_update(issue.id.clone(), desired.title.clone(), desired.body.clone())
             .await?;
-        let observed = self.authorized.read_issue(&issue.id).await?;
-        let drift = match self.matched(&binding, &observed) {
-            Ok(Matched::Applied) => None,
-            Ok(Matched::Update) => Some(Drift::Reverted),
-            Err(drift) => Some(drift),
+        let observed = self.observe(&issue).await?;
+        let drift = match observed.as_ref().map(|observed| self.matched(&binding, observed)) {
+            Some(Ok(Matched::Applied)) => None,
+            Some(Ok(Matched::Update)) => Some(Drift::Reverted),
+            Some(Err(drift)) => Some(drift),
+            None => Some(Drift::Gone),
         };
         if let Some(drift) = drift {
             return Err(Error::conflict(
@@ -522,6 +568,11 @@ impl Publisher {
                     described(item.id(), Some(&issue))
                 ),
             ));
+        }
+
+        // a card the operator added again is the issue's card from now on
+        if let Some(Observed { card: Some(card), .. }) = observed {
+            binding.project_item = Some(card.id);
         }
         binding.update = Some(desired.clone());
         self.journal.bind(binding.clone()).await?;

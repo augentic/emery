@@ -364,7 +364,8 @@ pub async fn refine(
 ///
 /// Before any write, every issue to update is read, and must stand as
 /// Emery last applied it: the same title and body, in the pinned
-/// repository, with the card Emery added on the project, not archived.
+/// repository, with a card on the project, not archived. Line endings in
+/// the body do not count, and a card the operator added again stands.
 /// It is read again just before its update is sent. GitHub offers no
 /// compare-and-swap, so an edit landing between that read and the update
 /// is not caught.

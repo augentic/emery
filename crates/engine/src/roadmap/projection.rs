@@ -87,9 +87,13 @@ pub struct Content {
 
 impl Content {
     // Whether the issue's managed fields, its title and body, read `title`
-    // and `body`.
+    // and `body`. Line endings and trailing newlines do not count: GitHub's
+    // web editor saves a body with `\r\n`.
     pub fn reads(&self, title: &str, body: &str) -> bool {
-        self.title == title && self.body == body
+        fn text(body: &str) -> String {
+            body.replace("\r\n", "\n").trim_end_matches('\n').to_owned()
+        }
+        self.title == title && text(&self.body) == text(body)
     }
 }
 
@@ -265,6 +269,10 @@ impl Journal {
 
     pub fn binding(&self, item: ItemId) -> Option<&Binding> {
         self.state.binding(item)
+    }
+
+    pub fn bindings(&self) -> &[Binding] {
+        &self.state.items
     }
 
     // Saves `binding` in place of its item's binding, or beside the others.

@@ -2016,13 +2016,15 @@ fn decision_item() -> Value {
 
 // An issue that no longer stands as Emery last applied it stops a mixed
 // revision before any write, its later create included: an edited title or
-// body, an archived card, a missing card, or another card.
+// body, an archived card, a missing card, or an issue GitHub no longer
+// finds. A body the web editor saved with `\r\n`, and a card the operator
+// added again, still stand.
 #[tokio::test]
 async fn update_conflict() {
     let (provider, revision) = split_published().await;
     let (title, text) = (json_title(), json_body());
-    let mut other_card = Exchange::issue(JSON_ISSUE, &title, &text, Some(false));
-    other_card.response["data"]["node"]["projectItems"]["nodes"][0]["id"] = json!("PVTI_99");
+    let mut gone = Exchange::issue(JSON_ISSUE, &title, &text, Some(false));
+    gone.response = json!({"data": {"node": null}});
     let cases = [
         (Exchange::issue(JSON_ISSUE, "Count JSON orders", &text, Some(false)), "its title changed"),
         (Exchange::issue(JSON_ISSUE, &title, "Edited.", Some(false)), "its body changed"),
@@ -2031,7 +2033,7 @@ async fn update_conflict() {
             "its card on the project is archived",
         ),
         (Exchange::issue(JSON_ISSUE, &title, &text, None), "its card is no longer on the project"),
-        (other_card, "not the one Emery added"),
+        (gone, "GitHub no longer finds it"),
     ];
     for (read, why) in cases {
         let before = provider.storage.snapshot().await;
@@ -2064,9 +2066,12 @@ async fn update_conflict() {
     assert_eq!((sent(&provider, "Create"), sent(&provider, "Update")), (2, 0));
 
     // once the issue stands as applied, the update and the create go ahead
+    let saved = text.replace('\n', "\r\n");
+    let mut readded = Exchange::issue(JSON_ISSUE, &title, &saved, Some(false));
+    readded.response["data"]["node"]["projectItems"]["nodes"][0]["id"] = json!("PVTI_99");
     let mut exchanges = opening(false);
-    exchanges.push(Exchange::issue(JSON_ISSUE, &title, &text, Some(false)));
-    exchanges.extend(updates(JSON_ISSUE, (&title, &text), (&title, &count_body())));
+    exchanges.extend([readded.clone(), Exchange::resolve(&Resolved::default()), readded]);
+    exchanges.push(Exchange::update(JSON_ISSUE, &title, &count_body()));
     exchanges.extend(creates(
         title_of(&decision_item()),
         &body(&decision_item(), "ITEM-003", &["Changes `ADR-001`"]),
@@ -2078,6 +2083,40 @@ async fn update_conflict() {
         ["ITEM-001 published", "ITEM-002 published", "ITEM-003 published"]
     );
     assert_eq!(published["items"][1]["issue"]["url"], issue_url(JSON_ISSUE));
+    assert_eq!(published["items"][1]["project-item"], "PVTI_99");
+    provider.model.assert_exhausted();
+}
+
+// A create whose answer was lost resumes even once a refinement flags its
+// item: the issue is found by its marker and put on the project, once.
+#[tokio::test]
+async fn publish_stranded() {
+    let (provider, first) = drafted_answering([merge_answer()]).await;
+    authorized(&provider, &Resolved::default()).await;
+    let mut lost = opening(true);
+    lost.extend([
+        Exchange::resolve(&Resolved::default()),
+        Exchange::create_numbered(&csv_title(), &csv_body(), CSV_ISSUE).answered(503),
+    ]);
+    parse_refusal(&publishing(&provider, &first, lost).await, 4, "bad_gateway");
+    let merged = refined(&provider, &first, COMBINE).await.revision;
+    let combined = combined_item("ITEM-002");
+
+    let mut exchanges = opening(false);
+    exchanges.extend(creates(title_of(&combined), &combined_body(&combined), JSON_ISSUE));
+    exchanges.extend([
+        Exchange::find(&item_word("ITEM-001"), &[(CSV_ISSUE, &csv_body())], false),
+        Exchange::card(CSV_ISSUE, None),
+        Exchange::resolve(&Resolved::default()),
+        Exchange::membership_numbered(CSV_ISSUE),
+    ]);
+    let published = ok_json(&publishing(&provider, &merged, exchanges).await);
+
+    assert_eq!(progress(&published), ["ITEM-002 published"]);
+    let state = projection(&provider).await.expect("state");
+    assert_eq!(state["items"][0]["phase"], "published");
+    assert_eq!(state["items"][0]["issue"]["url"], issue_url(CSV_ISSUE));
+    assert_eq!(sent(&provider, "Create"), 2, "one create per issue");
     provider.model.assert_exhausted();
 }
 
@@ -2146,6 +2185,38 @@ async fn lost_update() {
     parse_refusal(&resp, 5, "issue-conflict")
         .assert_mentions("matches neither what Emery last applied nor the update it sent");
     assert_eq!(provider.storage.snapshot().await, before, "nothing is saved");
+}
+
+// Once the operator confirms a carry, publishing records the proposal it
+// was published under with no GitHub write, so a later proposal that keeps
+// the record asks for no confirmation again.
+#[tokio::test]
+async fn publish_confirmed() {
+    let (provider, published) = published_audit([carried_answer(), carried_answer()]).await;
+    let notified = audited_spec(NOTIFIED);
+    stage(&provider.storage, TARGET, Some(HEAD), None, &notified, PROPOSED_DESIGN).await;
+    let revision = refined(&provider, &published, CARRY).await.revision;
+    let digest = confirmation(&traced(&provider, &revision).await, "ITEM-003");
+    ok_json(&run(&provider, confirm_of(&revision, &digest)).await);
+
+    ok_json(&publishing(&provider, &revision, opening(false)).await);
+
+    let id = stage(
+        &provider.storage,
+        TARGET,
+        Some(HEAD),
+        None,
+        &reworded_scenario(&notified),
+        PROPOSED_DESIGN,
+    )
+    .await;
+    let revision = refined(&provider, &revision, CARRY).await.revision;
+    let trace = traced(&provider, &revision).await;
+    assert_eq!(traced_issue(&trace, "ITEM-003")["action"], "unchanged");
+    assert_eq!(findings(&trace, "ITEM-003"), Vec::<String>::new());
+    assert_ne!(traced_issue(&trace, "ITEM-003")["proposal"], json!(id));
+    assert_eq!(sent(&provider, "Update"), 0);
+    provider.model.assert_exhausted();
 }
 
 // An issue carried across a replacement the operator has not confirmed
