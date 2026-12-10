@@ -6,7 +6,9 @@ use emery_adapter::source::{self, SourceInput};
 use omnia_sdk::command::Response;
 use omnia_sdk::plugins::{self, Release, Source};
 use serde_json::{Value, json};
-use test_programs::github::projection::{Visibility, create_issue, ensure_membership, resolve};
+use test_programs::github::projection::{
+    Visibility, create_issue, ensure_membership, find_issues, project_item, resolve,
+};
 use test_programs::helpers::scenario;
 
 omnia_sdk::command::export!(run);
@@ -72,6 +74,9 @@ async fn publish(scenario: &Value) -> Value {
     {
         return json!({"phase": "destination", "failure": "unexpected identity or visibility"});
     }
+    if scenario["reads"] == true {
+        return reads(&repository.name, &project.id).await;
+    }
     let destination = json!({
         "repository": { "id": repository.id, "name": repository.name, "visibility": visibility(repository.visibility) },
         "project": { "id": project.id, "url": project.url, "visibility": visibility(project.visibility) },
@@ -95,6 +100,28 @@ async fn publish(scenario: &Value) -> Value {
         Err(failure) => {
             json!({"phase": "membership", "failure": failure.name(), "issue": issue.url, "destination": destination})
         }
+    }
+}
+
+// Searches the repository for a fixed word, then reads issue `I_12`'s card on the project.
+async fn reads(repository: &str, project: &str) -> Value {
+    let matches = match find_issues(repository.into(), "emery0probe".into()).await {
+        Ok(matches) => matches,
+        Err(failure) => return json!({"phase": "find", "failure": failure.name()}),
+    };
+    let found: Vec<Value> = matches
+        .issues
+        .iter()
+        .map(|issue| json!({"id": issue.id, "url": issue.url, "repository": issue.repository_id, "body": issue.body}))
+        .collect();
+    match project_item(project.into(), "I_12".into()).await {
+        Ok(card) => json!({
+            "phase": "reads",
+            "found": found,
+            "complete": matches.complete,
+            "card": card.map(|card| json!({"id": card.id, "archived": card.archived})),
+        }),
+        Err(failure) => json!({"phase": "card", "failure": failure.name(), "found": found}),
     }
 }
 

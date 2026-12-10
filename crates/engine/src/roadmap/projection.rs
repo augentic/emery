@@ -1,0 +1,237 @@
+//! Keeps each lineage's publishing state: what Emery has written to GitHub for it, and what it is about to.
+//!
+//! One state document per target and lineage, keyed
+//! `<PROJECTION_KEY>.<target>.<lineage>`, binds the lineage to one project
+//! and issue repository by node id and holds one [`Binding`] per work item
+//! Emery started to publish. A binding moves through its [`Phase`]s only
+//! forward, and each move is saved before the GitHub write it announces.
+//!
+//! Every save is conditional on the state as this run last read or wrote
+//! it, so a second writer is caught at its next save. That is no lease
+//! across a GitHub call: publishing stays one writer per lineage.
+
+use std::collections::BTreeMap;
+
+use omnia_sdk::keyvalue::Precondition;
+use omnia_sdk::{Error, conflict, keyvalue, server_error};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::destination::Authorized;
+use crate::github::Issue;
+use crate::revision::ItemId;
+
+/// The state-store key every lineage's publishing state is kept under, as `roadmap-projection.<target>.<lineage>`.
+pub const PROJECTION_KEY: &str = "roadmap-projection";
+
+// How far an item's publication got. Each phase is saved before the write
+// it names is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::Display)]
+#[serde(rename_all = "kebab-case")]
+#[strum(serialize_all = "kebab-case")]
+pub enum Phase {
+    // The issue may have been created; its identity is not known yet.
+    PendingCreate,
+    // The issue exists; it may not be on the project yet.
+    PendingMembership,
+    // The issue exists and its card is on the project.
+    Published,
+}
+
+// One work item's issue, as Emery last wrote it or is about to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Binding {
+    pub item: ItemId,
+    pub phase: Phase,
+    // The proposal the issue's content was rendered from.
+    pub proposal: String,
+    pub title: String,
+    pub body: String,
+    // A digest of each record the item names, by id.
+    pub fingerprints: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<Issue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_item: Option<String>,
+}
+
+// A lineage's publishing state as stored: the destination it is bound to
+// by node id, the breakdown revision being published, and each item's
+// binding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct State {
+    version: u32,
+    target: String,
+    lineage: String,
+    project: String,
+    repository: String,
+    revision: String,
+    items: Vec<Binding>,
+}
+
+impl State {
+    // The shape of a stored publishing state.
+    const VERSION: u32 = 1;
+
+    fn binding(&self, item: ItemId) -> Option<&Binding> {
+        self.items.iter().find(|binding| binding.item == item)
+    }
+
+    // Replaces the binding of `binding`'s item, or adds it.
+    fn bind(&mut self, binding: Binding) {
+        match self.items.iter_mut().find(|known| known.item == binding.item) {
+            Some(known) => *known = binding,
+            None => self.items.push(binding),
+        }
+    }
+}
+
+// A lineage's publishing state as this run last read or saved it, and the
+// precondition its next save holds to.
+pub struct Journal {
+    key: String,
+    state: State,
+    when: Precondition,
+}
+
+impl Journal {
+    // Opens the publishing state of `authorized`'s lineage to publish
+    // breakdown revision `revision`: the state stored, or a new one.
+    //
+    // # Errors
+    //
+    // - A `conflict` when the state binds another project or issue
+    //   repository, or holds issues published from another revision.
+    // - A server error when storage fails, or the state is stored under
+    //   another version, does not decode, or names another lineage.
+    pub async fn open(authorized: &Authorized, revision: &str) -> Result<Self, Error> {
+        let (target, lineage) = (authorized.target(), authorized.lineage());
+        let (project, repository) = (&authorized.project().id, &authorized.repository().id);
+        let key = format!("{PROJECTION_KEY}.{target}.{lineage}");
+        let entry =
+            keyvalue::default().await?.get_json_entry::<Value>(&key).await.map_err(|error| {
+                server_error!("reading the publishing state of `{target}`/`{lineage}`: {error}")
+            })?;
+        let Some((value, stored_at)) = entry else {
+            let state = State {
+                version: State::VERSION,
+                target: target.to_owned(),
+                lineage: lineage.to_owned(),
+                project: project.clone(),
+                repository: repository.clone(),
+                revision: revision.to_owned(),
+                items: Vec::new(),
+            };
+            return Ok(Self {
+                key,
+                state,
+                when: Precondition::Absent,
+            });
+        };
+
+        // the version before the shape, so another version is named as such
+        if value["version"] != State::VERSION {
+            return Err(server_error!(
+                "the publishing state of `{target}`/`{lineage}` is stored under version {}; this \
+                 reads {}",
+                value["version"],
+                State::VERSION
+            ));
+        }
+        let mut state: State = serde_json::from_value(value).map_err(|error| {
+            server_error!("decoding the publishing state of `{target}`/`{lineage}`: {error}")
+        })?;
+        if (state.target.as_str(), state.lineage.as_str()) != (target, lineage) {
+            return Err(server_error!(
+                "the publishing state of `{target}`/`{lineage}` names `{}`/`{}`",
+                state.target,
+                state.lineage
+            ));
+        }
+
+        // a lineage keeps its destination and, once published, its revision
+        if (&state.project, &state.repository) != (project, repository) {
+            return Err(conflict!(
+                "target `{target}`, lineage `{lineage}`, publishes to project `{}` and \
+                 repository `{}` by node id, not to project `{project}` and repository \
+                 `{repository}`; a lineage never moves to another destination",
+                state.project,
+                state.repository
+            ));
+        }
+        if state.revision != revision && !state.items.is_empty() {
+            return Err(conflict!(
+                "target `{target}`, lineage `{lineage}`, has issues published from breakdown \
+                 revision `{}`; publishing revision `{revision}` over them would update them, \
+                 which Emery does not do yet",
+                state.revision
+            ));
+        }
+        revision.clone_into(&mut state.revision);
+        Ok(Self {
+            key,
+            state,
+            when: Precondition::Matches(stored_at),
+        })
+    }
+
+    // Whether no publishing state is stored for the lineage yet.
+    pub const fn is_new(&self) -> bool {
+        matches!(self.when, Precondition::Absent)
+    }
+
+    pub fn binding(&self, item: ItemId) -> Option<&Binding> {
+        self.state.binding(item)
+    }
+
+    // Saves `binding` in place of its item's binding, or beside the others.
+    //
+    // # Errors
+    //
+    // As `save`.
+    pub async fn bind(&mut self, binding: Binding) -> Result<(), Error> {
+        let mut state = self.state.clone();
+        state.bind(binding);
+        self.save(state).await
+    }
+
+    // Saves the state without `item`'s binding.
+    //
+    // # Errors
+    //
+    // As `save`.
+    pub async fn unbind(&mut self, item: ItemId) -> Result<(), Error> {
+        let mut state = self.state.clone();
+        state.items.retain(|binding| binding.item != item);
+        self.save(state).await
+    }
+
+    // Saves `state` over the state as this run last read or saved it.
+    //
+    // # Errors
+    //
+    // - A `conflict` when another writer changed the state since; nothing
+    //   is saved.
+    // - A server error when storage fails.
+    async fn save(&mut self, state: State) -> Result<(), Error> {
+        let written = keyvalue::default()
+            .await?
+            .set_json_if(&self.key, &state, None, self.when.clone())
+            .await
+            .map_err(|error| {
+                server_error!("saving the publishing state `{}`: {error}", self.key)
+            })?;
+        let stored_at = written.map_err(|_conflict| {
+            conflict!(
+                "the publishing state `{}` changed while this run published; another run is \
+                 publishing the same lineage, and only one may",
+                self.key
+            )
+        })?;
+        self.state = state;
+        self.when = Precondition::Matches(stored_at);
+        Ok(())
+    }
+}

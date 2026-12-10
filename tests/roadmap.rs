@@ -1,19 +1,24 @@
-//! Verifies the roadmap review's pin, recheck, saved and refined breakdown, and GitHub destination gate through the engine guest driver.
+//! Verifies the roadmap review's pin, recheck, saved and refined breakdown, GitHub destination gate, and publication through the engine guest driver.
 
 #![cfg(not(target_arch = "wasm32"))]
 
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
-use emery_engine::roadmap::{CONTAINER, DESTINATION_KEY, Destination, HEAD_KEY, Pin};
+use emery_engine::roadmap::{
+    CONTAINER, DESTINATION_KEY, Destination, HEAD_KEY, PROJECTION_KEY, Pin,
+};
 use emery_engine::vcs::{PROJECT, REVISION, TargetRef};
 use omnia_sdk::bad_gateway;
 use omnia_sdk::command::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use support::github::{
-    Exchange, ISSUE_ID, ISSUE_URL, ITEM_ID, ORGANIZATION, PROJECT as BOARD, REPOSITORY, Resolved,
+    Exchange, ISSUE_ID, ISSUE_URL, ITEM_ID, ORGANIZATION, PROJECT as BOARD, PROJECT_ID, REPOSITORY,
+    Resolved, issue_url, item_id,
 };
 use support::provider::{Provider, evidence, requirement};
 use support::storage::staged;
@@ -60,6 +65,7 @@ enum Scenario {
     Authorize { target: String, destination: Destination, confirmation: String },
     Create { target: String, destination: Destination, title: String, body: String },
     Add { target: String, destination: Destination, issue: String },
+    Publish { target: TargetRef, revision: String, destination: Destination },
 }
 
 // The operator's feedback asking for the order-export work as one item.
@@ -1399,4 +1405,467 @@ async fn malformed_destination() {
         let resp = gated(&provider, scenario, [], &[]).await;
         parse_refusal(&resp, 1, "bad_request");
     }
+}
+
+// --- publishing ---
+
+// The issue numbers GitHub gives the CSV and JSON items' issues.
+const CSV_ISSUE: u32 = 21;
+const JSON_ISSUE: u32 = 22;
+
+fn publish_of(revision: &str) -> Scenario {
+    Scenario::Publish {
+        target: project_target(),
+        revision: revision.to_owned(),
+        destination: named(),
+    }
+}
+
+fn projection_key() -> String {
+    format!("{PROJECTION_KEY}.{TARGET}.{LINEAGE}")
+}
+
+fn digest(kind: &str, parts: &[&str]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(format!("emery roadmap {kind}\n").as_bytes());
+    for part in parts {
+        hasher.update(part.as_bytes());
+        hasher.update(b"\n");
+    }
+    hex::encode(hasher.finalize())
+}
+
+// The word every marker of the lineage carries on the scripted project.
+fn lineage_word() -> String {
+    digest("lineage", &[PROJECT_ID, TARGET, LINEAGE])
+}
+
+fn item_word(item: &str) -> String {
+    digest("item", &[PROJECT_ID, TARGET, LINEAGE, item])
+}
+
+fn marker(item: &str) -> String {
+    format!("<!-- emery-roadmap v1 lineage {} item {} -->", lineage_word(), item_word(item))
+}
+
+// The body an item publishes as: its outcome, conditions, references, and
+// marker.
+fn body(item: &Value, id: &str, references: &[&str]) -> String {
+    let mut body = format!("{}\n\n## Done when\n\n", item["outcome"].as_str().expect("an outcome"));
+    for condition in item["done_when"].as_array().expect("conditions") {
+        writeln!(body, "- {}", condition.as_str().expect("a condition")).expect("a string");
+    }
+    body.push_str("\n## Emery references\n\n");
+    for reference in references {
+        writeln!(body, "- {reference}").expect("a string");
+    }
+    write!(
+        body,
+        "\nWork item `{id}` of roadmap `{LINEAGE}` for Emery target `{TARGET}`.\n\n{}\n",
+        marker(id)
+    )
+    .expect("a string");
+    body
+}
+
+fn csv_body() -> String {
+    body(&csv_item(), "ITEM-001", &["Withdraws `REQ-001`"])
+}
+
+fn json_body() -> String {
+    body(
+        &json_item(),
+        "ITEM-002",
+        &["Changes `REQ-002`", "Changes `ADR-001`", "Preserves `REQ-003`"],
+    )
+}
+
+fn csv_title() -> String {
+    csv_item()["title"].as_str().expect("a title").to_owned()
+}
+
+fn json_title() -> String {
+    json_item()["title"].as_str().expect("a title").to_owned()
+}
+
+// Creating and adding an item's issue: each write behind its destination
+// recheck.
+fn creates(title: &str, body: &str, number: u32) -> [Exchange; 4] {
+    let resolved = Resolved::default();
+    [
+        Exchange::resolve(&resolved),
+        Exchange::create_numbered(title, body, number),
+        Exchange::resolve(&resolved),
+        Exchange::membership_numbered(number),
+    ]
+}
+
+// The opening of a publication: the destination's standing, then, for a
+// lineage with no state, the search for its markers.
+fn opening(first: bool) -> Vec<Exchange> {
+    let mut exchanges = vec![Exchange::resolve(&Resolved::default())];
+    if first {
+        exchanges.push(Exchange::find(&lineage_word(), &[], false));
+    }
+    exchanges
+}
+
+// A provider whose lineage head is the order-export breakdown, with the
+// destination authorized; returns the head's revision.
+async fn publishable() -> (Provider, String) {
+    let (provider, revision) = drafted_answering(Vec::<String>::new()).await;
+    authorized(&provider, &Resolved::default()).await;
+    (provider, revision)
+}
+
+// Runs one publication over exactly `exchanges`, holding it to take no
+// model turn, to write no repository, `spec/`, or working copy, and to
+// change no storage but the lineage's publishing state.
+async fn publishing(
+    provider: &Provider, revision: &str, exchanges: impl IntoIterator<Item = Exchange>,
+) -> Response {
+    publishing_beside(provider, revision, exchanges, &[]).await
+}
+
+// As `publishing`, where another run also writes the keys `others`.
+async fn publishing_beside(
+    provider: &Provider, revision: &str, exchanges: impl IntoIterator<Item = Exchange>,
+    others: &[String],
+) -> Response {
+    let exchanges: Vec<Exchange> = exchanges.into_iter().collect();
+    let expected: Vec<String> =
+        exchanges.iter().map(|exchange| exchange.operation.clone()).collect();
+    let sent_before = provider.github.sent().len();
+    let turns = provider.model.seen().len();
+    let before = provider.storage.snapshot().await;
+    provider.github.expect(exchanges);
+
+    let resp = run(provider, publish_of(revision)).await;
+
+    provider.github.assert_exhausted();
+    assert_eq!(provider.github.sent()[sent_before..], expected, "the GitHub requests sent");
+    assert_eq!(provider.model.seen().len(), turns, "no model turn");
+    assert!(provider.files.writes().is_empty(), "no `spec/` write");
+    assert!(provider.files.worktree_writes().is_empty(), "no working-copy write");
+    let after = provider.storage.snapshot().await;
+    let changed_keys = changed(&before.state, &after.state);
+    assert!(
+        changed_keys.iter().all(|key| *key == projection_key() || others.contains(key)),
+        "only the publishing state changes: {changed_keys:?}"
+    );
+    assert_eq!(changed(&before.objects, &after.objects), Vec::<String>::new());
+    resp
+}
+
+// The publishing state as stored.
+async fn projection(provider: &Provider) -> Option<Value> {
+    let bytes = provider.storage.state(&projection_key()).await?;
+    Some(serde_json::from_slice(&bytes).expect("publishing state JSON"))
+}
+
+fn progress(published: &Value) -> Vec<String> {
+    published["items"]
+        .as_array()
+        .expect("the items")
+        .iter()
+        .map(|item| {
+            format!(
+                "{} {}",
+                item["id"].as_str().unwrap_or(""),
+                item["progress"].as_str().unwrap_or("")
+            )
+        })
+        .collect()
+}
+
+fn creates_sent(provider: &Provider) -> usize {
+    provider.github.sent().iter().filter(|operation| *operation == "Create").count()
+}
+
+// A first publication searches the repository for the lineage's markers,
+// then creates each item's issue once and puts it on the project, saving
+// each step. Publishing the same revision again writes nothing and asks
+// GitHub only for the destination's standing.
+#[tokio::test]
+async fn publish_new() {
+    let (provider, revision) = publishable().await;
+    let mut exchanges = opening(true);
+    exchanges.extend(creates(&csv_title(), &csv_body(), CSV_ISSUE));
+    exchanges.extend(creates(&json_title(), &json_body(), JSON_ISSUE));
+
+    let published = ok_json(&publishing(&provider, &revision, exchanges).await);
+
+    assert_eq!(published["revision"], revision);
+    assert_eq!(published["repository"], REPOSITORY);
+    assert_eq!(published["project"], "https://github.com/orgs/disposable/projects/1");
+    assert_eq!(progress(&published), ["ITEM-001 published", "ITEM-002 published"]);
+    assert_eq!(published["items"][0]["issue"]["url"], issue_url(CSV_ISSUE));
+    assert_eq!(published["items"][1]["project-item"], item_id(JSON_ISSUE));
+    assert_eq!(published["flagged"], json!([]));
+    assert_eq!(published["uncovered"], json!([]));
+
+    let state = projection(&provider).await.expect("the publishing state");
+    assert_eq!(
+        (state["project"].as_str(), state["repository"].as_str()),
+        (Some(PROJECT_ID), Some("R_1"))
+    );
+    let csv = &state["items"][0];
+    assert_eq!(csv["phase"], "published");
+    assert_eq!(csv["body"], csv_body());
+    let fingerprints = csv["fingerprints"].as_object().expect("fingerprints");
+    assert_eq!(fingerprints.keys().collect::<Vec<_>>(), ["REQ-001"]);
+    let json = state["items"][1]["fingerprints"].as_object().expect("fingerprints");
+    assert_eq!(json.keys().collect::<Vec<_>>(), ["ADR-001", "REQ-002", "REQ-003"]);
+
+    // a clean repeat is write-free
+    let before = provider.storage.snapshot().await;
+    let repeated = ok_json(&publishing(&provider, &revision, opening(false)).await);
+    assert_eq!(provider.storage.snapshot().await, before, "a clean repeat writes nothing");
+    assert_eq!(repeated, published);
+    assert_eq!(creates_sent(&provider), 2);
+    provider.model.assert_exhausted();
+}
+
+// A lost create answer leaves the item pending. Resuming finds the one
+// issue carrying its marker, adds it to the project once a read finds no
+// card, and goes on; the issue is created once.
+#[tokio::test]
+async fn lost_create() {
+    let (provider, revision) = publishable().await;
+    let resolved = Resolved::default();
+    let mut lost = opening(true);
+    lost.extend([
+        Exchange::resolve(&resolved),
+        Exchange::create_numbered(&csv_title(), &csv_body(), CSV_ISSUE).answered(503),
+    ]);
+
+    let resp = publishing(&provider, &revision, lost).await;
+
+    let refusal = parse_refusal(&resp, 4, "bad_gateway");
+    refusal.assert_mentions("`ITEM-001` pending-create");
+    refusal.assert_mentions("`ITEM-002` unattempted");
+    assert_eq!(projection(&provider).await.expect("state")["items"][0]["phase"], "pending-create");
+
+    let mut resumed = opening(false);
+    resumed.extend([
+        Exchange::find(&item_word("ITEM-001"), &[(CSV_ISSUE, &csv_body())], false),
+        Exchange::card(CSV_ISSUE, None),
+        Exchange::resolve(&resolved),
+        Exchange::membership_numbered(CSV_ISSUE),
+    ]);
+    resumed.extend(creates(&json_title(), &json_body(), JSON_ISSUE));
+    let published = ok_json(&publishing(&provider, &revision, resumed).await);
+
+    assert_eq!(progress(&published), ["ITEM-001 published", "ITEM-002 published"]);
+    assert_eq!(published["items"][0]["issue"]["url"], issue_url(CSV_ISSUE));
+    assert_eq!(creates_sent(&provider), 2, "one create per issue");
+    provider.model.assert_exhausted();
+}
+
+// A lost add answer leaves the issue pending membership. Resuming reads
+// the card the add left and keeps its item id, adding nothing again.
+#[tokio::test]
+async fn lost_membership() {
+    let (provider, revision) = publishable().await;
+    let resolved = Resolved::default();
+    let mut lost = opening(true);
+    lost.extend([
+        Exchange::resolve(&resolved),
+        Exchange::create_numbered(&csv_title(), &csv_body(), CSV_ISSUE),
+        Exchange::resolve(&resolved),
+        Exchange::membership_numbered(CSV_ISSUE).answered(503),
+    ]);
+
+    let resp = publishing(&provider, &revision, lost).await;
+
+    let refusal = parse_refusal(&resp, 4, "bad_gateway");
+    refusal.assert_mentions(&format!("`ITEM-001` pending-membership ({})", issue_url(CSV_ISSUE)));
+
+    let mut resumed = opening(false);
+    resumed.push(Exchange::card(CSV_ISSUE, Some(false)));
+    resumed.extend(creates(&json_title(), &json_body(), JSON_ISSUE));
+    let published = ok_json(&publishing(&provider, &revision, resumed).await);
+
+    assert_eq!(published["items"][0]["project-item"], item_id(CSV_ISSUE));
+    assert_eq!(published["items"][0]["issue"]["url"], issue_url(CSV_ISSUE));
+    let memberships = provider.github.sent().iter().filter(|op| *op == "Membership").count();
+    assert_eq!(memberships, 2, "the CSV issue's lost add and the JSON issue's, no other");
+    assert_eq!(creates_sent(&provider), 2);
+}
+
+// A pending create that no search can settle stops before any write:
+// no issue carries its marker yet, two do, only another item's marker
+// matches, the search could not read every match, or it failed.
+#[tokio::test]
+async fn uncertain_create() {
+    let (provider, revision) = publishable().await;
+    let mut lost = opening(true);
+    lost.extend([
+        Exchange::resolve(&Resolved::default()),
+        Exchange::create_numbered(&csv_title(), &csv_body(), CSV_ISSUE).answered(503),
+    ]);
+    parse_refusal(&publishing(&provider, &revision, lost).await, 4, "bad_gateway");
+    let word = item_word("ITEM-001");
+    let (csv, json) = (csv_body(), json_body());
+
+    let cases = [
+        (Exchange::find(&word, &[], false), "no issue carries its marker yet"),
+        (
+            Exchange::find(&word, &[(CSV_ISSUE, &csv), (30, &csv)], false),
+            "2 issues carry its marker",
+        ),
+        (Exchange::find(&word, &[(JSON_ISSUE, &json)], false), "no issue carries its marker yet"),
+        (Exchange::find(&word, &[(CSV_ISSUE, &csv)], true), "more issues than it could read"),
+        (Exchange::find(&word, &[], false).answered(503), "searching for it failed"),
+    ];
+    for (search, why) in cases {
+        let before = provider.storage.snapshot().await;
+        let mut exchanges = opening(false);
+        exchanges.push(search);
+
+        let resp = publishing(&provider, &revision, exchanges).await;
+
+        let refusal = parse_refusal(&resp, 5, "publish-uncertain");
+        refusal.assert_mentions(why);
+        refusal.assert_mentions("`ITEM-001` pending-create");
+        refusal.assert_mentions("`ITEM-002` unattempted");
+        assert_eq!(provider.storage.snapshot().await, before, "{why}: nothing is saved");
+    }
+    assert_eq!(creates_sent(&provider), 1, "the lost create alone");
+}
+
+// A create GitHub refuses leaves no issue, so the item is unbound and a
+// later run creates it.
+#[tokio::test]
+async fn refused_create() {
+    let (provider, revision) = publishable().await;
+    let mut refused = opening(true);
+    refused.extend([
+        Exchange::resolve(&Resolved::default()),
+        Exchange::create_numbered(&csv_title(), &csv_body(), CSV_ISSUE).answered(403),
+    ]);
+
+    let resp = publishing(&provider, &revision, refused).await;
+
+    parse_refusal(&resp, 1, "bad_request").assert_mentions("`ITEM-001` unattempted");
+    assert_eq!(projection(&provider).await.expect("state")["items"], json!([]));
+
+    let mut again = opening(false);
+    again.extend(creates(&csv_title(), &csv_body(), CSV_ISSUE));
+    again.extend(creates(&json_title(), &json_body(), JSON_ISSUE));
+    let published = ok_json(&publishing(&provider, &revision, again).await);
+    assert_eq!(progress(&published), ["ITEM-001 published", "ITEM-002 published"]);
+}
+
+// An archived card found on resuming an add stops the run; the card is
+// not added again.
+#[tokio::test]
+async fn archived_card() {
+    let (provider, revision) = publishable().await;
+    let resolved = Resolved::default();
+    let mut lost = opening(true);
+    lost.extend([
+        Exchange::resolve(&resolved),
+        Exchange::create_numbered(&csv_title(), &csv_body(), CSV_ISSUE),
+        Exchange::resolve(&resolved),
+        Exchange::membership_numbered(CSV_ISSUE).answered(503),
+    ]);
+    parse_refusal(&publishing(&provider, &revision, lost).await, 4, "bad_gateway");
+
+    let mut resumed = opening(false);
+    resumed.push(Exchange::card(CSV_ISSUE, Some(true)));
+    let resp = publishing(&provider, &revision, resumed).await;
+
+    let refusal = parse_refusal(&resp, 5, "publish-uncertain");
+    refusal.assert_mentions("archived card");
+    refusal.assert_mentions("`ITEM-002` unattempted");
+}
+
+// Issues already carrying the lineage's markers, open or closed, on the
+// board or not, stop a first publication before any write.
+#[tokio::test]
+async fn projection_missing() {
+    let (provider, revision) = publishable().await;
+    let exchanges = [
+        Exchange::resolve(&Resolved::default()),
+        Exchange::find(&lineage_word(), &[(9, &json_body())], false),
+    ];
+
+    let resp = publishing(&provider, &revision, exchanges).await;
+
+    let refusal = parse_refusal(&resp, 5, "projection-missing");
+    refusal.assert_mentions(&issue_url(9));
+    refusal.assert_mentions("restore its saved state");
+    assert_eq!(projection(&provider).await, None, "nothing is saved");
+}
+
+// A later `specify` claiming the target once the first issue is
+// published stops the run before the second item.
+#[tokio::test]
+async fn publish_superseded() {
+    let (provider, revision) = publishable().await;
+    // the third save of the state marks the first item published
+    provider.faults.after_nth_write(&projection_key(), 3, &slot(TARGET), drafting(2));
+    let mut exchanges = opening(true);
+    exchanges.extend(creates(&csv_title(), &csv_body(), CSV_ISSUE));
+
+    let resp = publishing_beside(&provider, &revision, exchanges, &[slot(TARGET)]).await;
+
+    let refusal = parse_refusal(&resp, 2, "nothing-staged");
+    refusal.assert_mentions(&format!("`ITEM-001` published ({})", issue_url(CSV_ISSUE)));
+    refusal.assert_mentions("`ITEM-002` unattempted");
+    assert_eq!(creates_sent(&provider), 1);
+}
+
+// A revision that is not the lineage's head, one drafted for a proposal no
+// longer staged, and another revision once issues stand published are
+// refused before any write.
+#[tokio::test]
+async fn publish_stale() {
+    let (provider, first) = drafted_answering([breakdown_answer()]).await;
+    authorized(&provider, &Resolved::default()).await;
+    let mut exchanges = opening(true);
+    exchanges.extend(creates(&csv_title(), &csv_body(), CSV_ISSUE));
+    exchanges.extend(creates(&json_title(), &json_body(), JSON_ISSUE));
+    ok_json(&publishing(&provider, &first, exchanges).await);
+
+    let second = drafted(&provider, project_target()).await.revision;
+    let resp = publishing(&provider, &first, []).await;
+    parse_refusal(&resp, 5, "conflict").assert_mentions(&format!("is revision `{second}`"));
+
+    let resp = publishing(&provider, &second, opening(false)).await;
+    parse_refusal(&resp, 5, "conflict")
+        .assert_mentions(&format!("published from breakdown revision `{first}`"));
+
+    stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, EMPTY_DESIGN).await;
+    let resp = publishing(&provider, &second, []).await;
+    parse_refusal(&resp, 1, "proposal-stale");
+    assert_eq!(creates_sent(&provider), 2);
+    provider.model.assert_exhausted();
+}
+
+// A flagged item is reported and never published.
+#[tokio::test]
+async fn publish_flagged() {
+    let (provider, first) = drafted_answering([merge_answer()]).await;
+    let revision = refined(&provider, &first, COMBINE).await.revision;
+    authorized(&provider, &Resolved::default()).await;
+    let combined = combined_item("ITEM-002");
+    let combined_body = body(
+        &combined,
+        "ITEM-002",
+        &["Withdraws `REQ-001`", "Changes `REQ-002`", "Changes `ADR-001`", "Preserves `REQ-003`"],
+    );
+    let mut exchanges = opening(true);
+    exchanges.extend(creates(
+        combined["title"].as_str().expect("a title"),
+        &combined_body,
+        JSON_ISSUE,
+    ));
+
+    let published = ok_json(&publishing(&provider, &revision, exchanges).await);
+
+    assert_eq!(progress(&published), ["ITEM-002 published"]);
+    assert_eq!(published["flagged"], json!(["ITEM-001"]));
+    provider.model.assert_exhausted();
 }

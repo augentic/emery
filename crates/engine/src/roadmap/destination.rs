@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use crate::github::{self, Issue, Project, Repository, Visibility};
+use crate::github::{self, Card, Issue, Matches, Project, Repository, Visibility};
 use crate::secrets;
 
 /// The state-store key every lineage's authorized destination is kept under, as `roadmap-destination.<target>.<lineage>`.
@@ -338,14 +338,7 @@ impl Authorized {
     /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage or
     ///   comparing the destination with its confirmation fails.
     pub async fn create_issue(&self, title: &str, body: &str) -> Result<Issue, Error> {
-        for (field, text) in [("title", title), ("body", body)] {
-            if let Some(credential) = secrets::carried(text.as_bytes()) {
-                return Err(Error::bad_request(
-                    "secret-detected",
-                    format!("the issue {field} carries {credential}, so nothing is sent to GitHub"),
-                ));
-            }
-        }
+        screen_issue(title, body)?;
         self.recheck().await?;
         github::create_issue(&self.challenge.repository.id, title, body).await
     }
@@ -364,6 +357,33 @@ impl Authorized {
         github::ensure_membership(&self.challenge.project.id, issue).await
     }
 
+    // The issues of the authorized repository, open or closed, whose body
+    // holds the word `phrase`. A read, so the destination is not rechecked.
+    pub(crate) async fn find_issues(&self, phrase: &str) -> Result<Matches, Error> {
+        github::find_issues(&self.challenge.repository.name, phrase).await
+    }
+
+    // The card the issue with node id `issue` has on the authorized project.
+    pub(crate) async fn project_item(&self, issue: &str) -> Result<Option<Card>, Error> {
+        github::project_item(&self.challenge.project.id, issue).await
+    }
+
+    pub(crate) fn target(&self) -> &str {
+        &self.challenge.target
+    }
+
+    pub(crate) fn lineage(&self) -> &str {
+        self.challenge.lineage()
+    }
+
+    pub(crate) const fn repository(&self) -> &Repository {
+        &self.challenge.repository
+    }
+
+    pub(crate) const fn project(&self) -> &Project {
+        &self.challenge.project
+    }
+
     // Requires the destination to stand as it was checked, and the stored
     // confirmation to still name it.
     async fn recheck(&self) -> Result<(), Error> {
@@ -377,6 +397,20 @@ impl Authorized {
         let fields = now.differences(checked)?;
         Err(now.refusal(Reason::Changed { fields }))
     }
+}
+
+// Refuses an issue `title` or `body` that carries a credential, naming the
+// field and the kind, never the value.
+pub fn screen_issue(title: &str, body: &str) -> Result<(), Error> {
+    for (field, text) in [("title", title), ("body", body)] {
+        if let Some(credential) = secrets::carried(text.as_bytes()) {
+            return Err(Error::bad_request(
+                "secret-detected",
+                format!("the issue {field} carries {credential}, so nothing is sent to GitHub"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Resolves the destination `request` names and answers whether `target`'s lineage stands authorized for it.

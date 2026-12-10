@@ -7,13 +7,14 @@
 //! derives which changes no item covers. A refinement
 //! ([`refine`](super::refine)) builds its revision from the same parts.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
 
 use omnia_sdk::{Error, server_error};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
 use super::saved::Stored;
 use super::{Pin, Pinned};
@@ -64,6 +65,16 @@ pub struct Reference {
     effect: Effect,
 }
 
+impl Reference {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub const fn effect(&self) -> Effect {
+        self.effect
+    }
+}
+
 // One outcome of a breakdown: what to deliver, when it is done, and the
 // records it answers to. A flagged item no longer stands as work of its
 // own; it keeps its id and content for the operator to reconcile, and
@@ -83,6 +94,26 @@ pub struct Item {
 impl Item {
     pub const fn id(&self) -> ItemId {
         self.id
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn outcome(&self) -> &str {
+        &self.outcome
+    }
+
+    pub fn done_when(&self) -> &[String] {
+        &self.done_when
+    }
+
+    pub fn records(&self) -> &[Reference] {
+        &self.records
+    }
+
+    pub const fn is_flagged(&self) -> bool {
+        self.flagged.is_some()
     }
 
     // The ids of the records the item adds, changes, or retires.
@@ -306,6 +337,27 @@ impl<'a> Ledger<'a> {
 
     fn effect(&self, id: &str) -> Option<Effect> {
         self.facts.iter().find(|fact| fact.id == id).map(|fact| fact.effect)
+    }
+
+    // A digest of every record a breakdown may name, by id: the whole
+    // record as the proposal states it, or as the base did for a
+    // retirement. A change to any field, a scenario's included, changes it.
+    pub fn fingerprints(&self) -> Result<BTreeMap<String, String>, Error> {
+        self.facts
+            .iter()
+            .filter_map(|fact| fact.new.or(fact.old).map(|record| (&fact.id, record)))
+            .map(|(id, record)| {
+                let bytes = match record {
+                    Record::Requirement(requirement) => serde_json::to_vec(requirement),
+                    Record::Decision(decision) => serde_json::to_vec(decision),
+                }
+                .map_err(|error| server_error!("serialising record `{id}`: {error}"))?;
+                let mut hasher = Sha256::new();
+                hasher.update(b"emery record\n");
+                hasher.update(&bytes);
+                Ok((id.clone(), hex::encode(hasher.finalize())))
+            })
+            .collect()
     }
 
     fn changes(&self) -> impl Iterator<Item = &Fact<'a>> {

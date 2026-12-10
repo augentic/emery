@@ -134,6 +134,38 @@ fn membership(denied: bool) -> Exchange {
     }
 }
 
+fn find(more: bool) -> Exchange {
+    Exchange {
+        operation: "Find",
+        variables: json!({"query": "repo:disposable/sandbox is:issue in:body emery0probe"}),
+        status: 200,
+        response: json!({"data": {"search": {
+            "pageInfo": {"hasNextPage": more},
+            "nodes": [{
+                "id": "I_12", "url": ISSUE_URL, "body": "marked emery0probe",
+                "repository": {"id": "R_1"},
+            }],
+        }}}),
+    }
+}
+
+// Issue `I_12`'s cards: one on another project, and `card` on `P_1`.
+fn card(card: Option<bool>) -> Exchange {
+    let mut nodes = vec![json!({"id": "PVTI_9", "isArchived": false, "project": {"id": "P_9"}})];
+    if let Some(archived) = card {
+        nodes.push(json!({"id": "PVTI_12", "isArchived": archived, "project": {"id": "P_1"}}));
+    }
+    Exchange {
+        operation: "Card",
+        variables: json!({"issue": "I_12"}),
+        status: 200,
+        response: json!({"data": {"node": {"projectItems": {
+            "pageInfo": {"hasNextPage": false},
+            "nodes": nodes,
+        }}}}),
+    }
+}
+
 fn deployment(project: &Scratch, store: &Scratch, probe: bool) -> Deployment {
     let mut manifest = production::manifest().into_manifest().unwrap();
     if probe {
@@ -181,12 +213,26 @@ async fn scripted(exchanges: impl IntoIterator<Item = Exchange>) -> Value {
     result
 }
 
+// The probe's reads, a search and a card read, over exactly `exchanges`.
+async fn scripted_reads(exchanges: impl IntoIterator<Item = Exchange>) -> Value {
+    let script = Script::new(exchanges);
+    let github = Github::new(script.clone(), Some(TOKEN)).unwrap();
+    let scenario = json!({"owner": "disposable", "repo": "sandbox", "org": "disposable", "number": 1, "reads": true});
+    let result = probe_with(github, scenario).await;
+    script.assert_exhausted();
+    result
+}
+
 async fn probe(
     github: Github, owner: &str, repo: &str, org: &str, number: u32, private: bool,
 ) -> Value {
+    let scenario = json!({"owner": owner, "repo": repo, "org": org, "number": number, "private_only": private});
+    probe_with(github, scenario).await
+}
+
+async fn probe_with(github: Github, scenario: Value) -> Value {
     let project = scratch();
     let store = scratch();
-    let scenario = json!({"owner": owner, "repo": repo, "org": org, "number": number, "private_only": private});
     let model = ScriptedModel::default();
     let run =
         run(deployment(&project, &store, true).args([scenario.to_string()]), github, model.clone())
@@ -203,6 +249,40 @@ async fn publish_issue_to_project() {
     assert_eq!(result["destination"]["project"]["visibility"], "private");
     assert_eq!(result["issue"], ISSUE_URL);
     assert_eq!(result["item"], "PVTI_12");
+}
+
+// The search reads each match's repository and body, and the card read
+// picks the configured project's card out of the issue's cards.
+#[tokio::test]
+async fn issue_search_and_card() {
+    let result = scripted_reads([resolve(), find(false), card(Some(true))]).await;
+    assert_eq!(result["phase"], "reads");
+    assert_eq!(
+        result["found"],
+        json!([{"id": "I_12", "url": ISSUE_URL, "repository": "R_1", "body": "marked emery0probe"}])
+    );
+    assert_eq!(result["complete"], true);
+    assert_eq!(result["card"], json!({"id": "PVTI_12", "archived": true}));
+
+    let result = scripted_reads([resolve(), find(true), card(None)]).await;
+    assert_eq!(result["complete"], false);
+    assert_eq!(result["card"], Value::Null);
+}
+
+// A refused search, and a card read of an issue GitHub does not find,
+// report the failure's class.
+#[tokio::test]
+async fn issue_read_failures() {
+    let mut denied = find(false);
+    (denied.status, denied.response) = (403, Value::Null);
+    let result = scripted_reads([resolve(), denied]).await;
+    assert_eq!(result, json!({"phase": "find", "failure": "denied"}));
+
+    let mut missing = card(None);
+    missing.response = json!({"data": {"node": null}});
+    let result = scripted_reads([resolve(), find(false), missing]).await;
+    assert_eq!(result["phase"], "card");
+    assert_eq!(result["failure"], "not-found");
 }
 
 #[tokio::test]

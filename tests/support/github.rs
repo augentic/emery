@@ -68,21 +68,79 @@ impl Exchange {
     // A create in the scripted repository of an issue titled `title` with
     // `body`, which GitHub answers as issue #12.
     pub fn create(title: &str, body: &str) -> Self {
+        Self::create_numbered(title, body, 12)
+    }
+
+    // A create GitHub answers as issue `number`.
+    pub fn create_numbered(title: &str, body: &str, number: u32) -> Self {
         Self {
             operation: "Create".to_owned(),
             variables: json!({"id": REPOSITORY_ID, "title": title, "body": body}),
             status: 200,
-            response: json!({"data": {"createIssue": {"issue": {"id": ISSUE_ID, "url": ISSUE_URL}}}}),
+            response: json!({"data": {"createIssue": {
+                "issue": {"id": issue_id(number), "url": issue_url(number)},
+            }}}),
         }
     }
 
     // Puts issue #12 on the scripted project.
     pub fn membership() -> Self {
+        Self::membership_numbered(12)
+    }
+
+    // Puts issue `number` on the scripted project as its item.
+    pub fn membership_numbered(number: u32) -> Self {
         Self {
             operation: "Membership".to_owned(),
-            variables: json!({"project": PROJECT_ID, "issue": ISSUE_ID}),
+            variables: json!({"project": PROJECT_ID, "issue": issue_id(number)}),
             status: 200,
-            response: json!({"data": {"addProjectV2ItemById": {"item": {"id": ITEM_ID}}}}),
+            response: json!({"data": {"addProjectV2ItemById": {"item": {"id": item_id(number)}}}}),
+        }
+    }
+
+    // A search of the scripted repository's issues for the word `phrase`,
+    // answering with `found` (number and body each) and whether more
+    // matched than one page.
+    pub fn find(phrase: &str, found: &[(u32, &str)], more: bool) -> Self {
+        let nodes: Vec<Value> = found
+            .iter()
+            .map(|(number, body)| {
+                json!({
+                    "id": issue_id(*number),
+                    "url": issue_url(*number),
+                    "body": body,
+                    "repository": {"id": REPOSITORY_ID},
+                })
+            })
+            .collect();
+        Self {
+            operation: "Find".to_owned(),
+            variables: json!({"query": format!("repo:{REPOSITORY} is:issue in:body {phrase}")}),
+            status: 200,
+            response: json!({"data": {"search": {
+                "pageInfo": {"hasNextPage": more},
+                "nodes": nodes,
+            }}}),
+        }
+    }
+
+    // A read of issue `number`'s cards, answering with its card on the
+    // scripted project, `Some(archived)`, or none.
+    pub fn card(number: u32, card: Option<bool>) -> Self {
+        let nodes: Vec<Value> = card
+            .into_iter()
+            .map(|archived| {
+                json!({"id": item_id(number), "isArchived": archived, "project": {"id": PROJECT_ID}})
+            })
+            .collect();
+        Self {
+            operation: "Card".to_owned(),
+            variables: json!({"issue": issue_id(number)}),
+            status: 200,
+            response: json!({"data": {"node": {"projectItems": {
+                "pageInfo": {"hasNextPage": false},
+                "nodes": nodes,
+            }}}}),
         }
     }
 
@@ -93,6 +151,19 @@ impl Exchange {
         self.response = Value::Null;
         self
     }
+}
+
+// Issue `number`'s node id, address, and item on the scripted project.
+pub fn issue_id(number: u32) -> String {
+    format!("I_{number}")
+}
+
+pub fn issue_url(number: u32) -> String {
+    format!("https://github.com/{REPOSITORY}/issues/{number}")
+}
+
+pub fn item_id(number: u32) -> String {
+    format!("PVTI_{number}")
 }
 
 // The repository and project a scripted resolve reports.

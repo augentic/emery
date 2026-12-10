@@ -445,6 +445,12 @@ impl Invoked {
             "secret-detected" => {
                 "inspect the tree the message names under `.emery/vcs/worktrees/`, keep the credential out of what the build writes or of the sources, and re-run"
             }
+            "publish-uncertain" => {
+                "look in the repository, closed issues included, for the item's issue and for its card on the board; publish the same revision again once that settles, and never delete Emery's state to retry"
+            }
+            "projection-missing" => {
+                "publish from the workspace that holds this lineage's publishing state, or restore that workspace's saved state here; Emery creates nothing over issues it already published"
+            }
             "spec-rewritten" => {
                 "the build may not write `spec/`; correct the target adapter or its prompt and re-run `emery build`"
             }

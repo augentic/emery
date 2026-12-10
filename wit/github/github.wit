@@ -31,6 +31,26 @@ interface projection {
     url: string,
   }
 
+  /// An issue a search found, with the repository holding it and its body.
+  record found {
+    id: string,
+    url: string,
+    repository-id: string,
+    body: string,
+  }
+
+  /// The issues a search found, and whether they are every issue it matched.
+  record matches {
+    issues: list<found>,
+    complete: bool,
+  }
+
+  /// An issue's card on a project.
+  record card {
+    id: string,
+    archived: bool,
+  }
+
   /// A sanitized refusal or transport failure, without GitHub response text.
   enum failure {
     missing-credential,
@@ -49,6 +69,10 @@ interface projection {
     repository-id: string, title: string, body: string,
   ) -> result<issue, failure>;
   ensure-membership: async func(project-id: string, issue-id: string) -> result<string, failure>;
+  /// Searches the bodies of the issues in `owner/name`, open and closed, for the word `phrase`.
+  find-issues: async func(repository: string, phrase: string) -> result<matches, failure>;
+  /// The card the issue with node id `issue-id` has on the project with node id `project-id`, archived or not.
+  project-item: async func(project-id: string, issue-id: string) -> result<option<card>, failure>;
 }
 
 world imports {

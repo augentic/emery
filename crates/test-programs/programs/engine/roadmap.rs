@@ -15,7 +15,8 @@ omnia_sdk::command::export!(run);
 // draft and save a breakdown under `lineage`, refine its `revision` from
 // `feedback`, or load a saved `revision`; or, for a `destination`, answer
 // its standing, authorize it with a `confirmation`, create an issue
-// through it, or add issue `issue` to its project.
+// through it, add issue `issue` to its project, or publish the saved
+// `revision` of its lineage to it.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "op")]
 enum Scenario {
@@ -28,6 +29,7 @@ enum Scenario {
     Authorize { target: String, destination: Destination, confirmation: String },
     Create { target: String, destination: Destination, title: String, body: String },
     Add { target: String, destination: Destination, issue: String },
+    Publish { target: TargetRef, revision: String, destination: Destination },
 }
 
 #[derive(Serialize)]
@@ -104,6 +106,13 @@ async fn run() -> Response {
         } => async { authorized(&target, &destination).await?.ensure_membership(&issue).await }
             .await
             .map(|item| json_line(&Added { item })),
+        Scenario::Publish {
+            target,
+            revision,
+            destination,
+        } => roadmap::publish(target, &revision, &destination)
+            .await
+            .map(|published| json_line(&published)),
     };
     match outcome {
         Ok(line) => Response::success(line),
