@@ -20,12 +20,12 @@
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
 
-use omnia_sdk::{Error, ErrorKind, server_error};
+use omnia_sdk::{Error, server_error};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
 use super::breakdown::{Breakdown, Effect, Item, Ledger};
-use super::destination::Authorized;
+use super::destination::{Authorized, CreateFailure};
 use super::projection::{Binding, Journal, Phase};
 use super::saved::Head;
 use super::{Pin, Pinned};
@@ -35,6 +35,10 @@ use crate::revision::ItemId;
 
 // The code of a stop whose outcome on GitHub is not known.
 const UNCERTAIN: &str = "publish-uncertain";
+
+// The code of a first publication over a lineage that may be published
+// already.
+const MISSING: &str = "projection-missing";
 
 /// The outcome of a publication: each item's issue and card, where they stand.
 ///
@@ -250,30 +254,17 @@ impl Publisher {
             .filter(|found| self.holds_marker(found, &prefix))
             .map(|found| found.issue.url.as_str())
             .collect();
-        if claimed.is_empty() && !matches.complete {
-            return Err(Error::conflict(
-                "projection-missing",
-                format!(
-                    "more issues match the marker of target `{target}`, lineage `{lineage}`, \
-                     than one search reads, so Emery cannot show the lineage is unpublished and \
-                     writes nothing: publish from the workspace that holds its publishing state, \
-                     or restore that state here"
-                ),
-            ));
+        match (claimed.is_empty(), matches.complete) {
+            (true, true) => Ok(()),
+            (true, false) => Err(self.projection_missing(
+                "more issues match its marker than one search reads, so it cannot be shown \
+                 unpublished",
+            )),
+            (false, _) => Err(self.projection_missing(&format!(
+                "issues {} already carry its markers",
+                claimed.join(", ")
+            ))),
         }
-        if claimed.is_empty() {
-            return Ok(());
-        }
-        Err(Error::conflict(
-            "projection-missing",
-            format!(
-                "issues {} already carry the markers of target `{target}`, lineage `{lineage}`, \
-                 but this workspace holds no publishing state for it, so Emery writes nothing: \
-                 publish from the workspace that holds that state, or restore its saved state \
-                 here",
-                claimed.join(", "),
-            ),
-        ))
     }
 
     // Takes `item` from the phase its binding saved to published.
@@ -335,7 +326,8 @@ impl Publisher {
             project_item: None,
         };
         // a check that fails before the intent is saved leaves nothing pending
-        let prepared = self.authorized.prepare_issue(&binding.title, &binding.body).await?;
+        let prepared =
+            self.authorized.prepare_issue(binding.title.clone(), binding.body.clone()).await?;
         self.journal.bind(binding.clone()).await?;
 
         match prepared.send().await {
@@ -345,14 +337,13 @@ impl Publisher {
                 binding.issue = Some(issue);
                 self.journal.bind(binding).await
             }
-            // refused by GitHub: no issue was created
-            Err(error) if matches!(error.kind(), ErrorKind::BadRequest | ErrorKind::NotFound) => {
+            Err(CreateFailure::Refused(error)) => {
                 if let Err(unsaved) = self.journal.unbind(item.id()).await {
                     tracing::warn!(item = %item.id(), %unsaved, "a refused create stays pending");
                 }
                 Err(error)
             }
-            Err(error) => Err(error),
+            Err(CreateFailure::Unknown(error)) => Err(error),
         }
     }
 
@@ -453,6 +444,20 @@ impl Publisher {
         self.binding(item)?.issue.ok_or_else(|| {
             server_error!("item `{item}` awaits its project card with no issue saved")
         })
+    }
+
+    // The refusal of a first publication: the lineage may already be
+    // published, for the reason `why`.
+    fn projection_missing(&self, why: &str) -> Error {
+        let (target, lineage) = (self.authorized.target(), self.authorized.lineage());
+        Error::conflict(
+            MISSING,
+            format!(
+                "this workspace holds no publishing state for target `{target}`, lineage \
+                 `{lineage}`, but {why}, so Emery writes nothing: publish from the workspace that \
+                 holds that state, or restore its saved state here"
+            ),
+        )
     }
 
     fn uncertain(&self, item: ItemId, why: &str) -> Error {

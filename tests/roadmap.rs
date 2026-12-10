@@ -1510,6 +1510,15 @@ fn opening(first: bool) -> Vec<Exchange> {
     exchanges
 }
 
+// A publication creating and adding both order-export issues, after
+// `opening(first)`.
+fn publishes_both(first: bool) -> Vec<Exchange> {
+    let mut exchanges = opening(first);
+    exchanges.extend(creates(&csv_title(), &csv_body(), CSV_ISSUE));
+    exchanges.extend(creates(&json_title(), &json_body(), JSON_ISSUE));
+    exchanges
+}
+
 // A provider whose lineage head is the order-export breakdown, with the
 // destination authorized; returns the head's revision.
 async fn publishable() -> (Provider, String) {
@@ -1589,9 +1598,7 @@ fn creates_sent(provider: &Provider) -> usize {
 #[tokio::test]
 async fn publish_new() {
     let (provider, revision) = publishable().await;
-    let mut exchanges = opening(true);
-    exchanges.extend(creates(&csv_title(), &csv_body(), CSV_ISSUE));
-    exchanges.extend(creates(&json_title(), &json_body(), JSON_ISSUE));
+    let exchanges = publishes_both(true);
 
     let published = ok_json(&publishing(&provider, &revision, exchanges).await);
 
@@ -1751,9 +1758,7 @@ async fn refused_create() {
         parse_refusal(&resp, 1, "bad_request").assert_mentions("`ITEM-001` unattempted");
         assert_eq!(projection(&provider).await.expect("state")["items"], json!([]));
 
-        let mut again = opening(false);
-        again.extend(creates(&csv_title(), &csv_body(), CSV_ISSUE));
-        again.extend(creates(&json_title(), &json_body(), JSON_ISSUE));
+        let again = publishes_both(false);
         let published = ok_json(&publishing(&provider, &revision, again).await);
         assert_eq!(progress(&published), ["ITEM-001 published", "ITEM-002 published"]);
     }
@@ -1772,9 +1777,7 @@ async fn unsent_create() {
     parse_refusal(&resp, 4, "bad_gateway").assert_mentions("`ITEM-001` unattempted");
     assert_eq!(projection(&provider).await, None, "nothing is saved");
 
-    let mut again = opening(true);
-    again.extend(creates(&csv_title(), &csv_body(), CSV_ISSUE));
-    again.extend(creates(&json_title(), &json_body(), JSON_ISSUE));
+    let again = publishes_both(true);
     let published = ok_json(&publishing(&provider, &revision, again).await);
     assert_eq!(progress(&published), ["ITEM-001 published", "ITEM-002 published"]);
     assert_eq!(creates_sent(&provider), 2);
@@ -1856,9 +1859,7 @@ async fn publish_superseded() {
 async fn publish_stale() {
     let (provider, first) = drafted_answering([breakdown_answer()]).await;
     authorized(&provider, &Resolved::default()).await;
-    let mut exchanges = opening(true);
-    exchanges.extend(creates(&csv_title(), &csv_body(), CSV_ISSUE));
-    exchanges.extend(creates(&json_title(), &json_body(), JSON_ISSUE));
+    let exchanges = publishes_both(true);
     ok_json(&publishing(&provider, &first, exchanges).await);
 
     let second = drafted(&provider, project_target()).await.revision;

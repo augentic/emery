@@ -16,7 +16,7 @@
 
 use std::fmt::{self, Display};
 
-use omnia_sdk::{Error, bad_gateway, bad_request, keyvalue, server_error};
+use omnia_sdk::{Error, ErrorKind, bad_gateway, bad_request, keyvalue, server_error};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -338,19 +338,20 @@ impl Authorized {
     /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage or
     ///   comparing the destination with its confirmation fails.
     pub async fn create_issue(&self, title: &str, body: &str) -> Result<Issue, Error> {
-        self.prepare_issue(title, body).await?.send().await
+        let prepared = self.prepare_issue(title.to_owned(), body.to_owned()).await?;
+        prepared.send().await.map_err(CreateFailure::into_error)
     }
 
     // Runs every check of `create_issue` and sends nothing, so a caller can
     // journal the create between the checks and the send. A failure here is
     // certain to have created no issue.
-    pub(crate) async fn prepare_issue<'a>(
-        &'a self, title: &'a str, body: &'a str,
-    ) -> Result<PreparedIssue<'a>, Error> {
-        screen_issue(title, body)?;
+    pub(crate) async fn prepare_issue(
+        &self, title: String, body: String,
+    ) -> Result<PreparedIssue, Error> {
+        screen_issue(&title, &body)?;
         self.recheck().await?;
         Ok(PreparedIssue {
-            repository: &self.challenge.repository.id,
+            repository: self.challenge.repository.id.clone(),
             title,
             body,
         })
@@ -413,17 +414,35 @@ impl Authorized {
 }
 
 // An issue create that passed the write gate's checks and is not yet sent.
-pub struct PreparedIssue<'a> {
-    repository: &'a str,
-    title: &'a str,
-    body: &'a str,
+pub struct PreparedIssue {
+    repository: String,
+    title: String,
+    body: String,
 }
 
-impl PreparedIssue<'_> {
-    // Sends the create. A refusal GitHub answered with (a bad request or not
-    // found) created no issue; any other failure may have.
-    pub async fn send(self) -> Result<Issue, Error> {
-        github::create_issue(self.repository, self.title, self.body).await
+impl PreparedIssue {
+    pub async fn send(self) -> Result<Issue, CreateFailure> {
+        github::create_issue(&self.repository, &self.title, &self.body).await.map_err(|error| {
+            match error.kind() {
+                ErrorKind::BadRequest | ErrorKind::NotFound => CreateFailure::Refused(error),
+                _ => CreateFailure::Unknown(error),
+            }
+        })
+    }
+}
+
+// Why a sent create failed: GitHub refused it, so no issue exists, or its
+// outcome is unknown, so one may.
+pub enum CreateFailure {
+    Refused(Error),
+    Unknown(Error),
+}
+
+impl CreateFailure {
+    pub fn into_error(self) -> Error {
+        match self {
+            Self::Refused(error) | Self::Unknown(error) => error,
+        }
     }
 }
 
