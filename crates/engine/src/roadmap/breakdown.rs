@@ -414,11 +414,8 @@ impl<'a> Ledger<'a> {
         self.facts.iter().map(|fact| fact.id.as_str()).collect()
     }
 
-    // Records `draft`'s findings under `label`, and returns the ids of the
-    // changes it names.
-    pub fn check<'d>(
-        &self, draft: &'d ItemDraft, label: &str, review: &mut Review,
-    ) -> BTreeSet<&'d str> {
+    // Records `draft`'s findings under `label`.
+    pub fn check(&self, draft: &ItemDraft, label: &str, review: &mut Review) {
         review.line(&draft.title, format_args!("{label} `title`"));
         review.paragraph(&draft.outcome, format_args!("{label} `outcome`"));
         if draft.done_when.is_empty() {
@@ -429,7 +426,7 @@ impl<'a> Ledger<'a> {
         }
 
         let mut named = BTreeSet::new();
-        let mut changes = BTreeSet::new();
+        let mut changes = false;
         for record in &draft.records {
             match self.effect(record) {
                 None => review.note(format_args!(
@@ -439,19 +436,15 @@ impl<'a> Ledger<'a> {
                 Some(_) if !named.insert(record) => {
                     review.note(format_args!("{label} names `{record}` twice"));
                 }
-                Some(effect) if effect.is_change() => {
-                    changes.insert(record.as_str());
-                }
-                Some(_) => {}
+                Some(effect) => changes |= effect.is_change(),
             }
         }
-        if changes.is_empty() {
+        if !changes {
             review.note(format_args!(
                 "{label} names no record the proposal adds, changes, or retires; an unchanged \
                  record constrains an item but is no work of its own"
             ));
         }
-        changes
     }
 
     // The item `draft` states, once `check` found nothing. Any id it

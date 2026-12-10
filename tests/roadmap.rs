@@ -2322,12 +2322,12 @@ async fn trace_continuity() {
 }
 
 // A breakdown drafted for an earlier proposal is refined against the one
-// staged now: a kept item must name a record it named before, and every
-// id that does survives.
+// staged now: a kept item sharing only an unchanged constraint with what it
+// named is a finding, and every id that names a change it named survives.
 #[tokio::test]
 async fn refine_carried() {
     let mut moved = kept(json_item(), "ITEM-002");
-    moved["records"] = json!(["REQ-001"]);
+    moved["records"] = json!(["REQ-001", "REQ-003"]);
     let rejected = json!({ "items": [kept(csv_item(), "ITEM-001"), moved] });
     let accepted =
         json!({ "items": [kept(csv_item(), "ITEM-001"), kept(json_item(), "ITEM-002")] });
@@ -2346,12 +2346,12 @@ async fn refine_carried() {
 
     let exchanges = provider.model.exchanges();
     let correction = exchanges[1].outcome.as_ref().expect_err("the first answer is rejected");
-    let finding = "item 2 keeps `ITEM-002` but names none of the records it named before";
+    let finding = "item 2 keeps `ITEM-002` but names none of the changes it named before";
     assert!(correction.contains(finding), "`{finding}` in {correction}");
     assert_eq!(saved.breakdown.ids(), ["ITEM-001", "ITEM-002"]);
     assert_eq!(saved.breakdown.pin.proposal(), id);
     let brief = provider.model.seen()[1].messages.join("\n");
-    assert!(brief.contains("an earlier proposal"), "the brief says so: {brief}");
+    assert!(brief.contains("another proposal or target standing"), "the brief says so: {brief}");
     provider.model.assert_exhausted();
 }
 
@@ -2411,5 +2411,39 @@ async fn trace_redrafted() {
         ["dropped", "moved REQ-001 -> ITEM-004 -", "moved REQ-003 -> ITEM-004 - -> ITEM-006 -"]
     );
     assert_eq!(trace["create"], json!(["ITEM-004", "ITEM-005", "ITEM-006"]));
+    provider.model.assert_exhausted();
+}
+
+// An item flagged while carried to a proposal that keeps every record it
+// changed can stand again under that proposal: the change it named still
+// counts once it is a `keep`.
+#[tokio::test]
+async fn refine_unflagged() {
+    let carried = json!({
+        "items": [kept(csv_item(), "ITEM-001")],
+        "flagged": [{ "id": "ITEM-002", "reason": "The JSON count is set aside" }],
+    });
+    let mut restored = kept(json_item(), "ITEM-002");
+    restored["records"] = json!(["REQ-002", "REQ-001"]);
+    let unflagged = json!({ "items": [kept(csv_item(), "ITEM-001"), restored] });
+    let (provider, first) = drafted_answering([carried.to_string(), unflagged.to_string()]).await;
+    let base: Value = serde_json::from_slice(PAIR_SPEC).expect("the base spec");
+    let count = base["requirements"]
+        .as_array()
+        .expect("requirements")
+        .iter()
+        .find(|requirement| requirement["id"] == "REQ-002")
+        .expect("the base's REQ-002")
+        .clone();
+    let proposal = edited(PROPOSED_SPEC, |spec| spec["requirements"][0] = count);
+    stage(&provider.storage, TARGET, Some(HEAD), None, &proposal, PAIR_DESIGN).await;
+
+    let flagged = refined(&provider, &first, CARRY).await;
+    let saved = refined(&provider, &flagged.revision, "Let the JSON count stand again.").await;
+
+    assert_eq!(listed(&saved.breakdown.changes), ["retire REQ-001"]);
+    assert_eq!(saved.breakdown.ids(), ["ITEM-001", "ITEM-002"]);
+    assert_eq!(saved.breakdown.items[1].flagged, None);
+    assert_eq!(saved.breakdown.items[1].records(), ["keep REQ-002", "retire REQ-001"]);
     provider.model.assert_exhausted();
 }
