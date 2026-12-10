@@ -7,7 +7,8 @@ use omnia_sdk::command::Response;
 use omnia_sdk::plugins::{self, Release, Source};
 use serde_json::{Value, json};
 use test_programs::github::projection::{
-    Visibility, create_issue, ensure_membership, find_issues, project_item, resolve,
+    Visibility, create_issue, ensure_membership, find_issues, project_item, read_issue, resolve,
+    update_issue,
 };
 use test_programs::helpers::scenario;
 
@@ -77,6 +78,9 @@ async fn publish(scenario: &Value) -> Value {
     if scenario["reads"] == true {
         return reads(&repository.name, &project.id).await;
     }
+    if scenario["update"] == true {
+        return update(&project.id).await;
+    }
     let destination = json!({
         "repository": { "id": repository.id, "name": repository.name, "visibility": visibility(repository.visibility) },
         "project": { "id": project.id, "url": project.url, "visibility": visibility(project.visibility) },
@@ -122,6 +126,26 @@ async fn reads(repository: &str, project: &str) -> Value {
             "card": card.map(|card| json!({"id": card.id, "archived": card.archived})),
         }),
         Err(failure) => json!({"phase": "card", "failure": failure.name(), "found": found}),
+    }
+}
+
+// Reads issue `I_12` with its card on the project, then sets its title and body.
+async fn update(project: &str) -> Value {
+    let observed = match read_issue(project.into(), "I_12".into()).await {
+        Ok(observed) => observed,
+        Err(failure) => return json!({"phase": "read", "failure": failure.name()}),
+    };
+    let read = json!({
+        "id": observed.id,
+        "url": observed.url,
+        "repository": observed.repository_id,
+        "title": observed.title,
+        "body": observed.body,
+        "card": observed.card.map(|card| json!({"id": card.id, "archived": card.archived})),
+    });
+    match update_issue("I_12".into(), "Emery probe, updated".into(), "Updated body.".into()).await {
+        Ok(issue) => json!({"phase": "updated", "read": read, "issue": issue.url}),
+        Err(failure) => json!({"phase": "update", "failure": failure.name(), "read": read}),
     }
 }
 

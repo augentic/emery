@@ -1,9 +1,18 @@
-//! Publishes a saved breakdown revision as new GitHub issues on the lineage's project, resuming safely after an interruption.
+//! Publishes a saved breakdown revision to the lineage's project: new issues for new items, and in-place updates of the issues that survive.
 //!
-//! Each item that stands as work becomes one issue, created once and put on
+//! Each item that stands as work has one issue, created once and put on
 //! the project. Its title is the item's title; its body states the outcome,
 //! the **Done when** conditions, the **Emery references**, and a hidden
 //! marker naming the project, target, lineage, and item.
+//!
+//! An issue whose title or body the revision changes is updated in place,
+//! and only those two fields, once it stands as Emery last applied it:
+//! same title, same body, a card on the project and not archived. The
+//! preflight reads every issue to update before any write, and each is
+//! read again just before its update. An issue standing
+//! otherwise stops the run with `issue-conflict`, and so does an issue
+//! waiting for the operator's confirmation. Flagged and dropped items'
+//! issues are neither read nor written.
 //!
 //! Before each write, the [`Journal`] saves what is about to happen. A run
 //! that stopped resumes from what it saved:
@@ -13,6 +22,9 @@
 //!   run with `publish-uncertain`; a create is never sent twice.
 //! - An issue whose card may be missing reads the project first, and is put
 //!   on it only when no card stands. An archived card stops the run.
+//! - An issue whose update may have landed is read: showing the update, it
+//!   is applied; showing what Emery applied before, the update is sent
+//!   again; showing anything else, the run stops with `issue-conflict`.
 //!
 //! A lineage this workspace holds no state for is checked for issues already
 //! carrying its markers before anything is written (`projection-missing`).
@@ -20,16 +32,17 @@
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
 
-use omnia_sdk::{Error, server_error};
+use omnia_sdk::{Error, ErrorKind, server_error};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
-use super::breakdown::{Breakdown, Effect, Item, Ledger, RecordStamp};
+use super::Pinned;
+use super::breakdown::{Breakdown, Effect, Item};
 use super::destination::{Authorized, CreateFailure};
-use super::projection::{Binding, Journal, Phase};
-use super::saved::Head;
-use super::{Pin, Pinned};
-use crate::github::{Found, Issue};
+use super::projection::{Binding, Content, Journal, Phase};
+use super::saved::{Head, Stored};
+use super::trace::{Action, Trace, Tracer};
+use crate::github::{Found, Issue, Observed, Repository};
 use crate::pair::Summary;
 use crate::revision::ItemId;
 
@@ -39,6 +52,16 @@ const UNCERTAIN: &str = "publish-uncertain";
 // The code of a first publication over a lineage that may be published
 // already.
 const MISSING: &str = "projection-missing";
+
+// The code of a stop over an issue that does not stand as Emery last
+// applied it, or waits for the operator's confirmation.
+const CONFLICT: &str = "issue-conflict";
+
+// How the operator settles an issue conflict, since Emery overwrites no edit.
+const RECONCILE: &str = "Emery never overwrites an edit made on GitHub or restores a card. \
+                         Put the title, body, and card back as Emery last applied them, or \
+                         refine the breakdown so the item is flagged and its issue left as it \
+                         is, then publish again";
 
 /// The outcome of a publication: each item's issue and card, where they stand.
 ///
@@ -100,24 +123,16 @@ impl Publication {
 #[serde(rename_all = "kebab-case")]
 #[strum(serialize_all = "kebab-case")]
 pub enum Progress {
-    /// The issue exists and its card is on the project.
+    /// The issue exists, its card is on the project, and it reads as the revision renders it.
     Published,
     /// The issue may have been created; its identity is not known yet.
     PendingCreate,
     /// The issue exists; its card may not be on the project yet.
     PendingMembership,
-    /// Nothing of the item was written.
+    /// An update of the issue's title and body may have landed; publishing again reads the issue to settle it.
+    PendingUpdate,
+    /// Nothing the revision needs was written for the item: its issue is not created, or not updated.
     Unattempted,
-}
-
-impl From<Phase> for Progress {
-    fn from(phase: Phase) -> Self {
-        match phase {
-            Phase::PendingCreate => Self::PendingCreate,
-            Phase::PendingMembership => Self::PendingMembership,
-            Phase::Published => Self::Published,
-        }
-    }
 }
 
 // The hidden line that identifies an item's issue, and the two words
@@ -196,14 +211,69 @@ pub fn render(item: &Item, project: &str, target: &str, lineage: &str) -> String
     )
 }
 
-// One run of a publication: the pin and revision it is held to, the
-// breakdown it publishes, and the state it saves as it goes.
+// Which content a read found an issue standing on: what Emery last
+// applied to it, or the update a stopped run sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Matched {
+    Applied,
+    Update,
+}
+
+// Why an issue to update does not stand as Emery last left it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Drift {
+    // It is no longer in the pinned repository, named here.
+    Moved(String),
+    // GitHub no longer finds it.
+    Gone,
+    // It has no card on the project.
+    Unlisted,
+    Archived,
+    // Its title, body, or both read otherwise than what Emery applied,
+    // and than the update in flight where there is one.
+    Edited { title: bool, body: bool, in_flight: bool },
+    // It shows an earlier update a stopped run sent, not what Emery
+    // applied since.
+    Reverted,
+}
+
+impl Display for Drift {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Moved(repository) => write!(f, "it is no longer in repository `{repository}`"),
+            Self::Gone => f.write_str("GitHub no longer finds it"),
+            Self::Unlisted => f.write_str("its card is no longer on the project"),
+            Self::Archived => f.write_str("its card on the project is archived"),
+            Self::Edited {
+                title,
+                body,
+                in_flight,
+            } => {
+                let fields = match (title, body) {
+                    (true, true) => "title and body",
+                    (true, false) => "title",
+                    _ => "body",
+                };
+                if *in_flight {
+                    write!(
+                        f,
+                        "its {fields} matches neither what Emery last applied nor the update it \
+                         sent"
+                    )
+                } else {
+                    write!(f, "its {fields} changed since Emery last applied it")
+                }
+            }
+            Self::Reverted => f.write_str("it shows an earlier update Emery sent instead"),
+        }
+    }
+}
+
+// One run of a publication: the trace of the revision it publishes, which
+// holds the pin, the revision, and the records an item may name; the
+// destination it writes to; and the state it saves as it goes.
 pub struct Publisher {
-    pin: Pin,
-    revision: String,
-    breakdown: Breakdown,
-    // every record an item may name, by id
-    records: BTreeMap<String, RecordStamp>,
+    tracer: Tracer,
     authorized: Authorized,
     journal: Journal,
 }
@@ -211,37 +281,72 @@ pub struct Publisher {
 impl Publisher {
     // # Errors
     //
-    // As `Journal::open`, and a server error when a record does not
-    // serialise.
+    // As `Journal::open` and `Tracer::new`.
     pub async fn open(
-        pinned: Pinned, revision: &str, breakdown: Breakdown, authorized: Authorized,
+        pinned: Pinned, revision: Stored, authorized: Authorized,
     ) -> Result<Self, Error> {
-        let records = Ledger::of(&pinned).records()?;
-        let journal = Journal::open(&authorized, revision).await?;
+        let journal = Journal::open(&authorized, &revision.id).await?;
+        let tracer = Tracer::new(pinned, revision, journal.applied()).await?;
         Ok(Self {
-            pin: pinned.into_pin(),
-            revision: revision.to_owned(),
-            breakdown,
-            records,
+            tracer,
             authorized,
             journal,
         })
     }
 
-    // Publishes every item that stands as work, in the breakdown's order.
-    // A stop names how far each item got.
+    // Publishes every item that stands as work, in the breakdown's order,
+    // once every issue to update stands as Emery last left it, then resumes
+    // the creates and adds a stopped run left pending for items that no
+    // longer stand. A stop names how far each item got.
     pub async fn run(mut self) -> Result<Published, Error> {
         if self.journal.is_new() {
             self.require_unclaimed().await?;
         }
-        let items: Vec<Item> =
-            self.breakdown.items().iter().filter(|item| !item.is_flagged()).cloned().collect();
+        let trace = self.tracer.trace();
+        self.require_confirmed(&trace)?;
+        let plan = self.preflight(&trace).await?;
+
+        let items: Vec<Item> = self.standing().cloned().collect();
         for item in &items {
-            if let Err(error) = self.publish_item(item).await {
+            let step = match plan.get(&item.id()) {
+                Some(&matched) => self.update(item, matched).await,
+                None => self.publish_item(item).await,
+            };
+            if let Err(error) = step {
                 return Err(self.stopped(&error, item.id()));
             }
         }
+
+        // pending writes of items flagged or dropped since
+        let standing: Vec<ItemId> = items.iter().map(Item::id).collect();
+        let stranded: Vec<ItemId> = self
+            .journal
+            .bindings()
+            .iter()
+            .filter(|binding| {
+                binding.phase != Phase::Published && !standing.contains(&binding.item)
+            })
+            .map(|binding| binding.item)
+            .collect();
+        for item in stranded {
+            if let Err(error) = self.resume(item).await {
+                return Err(self.stopped(&error, item));
+            }
+        }
         Ok(self.report())
+    }
+
+    fn revision(&self) -> &str {
+        &self.tracer.revision().id
+    }
+
+    const fn breakdown(&self) -> &Breakdown {
+        &self.tracer.revision().breakdown
+    }
+
+    // The revision's items that stand as work.
+    fn standing(&self) -> impl Iterator<Item = &Item> {
+        self.breakdown().items().iter().filter(|item| !item.is_flagged())
     }
 
     // Requires no issue of the repository to carry a marker of the lineage
@@ -270,46 +375,233 @@ impl Publisher {
         }
     }
 
-    // Takes `item` from the phase its binding saved to published.
+    // Requires no issue to wait for the operator's confirmation of a carry
+    // across a replacement, since the run would leave it behind.
+    fn require_confirmed(&self, trace: &Trace) -> Result<(), Error> {
+        let waiting: Vec<String> = trace
+            .issues()
+            .iter()
+            .filter(|traced| traced.action() == Action::Confirm)
+            .map(|traced| described(traced.item(), traced.issue()))
+            .collect();
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        Err(Error::conflict(
+            CONFLICT,
+            format!(
+                "{} {} carried across a replacement the operator has not confirmed, so Emery \
+                 wrote nothing: confirm the carry from the trace of revision `{}`, or refine the \
+                 breakdown, then publish again",
+                waiting.join(", "),
+                if waiting.len() == 1 { "is" } else { "are" },
+                self.revision()
+            ),
+        ))
+    }
+
+    // Reads every issue the run would update, or whose update a stopped run
+    // sent, and requires each to stand on what Emery last applied or on
+    // that update. Any other stops the run before its first write, naming
+    // every such issue. Unchanged and report-only issues are not read.
+    async fn preflight(&self, trace: &Trace) -> Result<BTreeMap<ItemId, Matched>, Error> {
+        let mut plan = BTreeMap::new();
+        let mut conflicts = Vec::new();
+        for traced in trace.issues() {
+            let Some(binding) = self.journal.binding(traced.item()) else {
+                continue;
+            };
+            let (Some(issue), Phase::Published) = (&binding.issue, binding.phase) else {
+                continue;
+            };
+            let read = match traced.action() {
+                Action::Update => true,
+                Action::Unchanged => binding.update.is_some(),
+                Action::Confirm | Action::ReportOnly | Action::Pending => false,
+            };
+            if !read {
+                continue;
+            }
+            let observed = self.observe(issue).await?;
+            match observed.ok_or(Drift::Gone).and_then(|observed| self.matched(binding, &observed))
+            {
+                Ok(matched) => {
+                    plan.insert(binding.item, matched);
+                }
+                Err(drift) => {
+                    conflicts.push(format!("{}: {drift}", described(binding.item, Some(issue))));
+                }
+            }
+        }
+        if conflicts.is_empty() {
+            return Ok(plan);
+        }
+        Err(Error::conflict(
+            CONFLICT,
+            format!("{}, so Emery wrote nothing. {RECONCILE}", conflicts.join("; ")),
+        ))
+    }
+
+    // Which content `observed`, `binding`'s issue, stands on, or why it
+    // stands on neither.
+    fn matched(&self, binding: &Binding, observed: &Observed) -> Result<Matched, Drift> {
+        Self::require_in_place(observed, self.authorized.repository())?;
+        let (title, body) = (observed.title.as_str(), observed.body.as_str());
+        if binding.content.reads(title, body) {
+            return Ok(Matched::Applied);
+        }
+        if binding.update.as_ref().is_some_and(|update| update.reads(title, body)) {
+            return Ok(Matched::Update);
+        }
+        Err(Drift::Edited {
+            title: binding.content.title != title,
+            body: !binding.content.reads(&binding.content.title, body),
+            in_flight: binding.update.is_some(),
+        })
+    }
+
+    // Requires `observed` to stand where Emery put it: in the pinned
+    // repository, with a card on the project, not archived. A card the
+    // operator added again in place of Emery's stands too.
+    fn require_in_place(observed: &Observed, repository: &Repository) -> Result<(), Drift> {
+        if observed.repository_id != repository.id {
+            return Err(Drift::Moved(repository.name.clone()));
+        }
+        match &observed.card {
+            None => Err(Drift::Unlisted),
+            Some(card) if card.archived => Err(Drift::Archived),
+            Some(_) => Ok(()),
+        }
+    }
+
+    // The issue `issue` as it stands now, or `None` once GitHub no longer
+    // finds it.
+    async fn observe(&self, issue: &Issue) -> Result<Option<Observed>, Error> {
+        match self.authorized.read_issue(&issue.id).await {
+            Ok(observed) => Ok(Some(observed)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    // Takes `item` from the phase its binding saved to published. A
+    // published item no update is planned for keeps its issue as it reads,
+    // and records the revision's proposal and records as applied.
     async fn publish_item(&mut self, item: &Item) -> Result<(), Error> {
         match self.journal.binding(item.id()).map(|binding| binding.phase) {
-            Some(Phase::Published) => Ok(()),
+            Some(Phase::Published) => self.refresh(item).await,
             None => {
                 self.recheck().await?;
                 self.create(item).await?;
                 self.add(item.id()).await
             }
-            Some(Phase::PendingCreate) => {
-                self.recheck().await?;
-                self.recover(item.id()).await?;
-                self.resume_add(item.id()).await
-            }
-            Some(Phase::PendingMembership) => {
-                self.recheck().await?;
-                self.resume_add(item.id()).await
-            }
+            Some(_) => self.resume(item.id()).await,
         }
+    }
+
+    // Resumes the create or add a stopped run left pending for `item`.
+    async fn resume(&mut self, item: ItemId) -> Result<(), Error> {
+        self.recheck().await?;
+        if self.binding(item)?.phase == Phase::PendingCreate {
+            self.recover(item).await?;
+        }
+        self.resume_add(item).await
+    }
+
+    // Saves the revision's content as applied to `item`'s issue, which
+    // already reads as the revision renders it, with no GitHub write.
+    async fn refresh(&mut self, item: &Item) -> Result<(), Error> {
+        let mut binding = self.binding(item.id())?;
+        let desired = self.content(item)?;
+        if binding.update.is_some()
+            || binding.content == desired
+            || !binding.content.reads(&desired.title, &desired.body)
+        {
+            return Ok(());
+        }
+        binding.apply(desired);
+        self.journal.bind(binding).await
+    }
+
+    // Updates the title and body of `item`'s issue, which the preflight
+    // found standing on `matched`, to what the revision renders. The issue
+    // is read again just before the update is sent, and must still stand
+    // on what Emery applied.
+    async fn update(&mut self, item: &Item, matched: Matched) -> Result<(), Error> {
+        let mut binding = self.binding(item.id())?;
+        let issue = self.issue(item.id())?;
+
+        // an update a stopped run sent, and the issue shows, is applied
+        if matched == Matched::Update
+            && let Some(landed) = binding.update.take()
+        {
+            binding.apply(landed);
+            self.journal.bind(binding.clone()).await?;
+        }
+        let desired = self.content(item)?;
+        if binding.content.reads(&desired.title, &desired.body) {
+            if binding.update.is_some() || binding.content != desired {
+                binding.apply(desired);
+                self.journal.bind(binding).await?;
+            }
+            return Ok(());
+        }
+
+        // the checks and the read, then the intent, then the write
+        self.recheck().await?;
+        let prepared = self
+            .authorized
+            .prepare_update(issue.id.clone(), desired.title.clone(), desired.body.clone())
+            .await?;
+        let observed = self.observe(&issue).await?;
+        let drift = match observed.as_ref().map(|observed| self.matched(&binding, observed)) {
+            Some(Ok(Matched::Applied)) => None,
+            Some(Ok(Matched::Update)) => Some(Drift::Reverted),
+            Some(Err(drift)) => Some(drift),
+            None => Some(Drift::Gone),
+        };
+        if let Some(drift) = drift {
+            return Err(Error::conflict(
+                CONFLICT,
+                format!(
+                    "{}: {drift} just before Emery updated it, so Emery stopped. {RECONCILE}",
+                    described(item.id(), Some(&issue))
+                ),
+            ));
+        }
+
+        // a card the operator added again is the issue's card from now on
+        if let Some(Observed { card: Some(card), .. }) = observed {
+            binding.project_item = Some(card.id);
+        }
+        binding.update = Some(desired.clone());
+        self.journal.bind(binding.clone()).await?;
+
+        prepared.send().await?;
+        tracing::info!(item = %item.id(), url = %issue.url, "issue updated");
+        binding.apply(desired);
+        self.journal.bind(binding).await
     }
 
     // Requires the pinned proposal to stay staged and the revision to stay
     // the lineage's head.
     async fn recheck(&self) -> Result<(), Error> {
-        self.pin.recheck().await?;
+        self.tracer.pin().recheck().await?;
         let (target, lineage) = (self.authorized.target(), self.authorized.lineage());
-        Head::read(target, lineage).await?.require(&self.revision)?;
+        Head::read(target, lineage).await?.require(self.revision())?;
         Ok(())
     }
 
-    async fn create(&mut self, item: &Item) -> Result<(), Error> {
-        let title = item.title().to_owned();
+    // What `item`'s issue says under the revision, with the proposal and
+    // the records it is rendered from.
+    fn content(&self, item: &Item) -> Result<Content, Error> {
         let (target, lineage) = (self.authorized.target(), self.authorized.lineage());
-        let body = render(item, &self.authorized.project().id, target, lineage);
         let records = item
             .records()
             .iter()
             .map(|reference| {
                 let id = reference.id();
-                let stamp = self.records.get(id).cloned().ok_or_else(|| {
+                let stamp = self.tracer.stamp(id).cloned().ok_or_else(|| {
                     server_error!(
                         "item `{}` names record `{id}`, which the proposal lacks",
                         item.id()
@@ -318,19 +610,27 @@ impl Publisher {
                 Ok((id.to_owned(), stamp))
             })
             .collect::<Result<_, Error>>()?;
+        Ok(Content {
+            proposal: self.tracer.pin().proposal().to_owned(),
+            title: item.title().to_owned(),
+            body: render(item, &self.authorized.project().id, target, lineage),
+            records,
+        })
+    }
+
+    async fn create(&mut self, item: &Item) -> Result<(), Error> {
         let mut binding = Binding {
             item: item.id(),
             phase: Phase::PendingCreate,
-            proposal: self.pin.proposal().to_owned(),
-            title,
-            body,
-            records,
+            content: self.content(item)?,
             issue: None,
             project_item: None,
+            update: None,
         };
         // a check that fails before the intent is saved leaves nothing pending
+        let content = &binding.content;
         let prepared =
-            self.authorized.prepare_issue(binding.title.clone(), binding.body.clone()).await?;
+            self.authorized.prepare_issue(content.title.clone(), content.body.clone()).await?;
         self.journal.bind(binding.clone()).await?;
 
         match prepared.send().await {
@@ -444,9 +744,7 @@ impl Publisher {
     }
 
     fn issue(&self, item: ItemId) -> Result<Issue, Error> {
-        self.binding(item)?.issue.ok_or_else(|| {
-            server_error!("item `{item}` awaits its project card with no issue saved")
-        })
+        self.binding(item)?.issue.ok_or_else(|| server_error!("item `{item}` has no issue saved"))
     }
 
     // The refusal of a first publication: the lineage may already be
@@ -491,30 +789,51 @@ impl Publisher {
     }
 
     fn report(&self) -> Published {
+        let (target, lineage) = (self.authorized.target(), self.authorized.lineage());
+        let project = &self.authorized.project().id;
         let (flagged, standing): (Vec<&Item>, Vec<&Item>) =
-            self.breakdown.items().iter().partition(|item| item.is_flagged());
+            self.breakdown().items().iter().partition(|item| item.is_flagged());
         let items = standing
             .into_iter()
             .map(|item| {
                 let binding = self.journal.binding(item.id());
+                let progress =
+                    binding.map_or(Progress::Unattempted, |binding| match binding.phase {
+                        Phase::PendingCreate => Progress::PendingCreate,
+                        Phase::PendingMembership => Progress::PendingMembership,
+                        Phase::Published if binding.update.is_some() => Progress::PendingUpdate,
+                        Phase::Published
+                            if binding
+                                .content
+                                .reads(item.title(), &render(item, project, target, lineage)) =>
+                        {
+                            Progress::Published
+                        }
+                        Phase::Published => Progress::Unattempted,
+                    });
                 Publication {
                     id: item.id(),
                     title: item.title().to_owned(),
-                    progress: binding.map_or(Progress::Unattempted, |binding| binding.phase.into()),
+                    progress,
                     issue: binding.and_then(|binding| binding.issue.clone()),
                     project_item: binding.and_then(|binding| binding.project_item.clone()),
                 }
             })
             .collect();
         Published {
-            revision: self.revision.clone(),
+            revision: self.revision().to_owned(),
             project: self.authorized.project().url.clone(),
             repository: self.authorized.repository().name.clone(),
             items,
             flagged: flagged.into_iter().map(Item::id).collect(),
-            uncovered: self.breakdown.coverage().uncovered().clone(),
+            uncovered: self.breakdown().coverage().uncovered().clone(),
         }
     }
+}
+
+// `item `ITEM-001` (https://…)`, the address where known.
+fn described(item: ItemId, issue: Option<&Issue>) -> String {
+    issue.map_or_else(|| format!("item `{item}`"), |issue| format!("item `{item}` ({})", issue.url))
 }
 
 // `ITEM-001 published (https://…)`, the address where known.

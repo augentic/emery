@@ -144,6 +144,44 @@ impl Exchange {
         }
     }
 
+    // A read of issue `number`, in the scripted repository, titled `title`
+    // with `body`, answering with its card on the scripted project,
+    // `Some(archived)`, or none.
+    pub fn issue(number: u32, title: &str, body: &str, card: Option<bool>) -> Self {
+        let nodes: Vec<Value> = card
+            .into_iter()
+            .map(|archived| {
+                json!({"id": item_id(number), "isArchived": archived, "project": {"id": PROJECT_ID}})
+            })
+            .collect();
+        Self {
+            operation: "Issue".to_owned(),
+            variables: json!({"issue": issue_id(number)}),
+            status: 200,
+            response: json!({"data": {"node": {
+                "id": issue_id(number),
+                "url": issue_url(number),
+                "title": title,
+                "body": body,
+                "repository": {"id": REPOSITORY_ID},
+                "projectItems": {"pageInfo": {"hasNextPage": false}, "nodes": nodes},
+            }}}),
+        }
+    }
+
+    // An update of issue `number` to `title` and `body`, which names no
+    // other field.
+    pub fn update(number: u32, title: &str, body: &str) -> Self {
+        Self {
+            operation: "Update".to_owned(),
+            variables: json!({"id": issue_id(number), "title": title, "body": body}),
+            status: 200,
+            response: json!({"data": {"updateIssue": {
+                "issue": {"id": issue_id(number), "url": issue_url(number)},
+            }}}),
+        }
+    }
+
     // The same request answered with `status` and no body.
     #[must_use]
     pub fn answered(mut self, status: u16) -> Self {

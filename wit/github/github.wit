@@ -51,6 +51,16 @@ interface projection {
     archived: bool,
   }
 
+  /// An issue as GitHub holds it now: its managed title and body, the repository holding it, and its card on a project.
+  record observed {
+    id: string,
+    url: string,
+    repository-id: string,
+    title: string,
+    body: string,
+    card: option<card>,
+  }
+
   /// A sanitized refusal or transport failure, without GitHub response text.
   enum failure {
     missing-credential,
@@ -73,6 +83,10 @@ interface projection {
   find-issues: async func(repository: string, phrase: string) -> result<matches, failure>;
   /// The card the issue with node id `issue-id` has on the project with node id `project-id`, archived or not.
   project-item: async func(project-id: string, issue-id: string) -> result<option<card>, failure>;
+  /// The issue with node id `issue-id` as it stands now, with its card on the project with node id `project-id`, archived or not.
+  read-issue: async func(project-id: string, issue-id: string) -> result<observed, failure>;
+  /// Sets the title and body of the issue with node id `issue-id`, and nothing else.
+  update-issue: async func(issue-id: string, title: string, body: string) -> result<issue, failure>;
 }
 
 world imports {

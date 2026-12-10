@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use crate::github::{self, Card, Issue, Matches, Project, Repository, Visibility};
+use crate::github::{self, Card, Issue, Matches, Observed, Project, Repository, Visibility};
 use crate::secrets;
 
 /// The state-store key every lineage's authorized destination is kept under, as `roadmap-destination.<target>.<lineage>`.
@@ -382,6 +382,23 @@ impl Authorized {
         github::project_item(&self.challenge.project.id, issue).await
     }
 
+    // The issue with node id `issue` as it stands now, with its card on the
+    // authorized project. A read, so the destination is not rechecked.
+    pub(crate) async fn read_issue(&self, issue: &str) -> Result<Observed, Error> {
+        github::read_issue(&self.challenge.project.id, issue).await
+    }
+
+    // Runs every check before an update of the issue with node id `issue`
+    // to `title` and `body`, as `prepare_issue` does for a create, and
+    // sends nothing.
+    pub(crate) async fn prepare_update(
+        &self, issue: String, title: String, body: String,
+    ) -> Result<PreparedUpdate, Error> {
+        screen_issue(&title, &body)?;
+        self.recheck().await?;
+        Ok(PreparedUpdate { issue, title, body })
+    }
+
     pub(crate) fn target(&self) -> &str {
         &self.challenge.target
     }
@@ -428,6 +445,20 @@ impl PreparedIssue {
                 _ => CreateFailure::Unknown(error),
             }
         })
+    }
+}
+
+// An issue update that passed the write gate's checks and is not yet sent.
+// It sets the title and body alone.
+pub struct PreparedUpdate {
+    issue: String,
+    title: String,
+    body: String,
+}
+
+impl PreparedUpdate {
+    pub async fn send(self) -> Result<Issue, Error> {
+        github::update_issue(&self.issue, &self.title, &self.body).await
     }
 }
 

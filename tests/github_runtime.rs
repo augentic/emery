@@ -166,6 +166,39 @@ fn card(card: Option<bool>) -> Exchange {
     }
 }
 
+// A read of issue `I_12` with its cards: one on another project, and
+// `card` on `P_1`.
+fn read_issue(card: Option<bool>) -> Exchange {
+    let mut nodes = vec![json!({"id": "PVTI_9", "isArchived": false, "project": {"id": "P_9"}})];
+    if let Some(archived) = card {
+        nodes.push(json!({"id": "PVTI_12", "isArchived": archived, "project": {"id": "P_1"}}));
+    }
+    Exchange {
+        operation: "Issue",
+        variables: json!({"issue": "I_12"}),
+        status: 200,
+        response: json!({"data": {"node": {
+            "id": "I_12", "url": ISSUE_URL, "title": "Emery probe", "body": "Probe body.",
+            "repository": {"id": "R_1"},
+            "projectItems": {"pageInfo": {"hasNextPage": false}, "nodes": nodes},
+        }}}),
+    }
+}
+
+// An update of issue `I_12`'s title and body, and of nothing else.
+fn update_issue(status: u16) -> Exchange {
+    Exchange {
+        operation: "Update",
+        variables: json!({"id": "I_12", "title": "Emery probe, updated", "body": "Updated body."}),
+        status,
+        response: if status == 200 {
+            json!({"data": {"updateIssue": {"issue": {"id": "I_12", "url": ISSUE_URL}}}})
+        } else {
+            Value::Null
+        },
+    }
+}
+
 fn deployment(project: &Scratch, store: &Scratch, probe: bool) -> Deployment {
     let mut manifest = production::manifest().into_manifest().unwrap();
     if probe {
@@ -218,6 +251,16 @@ async fn scripted_reads(exchanges: impl IntoIterator<Item = Exchange>) -> Value 
     let script = Script::new(exchanges);
     let github = Github::new(script.clone(), Some(TOKEN)).unwrap();
     let scenario = json!({"owner": "disposable", "repo": "sandbox", "org": "disposable", "number": 1, "reads": true});
+    let result = probe_with(github, scenario).await;
+    script.assert_exhausted();
+    result
+}
+
+// The probe's issue read and update, over exactly `exchanges`.
+async fn scripted_update(exchanges: impl IntoIterator<Item = Exchange>) -> Value {
+    let script = Script::new(exchanges);
+    let github = Github::new(script.clone(), Some(TOKEN)).unwrap();
+    let scenario = json!({"owner": "disposable", "repo": "sandbox", "org": "disposable", "number": 1, "update": true});
     let result = probe_with(github, scenario).await;
     script.assert_exhausted();
     result
@@ -283,6 +326,32 @@ async fn issue_read_failures() {
     let result = scripted_reads([resolve(), find(false), missing]).await;
     assert_eq!(result["phase"], "card");
     assert_eq!(result["failure"], "not-found");
+}
+
+// The issue read gives the managed title and body, the repository, and
+// the configured project's card; the update sends the title and body
+// alone.
+#[tokio::test]
+async fn issue_read_and_update() {
+    let result = scripted_update([resolve(), read_issue(Some(true)), update_issue(200)]).await;
+    assert_eq!(result["phase"], "updated");
+    assert_eq!(
+        result["read"],
+        json!({
+            "id": "I_12", "url": ISSUE_URL, "repository": "R_1", "title": "Emery probe",
+            "body": "Probe body.", "card": {"id": "PVTI_12", "archived": true},
+        })
+    );
+    assert_eq!(result["issue"], ISSUE_URL);
+
+    let result = scripted_update([resolve(), read_issue(None), update_issue(403)]).await;
+    assert_eq!(result["read"]["card"], Value::Null);
+    assert_eq!((&result["phase"], &result["failure"]), (&json!("update"), &json!("denied")));
+
+    let mut missing = read_issue(None);
+    missing.response = json!({"data": {"node": null}});
+    let result = scripted_update([resolve(), missing]).await;
+    assert_eq!(result, json!({"phase": "read", "failure": "not-found"}));
 }
 
 #[tokio::test]
