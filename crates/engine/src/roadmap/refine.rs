@@ -5,7 +5,9 @@
 //! splits, merges, or flags the items, or asks the operator instead. The
 //! engine holds every item of the breakdown to exactly one account, numbers
 //! only new work, and refuses an id moved to an outcome that shares none of
-//! its changes.
+//! its changes. A breakdown drafted for another proposal of the target is
+//! refined against the proposal staged now, where a change a kept id named
+//! may since have landed.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
@@ -70,6 +72,9 @@ pub struct RefineBrief<'a> {
     ledger: Ledger<'a>,
     prior: &'a Stored,
     feedback: &'a str,
+    // whether `prior` was drafted for another proposal, or over another
+    // target standing, than the one pinned, which the brief tells the model
+    carried: bool,
 }
 
 impl<'a> RefineBrief<'a> {
@@ -78,6 +83,7 @@ impl<'a> RefineBrief<'a> {
             ledger: Ledger::of(pinned),
             prior,
             feedback,
+            carried: prior.breakdown.pin() != pinned.pin(),
         }
     }
 
@@ -131,14 +137,17 @@ impl Brief for RefineBrief<'_> {
 
         for (number, item) in (1..).zip(&answer.items) {
             let label = format!("item {number}");
-            let changes = self.ledger.check(item, &label, review);
+            self.ledger.check(item, &label, review);
             let Some(id) = &item.id else { continue };
             let Some(before) = prior.get(id) else {
                 unknown(&label, id, review);
                 continue;
             };
             *accounted.entry(id.as_str()).or_default() += 1;
-            if !before.changes().any(|change| changes.contains(change)) {
+
+            // a kept id names a record it named as a change, whatever the
+            // proposal staged now does to it: a change that landed is kept
+            if !before.changes().any(|change| item.names(change)) {
                 let named: Vec<String> =
                     before.changes().map(|change| format!("`{change}`")).collect();
                 review.note(format_args!(
@@ -210,7 +219,16 @@ impl Brief for RefineBrief<'_> {
 impl Display for RefineBrief<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         self.ledger.fmt(f)?;
-        write!(f, "\n\n## Breakdown\n\nRevision `{}`:\n", self.prior.id)?;
+        write!(f, "\n\n## Breakdown\n\nRevision `{}`", self.prior.id)?;
+        if self.carried {
+            write!(
+                f,
+                ", drafted for another proposal or target standing (proposal `{}`) than the \
+                 changes list",
+                self.prior.breakdown.pin().proposal()
+            )?;
+        }
+        f.write_str(":\n")?;
         for item in self.prior.breakdown.items() {
             let json = serde_json::to_string(item).map_err(|_unserialisable| fmt::Error)?;
             write!(f, "\n- {json}")?;

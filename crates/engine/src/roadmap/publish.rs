@@ -24,7 +24,7 @@ use omnia_sdk::{Error, server_error};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
-use super::breakdown::{Breakdown, Effect, Item, Ledger};
+use super::breakdown::{Breakdown, Effect, Item, Ledger, RecordStamp};
 use super::destination::{Authorized, CreateFailure};
 use super::projection::{Binding, Journal, Phase};
 use super::saved::Head;
@@ -154,7 +154,8 @@ impl Marker {
     }
 }
 
-fn digest(kind: &str, parts: &[&str]) -> String {
+// A digest over `parts`, scoped to `kind`.
+pub fn digest(kind: &str, parts: &[&str]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(format!("emery roadmap {kind}\n").as_bytes());
     for part in parts {
@@ -164,9 +165,11 @@ fn digest(kind: &str, parts: &[&str]) -> String {
     hex::encode(hasher.finalize())
 }
 
-// The body `item`'s issue publishes with: the outcome, the conditions, the
-// records it names, and its marker.
-fn render(item: &Item, target: &str, lineage: &str, marker: &Marker) -> String {
+// The body `item`'s issue publishes with on the project with node id
+// `project`: the outcome, the conditions, the records it names, and its
+// marker.
+pub fn render(item: &Item, project: &str, target: &str, lineage: &str) -> String {
+    let marker = Marker::new(project, target, lineage, item.id());
     let conditions: Vec<String> =
         item.done_when().iter().map(|condition| format!("- {condition}")).collect();
     let references: Vec<String> = item
@@ -199,8 +202,8 @@ pub struct Publisher {
     pin: Pin,
     revision: String,
     breakdown: Breakdown,
-    // a digest of every record an item may name, by id
-    fingerprints: BTreeMap<String, String>,
+    // every record an item may name, by id
+    records: BTreeMap<String, RecordStamp>,
     authorized: Authorized,
     journal: Journal,
 }
@@ -213,13 +216,13 @@ impl Publisher {
     pub async fn open(
         pinned: Pinned, revision: &str, breakdown: Breakdown, authorized: Authorized,
     ) -> Result<Self, Error> {
-        let fingerprints = Ledger::of(&pinned).fingerprints()?;
+        let records = Ledger::of(&pinned).records()?;
         let journal = Journal::open(&authorized, revision).await?;
         Ok(Self {
             pin: pinned.into_pin(),
             revision: revision.to_owned(),
             breakdown,
-            fingerprints,
+            records,
             authorized,
             journal,
         })
@@ -300,19 +303,19 @@ impl Publisher {
     async fn create(&mut self, item: &Item) -> Result<(), Error> {
         let title = item.title().to_owned();
         let (target, lineage) = (self.authorized.target(), self.authorized.lineage());
-        let body = render(item, target, lineage, &self.marker(item.id()));
-        let fingerprints = item
+        let body = render(item, &self.authorized.project().id, target, lineage);
+        let records = item
             .records()
             .iter()
             .map(|reference| {
                 let id = reference.id();
-                let fingerprint = self.fingerprints.get(id).cloned().ok_or_else(|| {
+                let stamp = self.records.get(id).cloned().ok_or_else(|| {
                     server_error!(
                         "item `{}` names record `{id}`, which the proposal lacks",
                         item.id()
                     )
                 })?;
-                Ok((id.to_owned(), fingerprint))
+                Ok((id.to_owned(), stamp))
             })
             .collect::<Result<_, Error>>()?;
         let mut binding = Binding {
@@ -321,7 +324,7 @@ impl Publisher {
             proposal: self.pin.proposal().to_owned(),
             title,
             body,
-            fingerprints,
+            records,
             issue: None,
             project_item: None,
         };

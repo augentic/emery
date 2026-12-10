@@ -1,4 +1,4 @@
-//! Verifies the roadmap review's pin, recheck, saved and refined breakdown, GitHub destination gate, and publication through the engine guest driver.
+//! Verifies the roadmap review's pin, recheck, saved and refined breakdown, GitHub destination gate, publication, and trace of affected issues through the engine guest driver.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use emery_engine::roadmap::{
-    CONTAINER, DESTINATION_KEY, Destination, HEAD_KEY, PROJECTION_KEY, Pin,
+    CARRY_KEY, CONTAINER, DESTINATION_KEY, Destination, HEAD_KEY, PROJECTION_KEY, Pin,
 };
 use emery_engine::vcs::{PROJECT, REVISION, TargetRef};
 use omnia_sdk::bad_gateway;
@@ -23,7 +23,7 @@ use support::github::{
 use support::provider::{Provider, evidence, requirement};
 use support::storage::staged;
 use support::store::{drafting, record, seed, slot, stage};
-use support::vcs::HEAD;
+use support::vcs::{HEAD, entry};
 use support::{cli, envelope_bytes};
 use test_programs::ENGINE_ROADMAP;
 
@@ -66,6 +66,8 @@ enum Scenario {
     Create { target: String, destination: Destination, title: String, body: String },
     Add { target: String, destination: Destination, issue: String },
     Publish { target: TargetRef, revision: String, destination: Destination },
+    Trace { target: TargetRef, lineage: String, revision: String },
+    Confirm { target: TargetRef, lineage: String, revision: String, confirmation: String },
 }
 
 // The operator's feedback asking for the order-export work as one item.
@@ -801,9 +803,8 @@ async fn refine_refused_answers() {
     provider.model.assert_exhausted();
 }
 
-// A revision that is not the head, a lineage with no head, a head drafted
-// for another proposal, and blank feedback are refused before the model
-// is asked.
+// A revision that is not the head, a lineage with no head, and blank
+// feedback are refused before the model is asked.
 #[tokio::test]
 async fn refine_stale() {
     let (provider, first) = drafted_answering(Vec::<String>::new()).await;
@@ -811,11 +812,6 @@ async fn refine_stale() {
     refusal.assert_mentions(&format!("is revision `{first}`"));
     let resp = drive(&provider, refine_of(&first, "  ")).await;
     parse_refusal(&resp, 1, "bad_request");
-
-    let replacement =
-        stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, EMPTY_DESIGN).await;
-    let refusal = refine_refused(&provider, &first, 1, "proposal-stale").await;
-    refusal.assert_mentions(&format!("proposal `{replacement}`"));
     provider.model.assert_exhausted();
 
     let (provider, _) = staged_order_export().await;
@@ -1619,10 +1615,17 @@ async fn publish_new() {
     let csv = &state["items"][0];
     assert_eq!(csv["phase"], "published");
     assert_eq!(csv["body"], csv_body());
-    let fingerprints = csv["fingerprints"].as_object().expect("fingerprints");
-    assert_eq!(fingerprints.keys().collect::<Vec<_>>(), ["REQ-001"]);
-    let json = state["items"][1]["fingerprints"].as_object().expect("fingerprints");
-    assert_eq!(json.keys().collect::<Vec<_>>(), ["ADR-001", "REQ-002", "REQ-003"]);
+    assert_eq!(state["version"], 2);
+    assert_eq!(csv["records"]["REQ-001"]["effect"], "retire");
+    assert_eq!(csv["records"]["REQ-001"]["fingerprint"].as_str().map(str::len), Some(64));
+    let json = &state["items"][1]["records"];
+    let effects: Vec<String> = json
+        .as_object()
+        .expect("records")
+        .iter()
+        .map(|(id, record)| format!("{} {id}", record["effect"].as_str().unwrap_or("")))
+        .collect();
+    assert_eq!(effects, ["change ADR-001", "change REQ-002", "keep REQ-003"]);
 
     // a clean repeat is write-free
     let before = provider.storage.snapshot().await;
@@ -1900,5 +1903,586 @@ async fn publish_flagged() {
 
     assert_eq!(progress(&published), ["ITEM-002 published"]);
     assert_eq!(published["flagged"], json!(["ITEM-001"]));
+    provider.model.assert_exhausted();
+}
+
+// --- tracing ---
+
+// The issue number GitHub gives the audit item's issue.
+const AUDIT_ISSUE: u32 = 23;
+
+// Two statements the provisional record `REQ-004` is given by two proposals.
+const AUDITED: &str = "Each order export is recorded in the audit log.";
+const NOTIFIED: &str = "Each order export notifies the operator by email.";
+
+// The operator's feedback carrying the breakdown to a new proposal.
+const CARRY: &str = "Carry the breakdown over to the new proposal.";
+
+fn trace_of(revision: &str) -> Scenario {
+    Scenario::Trace {
+        target: project_target(),
+        lineage: LINEAGE.to_owned(),
+        revision: revision.to_owned(),
+    }
+}
+
+fn confirm_of(revision: &str, confirmation: &str) -> Scenario {
+    Scenario::Confirm {
+        target: project_target(),
+        lineage: LINEAGE.to_owned(),
+        revision: revision.to_owned(),
+        confirmation: confirmation.to_owned(),
+    }
+}
+
+fn carry_key() -> String {
+    format!("{CARRY_KEY}.{TARGET}.{LINEAGE}")
+}
+
+// `document` with `edit` applied, as pretty JSON.
+fn edited(document: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut value: Value = serde_json::from_slice(document).expect("a fixture document");
+    edit(&mut value);
+    let mut bytes = serde_json::to_vec_pretty(&value).expect("JSON");
+    bytes.push(b'\n');
+    bytes
+}
+
+// The order-export proposal, adding `REQ-004` stated as `statement`.
+fn audited_spec(statement: &str) -> Vec<u8> {
+    edited(PROPOSED_SPEC, |spec| {
+        spec["requirements"].as_array_mut().expect("requirements").push(json!({
+            "id": "REQ-004",
+            "subject": "orders.export-audit",
+            "statement": statement,
+            "scenarios": [{
+                "given": ["an operator has export permission"],
+                "when": "the operator downloads an order export",
+                "then": "the export is recorded",
+            }],
+        }));
+    })
+}
+
+// `spec` with the JSON export's first scenario reworded, and nothing else.
+fn reworded_scenario(spec: &[u8]) -> Vec<u8> {
+    edited(spec, |spec| {
+        spec["requirements"][0]["scenarios"][0]["then"] =
+            json!("they receive every order visible to them as JSON");
+    })
+}
+
+// The traced breakdown's items: the CSV retirement under the permission
+// rule, the JSON count with its decision, and the audit record under the
+// permission rule.
+fn traced_csv() -> Value {
+    let mut item = csv_item();
+    item["records"] = json!(["REQ-001", "REQ-003"]);
+    item
+}
+
+fn traced_json() -> Value {
+    let mut item = json_item();
+    item["records"] = json!(["REQ-002", "ADR-001"]);
+    item
+}
+
+fn audit_item() -> Value {
+    json!({
+        "title": "Record each order export",
+        "outcome": "Every order export an operator downloads is recorded.",
+        "done_when": ["A JSON export leaves one record"],
+        "records": ["REQ-004", "REQ-003"],
+    })
+}
+
+fn title_of(item: &Value) -> &str {
+    item["title"].as_str().expect("a title")
+}
+
+// A provider whose lineage published the three traced items, as issues
+// 21, 22 and 23, from a breakdown of the order-export proposal adding
+// `REQ-004` as `AUDITED`; its model then gives `answers`. Returns the
+// published revision.
+async fn published_audit<T: Into<String>>(
+    answers: impl IntoIterator<Item = T>,
+) -> (Provider, String) {
+    let first = json!({ "items": [traced_csv(), traced_json(), audit_item()] }).to_string();
+    let provider =
+        holding_answering(std::iter::once(first).chain(answers.into_iter().map(Into::into)));
+    stage(&provider.storage, TARGET, Some(HEAD), None, &audited_spec(AUDITED), PROPOSED_DESIGN)
+        .await;
+    let revision = drafted(&provider, project_target()).await.revision;
+    authorized(&provider, &Resolved::default()).await;
+
+    let mut exchanges = opening(true);
+    let csv = body(&traced_csv(), "ITEM-001", &["Withdraws `REQ-001`", "Preserves `REQ-003`"]);
+    exchanges.extend(creates(title_of(&traced_csv()), &csv, CSV_ISSUE));
+    let json = body(&traced_json(), "ITEM-002", &["Changes `REQ-002`", "Changes `ADR-001`"]);
+    exchanges.extend(creates(title_of(&traced_json()), &json, JSON_ISSUE));
+    let audit = body(&audit_item(), "ITEM-003", &["Adds `REQ-004`", "Preserves `REQ-003`"]);
+    exchanges.extend(creates(title_of(&audit_item()), &audit, AUDIT_ISSUE));
+    let published = ok_json(&publishing(&provider, &revision, exchanges).await);
+    assert_eq!(
+        progress(&published),
+        ["ITEM-001 published", "ITEM-002 published", "ITEM-003 published"]
+    );
+    (provider, revision)
+}
+
+// The refinement that keeps each traced item as it stands.
+fn carried_answer() -> String {
+    json!({
+        "items": [
+            kept(traced_csv(), "ITEM-001"),
+            kept(traced_json(), "ITEM-002"),
+            kept(audit_item(), "ITEM-003"),
+        ],
+    })
+    .to_string()
+}
+
+// Traces `revision`, holding it to take no model turn, send no GitHub
+// request, and write nothing.
+async fn traced(provider: &Provider, revision: &str) -> Value {
+    let (sent, turns) = (provider.github.sent().len(), provider.model.seen().len());
+    let resp = drive(provider, trace_of(revision)).await;
+    assert_eq!(provider.github.sent().len(), sent, "no GitHub request");
+    assert_eq!(provider.model.seen().len(), turns, "no model turn");
+    ok_json(&resp)
+}
+
+// Each traced issue as `ITEM-NNN <issue> <action>`.
+fn actions(trace: &Value) -> Vec<String> {
+    issues(trace)
+        .iter()
+        .map(|traced| {
+            format!(
+                "{} {} {}",
+                traced["item"].as_str().unwrap_or(""),
+                traced["issue"]["url"].as_str().unwrap_or("-"),
+                traced["action"].as_str().unwrap_or("")
+            )
+        })
+        .collect()
+}
+
+fn issues(trace: &Value) -> &Vec<Value> {
+    trace["issues"].as_array().expect("the traced issues")
+}
+
+fn traced_issue<'a>(trace: &'a Value, item: &str) -> &'a Value {
+    issues(trace).iter().find(|traced| traced["item"] == item).expect("the item's issue")
+}
+
+// The findings for `item`'s issue, each as `<kind> <record>`, and the items
+// a moved or linked record names, each with its issue.
+fn findings(trace: &Value, item: &str) -> Vec<String> {
+    let traced = traced_issue(trace, item);
+    traced["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .map(|finding| {
+            let mut line = finding["kind"].as_str().unwrap_or("").to_owned();
+            if let Some(record) = finding["record"].as_str() {
+                write!(line, " {record}").expect("a string");
+            }
+            for (key, arrow) in [("to", "->"), ("from", "<-")] {
+                for holder in finding[key].as_array().into_iter().flatten() {
+                    write!(
+                        line,
+                        " {arrow} {} {}",
+                        holder["item"].as_str().unwrap_or(""),
+                        holder["issue"]["url"].as_str().unwrap_or("-")
+                    )
+                    .expect("a string");
+                }
+            }
+            line
+        })
+        .collect()
+}
+
+// The confirmation a replacement finding of `item`'s issue gives.
+fn confirmation(trace: &Value, item: &str) -> String {
+    let traced = traced_issue(trace, item);
+    let finding = traced["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .find(|finding| finding["kind"] == "replacement")
+        .expect("a replacement finding");
+    finding["confirmation"].as_str().expect("a confirmation").to_owned()
+}
+
+// A new proposal edits a scenario of the JSON count, withdraws the
+// permission rule two issues preserve, and moves the CSV retirement to
+// the audit item, flagging the CSV item. The JSON issue's wording stands,
+// yet it is affected; the withdrawal is reported on both issues and closes
+// neither; the move names both issues; and the CSV issue, left with no
+// record, is report-only and keeps its binding.
+#[tokio::test]
+async fn trace_affected() {
+    let mut audit = kept(audit_item(), "ITEM-003");
+    audit["title"] = json!("Record each order export and retire the CSV export");
+    audit["records"] = json!(["REQ-004", "REQ-001", "REQ-003"]);
+    let refinement = json!({
+        "items": [kept(traced_json(), "ITEM-002"), audit],
+        "flagged": [{ "id": "ITEM-001", "reason": "ITEM-003 now covers the CSV retirement" }],
+    });
+    let (provider, published) = published_audit([refinement.to_string()]).await;
+    let proposal = edited(&reworded_scenario(&audited_spec(AUDITED)), |spec| {
+        spec["requirements"].as_array_mut().expect("requirements").retain(|r| r["id"] != "REQ-003");
+    });
+    let id = stage(&provider.storage, TARGET, Some(HEAD), None, &proposal, PROPOSED_DESIGN).await;
+    let revision = refined(&provider, &published, CARRY).await.revision;
+    let state = projection(&provider).await;
+
+    let trace = traced(&provider, &revision).await;
+
+    assert_eq!(
+        (trace["revision"].as_str(), trace["proposal"].as_str()),
+        (Some(revision.as_str()), Some(id.as_str()))
+    );
+    assert_eq!(trace["published"], published);
+    let (csv, json, audit) = (issue_url(CSV_ISSUE), issue_url(JSON_ISSUE), issue_url(AUDIT_ISSUE));
+    assert_eq!(
+        actions(&trace),
+        [
+            format!("ITEM-001 {csv} report-only"),
+            format!("ITEM-002 {json} unchanged"),
+            format!("ITEM-003 {audit} update"),
+        ]
+    );
+    assert_eq!(
+        findings(&trace, "ITEM-001"),
+        [
+            "flagged".to_owned(),
+            format!("moved REQ-001 -> ITEM-003 {audit}"),
+            "withdrawn REQ-003".to_owned(),
+            format!("moved REQ-003 -> ITEM-003 {audit}"),
+        ]
+    );
+    assert_eq!(findings(&trace, "ITEM-002"), ["changed REQ-002"]);
+    assert_eq!(
+        findings(&trace, "ITEM-003"),
+        ["withdrawn REQ-003".to_owned(), format!("linked REQ-001 <- ITEM-001 {csv}")]
+    );
+    assert_eq!(
+        traced_issue(&trace, "ITEM-001")["findings"][0]["reason"],
+        "ITEM-003 now covers the CSV retirement"
+    );
+    assert_eq!(trace["create"], json!([]));
+    assert_eq!(projection(&provider).await, state, "every binding stands");
+    provider.model.assert_exhausted();
+}
+
+// A refinement under the proposal the issues were published from needs no
+// confirmation, even for an added record: a retitled item would update,
+// and the rest stand unchanged with nothing to report.
+#[tokio::test]
+async fn trace_routine() {
+    let mut csv = kept(traced_csv(), "ITEM-001");
+    csv["title"] = json!("Retire the CSV export");
+    let refinement = json!({
+        "items": [csv, kept(traced_json(), "ITEM-002"), kept(audit_item(), "ITEM-003")],
+    });
+    let (provider, published) = published_audit([refinement.to_string()]).await;
+    let revision = refined(&provider, &published, "Say retire.").await.revision;
+
+    let trace = traced(&provider, &revision).await;
+
+    assert_eq!(
+        actions(&trace),
+        [
+            format!("ITEM-001 {} update", issue_url(CSV_ISSUE)),
+            format!("ITEM-002 {} unchanged", issue_url(JSON_ISSUE)),
+            format!("ITEM-003 {} unchanged", issue_url(AUDIT_ISSUE)),
+        ]
+    );
+    for item in ["ITEM-001", "ITEM-002", "ITEM-003"] {
+        assert_eq!(findings(&trace, item), Vec::<String>::new(), "{item}");
+    }
+    provider.model.assert_exhausted();
+}
+
+// A new proposal over the same base gives the added `REQ-004` other
+// content. Carrying the audit issue across it waits for the operator's
+// confirmation; a digest that confirms nothing is refused; the trace's own
+// confirmation carries it, and survives a repeat; and a later proposal
+// makes it stale, so the carry waits again.
+#[tokio::test]
+async fn trace_replacement() {
+    let (provider, published) = published_audit([carried_answer(), carried_answer()]).await;
+    stage(&provider.storage, TARGET, Some(HEAD), None, &audited_spec(NOTIFIED), PROPOSED_DESIGN)
+        .await;
+    let revision = refined(&provider, &published, CARRY).await.revision;
+
+    let trace = traced(&provider, &revision).await;
+
+    assert_eq!(
+        actions(&trace),
+        [
+            format!("ITEM-001 {} unchanged", issue_url(CSV_ISSUE)),
+            format!("ITEM-002 {} unchanged", issue_url(JSON_ISSUE)),
+            format!("ITEM-003 {} confirm", issue_url(AUDIT_ISSUE)),
+        ]
+    );
+    assert_eq!(findings(&trace, "ITEM-003"), ["replacement REQ-004"]);
+    assert_eq!(traced_issue(&trace, "ITEM-003")["findings"][0]["confirmed"], false);
+    let digest = confirmation(&trace, "ITEM-003");
+
+    // a digest no candidate gives is refused, storing nothing
+    let resp = drive(&provider, confirm_of(&revision, UNSAVED)).await;
+    parse_refusal(&resp, 1, "bad_request").assert_mentions("confirms no replacement candidate");
+
+    let before = provider.storage.snapshot().await;
+    let confirmed = ok_json(&run(&provider, confirm_of(&revision, &digest)).await);
+    let after = provider.storage.snapshot().await;
+    assert_eq!(changed(&before.state, &after.state), [carry_key()], "only the confirmations");
+    assert_eq!(changed(&before.objects, &after.objects), Vec::<String>::new());
+    assert_eq!(traced_issue(&confirmed, "ITEM-003")["action"], "unchanged");
+    assert_eq!(traced_issue(&confirmed, "ITEM-003")["findings"][0]["confirmed"], true);
+    assert_eq!(traced(&provider, &revision).await, confirmed);
+
+    // confirming again stores nothing new
+    let resp = drive(&provider, confirm_of(&revision, &digest)).await;
+    assert_eq!(ok_json(&resp), confirmed);
+
+    // another proposal makes the confirmation stale
+    stage(
+        &provider.storage,
+        TARGET,
+        Some(HEAD),
+        None,
+        &reworded_scenario(&audited_spec(NOTIFIED)),
+        PROPOSED_DESIGN,
+    )
+    .await;
+    let revision = refined(&provider, &revision, CARRY).await.revision;
+    let trace = traced(&provider, &revision).await;
+    assert_eq!(traced_issue(&trace, "ITEM-003")["action"], "confirm");
+    assert_ne!(confirmation(&trace, "ITEM-003"), digest);
+    assert_eq!(findings(&trace, "ITEM-002"), ["changed REQ-002"]);
+    provider.model.assert_exhausted();
+}
+
+// Has the operator publish the result branch at `PUBLISHED`, a child of
+// the checkout's head holding `spec` beside the proposed design.
+fn publish_result_branch(provider: &Provider, spec: &[u8]) {
+    provider.files.holds_bytes(REVISION, "spec/spec.json", spec);
+    provider.files.holds_bytes(REVISION, "spec/design.json", PROPOSED_DESIGN);
+    provider.vcs.labelleds.script(".", Ok(PUBLISHED.to_owned()));
+    provider.vcs.commit_with_parents(".", &entry(PUBLISHED, "the published pair"), &[HEAD]);
+}
+
+// Once the result branch holds `REQ-004` exactly as it was published, a
+// proposal changing it is a change to a current record: the audit issue is
+// carried with no confirmation, and the items it delivered are report-only.
+#[tokio::test]
+async fn trace_continuity() {
+    let refinement = json!({
+        "items": [kept(audit_item(), "ITEM-003")],
+        "flagged": [
+            { "id": "ITEM-001", "reason": "The CSV export is retired" },
+            { "id": "ITEM-002", "reason": "The JSON count is delivered" },
+        ],
+    });
+    let (provider, published) = published_audit([refinement.to_string()]).await;
+    publish_result_branch(&provider, &audited_spec(AUDITED));
+    stage(
+        &provider.storage,
+        TARGET,
+        Some(PUBLISHED),
+        Some(PUBLISHED),
+        &audited_spec(NOTIFIED),
+        PROPOSED_DESIGN,
+    )
+    .await;
+    let revision = refined(&provider, &published, CARRY).await.revision;
+
+    let trace = traced(&provider, &revision).await;
+
+    let audit = issue_url(AUDIT_ISSUE);
+    assert_eq!(
+        actions(&trace),
+        [
+            format!("ITEM-001 {} report-only", issue_url(CSV_ISSUE)),
+            format!("ITEM-002 {} report-only", issue_url(JSON_ISSUE)),
+            format!("ITEM-003 {audit} update"),
+        ]
+    );
+    assert_eq!(findings(&trace, "ITEM-003"), ["changed REQ-004"]);
+    assert_eq!(
+        findings(&trace, "ITEM-001"),
+        [
+            "flagged".to_owned(),
+            "absent REQ-001".to_owned(),
+            "unlinked REQ-001".to_owned(),
+            format!("moved REQ-003 -> ITEM-003 {audit}"),
+        ]
+    );
+    assert_eq!(findings(&trace, "ITEM-002"), ["flagged", "unlinked ADR-001", "unlinked REQ-002"]);
+    provider.model.assert_exhausted();
+}
+
+// A breakdown drafted for an earlier proposal is refined against the one
+// staged now: a kept item sharing only an unchanged constraint with what it
+// named is a finding, and every id that names a change it named survives.
+#[tokio::test]
+async fn refine_carried() {
+    let mut moved = kept(json_item(), "ITEM-002");
+    moved["records"] = json!(["REQ-001", "REQ-003"]);
+    let rejected = json!({ "items": [kept(csv_item(), "ITEM-001"), moved] });
+    let accepted =
+        json!({ "items": [kept(csv_item(), "ITEM-001"), kept(json_item(), "ITEM-002")] });
+    let (provider, first) = drafted_answering([rejected.to_string(), accepted.to_string()]).await;
+    let id = stage(
+        &provider.storage,
+        TARGET,
+        Some(HEAD),
+        None,
+        &reworded_scenario(PROPOSED_SPEC),
+        PROPOSED_DESIGN,
+    )
+    .await;
+
+    let saved = refined(&provider, &first, CARRY).await;
+
+    let exchanges = provider.model.exchanges();
+    let correction = exchanges[1].outcome.as_ref().expect_err("the first answer is rejected");
+    let finding = "item 2 keeps `ITEM-002` but names none of the changes it named before";
+    assert!(correction.contains(finding), "`{finding}` in {correction}");
+    assert_eq!(saved.breakdown.ids(), ["ITEM-001", "ITEM-002"]);
+    assert_eq!(saved.breakdown.pin.proposal(), id);
+    let brief = provider.model.seen()[1].messages.join("\n");
+    assert!(brief.contains("another proposal or target standing"), "the brief says so: {brief}");
+    provider.model.assert_exhausted();
+}
+
+// An item whose create answer was lost has no issue yet: it is pending,
+// not listed to create, and the item never started is.
+#[tokio::test]
+async fn trace_pending() {
+    let (provider, revision) = publishable().await;
+    let mut lost = opening(true);
+    lost.extend([
+        Exchange::resolve(&Resolved::default()),
+        Exchange::create_numbered(&csv_title(), &csv_body(), CSV_ISSUE).answered(503),
+    ]);
+    parse_refusal(&publishing(&provider, &revision, lost).await, 4, "bad_gateway");
+
+    let trace = traced(&provider, &revision).await;
+
+    assert_eq!(actions(&trace), ["ITEM-001 - pending"]);
+    assert_eq!(trace["create"], json!(["ITEM-002"]));
+    assert_eq!(trace["published"], revision);
+}
+
+// A lineage with nothing published traces no issue and lists every item
+// to create.
+#[tokio::test]
+async fn trace_unpublished() {
+    let (provider, revision) = drafted_answering(Vec::<String>::new()).await;
+
+    let trace = traced(&provider, &revision).await;
+
+    assert_eq!(trace["issues"], json!([]));
+    assert_eq!(trace["create"], json!(["ITEM-001", "ITEM-002"]));
+    assert_eq!(trace.get("published"), None);
+}
+
+// A fresh draft numbers new items, so every published item is dropped and
+// report-only, each reference naming the new items it moved to, which
+// have no issue yet.
+#[tokio::test]
+async fn trace_redrafted() {
+    let redraft = json!({ "items": [traced_csv(), traced_json(), audit_item()] }).to_string();
+    let (provider, _) = published_audit([redraft]).await;
+    let revision = drafted(&provider, project_target()).await.revision;
+
+    let trace = traced(&provider, &revision).await;
+
+    assert_eq!(
+        actions(&trace),
+        [
+            format!("ITEM-001 {} report-only", issue_url(CSV_ISSUE)),
+            format!("ITEM-002 {} report-only", issue_url(JSON_ISSUE)),
+            format!("ITEM-003 {} report-only", issue_url(AUDIT_ISSUE)),
+        ]
+    );
+    assert_eq!(
+        findings(&trace, "ITEM-001"),
+        ["dropped", "moved REQ-001 -> ITEM-004 -", "moved REQ-003 -> ITEM-004 - -> ITEM-006 -"]
+    );
+    assert_eq!(trace["create"], json!(["ITEM-004", "ITEM-005", "ITEM-006"]));
+    provider.model.assert_exhausted();
+}
+
+// An item flagged while carried to a proposal that keeps every record it
+// changed can stand again under that proposal: the change it named still
+// counts once it is a `keep`.
+#[tokio::test]
+async fn refine_unflagged() {
+    let carried = json!({
+        "items": [kept(csv_item(), "ITEM-001")],
+        "flagged": [{ "id": "ITEM-002", "reason": "The JSON count is set aside" }],
+    });
+    let mut restored = kept(json_item(), "ITEM-002");
+    restored["records"] = json!(["REQ-002", "REQ-001"]);
+    let unflagged = json!({ "items": [kept(csv_item(), "ITEM-001"), restored] });
+    let (provider, first) = drafted_answering([carried.to_string(), unflagged.to_string()]).await;
+    let base: Value = serde_json::from_slice(PAIR_SPEC).expect("the base spec");
+    let count = base["requirements"]
+        .as_array()
+        .expect("requirements")
+        .iter()
+        .find(|requirement| requirement["id"] == "REQ-002")
+        .expect("the base's REQ-002")
+        .clone();
+    let proposal = edited(PROPOSED_SPEC, |spec| spec["requirements"][0] = count);
+    stage(&provider.storage, TARGET, Some(HEAD), None, &proposal, PAIR_DESIGN).await;
+
+    let flagged = refined(&provider, &first, CARRY).await;
+    let saved = refined(&provider, &flagged.revision, "Let the JSON count stand again.").await;
+
+    assert_eq!(listed(&saved.breakdown.changes), ["retire REQ-001"]);
+    assert_eq!(saved.breakdown.ids(), ["ITEM-001", "ITEM-002"]);
+    assert_eq!(saved.breakdown.items[1].flagged, None);
+    assert_eq!(saved.breakdown.items[1].records(), ["keep REQ-002", "retire REQ-001"]);
+    provider.model.assert_exhausted();
+}
+
+// Another proposal's `REQ-004` became current, and the staged proposal
+// withdraws it. The record the audit issue was published with never became
+// current, so carrying the issue across the withdrawal still waits for the
+// operator's confirmation.
+#[tokio::test]
+async fn trace_replaced_withdrawal() {
+    let refinement = json!({
+        "items": [kept(audit_item(), "ITEM-003")],
+        "flagged": [
+            { "id": "ITEM-001", "reason": "The CSV export is retired" },
+            { "id": "ITEM-002", "reason": "The JSON count is delivered" },
+        ],
+    });
+    let (provider, published) = published_audit([refinement.to_string()]).await;
+    publish_result_branch(&provider, &audited_spec(NOTIFIED));
+    stage(
+        &provider.storage,
+        TARGET,
+        Some(PUBLISHED),
+        Some(PUBLISHED),
+        PROPOSED_SPEC,
+        PROPOSED_DESIGN,
+    )
+    .await;
+    let revision = refined(&provider, &published, CARRY).await.revision;
+
+    let trace = traced(&provider, &revision).await;
+
+    assert_eq!(traced_issue(&trace, "ITEM-003")["action"], "confirm");
+    assert_eq!(findings(&trace, "ITEM-003"), ["replacement REQ-004"]);
     provider.model.assert_exhausted();
 }
