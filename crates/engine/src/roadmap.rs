@@ -11,7 +11,8 @@
 //!   work items, checks every record each item names, and saves the result
 //!   as an immutable revision under the target's roadmap lineage.
 //! - [`refine`] revises the lineage's saved breakdown from the operator's
-//!   feedback, keeping the id of every item that survives.
+//!   feedback, keeping the id of every item that survives, including
+//!   across a new proposal of the target.
 //! - [`load`] reads a saved revision back without another model turn.
 //! - [`destination`] resolves the GitHub issue repository and project a
 //!   lineage names and answers whether the operator confirmed them, and
@@ -20,6 +21,9 @@
 //! - [`publish`] creates an issue for each item of a saved revision and
 //!   puts it on the destination's project, journaling each write first so
 //!   an interrupted run resumes without creating an issue twice.
+//! - [`trace`] reports which published issues a saved revision affects and
+//!   why, without writing, and [`confirm`] stores the operator's
+//!   confirmation to carry an issue across a reused record id.
 //!
 //! Neither [`pin`] nor [`Pin::recheck`] writes storage. Nothing here writes
 //! a branch, the staged proposal, or `spec/`.
@@ -30,6 +34,7 @@ mod projection;
 mod publish;
 mod refine;
 mod saved;
+mod trace;
 
 use emery_adapter::is_kebab;
 use omnia_sdk::{Error, bad_request};
@@ -52,6 +57,8 @@ use self::refine::Refinement;
 pub use self::refine::{Ask, Question};
 pub use self::saved::{CONTAINER, HEAD_KEY};
 use self::saved::{Head, Stored};
+use self::trace::Tracer;
+pub use self::trace::{Action, CARRY_KEY, Finding, Holder, Trace, Traced};
 use crate::brief::Brief as _;
 pub use crate::github::Issue;
 use crate::pair::{Changes, Design, Pair, Spec, Summary};
@@ -285,6 +292,12 @@ pub async fn draft(target: TargetRef, lineage: &str) -> Result<Saved, Error> {
 ///   would change a requirement or decision, which goes through
 ///   [`specify`](crate::specify::specify) instead. Nothing is saved.
 ///
+/// `revision` may have been drafted for an earlier proposal of the target,
+/// or over another target standing. The refinement then carries its items
+/// to the proposal staged now: a kept item names at least one record it
+/// named before, rather than one of its changes, and [`trace`] reports
+/// what that does to the issues already published.
+///
 /// The staged proposal, the pair, and every branch are left as they were.
 ///
 /// # Errors
@@ -292,12 +305,9 @@ pub async fn draft(target: TargetRef, lineage: &str) -> Result<Saved, Error> {
 /// - Returns every error class [`pin`] raises, and those [`Pin::recheck`]
 ///   raises when the proposal was cleared, replaced, or its target moved
 ///   while the model answered; nothing is saved.
-/// - Returns [`omnia_sdk::ErrorKind::BadRequest`]:
-///   - with code `proposal-stale`, when `revision` was drafted for another
-///     proposal or target standing than the one staged;
-///   - when `lineage` is not kebab-case, `revision` is not a revision id,
-///     `feedback` is blank, or the model's answers ran out before one passed
-///     the checks.
+/// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when `lineage` is not
+///   kebab-case, `revision` is not a revision id, `feedback` is blank, or
+///   the model's answers ran out before one passed the checks.
 /// - Returns [`omnia_sdk::ErrorKind::NotFound`] when no breakdown is saved
 ///   for the lineage.
 /// - Returns [`omnia_sdk::ErrorKind::Conflict`] when `revision` is not the
@@ -319,7 +329,6 @@ pub async fn refine(
     let pinned = pin(target).await?;
     let head = Head::read(&pinned.pin.target.name, lineage).await?;
     let prior = head.require(revision)?;
-    prior.drafted_for(&pinned)?;
 
     let entries = match refine::RefineBrief::new(&pinned, prior, feedback).judge().await? {
         Refinement::Asked(question) => {
@@ -407,6 +416,73 @@ pub async fn publish(
 
     let authorized = self::destination(&name, destination).await?.authorized()?;
     Publisher::open(pinned, revision, breakdown, authorized).await?.run().await
+}
+
+/// Reports which issues published for `target`'s roadmap `lineage` the breakdown revision `revision` affects, and why.
+///
+/// `revision` must be the lineage's head, drafted for the proposal staged
+/// now. Each item's issue is compared with what Emery last published for
+/// it, record by record, through the records each side names:
+///
+/// - a record that reads differently, a scenario's change included, is
+///   [`Finding::Changed`], even when the issue's wording would not change;
+/// - a record the proposal withdraws is [`Finding::Withdrawn`], and never
+///   makes the issue obsolete by itself;
+/// - a record the item no longer names is [`Finding::Moved`], naming the
+///   items and issues that name it now, or [`Finding::Unlinked`]; one it now
+///   names is [`Finding::Linked`], naming the issues that named it;
+/// - a record published as an addition whose id names different content,
+///   and which never became current as published, is
+///   [`Finding::Replacement`].
+///
+/// Each issue's [`Action`] says what the revision would do with it: an
+/// item carried across an unconfirmed replacement waits for [`confirm`],
+/// a flagged or dropped item is report-only, and an item whose create may
+/// have landed unseen is pending. None of them gets a write, and every
+/// binding is kept. Standing items Emery never started to publish are
+/// listed to create.
+///
+/// No model turn is taken, GitHub is not called, and nothing is written.
+///
+/// # Errors
+///
+/// - Returns every error class [`pin`] raises.
+/// - Returns [`omnia_sdk::ErrorKind::BadRequest`]:
+///   - with code `proposal-stale`, when `revision` was drafted for another
+///     proposal or target standing than the one staged;
+///   - when `lineage` is not kebab-case or `revision` is not a revision id.
+/// - Returns [`omnia_sdk::ErrorKind::NotFound`] when no breakdown is saved
+///   for the lineage.
+/// - Returns [`omnia_sdk::ErrorKind::Conflict`] when `revision` is not the
+///   lineage's head.
+/// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage fails, or
+///   the publishing state or confirmations do not read.
+pub async fn trace(target: TargetRef, lineage: &str, revision: &str) -> Result<Trace, Error> {
+    Ok(Tracer::open(target, lineage, revision).await?.trace())
+}
+
+/// Confirms carrying an issue of `target`'s roadmap `lineage` across the replacement candidate `confirmation` names, and returns the trace that follows.
+///
+/// `confirmation` is the digest a [`Finding::Replacement`] of [`trace`]
+/// gives for `revision`. It is bound to the proposal staged now, the item,
+/// its issue, and the record as published and as proposed, so it carries
+/// over refinements of the same proposal and is stale once another
+/// proposal is staged. Storing it drops the confirmations given for
+/// another proposal. Nothing is written to GitHub.
+///
+/// # Errors
+///
+/// - Returns every error class [`trace`] raises.
+/// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when `confirmation`
+///   confirms no replacement candidate standing now; nothing is stored.
+/// - Returns [`omnia_sdk::ErrorKind::Conflict`] when another run changed the
+///   lineage's confirmations meanwhile.
+pub async fn confirm(
+    target: TargetRef, lineage: &str, revision: &str, confirmation: &str,
+) -> Result<Trace, Error> {
+    let mut tracer = Tracer::open(target, lineage, revision).await?;
+    tracer.confirm(confirmation).await?;
+    Ok(tracer.trace())
 }
 
 /// The outcome of a [`refine`]: a saved revision, or a question for the operator.

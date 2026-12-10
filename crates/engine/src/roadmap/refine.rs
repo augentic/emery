@@ -5,7 +5,9 @@
 //! splits, merges, or flags the items, or asks the operator instead. The
 //! engine holds every item of the breakdown to exactly one account, numbers
 //! only new work, and refuses an id moved to an outcome that shares none of
-//! its changes.
+//! its changes. A breakdown drafted for an earlier proposal of the target
+//! is refined against the proposal staged now, and a kept id must share a
+//! record it named before.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
@@ -16,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::Pinned;
-use super::breakdown::{Entry, Item, ItemDraft, Ledger};
+use super::breakdown::{Entry, Item, ItemDraft, Ledger, Reference};
 use super::saved::Stored;
 use crate::brief::{Brief, Review};
 use crate::revision::ItemId;
@@ -70,6 +72,9 @@ pub struct RefineBrief<'a> {
     ledger: Ledger<'a>,
     prior: &'a Stored,
     feedback: &'a str,
+    // whether `prior` was drafted for another proposal, or over another
+    // target standing, than the one pinned
+    carried: bool,
 }
 
 impl<'a> RefineBrief<'a> {
@@ -78,6 +83,7 @@ impl<'a> RefineBrief<'a> {
             ledger: Ledger::of(pinned),
             prior,
             feedback,
+            carried: prior.breakdown.pin() != pinned.pin(),
         }
     }
 
@@ -138,11 +144,21 @@ impl Brief for RefineBrief<'_> {
                 continue;
             };
             *accounted.entry(id.as_str()).or_default() += 1;
-            if !before.changes().any(|change| changes.contains(change)) {
-                let named: Vec<String> =
-                    before.changes().map(|change| format!("`{change}`")).collect();
+
+            // a kept id shares a change with what it named; across proposals
+            // the changes may differ, so it shares a record instead
+            let (what, named): (&str, Vec<&str>) = if self.carried {
+                ("records", before.records().iter().map(Reference::id).collect())
+            } else {
+                ("changes", before.changes().collect())
+            };
+            let shares = |record: &&str| {
+                if self.carried { item.names(record) } else { changes.contains(record) }
+            };
+            if !named.iter().any(shares) {
+                let named: Vec<String> = named.iter().map(|record| format!("`{record}`")).collect();
                 review.note(format_args!(
-                    "{label} keeps `{id}` but names none of the changes it named before ({}); an \
+                    "{label} keeps `{id}` but names none of the {what} it named before ({}); an \
                      id never moves to another outcome, so leave `id` out for new work",
                     named.join(", ")
                 ));
@@ -210,7 +226,15 @@ impl Brief for RefineBrief<'_> {
 impl Display for RefineBrief<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         self.ledger.fmt(f)?;
-        write!(f, "\n\n## Breakdown\n\nRevision `{}`:\n", self.prior.id)?;
+        write!(f, "\n\n## Breakdown\n\nRevision `{}`", self.prior.id)?;
+        if self.carried {
+            write!(
+                f,
+                ", drafted for proposal `{}`, an earlier proposal than the one the changes list",
+                self.prior.breakdown.pin().proposal()
+            )?;
+        }
+        f.write_str(":\n")?;
         for item in self.prior.breakdown.items() {
             let json = serde_json::to_string(item).map_err(|_unserialisable| fmt::Error)?;
             write!(f, "\n- {json}")?;

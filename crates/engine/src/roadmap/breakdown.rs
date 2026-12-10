@@ -47,6 +47,17 @@ impl Effect {
     }
 }
 
+// A record as a proposal stands on it: what the proposal does to the
+// record, and a digest of the whole record as the proposal states it, or
+// as the base did for a retirement. A change to any field, a scenario's
+// included, changes the digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct RecordStamp {
+    pub effect: Effect,
+    pub fingerprint: String,
+}
+
 impl From<Operation> for Effect {
     fn from(operation: Operation) -> Self {
         match operation {
@@ -114,6 +125,16 @@ impl Item {
 
     pub const fn is_flagged(&self) -> bool {
         self.flagged.is_some()
+    }
+
+    // Why a refinement flagged the item, if it did.
+    pub fn flag(&self) -> Option<&str> {
+        self.flagged.as_deref()
+    }
+
+    // Whether the item names the record `id`, whatever its effect.
+    pub fn names(&self, id: &str) -> bool {
+        self.records.iter().any(|reference| reference.id == id)
     }
 
     // The ids of the records the item adds, changes, or retires.
@@ -238,6 +259,10 @@ impl Breakdown {
         &self.pin
     }
 
+    pub fn lineage(&self) -> &str {
+        &self.lineage
+    }
+
     pub fn items(&self) -> &[Item] {
         &self.items
     }
@@ -311,6 +336,19 @@ impl<'a> Record<'a> {
     fn find(pair: &'a Pair, id: &str) -> Option<Self> {
         Self::all(pair).find(|(known, _)| known == id).map(|(_, record)| record)
     }
+
+    // A digest of the whole record, as the pair stores it.
+    fn fingerprint(self, id: &str) -> Result<String, Error> {
+        let bytes = match self {
+            Self::Requirement(requirement) => serde_json::to_vec(requirement),
+            Self::Decision(decision) => serde_json::to_vec(decision),
+        }
+        .map_err(|error| server_error!("serialising record `{id}`: {error}"))?;
+        let mut hasher = Sha256::new();
+        hasher.update(b"emery record\n");
+        hasher.update(&bytes);
+        Ok(hex::encode(hasher.finalize()))
+    }
 }
 
 impl<'a> Ledger<'a> {
@@ -339,24 +377,28 @@ impl<'a> Ledger<'a> {
         self.facts.iter().find(|fact| fact.id == id).map(|fact| fact.effect)
     }
 
-    // A digest of every record a breakdown may name, by id: the whole
-    // record as the proposal states it, or as the base did for a
-    // retirement. A change to any field, a scenario's included, changes it.
-    pub fn fingerprints(&self) -> Result<BTreeMap<String, String>, Error> {
+    // Every record a breakdown may name, by id, with what the proposal does
+    // to it and its digest.
+    pub fn records(&self) -> Result<BTreeMap<String, RecordStamp>, Error> {
         self.facts
             .iter()
-            .filter_map(|fact| fact.new.or(fact.old).map(|record| (&fact.id, record)))
-            .map(|(id, record)| {
-                let bytes = match record {
-                    Record::Requirement(requirement) => serde_json::to_vec(requirement),
-                    Record::Decision(decision) => serde_json::to_vec(decision),
-                }
-                .map_err(|error| server_error!("serialising record `{id}`: {error}"))?;
-                let mut hasher = Sha256::new();
-                hasher.update(b"emery record\n");
-                hasher.update(&bytes);
-                Ok((id.clone(), hex::encode(hasher.finalize())))
+            .filter_map(|fact| fact.new.or(fact.old).map(|record| (fact, record)))
+            .map(|(fact, record)| {
+                let stamp = RecordStamp {
+                    effect: fact.effect,
+                    fingerprint: record.fingerprint(&fact.id)?,
+                };
+                Ok((fact.id.clone(), stamp))
             })
+            .collect()
+    }
+
+    // The digest of every record the base states, by id.
+    pub fn base_fingerprints(&self) -> Result<BTreeMap<String, String>, Error> {
+        self.facts
+            .iter()
+            .filter_map(|fact| fact.old.map(|record| (&fact.id, record)))
+            .map(|(id, record)| Ok((id.clone(), record.fingerprint(id)?)))
             .collect()
     }
 
@@ -539,4 +581,11 @@ pub struct ItemDraft {
     done_when: Vec<String>,
     /// The ids of the records the item answers to: the changes it delivers and the unchanged records it must preserve.
     records: Vec<String>,
+}
+
+impl ItemDraft {
+    // Whether the item names the record `id`.
+    pub fn names(&self, id: &str) -> bool {
+        self.records.iter().any(|record| record == id)
+    }
 }

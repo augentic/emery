@@ -17,12 +17,43 @@ use omnia_sdk::{Error, conflict, keyvalue, server_error};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::breakdown::RecordStamp;
 use super::destination::Authorized;
 use crate::github::Issue;
 use crate::revision::ItemId;
 
 /// The state-store key every lineage's publishing state is kept under, as `roadmap-projection.<target>.<lineage>`.
 pub const PROJECTION_KEY: &str = "roadmap-projection";
+
+fn key(target: &str, lineage: &str) -> String {
+    format!("{PROJECTION_KEY}.{target}.{lineage}")
+}
+
+// What Emery last applied for a lineage, read without a destination: the
+// project its markers name by node id, the revision last published, and
+// each item's binding.
+pub struct Applied {
+    pub project: String,
+    pub revision: String,
+    pub items: Vec<Binding>,
+}
+
+impl Applied {
+    // The publishing state of `target`'s `lineage`, if any is stored.
+    //
+    // # Errors
+    //
+    // A server error when storage fails, or the state is stored under
+    // another version, does not decode, or names another lineage.
+    pub async fn read(target: &str, lineage: &str) -> Result<Option<Self>, Error> {
+        let state = State::read(&key(target, lineage), target, lineage).await?;
+        Ok(state.map(|(state, _)| Self {
+            project: state.project,
+            revision: state.revision,
+            items: state.items,
+        }))
+    }
+}
 
 // How far an item's publication got. Each phase is saved before the write
 // it names is sent.
@@ -48,8 +79,9 @@ pub struct Binding {
     pub proposal: String,
     pub title: String,
     pub body: String,
-    // A digest of each record the item names, by id.
-    pub fingerprints: BTreeMap<String, String>,
+    // Each record the item names, by id, with what the proposal did to it
+    // and its digest.
+    pub records: BTreeMap<String, RecordStamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<Issue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -73,7 +105,45 @@ struct State {
 
 impl State {
     // The shape of a stored publishing state.
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
+
+    // The state stored under `key` for `target`'s `lineage`, if any, and
+    // the version it was read at.
+    //
+    // # Errors
+    //
+    // A server error when storage fails, or the state is stored under
+    // another version, does not decode, or names another lineage.
+    async fn read(key: &str, target: &str, lineage: &str) -> Result<Option<(Self, String)>, Error> {
+        let entry =
+            keyvalue::default().await?.get_json_entry::<Value>(key).await.map_err(|error| {
+                server_error!("reading the publishing state of `{target}`/`{lineage}`: {error}")
+            })?;
+        let Some((value, stored_at)) = entry else {
+            return Ok(None);
+        };
+
+        // the version before the shape, so another version is named as such
+        if value["version"] != Self::VERSION {
+            return Err(server_error!(
+                "the publishing state of `{target}`/`{lineage}` is stored under version {}; this \
+                 reads {}",
+                value["version"],
+                Self::VERSION
+            ));
+        }
+        let state: Self = serde_json::from_value(value).map_err(|error| {
+            server_error!("decoding the publishing state of `{target}`/`{lineage}`: {error}")
+        })?;
+        if (state.target.as_str(), state.lineage.as_str()) != (target, lineage) {
+            return Err(server_error!(
+                "the publishing state of `{target}`/`{lineage}` names `{}`/`{}`",
+                state.target,
+                state.lineage
+            ));
+        }
+        Ok(Some((state, stored_at)))
+    }
 
     fn binding(&self, item: ItemId) -> Option<&Binding> {
         self.items.iter().find(|binding| binding.item == item)
@@ -109,12 +179,8 @@ impl Journal {
     pub async fn open(authorized: &Authorized, revision: &str) -> Result<Self, Error> {
         let (target, lineage) = (authorized.target(), authorized.lineage());
         let (project, repository) = (&authorized.project().id, &authorized.repository().id);
-        let key = format!("{PROJECTION_KEY}.{target}.{lineage}");
-        let entry =
-            keyvalue::default().await?.get_json_entry::<Value>(&key).await.map_err(|error| {
-                server_error!("reading the publishing state of `{target}`/`{lineage}`: {error}")
-            })?;
-        let Some((value, stored_at)) = entry else {
+        let key = key(target, lineage);
+        let Some((mut state, stored_at)) = State::read(&key, target, lineage).await? else {
             let state = State {
                 version: State::VERSION,
                 target: target.to_owned(),
@@ -130,26 +196,6 @@ impl Journal {
                 when: Precondition::Absent,
             });
         };
-
-        // the version before the shape, so another version is named as such
-        if value["version"] != State::VERSION {
-            return Err(server_error!(
-                "the publishing state of `{target}`/`{lineage}` is stored under version {}; this \
-                 reads {}",
-                value["version"],
-                State::VERSION
-            ));
-        }
-        let mut state: State = serde_json::from_value(value).map_err(|error| {
-            server_error!("decoding the publishing state of `{target}`/`{lineage}`: {error}")
-        })?;
-        if (state.target.as_str(), state.lineage.as_str()) != (target, lineage) {
-            return Err(server_error!(
-                "the publishing state of `{target}`/`{lineage}` names `{}`/`{}`",
-                state.target,
-                state.lineage
-            ));
-        }
 
         // a lineage keeps its destination and, once published, its revision
         if (&state.project, &state.repository) != (project, repository) {

@@ -62,6 +62,7 @@ struct Pointer {
 }
 
 // A saved revision: its id and the breakdown it holds.
+#[derive(Clone)]
 pub struct Stored {
     pub id: String,
     pub breakdown: Breakdown,

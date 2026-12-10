@@ -16,7 +16,9 @@ omnia_sdk::command::export!(run);
 // `feedback`, or load a saved `revision`; or, for a `destination`, answer
 // its standing, authorize it with a `confirmation`, create an issue
 // through it, add issue `issue` to its project, or publish the saved
-// `revision` of its lineage to it.
+// `revision` of its lineage to it; or trace the saved `revision` against
+// what its lineage published, or confirm a carry across a replacement with
+// a `confirmation`.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "op")]
 enum Scenario {
@@ -30,6 +32,8 @@ enum Scenario {
     Create { target: String, destination: Destination, title: String, body: String },
     Add { target: String, destination: Destination, issue: String },
     Publish { target: TargetRef, revision: String, destination: Destination },
+    Trace { target: TargetRef, lineage: String, revision: String },
+    Confirm { target: TargetRef, lineage: String, revision: String, confirmation: String },
 }
 
 #[derive(Serialize)]
@@ -113,6 +117,19 @@ async fn run() -> Response {
         } => roadmap::publish(target, &revision, &destination)
             .await
             .map(|published| json_line(&published)),
+        Scenario::Trace {
+            target,
+            lineage,
+            revision,
+        } => roadmap::trace(target, &lineage, &revision).await.map(|trace| json_line(&trace)),
+        Scenario::Confirm {
+            target,
+            lineage,
+            revision,
+            confirmation,
+        } => roadmap::confirm(target, &lineage, &revision, &confirmation)
+            .await
+            .map(|trace| json_line(&trace)),
     };
     match outcome {
         Ok(line) => Response::success(line),
