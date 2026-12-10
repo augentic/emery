@@ -25,7 +25,7 @@ use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
 use super::breakdown::{Breakdown, Effect, Item, Ledger};
-use super::destination::{Authorized, screen_issue};
+use super::destination::Authorized;
 use super::projection::{Binding, Journal, Phase};
 use super::saved::Head;
 use super::{Pin, Pinned};
@@ -250,6 +250,17 @@ impl Publisher {
             .filter(|found| self.holds_marker(found, &prefix))
             .map(|found| found.issue.url.as_str())
             .collect();
+        if claimed.is_empty() && !matches.complete {
+            return Err(Error::conflict(
+                "projection-missing",
+                format!(
+                    "more issues match the marker of target `{target}`, lineage `{lineage}`, \
+                     than one search reads, so Emery cannot show the lineage is unpublished and \
+                     writes nothing: publish from the workspace that holds its publishing state, \
+                     or restore that state here"
+                ),
+            ));
+        }
         if claimed.is_empty() {
             return Ok(());
         }
@@ -299,7 +310,6 @@ impl Publisher {
         let title = item.title().to_owned();
         let (target, lineage) = (self.authorized.target(), self.authorized.lineage());
         let body = render(item, target, lineage, &self.marker(item.id()));
-        screen_issue(&title, &body)?;
         let fingerprints = item
             .records()
             .iter()
@@ -324,16 +334,18 @@ impl Publisher {
             issue: None,
             project_item: None,
         };
+        // a check that fails before the intent is saved leaves nothing pending
+        let prepared = self.authorized.prepare_issue(&binding.title, &binding.body).await?;
         self.journal.bind(binding.clone()).await?;
 
-        match self.authorized.create_issue(&binding.title, &binding.body).await {
+        match prepared.send().await {
             Ok(issue) => {
                 tracing::info!(item = %item.id(), url = %issue.url, "issue created");
                 binding.phase = Phase::PendingMembership;
                 binding.issue = Some(issue);
                 self.journal.bind(binding).await
             }
-            // refused before or by GitHub: no issue was created
+            // refused by GitHub: no issue was created
             Err(error) if matches!(error.kind(), ErrorKind::BadRequest | ErrorKind::NotFound) => {
                 if let Err(unsaved) = self.journal.unbind(item.id()).await {
                     tracing::warn!(item = %item.id(), %unsaved, "a refused create stays pending");

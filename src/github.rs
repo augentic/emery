@@ -309,6 +309,8 @@ impl Github {
                 Some("FORBIDDEN" | "INSUFFICIENT_SCOPES") => Failure::Denied,
                 Some("NOT_FOUND") => Failure::NotFound,
                 Some("RATE_LIMITED") => Failure::Unavailable,
+                // a validation refusal: a mutation it answers made no change
+                Some("UNPROCESSABLE") => Failure::InvalidRequest,
                 _ => Failure::UnexpectedResponse,
             });
         }

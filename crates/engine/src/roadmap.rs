@@ -382,9 +382,9 @@ pub async fn refine(
 ///   - with code `publish-uncertain`, when an issue whose create may have
 ///     landed is carried by no issue, by several, or cannot be searched for,
 ///     or its card on the project is archived;
-///   - with code `projection-missing`, when issues of the repository carry
-///     the lineage's markers but this workspace holds no publishing state
-///     for it;
+///   - with code `projection-missing`, when this workspace holds no
+///     publishing state for the lineage and issues of the repository carry
+///     its markers, or more issues match them than one search reads;
 ///   - when `revision` is not the lineage's head, the lineage publishes to
 ///     another project or repository, issues stand published from another
 ///     revision, or another run changed the publishing state.

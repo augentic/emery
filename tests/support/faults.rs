@@ -63,6 +63,7 @@ impl Faults {
     pub fn after_nth_write(
         &self, trigger: &str, nth: usize, key: &str, record: impl Into<Vec<u8>>,
     ) {
+        assert!(nth > 0, "writes are counted from the first");
         let overwrite = Overwrite {
             writes_left: nth,
             key: key.to_owned(),

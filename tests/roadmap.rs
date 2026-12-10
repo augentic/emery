@@ -1734,27 +1734,50 @@ async fn uncertain_create() {
     assert_eq!(creates_sent(&provider), 1, "the lost create alone");
 }
 
-// A create GitHub refuses leaves no issue, so the item is unbound and a
-// later run creates it.
+// A create GitHub refuses, for a permission or as invalid, leaves no
+// issue, so the item is unbound and a later run creates it.
 #[tokio::test]
 async fn refused_create() {
+    let mut invalid = Exchange::create_numbered(&csv_title(), &csv_body(), CSV_ISSUE);
+    invalid.response = json!({"data": null, "errors": [{"type": "UNPROCESSABLE"}]});
+    let denied = Exchange::create_numbered(&csv_title(), &csv_body(), CSV_ISSUE).answered(403);
+    for refusal in [denied, invalid] {
+        let (provider, revision) = publishable().await;
+        let mut refused = opening(true);
+        refused.extend([Exchange::resolve(&Resolved::default()), refusal]);
+
+        let resp = publishing(&provider, &revision, refused).await;
+
+        parse_refusal(&resp, 1, "bad_request").assert_mentions("`ITEM-001` unattempted");
+        assert_eq!(projection(&provider).await.expect("state")["items"], json!([]));
+
+        let mut again = opening(false);
+        again.extend(creates(&csv_title(), &csv_body(), CSV_ISSUE));
+        again.extend(creates(&json_title(), &json_body(), JSON_ISSUE));
+        let published = ok_json(&publishing(&provider, &revision, again).await);
+        assert_eq!(progress(&published), ["ITEM-001 published", "ITEM-002 published"]);
+    }
+}
+
+// A destination recheck that fails before a create is sent leaves nothing
+// pending, so a later run creates the issue rather than searching for it.
+#[tokio::test]
+async fn unsent_create() {
     let (provider, revision) = publishable().await;
-    let mut refused = opening(true);
-    refused.extend([
-        Exchange::resolve(&Resolved::default()),
-        Exchange::create_numbered(&csv_title(), &csv_body(), CSV_ISSUE).answered(403),
-    ]);
+    let mut failing = opening(true);
+    failing.push(Exchange::resolve(&Resolved::default()).answered(503));
 
-    let resp = publishing(&provider, &revision, refused).await;
+    let resp = publishing(&provider, &revision, failing).await;
 
-    parse_refusal(&resp, 1, "bad_request").assert_mentions("`ITEM-001` unattempted");
-    assert_eq!(projection(&provider).await.expect("state")["items"], json!([]));
+    parse_refusal(&resp, 4, "bad_gateway").assert_mentions("`ITEM-001` unattempted");
+    assert_eq!(projection(&provider).await, None, "nothing is saved");
 
-    let mut again = opening(false);
+    let mut again = opening(true);
     again.extend(creates(&csv_title(), &csv_body(), CSV_ISSUE));
     again.extend(creates(&json_title(), &json_body(), JSON_ISSUE));
     let published = ok_json(&publishing(&provider, &revision, again).await);
     assert_eq!(progress(&published), ["ITEM-001 published", "ITEM-002 published"]);
+    assert_eq!(creates_sent(&provider), 2);
 }
 
 // An archived card found on resuming an add stops the run; the card is
@@ -1796,6 +1819,15 @@ async fn projection_missing() {
     let refusal = parse_refusal(&resp, 5, "projection-missing");
     refusal.assert_mentions(&issue_url(9));
     refusal.assert_mentions("restore its saved state");
+    assert_eq!(projection(&provider).await, None, "nothing is saved");
+
+    // more matches than one search reads cannot show the lineage unpublished
+    let exchanges = [
+        Exchange::resolve(&Resolved::default()),
+        Exchange::find(&lineage_word(), &[(9, "quotes the marker word alone")], true),
+    ];
+    let resp = publishing(&provider, &revision, exchanges).await;
+    parse_refusal(&resp, 5, "projection-missing").assert_mentions("than one search reads");
     assert_eq!(projection(&provider).await, None, "nothing is saved");
 }
 

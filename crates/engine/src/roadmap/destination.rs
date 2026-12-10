@@ -338,9 +338,22 @@ impl Authorized {
     /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage or
     ///   comparing the destination with its confirmation fails.
     pub async fn create_issue(&self, title: &str, body: &str) -> Result<Issue, Error> {
+        self.prepare_issue(title, body).await?.send().await
+    }
+
+    // Runs every check of `create_issue` and sends nothing, so a caller can
+    // journal the create between the checks and the send. A failure here is
+    // certain to have created no issue.
+    pub(crate) async fn prepare_issue<'a>(
+        &'a self, title: &'a str, body: &'a str,
+    ) -> Result<PreparedIssue<'a>, Error> {
         screen_issue(title, body)?;
         self.recheck().await?;
-        github::create_issue(&self.challenge.repository.id, title, body).await
+        Ok(PreparedIssue {
+            repository: &self.challenge.repository.id,
+            title,
+            body,
+        })
     }
 
     /// Puts the issue with node id `issue` on the authorized project; returns the project item's id.
@@ -396,6 +409,21 @@ impl Authorized {
         }
         let fields = now.differences(checked)?;
         Err(now.refusal(Reason::Changed { fields }))
+    }
+}
+
+// An issue create that passed the write gate's checks and is not yet sent.
+pub struct PreparedIssue<'a> {
+    repository: &'a str,
+    title: &'a str,
+    body: &'a str,
+}
+
+impl PreparedIssue<'_> {
+    // Sends the create. A refusal GitHub answered with (a bad request or not
+    // found) created no issue; any other failure may have.
+    pub async fn send(self) -> Result<Issue, Error> {
+        github::create_issue(self.repository, self.title, self.body).await
     }
 }
 
