@@ -5,32 +5,21 @@
 //! text. Off `wasm32`, where the import is not linked, every call is a
 //! server error.
 
-use omnia_sdk::Error;
 use serde::{Deserialize, Serialize};
 
 #[cfg(target_arch = "wasm32")]
-mod generated {
-    #![allow(
-        missing_docs,
-        unsafe_code,
-        clippy::pedantic,
-        clippy::nursery,
-        clippy::same_length_and_capacity,
-        reason = "wit-bindgen generated bindings are not hand-maintained; the generated code cannot carry this workspace's lint posture"
-    )]
+pub use self::linked::{create_issue, ensure_membership, resolve};
+#[cfg(not(target_arch = "wasm32"))]
+pub use self::unlinked::{create_issue, ensure_membership, resolve};
 
-    wit_bindgen::generate!({ path: "../../wit/github", world: "imports" });
-}
-
-/// Who can see an issue repository or a project, as GitHub reports it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+// Who can see an issue repository or a project, as GitHub reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::Display)]
 #[serde(rename_all = "kebab-case")]
+#[strum(serialize_all = "kebab-case")]
 pub enum Visibility {
-    /// Anyone.
     Public,
-    /// Only those granted access.
     Private,
-    /// Members of the owning enterprise.
+    // Members of the owning enterprise.
     Internal,
 }
 
@@ -55,6 +44,7 @@ pub struct Project {
 }
 
 // The issue repository and project one resolve names.
+#[derive(Debug)]
 pub struct Resolved {
     pub repository: Repository,
     pub project: Project,
@@ -70,16 +60,30 @@ pub struct Issue {
     pub url: String,
 }
 
-// The repository `owner/repo` and project `number` of `organization`.
-#[cfg_attr(
-    not(target_arch = "wasm32"),
-    expect(clippy::unused_async, reason = "native builds keep the wasm32 signature")
-)]
-pub async fn resolve(
-    owner: &str, repo: &str, organization: &str, number: u32,
-) -> Result<Resolved, Error> {
-    #[cfg(target_arch = "wasm32")]
-    {
+#[cfg(target_arch = "wasm32")]
+mod linked {
+    use omnia_sdk::{Error, bad_gateway, bad_request, not_found};
+
+    use self::generated::emery::github::projection as wit;
+    use super::{Issue, Project, Repository, Resolved, Visibility};
+
+    mod generated {
+        #![allow(
+            missing_docs,
+            unsafe_code,
+            clippy::pedantic,
+            clippy::nursery,
+            clippy::same_length_and_capacity,
+            reason = "wit-bindgen generated bindings are not hand-maintained; the generated code cannot carry this workspace's lint posture"
+        )]
+
+        wit_bindgen::generate!({ path: "../../wit/github", world: "imports" });
+    }
+
+    // The repository `owner/repo` and project `number` of `organization`.
+    pub async fn resolve(
+        owner: &str, repo: &str, organization: &str, number: u32,
+    ) -> Result<Resolved, Error> {
         let resolved =
             wit::resolve(owner.to_owned(), repo.to_owned(), organization.to_owned(), number)
                 .await
@@ -99,21 +103,9 @@ pub async fn resolve(
             },
         })
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = (owner, repo, organization, number);
-        Err(unlinked())
-    }
-}
 
-// Creates an issue titled `title` with `body` in the repository `repository`.
-#[cfg_attr(
-    not(target_arch = "wasm32"),
-    expect(clippy::unused_async, reason = "native builds keep the wasm32 signature")
-)]
-pub async fn create_issue(repository: &str, title: &str, body: &str) -> Result<Issue, Error> {
-    #[cfg(target_arch = "wasm32")]
-    {
+    // Creates an issue titled `title` with `body` in the repository with node id `repository`.
+    pub async fn create_issue(repository: &str, title: &str, body: &str) -> Result<Issue, Error> {
         let issue = wit::create_issue(repository.to_owned(), title.to_owned(), body.to_owned())
             .await
             .map_err(|failure| refused("creating an issue", failure))?;
@@ -122,74 +114,73 @@ pub async fn create_issue(repository: &str, title: &str, body: &str) -> Result<I
             url: issue.url,
         })
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = (repository, title, body);
-        Err(unlinked())
-    }
-}
 
-// Puts the issue `issue` on the project `project`; returns the project item's id.
-#[cfg_attr(
-    not(target_arch = "wasm32"),
-    expect(clippy::unused_async, reason = "native builds keep the wasm32 signature")
-)]
-pub async fn ensure_membership(project: &str, issue: &str) -> Result<String, Error> {
-    #[cfg(target_arch = "wasm32")]
-    {
+    // Puts the issue with node id `issue` on the project with node id
+    // `project`; returns the project item's id.
+    pub async fn ensure_membership(project: &str, issue: &str) -> Result<String, Error> {
         wit::ensure_membership(project.to_owned(), issue.to_owned())
             .await
             .map_err(|failure| refused("adding an issue to the project", failure))
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = (project, issue);
-        Err(unlinked())
+
+    impl From<wit::Visibility> for Visibility {
+        fn from(visibility: wit::Visibility) -> Self {
+            match visibility {
+                wit::Visibility::Public => Self::Public,
+                wit::Visibility::Private => Self::Private,
+                wit::Visibility::Internal => Self::Internal,
+            }
+        }
+    }
+
+    // The refusal of the call doing `what`: the failure's class, never text
+    // GitHub answered with.
+    fn refused(what: &str, failure: wit::Failure) -> Error {
+        match failure {
+            wit::Failure::MissingCredential => {
+                bad_request!("{what} on GitHub: no GitHub credential is configured")
+            }
+            wit::Failure::Unauthenticated => {
+                bad_request!("{what} on GitHub: GitHub did not accept the credential")
+            }
+            wit::Failure::Denied => bad_request!("{what} on GitHub: GitHub denied the request"),
+            wit::Failure::InvalidRequest => {
+                bad_request!("{what} on GitHub: the request is not one GitHub accepts")
+            }
+            wit::Failure::NotFound => {
+                not_found!("{what} on GitHub: GitHub found no such repository, project, or issue")
+            }
+            wit::Failure::Unavailable => bad_gateway!("{what} on GitHub: GitHub is unavailable"),
+            wit::Failure::UnexpectedResponse => {
+                bad_gateway!("{what} on GitHub: GitHub answered in an unexpected shape")
+            }
+        }
     }
 }
 
+// Off `wasm32` the import is not linked: each call has `linked`'s signature
+// and is ready at once with a server error.
 #[cfg(not(target_arch = "wasm32"))]
-fn unlinked() -> Error {
-    omnia_sdk::server_error!("GitHub is reached only from the engine guest")
-}
+mod unlinked {
+    use std::future::{Ready, ready};
 
-#[cfg(target_arch = "wasm32")]
-use self::generated::emery::github::projection as wit;
+    use omnia_sdk::{Error, server_error};
 
-#[cfg(target_arch = "wasm32")]
-impl From<wit::Visibility> for Visibility {
-    fn from(visibility: wit::Visibility) -> Self {
-        match visibility {
-            wit::Visibility::Public => Self::Public,
-            wit::Visibility::Private => Self::Private,
-            wit::Visibility::Internal => Self::Internal,
-        }
+    use super::{Issue, Resolved};
+
+    pub fn resolve(_: &str, _: &str, _: &str, _: u32) -> Ready<Result<Resolved, Error>> {
+        refused()
     }
-}
 
-// The refusal of the call doing `what`: the failure's class, never text
-// GitHub answered with.
-#[cfg(target_arch = "wasm32")]
-fn refused(what: &str, failure: wit::Failure) -> Error {
-    use omnia_sdk::{bad_gateway, bad_request, not_found};
+    pub fn create_issue(_: &str, _: &str, _: &str) -> Ready<Result<Issue, Error>> {
+        refused()
+    }
 
-    match failure {
-        wit::Failure::MissingCredential => {
-            bad_request!("{what} on GitHub: no GitHub credential is configured")
-        }
-        wit::Failure::Unauthenticated => {
-            bad_request!("{what} on GitHub: GitHub did not accept the credential")
-        }
-        wit::Failure::Denied => bad_request!("{what} on GitHub: GitHub denied the request"),
-        wit::Failure::InvalidRequest => {
-            bad_request!("{what} on GitHub: the request is not one GitHub accepts")
-        }
-        wit::Failure::NotFound => {
-            not_found!("{what} on GitHub: GitHub found no such repository, project, or issue")
-        }
-        wit::Failure::Unavailable => bad_gateway!("{what} on GitHub: GitHub is unavailable"),
-        wit::Failure::UnexpectedResponse => {
-            bad_gateway!("{what} on GitHub: GitHub answered in an unexpected shape")
-        }
+    pub fn ensure_membership(_: &str, _: &str) -> Ready<Result<String, Error>> {
+        refused()
+    }
+
+    fn refused<T>() -> Ready<Result<T, Error>> {
+        ready(Err(server_error!("GitHub is reached only from the engine guest")))
     }
 }

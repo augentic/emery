@@ -12,6 +12,8 @@
 mod bindings;
 mod capability;
 mod report;
+#[cfg(not(target_arch = "wasm32"))]
+mod unlinked;
 mod verdict;
 
 #[cfg(target_arch = "wasm32")]
@@ -24,6 +26,11 @@ use omnia_sdk::Error;
 pub use report::Report;
 pub use verdict::{Check, Status, Verdict};
 
+#[cfg(target_arch = "wasm32")]
+use self::bindings as host;
+#[cfg(not(target_arch = "wasm32"))]
+use self::unlinked as host;
+
 /// Returns the metadata the adapter registered as `id` declares.
 ///
 /// # Panics
@@ -31,15 +38,7 @@ pub use verdict::{Check, Status, Verdict};
 /// Panics when called off `wasm32`, where the host import is not linked.
 #[must_use]
 pub fn metadata(id: &str) -> TargetMetadata {
-    #[cfg(target_arch = "wasm32")]
-    {
-        bindings::metadata(id)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = id;
-        unreachable!("target adapters are invoked only from wasm32 guests")
-    }
+    host::metadata(id)
 }
 
 /// Runs `task` in the tree at `workspace` using the adapter registered as `id`.
@@ -55,21 +54,6 @@ pub fn metadata(id: &str) -> TargetMetadata {
 /// # Panics
 ///
 /// Panics when called off `wasm32`, where the host import is not linked.
-#[cfg_attr(
-    not(target_arch = "wasm32"),
-    expect(
-        clippy::unused_async,
-        reason = "native builds keep the wasm32 signature until the host links the import"
-    )
-)]
 pub async fn run(id: &str, workspace: &str, task: &Task) -> Result<Outcome, Error> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        bindings::run(id, workspace, task).await
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = (id, workspace, task);
-        unreachable!("target adapters are invoked only from wasm32 guests")
-    }
+    host::run(id, workspace, task).await
 }

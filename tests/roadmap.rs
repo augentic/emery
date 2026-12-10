@@ -1150,7 +1150,7 @@ async fn write_refused(
 
 fn private_repository() -> Resolved {
     Resolved {
-        repository_visibility: "PRIVATE",
+        repository_visibility: "PRIVATE".to_owned(),
         ..Resolved::default()
     }
 }
@@ -1286,14 +1286,14 @@ async fn changed_destination() {
         (
             vec!["repository.id"],
             Resolved {
-                repository_id: "R_2",
+                repository_id: "R_2".to_owned(),
                 ..Resolved::default()
             },
         ),
         (
             vec!["project.id"],
             Resolved {
-                project_id: "PVT_2",
+                project_id: "PVT_2".to_owned(),
                 ..Resolved::default()
             },
         ),
@@ -1334,7 +1334,7 @@ async fn changed_destination() {
 
     // a change between the standing check and the write stops the write
     let moved = Resolved {
-        repository_id: "R_2",
+        repository_id: "R_2".to_owned(),
         ..Resolved::default()
     };
     let refusal = write_refused(

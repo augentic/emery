@@ -10,7 +10,33 @@ use omnia_sdk::vcs::{Change, ChangeKind};
 
 use crate::files;
 
-// Names every change under `at` that carries a credential, `<path>: <what>`,
+// A kind of credential the gate finds; it displays as the phrase a finding
+// names it by, never the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display)]
+pub enum Credential {
+    #[strum(to_string = "a file that carries a credential by name")]
+    NamedFile,
+    #[strum(to_string = "a PEM private key block")]
+    PemPrivateKey,
+    #[strum(to_string = "an AWS access key id")]
+    AwsAccessKey,
+    #[strum(to_string = "a GitHub token")]
+    GithubToken,
+    #[strum(to_string = "an npm token")]
+    NpmToken,
+    #[strum(to_string = "an npm `_authToken` line")]
+    NpmAuthToken,
+    #[strum(to_string = "a Slack token")]
+    SlackToken,
+    #[strum(to_string = "a Stripe live key")]
+    StripeLiveKey,
+    #[strum(to_string = "a Google API key")]
+    GoogleApiKey,
+    #[strum(to_string = "a GitLab token")]
+    GitlabToken,
+}
+
+// Names every change under `at` that carries a credential, `<path>: <credential>`,
 // reading only the paths the name rule passes.
 pub fn findings(at: &str, changes: &[Change]) -> Result<Vec<String>, Error> {
     let mut findings = Vec::new();
@@ -18,20 +44,20 @@ pub fn findings(at: &str, changes: &[Change]) -> Result<Vec<String>, Error> {
         if change.kind == ChangeKind::Deleted {
             continue;
         }
-        let what = match named(&change.path) {
-            Some(what) => Some(what),
+        let credential = match named(&change.path) {
+            Some(credential) => Some(credential),
             None => carried(&files::read(at, &change.path)?),
         };
-        if let Some(what) = what {
-            findings.push(format!("{}: {what}", change.path));
+        if let Some(credential) = credential {
+            findings.push(format!("{}: {credential}", change.path));
         }
     }
     Ok(findings)
 }
 
-// What credential the file at `path` holding `bytes` carries, by its name
+// The credential the file at `path` holding `bytes` carries, by its name
 // or its content; `None` when it carries none.
-pub fn carried_by(path: &str, bytes: &[u8]) -> Option<&'static str> {
+pub fn carried_by(path: &str, bytes: &[u8]) -> Option<Credential> {
     named(path).or_else(|| carried(bytes))
 }
 
@@ -62,22 +88,26 @@ const CARRIERS: [&str; 10] = [
     ".env",
 ];
 
-fn named(path: &str) -> Option<&'static str> {
+fn named(path: &str) -> Option<Credential> {
     let mut segments = path.rsplit('/');
     let name = segments.next()?;
     if CARRIERS.contains(&name) || (name == "credentials" && segments.next() == Some(".aws")) {
-        return Some("a file that carries a credential by name");
+        return Some(Credential::NamedFile);
     }
     None
 }
 
-// What credential `bytes` carry by their content alone; `None` when they
+// The credential `bytes` carry by their content alone; `None` when they
 // carry none.
-pub fn carried(bytes: &[u8]) -> Option<&'static str> {
+pub fn carried(bytes: &[u8]) -> Option<Credential> {
     if pem_private_key(bytes) {
-        return Some("a PEM private key block");
+        return Some(Credential::PemPrivateKey);
     }
-    SHAPES.iter().chain([&AUTH_TOKEN]).find(|shape| shape.matches(bytes)).map(|shape| shape.what)
+    SHAPES
+        .iter()
+        .chain([&AUTH_TOKEN])
+        .find(|shape| shape.matches(bytes))
+        .map(|shape| shape.credential)
 }
 
 const PEM_HEAD: &[u8] = b"-----BEGIN ";
@@ -101,103 +131,103 @@ const SHAPES: [Shape; 17] = [
         prefix: b"AKIA",
         run: Run::Upper,
         least: 16,
-        what: "an AWS access key id",
+        credential: Credential::AwsAccessKey,
     },
     Shape {
         prefix: b"ghp_",
         run: Run::Alnum,
         least: 36,
-        what: "a GitHub token",
+        credential: Credential::GithubToken,
     },
     Shape {
         prefix: b"gho_",
         run: Run::Alnum,
         least: 36,
-        what: "a GitHub token",
+        credential: Credential::GithubToken,
     },
     Shape {
         prefix: b"ghu_",
         run: Run::Alnum,
         least: 36,
-        what: "a GitHub token",
+        credential: Credential::GithubToken,
     },
     Shape {
         prefix: b"ghs_",
         run: Run::Alnum,
         least: 36,
-        what: "a GitHub token",
+        credential: Credential::GithubToken,
     },
     Shape {
         prefix: b"ghr_",
         run: Run::Alnum,
         least: 36,
-        what: "a GitHub token",
+        credential: Credential::GithubToken,
     },
     Shape {
         prefix: b"github_pat_",
         run: Run::Token,
         least: 22,
-        what: "a GitHub token",
+        credential: Credential::GithubToken,
     },
     Shape {
         prefix: b"npm_",
         run: Run::Alnum,
         least: 36,
-        what: "an npm token",
+        credential: Credential::NpmToken,
     },
     Shape {
         prefix: b"xoxa-",
         run: Run::Token,
         least: 10,
-        what: "a Slack token",
+        credential: Credential::SlackToken,
     },
     Shape {
         prefix: b"xoxb-",
         run: Run::Token,
         least: 10,
-        what: "a Slack token",
+        credential: Credential::SlackToken,
     },
     Shape {
         prefix: b"xoxp-",
         run: Run::Token,
         least: 10,
-        what: "a Slack token",
+        credential: Credential::SlackToken,
     },
     Shape {
         prefix: b"xoxr-",
         run: Run::Token,
         least: 10,
-        what: "a Slack token",
+        credential: Credential::SlackToken,
     },
     Shape {
         prefix: b"xoxs-",
         run: Run::Token,
         least: 10,
-        what: "a Slack token",
+        credential: Credential::SlackToken,
     },
     Shape {
         prefix: b"sk_live_",
         run: Run::Alnum,
         least: 24,
-        what: "a Stripe live key",
+        credential: Credential::StripeLiveKey,
     },
     Shape {
         prefix: b"rk_live_",
         run: Run::Alnum,
         least: 24,
-        what: "a Stripe live key",
+        credential: Credential::StripeLiveKey,
     },
     Shape {
         prefix: b"AIza",
         run: Run::Token,
         least: 35,
-        what: "a Google API key",
+        credential: Credential::GoogleApiKey,
     },
     Shape {
         prefix: b"glpat-",
         run: Run::Token,
         least: 20,
-        what: "a GitLab token",
+        credential: Credential::GitlabToken,
     },
 ];
 
@@ -207,7 +237,7 @@ const AUTH_TOKEN: Shape = Shape {
     prefix: b"_authToken=",
     run: Run::Token,
     least: 20,
-    what: "an npm `_authToken` line",
+    credential: Credential::NpmAuthToken,
 };
 
 // One credential shape: a fixed prefix, then at least `least` bytes of `run`.
@@ -215,7 +245,7 @@ struct Shape {
     prefix: &'static [u8],
     run: Run,
     least: usize,
-    what: &'static str,
+    credential: Credential,
 }
 
 impl Shape {

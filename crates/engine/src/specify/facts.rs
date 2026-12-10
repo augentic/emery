@@ -363,8 +363,8 @@ impl Origin<'_> {
                 "{locator} exceeds the {BOUND_BYTES} bytes a record states; bind a smaller range or a whole repository file"
             ));
         }
-        if let Some(reason) = secrets::carried_by(file, data.as_bytes()) {
-            return Err(format!("{locator} carries {reason}"));
+        if let Some(credential) = secrets::carried_by(file, data.as_bytes()) {
+            return Err(format!("{locator} carries {credential}"));
         }
         Ok(Data {
             locator,

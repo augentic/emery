@@ -134,7 +134,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         .iter()
         .filter_map(|(companion, body)| {
             let path = format!("{SPECIFICATION}/{companion}");
-            secrets::carried_by(&path, body).map(|what| format!("- {path}: {what}"))
+            secrets::carried_by(&path, body).map(|credential| format!("- {path}: {credential}"))
         })
         .collect();
     if !leaks.is_empty() {
