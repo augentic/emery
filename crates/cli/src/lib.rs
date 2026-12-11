@@ -250,8 +250,9 @@ const BUILD_DESC: &str = "Build the proposal staged for a target through a targe
     check failed or was skipped and every record the change list needs judged has a \
     check (`verify-failed`); a later run builds a fresh candidate. A build or a \
     verification that fails upstream or runs out of the model's time is put once more in a fresh tree. \
-    The result branch does not move and the checkout is never touched; the trees are \
-    removed once verification passes. An error after commit names the candidate, its repository, \
+    On a pass, Emery publishes that commit to the local result branch while it still stands \
+    as proposed, without moving the checkout or pushing. Building an already-published proposal \
+    reports its result without loading an adapter. An error after commit names the candidate, its repository, \
     and any copy left for inspection. The adapter is an exact \
     package reference, `namespace:name@version`, read from the store `~/.emery/adapters` and \
     fetched through the `emery` namespace's registry when the store lacks it, as for \

@@ -44,11 +44,11 @@ A grammar 10 specification bundle of three JSON documents (`spec.json`, `design.
 
 ### Proposal
 
-The next pair [`emery specify`](reference/cli/specify.md) proposes for a target: both documents whole, staged under `.emery/storage/` outside the target's repository and bound to the target and the commit they were drafted over. Each target has one slot; a run claims it before it reads any source, which makes the earlier proposal ineligible, and only the latest run to claim the target can stage one. Its ID is a SHA-256 over the target, the base commit, and both documents. Its changes are derived, never stored: each requirement and decision it adds, changes, or retires against the pair at its base commit, matched by ID. A run whose sources change no record stages nothing. Review it with [`emery show amendment`](reference/cli/show.md#reviewing-a-proposal-emery-show-amendment), and build and verify it with [`emery build`](reference/cli/build.md), which commits it with the code without publishing the candidate or moving a target branch.
+The next pair [`emery specify`](reference/cli/specify.md) proposes for a target: both documents whole, staged under `.emery/storage/` outside the target's repository and bound to the base commit and result branch it read. Each target has one slot; a run claims it before it reads any source, which makes the earlier proposal ineligible, and only the latest run to claim the target can stage one. Its ID is a SHA-256 over the target, the base commit, and both documents. Its changes are derived, never stored: each requirement and decision it adds, changes, or retires against the pair at its base commit, matched by ID. A run whose sources change no record stages nothing. Review it with [`emery show amendment`](reference/cli/show.md#reviewing-a-proposal-emery-show-amendment). [`emery build`](reference/cli/build.md) commits the pair with the code and publishes that commit locally once it passes verification.
 
 ### Result branch
 
-The one local Git branch `emery/<target>` in a target's repository, named for the target rather than for any revision. No verb moves it yet: the operator does, onto a commit they have verified. Emery never pushes it, and never reads a remote's branch of the same name.
+The one local Git branch `emery/<target>` in a target's repository. A passing build sets it to the verified commit only if its previous tip or absence still matches the proposal. Emery never pushes it and never reads a remote's branch of the same name.
 
 ### Current
 

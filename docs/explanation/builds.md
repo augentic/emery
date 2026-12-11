@@ -12,7 +12,7 @@ This page explains how `emery build` turns the proposal [`emery specify`](../ref
   - [The candidate](#the-candidate)
   - [Why the verification cannot change the tree](#why-the-verification-cannot-change-the-tree)
 - [Who decides the verdict](#who-decides-the-verdict)
-- [What a build does not do yet](#what-a-build-does-not-do-yet)
+- [Publishing the verified commit](#publishing-the-verified-commit)
 - [See also](#see-also)
 
 ---
@@ -23,7 +23,7 @@ A proposal is a whole grammar 11 pair, staged beside the commit it was drafted o
 
 A build hands the target adapter that list as an **assignment**. The work is the operations. The proposed specification and design come whole beside them, but only as reference: an adapter never has to infer what to do by comparing two specifications, and never parses Markdown to find a requirement's scenarios.
 
-A build refuses a proposal drafted over anything other than what is current (`proposal-stale`). The change list is only meaningful against the pair it was derived from.
+A build applies the change list only to the base it was derived from. If the target moved, the build either recognises the already-published proposal or refuses it (`proposal-stale`).
 
 ### Operations carry the old record
 
@@ -45,7 +45,7 @@ A build puts two tasks to the adapter: `build(assignment)`, then `verify(assignm
 
 Each run claims a tree of its own under `.emery/vcs/worktrees/`, named `<target>.<n>` for the lowest `n` nothing stands at. The claim is one directory creation, so two runs never share a tree, and a tree an earlier or a concurrent run holds is never removed to make room. A run removes only the tree it claimed.
 
-The build runs in a working copy of the target's repository, cut there at the commit the proposal was drafted over. The checkout and the result branch are never touched.
+The build runs in a working copy of the target's repository, cut there at the commit the proposal was drafted over. The operator's checkout is never touched.
 
 A new target is built the same way. `emery specify` started its repository with a first commit holding an empty pair, and the build's working copy is cut at that commit. Before the build, the adapter initialises the copy with its layout. That happens only for a new target: a repository Emery keeps, with no result branch, whose pair holds no requirement and no decision. A first build over a pair already committed there is not initialised. A build never creates a repository; a project checkout with no commit is refused (`base-not-sealed`), as `emery specify` refuses it.
 
@@ -57,8 +57,8 @@ Before anything is committed, what the build changed is held to two gates: nothi
 
 Once the build's changes pass the gates, Emery writes the proposed `spec/spec.json` and `spec/design.json` beside them, byte for byte as staged, and holds the two documents to the secret gate too, since source text reaches them. The staged documents are already checked before any adapter loads, so a credential in the proposal is refused without spending a build; the check after writing them is a safety net. Building again refuses the same documents, so the fix is in the sources and a new `emery specify`. It then commits everything pending as one commit, `Build proposal <id>`, whose parent is the proposal's base. That commit is the candidate:
 
-- No branch of the target repository moves. The operator's checkout is never touched.
-- Its objects land in the target's repository (the operator's own for `repository = "."`), a new target's included. No branch points to the candidate, so Git can eventually prune it.
+- Committing the candidate does not move a branch. The operator's checkout is never touched.
+- Its objects land in the target's repository (the operator's own for `repository = "."`), a new target's included. Until publication no result branch points to the candidate; if abandoned, Git can eventually prune it.
 - A file Git ignores is no part of it. Build output the build left beside its code is not carried, so a check cannot pass on a file no commit would hold.
 
 Each verification attempt gets a fresh working copy of the same commit. Before lending it, Emery compares `spec/spec.json` and `spec/design.json` in that copy with the staged documents, byte for byte. If either is missing or differs, the adapter never runs, as when the repository's attributes convert a document at checkout. Both documents are tracked from a target's first commit, so an ignore rule cannot leave them out. This checks the files as checked out; the version-control capability does not expose raw Git blobs.
@@ -98,13 +98,15 @@ The engine decides it. A verdict passes only when no check failed or was skipped
 
 A missing result is a failure, never a correction sent back to the model. Asking the model for a result it did not report would push it to invent one. The SDK sends a correction only for a malformed result, such as a check naming a record outside the assignment or a scenario the record does not hold.
 
-The check results are still the adapter's own report. Results Emery observes itself — each command the backend ran, with its exit status — are required before a verified build is published, and come from the model backend.
+The check results are the adapter's own report. Emery does not independently observe the commands it reports.
 
 ---
 
-## What a build does not do yet
+## Publishing the verified commit
 
-A passing build moves no branch. Its candidate is named in the output, and its trees are removed; a failing build leaves the candidate's copy for inspection, named with the candidate. Publishing the verified candidate onto the result branch is the follow-up issue #424.
+After a pass, Emery makes one conditional move of the local result branch from its verification copy. Git creates the branch only if it was expected to be absent, or advances it only from the expected tip. If another writer got there first, Emery reports where the branch stands and leaves its own candidate for inspection. Nothing is pushed, and the operator's checkout stays where it was.
+
+Publication needs no second commit or staging write. The next `specify` starts from the published result. If you run `build` again instead, Emery recognises the staged proposal by the result's first parent and the exact bytes of its two documents. It reports `already-published` without running the adapter or moving the branch again.
 
 ---
 

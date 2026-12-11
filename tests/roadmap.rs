@@ -1036,6 +1036,18 @@ async fn recheck_moved() {
     refusal.assert_mentions("now stands at");
 }
 
+#[tokio::test]
+async fn published_proposal() {
+    let (provider, _) = staged_order_export().await;
+    let view = pinned(&provider, project_target()).await;
+    provider.vcs.labelleds.script(".", Ok(PUBLISHED.to_owned()));
+    provider.vcs.commit_with_parents(".", &support::vcs::entry(PUBLISHED, "published"), &[HEAD]);
+    provider.files.holds_bytes(REVISION, "spec/spec.json", PROPOSED_SPEC);
+    provider.files.holds_bytes(REVISION, "spec/design.json", PROPOSED_DESIGN);
+    pin_refused(&provider, project_target(), 1, "proposal-stale").await;
+    recheck_refused(&provider, view.pin, 1, "proposal-stale").await;
+}
+
 // --- GitHub destination ---
 
 // The issue title and body the gated writes send.

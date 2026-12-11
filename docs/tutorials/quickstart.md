@@ -9,6 +9,7 @@ This step-by-step tutorial walks you through setting up a new Emery project, pro
 - [2. Configure `emery.toml`](#2-configure-emerytoml)
 - [3. Propose and review](#3-propose-and-review)
 - [4. Change the proposal](#4-change-the-proposal)
+- [5. Publish and inspect the result](#5-publish-and-inspect-the-result)
 - [What is next](#what-is-next)
 
 ---
@@ -133,15 +134,23 @@ The review opens with a `# Changes` section showing each added record in full, f
 
 ## 4. Change the proposal
 
-Replace the proposal using a different source. Put it in a file of its own; it names no target, so it inherits the project's `greeting` and none of the project's sources:
+Replace the greeting with a farewell. Keep the new Markdown file outside the original `docs/` directory so the two sources stay separate:
 
 ```bash
-mkdir -p changes
+mkdir -p changes/docs
+cat > changes/docs/farewell.md <<'EOF'
+GET /farewell returns the static string 'bye'.
+EOF
+```
+
+Point a change file at the new source. The `path` is relative to `changes/farewell.toml`, so `docs/` here means `changes/docs/`. The change file inherits the project's `greeting` target, not its sources:
+
+```bash
 cat > changes/farewell.toml <<'EOF'
 [[source]]
-name = "intent"
+name = "farewell"
 adapter = "example:source@0.1.0"
-description = "GET /farewell returns the static string 'bye'."
+path = "docs/"
 EOF
 
 "$emery" -v specify --config changes/farewell.toml
@@ -152,8 +161,19 @@ The new proposal replaces the first. Each target has one slot; after the target 
 
 ---
 
+## 5. Publish and inspect the result
+
+Build the reviewed farewell. On a pass, the receipt names the candidate and the local result branch at that same commit. Run the `git -C … diff …` command printed in your receipt to inspect exactly what changed.
+
+```bash
+"$emery" build
+git -C .emery/vcs/repos/greeting log -1 --oneline refs/heads/emery/greeting
+"$emery" show spec
+```
+
+The current specification now includes the farewell. Your checkout did not move. If you run `"$emery" build` again before staging a new proposal, it reports the already-published result without building or verifying again.
+
 ## What is next
 
-- Build and verify the reviewed proposal with [`emery build`](../reference/cli/build.md). It commits the result as a private candidate and moves no branch yet; publishing the verified candidate is the next step of [RFC 0001](https://github.com/augentic/emery/blob/main/design/0001-amendment-first-builds.md).
 - Read [Revision lifecycle](../explanation/revision-lifecycle.md) to learn how `.emery/storage/` and the result branch interact.
 - Explore [Configure local, inline, and remote Git sources](../how-to/configure-sources.md) to connect real TypeScript, Python, or Markdown sources.

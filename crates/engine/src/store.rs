@@ -469,16 +469,19 @@ fn assemble(
 // rule `build` and the roadmap review apply before they act on a proposal.
 pub struct Eligible {
     pub current: Current,
-    // The pair the proposal was drafted over.
-    pub base: Pair,
+    pub standing: Standing,
     pub proposal: Proposal,
+}
+
+pub enum Standing {
+    Pending(Pair),
+    Published(String),
 }
 
 impl Eligible {
     // Reads what is current for `target` in `repo`, then the proposal staged
-    // for it, and requires that proposal to have been drafted over that
-    // commit and that standing of the result branch. Nothing is created: a
-    // target with no commit has no eligible proposal.
+    // for it. They must match the proposal's binding or identify its
+    // published result. Nothing is created.
     //
     // # Errors
     //
@@ -500,13 +503,33 @@ impl Eligible {
         }
         current.unclaimed(repo).await?;
         let proposal = proposal(target).await?;
-        match base {
-            Some(base) if Binding::of(&current).as_ref() == Some(&proposal.binding) => Ok(Self {
-                current,
-                base,
-                proposal,
-            }),
-            _ => Err(stale(&proposal, &current)),
+        let standing = if let Some(base) = base
+            && Binding::of(&current).as_ref() == Some(&proposal.binding)
+        {
+            Standing::Pending(base)
+        } else if let Some(tip) = &current.result
+            && current.target == proposal.binding.target()
+            && let crate::current::Base::Pair { spec, design, .. } = &current.base
+            && *spec == proposal.documents[0].1
+            && *design == proposal.documents[1].1
+            && repo.parent(tip).await?.as_deref() == Some(proposal.binding.commit())
+        {
+            Standing::Published(tip.clone())
+        } else {
+            return Err(stale(&proposal, &current));
+        };
+        Ok(Self {
+            current,
+            standing,
+            proposal,
+        })
+    }
+
+    // Roadmap can only act on a proposal that has not been published.
+    pub fn pending(self) -> Result<(Current, Pair, Proposal), Error> {
+        match self.standing {
+            Standing::Pending(base) => Ok((self.current, base, self.proposal)),
+            Standing::Published(_) => Err(stale(&self.proposal, &self.current)),
         }
     }
 }

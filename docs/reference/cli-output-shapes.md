@@ -69,7 +69,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `adapter-reference` | `1` | `specify`, `build` | Adapter string is not an exact `namespace:name@version` package reference. |
 | `unsupported-version` | `1` | `specify`, `build` | Adapter component requires a newer `emery-version` than this binary supports. |
 | `proposal-unresolved` | `1` | `specify` | Top-ranked sources disagree (including on bound data), a claim could revise or withdraw two records, a scenario lacks an evidenced outcome, or the record's data cannot be supplied. Correct the sources or ranks, inline a smaller range, or supply the referenced file in the target base. Nothing is staged. |
-| `proposal-stale` | `1` | `build`, `roadmap` | The proposal staged for the target was drafted over another commit or result-branch standing than what is current. Nothing is loaded or built. Under `roadmap`, also: the saved breakdown was drafted for an earlier proposal and the call gave no `--feedback` to carry it over, or the proposal changed while the call ran; nothing more is written. |
+| `proposal-stale` | `1` | `build`, `roadmap` | The staged proposal no longer matches the target. If the branch moved during a build, the refusal names the observed standing and the candidate it did not publish. An already-published proposal succeeds for `build` but is stale for `roadmap`. Under `roadmap`, also: the saved breakdown was drafted for an earlier proposal and the call gave no `--feedback` to carry it over, or the proposal changed while the call ran; nothing more is written. |
 | `checkout-ahead` | `1` | `specify`, `build` | The repository's head (`HEAD`, or `origin/HEAD` for a clone) holds commits the result branch `emery/<target>` lacks, the tip among its ancestors. The message names both refs and both commits. |
 | `checkout-diverged` | `1` | `specify`, `build` | The repository's head and the result branch each hold commits the other lacks. The message names both refs and both commits. |
 | `target-unmanaged` | `1` | `specify`, `build`, `show` | The commit the target resolves to holds code and no `spec/`, so the target is neither new nor holds a specification. |
@@ -174,6 +174,8 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 
 ```json
 {
+  "outcome": "published",
+  "result": "7c1d2e3f…",
   "proposal": "5e1f9a0c…",
   "target": "shop",
   "repository": "./.emery/vcs/repos/shop",
@@ -215,15 +217,16 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | `repository` | `string` | Always | Target repository path (`"."` or `"./.emery/vcs/repos/<name>"`). |
 | `branch` | `string` | Always | The target's result branch, `emery/<target>`. |
 | `base` | `string` | Always | The commit the proposal was drafted over and the build started from. |
-| `result` | `string` | Optional | Where the result branch stands; the build did not move it. Omitted before the branch exists. |
-| `changes` | `{ operation, id }[]` | Always | Each record the proposal adds, changes, or retires, as `emery specify` reported it. |
+| `outcome` | `string` | Always | `published` or `already-published`. A rerun returns just this discriminator, `proposal`, `target`, `repository`, `branch`, `base` and `result`. |
+| `result` | `string` | Always | Where the local result branch stands after the run. |
+| `changes` | `{ operation, id }[]` | Published | Each record the proposal adds, changes, or retires, as `emery specify` reported it. |
 | `keep` | `string[]` | Optional | On a target's first build over an existing pair, the records the proposal leaves as they were, kept standing; each kept requirement is among what the checks judged. |
 | `initialised` | `string[]` | Optional | For a new target, the paths the initialisation scaffolded, sorted. |
-| `covered` | `string[]` | Always | The record IDs the build reported satisfied. A report is never a verdict. |
+| `covered` | `string[]` | Published | The record IDs the build reported satisfied. A report is never a verdict. |
 | `uncovered` | `string[]` | Optional | The assignment's record IDs the build did not report satisfied. |
-| `written` | `string[]` | Always | The paths the build changed, read from the tree rather than the report, sorted. The proposed pair is not among them. |
-| `candidate` | `string` | Always | The candidate commit the verification judged, in the target's repository. No target branch names it. |
-| `checks` | `Check[]` | Always | Every check the verification reported, each passed: `{ name, obligation, scenario, command, status, output }`, `scenario` (1-based) omitted for a check of a record as a whole. |
+| `written` | `string[]` | Published | The paths the build changed, read from the tree rather than the report, sorted. The proposed pair is not among them. |
+| `candidate` | `string` | Published | The commit verification judged; the same commit as `result`. |
+| `checks` | `Check[]` | Published | Every check the verification reported, each passed: `{ name, obligation, scenario, command, status, output }`, `scenario` (1-based) omitted for a check of a record as a whole. |
 
 ---
 

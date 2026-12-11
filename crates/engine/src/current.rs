@@ -52,7 +52,7 @@ pub enum Base {
     New,
     // The commit holds no `spec/`.
     Unmanaged,
-    Pair(Pair),
+    Pair { pair: Pair, spec: Vec<u8>, design: Vec<u8> },
     Legacy(Box<Legacy>),
 }
 
@@ -145,7 +145,7 @@ impl Current {
     pub fn pair(&self) -> Result<Option<&Pair>, Error> {
         match &self.base {
             Base::New => Ok(None),
-            Base::Pair(pair) => Ok(Some(pair)),
+            Base::Pair { pair, .. } => Ok(Some(pair)),
             Base::Unmanaged => Err(self.unmanaged()),
             Base::Legacy(legacy) => Err(Error::bad_request(
                 "spec-legacy",
@@ -183,7 +183,7 @@ impl Current {
     // root commit, so the target would no longer read as new.
     pub async fn unclaimed(&self, repo: &BuildRepo) -> Result<(), Error> {
         let Some(tip) = &self.result else { return Ok(()) };
-        let empty = matches!(&self.base, Base::Pair(pair) if *pair == Pair::empty());
+        let empty = matches!(&self.base, Base::Pair { pair, .. } if *pair == Pair::empty());
         if !repo.is_kept() || !empty || repo.parent(tip).await?.is_some() {
             return Ok(());
         }
@@ -208,7 +208,7 @@ impl Current {
     pub fn is_new(&self, repo: &BuildRepo) -> bool {
         self.result.is_none()
             && repo.is_kept()
-            && matches!(&self.base, Base::Pair(pair) if *pair == Pair::empty())
+            && matches!(&self.base, Base::Pair { pair, .. } if *pair == Pair::empty())
     }
 
     // Why no revision is current for a target with no commit, for
@@ -258,7 +258,7 @@ impl Base {
         match self {
             Self::New => "new",
             Self::Unmanaged => "unmanaged",
-            Self::Pair(_) => "pair",
+            Self::Pair { .. } => "pair",
             Self::Legacy(_) => "legacy",
         }
     }
@@ -319,7 +319,11 @@ fn classify(at: &str, commit: &str) -> Result<Base, Error> {
             let others: Vec<&Entry> =
                 entries.iter().filter(|entry| !PAIR.contains(&entry.name.as_str())).collect();
             match (pair, others.as_slice()) {
-                (Some(pair), []) => Ok(Base::Pair(pair)),
+                (Some(pair), []) => Ok(Base::Pair {
+                    pair,
+                    spec: spec.unwrap_or_default(),
+                    design: design.unwrap_or_default(),
+                }),
                 (None, []) => Ok(Base::Unmanaged),
                 (Some(_), others) => Err(ambiguous(format!(
                     "`{SPECIFICATION}/` at commit `{commit}` holds {} beside the grammar 11 \

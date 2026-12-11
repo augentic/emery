@@ -4,7 +4,7 @@ use std::fmt;
 
 use omnia_sdk::command::Render;
 
-use crate::build::BuildOutput;
+use crate::build::{BuildOutcome, BuildOutput};
 use crate::roadmap::{Ask, Question, Review, Reviewed};
 use crate::show::ShowOutput;
 use crate::specify::{RepositorySource, SpecifyOutput};
@@ -48,35 +48,33 @@ impl SpecifyOutput {
 
 impl Render for BuildOutput {
     fn render(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        writeln!(w, "built and verified proposal {} for target {}", self.proposal, self.target)?;
+        let action = match self.outcome {
+            BuildOutcome::Published(_) => "published",
+            BuildOutcome::AlreadyPublished => "already published",
+        };
+        writeln!(w, "{action} proposal {} for target {}", self.proposal, self.target)?;
         writeln!(w, "  base {}", short_commit(&self.base))?;
-        if self.repository != "." {
-            writeln!(w, "  repository {}", self.repository)?;
+        writeln!(w, "  repository {}", self.repository)?;
+        if let BuildOutcome::Published(run) = &self.outcome {
+            writeln!(w, "  {}", run.changes)?;
+            if !run.keep.is_empty() {
+                writeln!(w, "  kept: {}", comma_separated(&run.keep))?;
+            }
+            if !run.initialised.is_empty() {
+                writeln!(w, "  initialised {}", counted(run.initialised.len(), "file"))?;
+            }
+            let total = run.covered.len() + run.uncovered.len();
+            write!(w, "  covered {}/{total}", run.covered.len())?;
+            if !run.uncovered.is_empty() {
+                write!(w, " (uncovered {})", comma_separated(&run.uncovered))?;
+            }
+            writeln!(w, ", written {}", counted(run.written.len(), "file"))?;
+            writeln!(w, "  verified: {} passed", counted(run.checks.len(), "check"))?;
+            writeln!(w, "  candidate {}", run.candidate)?;
         }
-        writeln!(w, "  {}", self.changes)?;
-        if !self.keep.is_empty() {
-            writeln!(w, "  kept: {}", comma_separated(&self.keep))?;
-        }
-        if !self.initialised.is_empty() {
-            writeln!(w, "  initialised {}", counted(self.initialised.len(), "file"))?;
-        }
-        let total = self.covered.len() + self.uncovered.len();
-        write!(w, "  covered {}/{total}", self.covered.len())?;
-        if !self.uncovered.is_empty() {
-            write!(w, " (uncovered {})", comma_separated(&self.uncovered))?;
-        }
-        writeln!(w, ", written {}", counted(self.written.len(), "file"))?;
-        writeln!(w, "  verified: {} passed", counted(self.checks.len(), "check"))?;
-        writeln!(w, "  candidate {}, not published", short_commit(&self.candidate))?;
-        match &self.result {
-            Some(tip) => writeln!(
-                w,
-                "  result branch {} not moved: it stays at {}",
-                self.branch,
-                short_commit(tip)
-            ),
-            None => writeln!(w, "  result branch {} not created", self.branch),
-        }
+        writeln!(w, "  result branch {} at {}", self.branch, self.result)?;
+        writeln!(w, "  git -C {} diff {} {}", self.repository, self.base, self.result)?;
+        writeln!(w, "  the checkout did not move")
     }
 }
 

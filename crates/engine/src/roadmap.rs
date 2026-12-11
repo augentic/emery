@@ -95,7 +95,7 @@ use crate::vcs::TargetRef;
 ///   remote fails upstream.
 pub async fn pin(target: TargetRef) -> Result<Pinned, Error> {
     let repo = target.repo()?;
-    let Eligible { base, proposal, .. } = Eligible::resolve(&repo, &target.name).await?;
+    let (_, base, proposal) = Eligible::resolve(&repo, &target.name).await?.pending()?;
     let changes = Changes::between(&base, &proposal.pair);
     tracing::info!(target = %target.name, proposal = %proposal.id, "pinned");
     Ok(Pinned {
@@ -162,11 +162,7 @@ impl Pin {
     /// - Returns every other error class [`pin`] raises.
     pub async fn recheck(&self) -> Result<(), Error> {
         let repo = self.target.repo()?;
-        let Eligible {
-            current,
-            proposal: staged,
-            ..
-        } = Eligible::resolve(&repo, &self.target.name).await?;
+        let (current, _, staged) = Eligible::resolve(&repo, &self.target.name).await?.pending()?;
         if (&staged.id, &staged.binding) == (&self.proposal, &self.binding) {
             return Ok(());
         }

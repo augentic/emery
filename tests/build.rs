@@ -70,7 +70,7 @@ async fn order_export() -> (Provider, String) {
 
 // The result branch an operator published at `PUBLISHED`, the checkout
 // standing behind its tip, holding `spec` and `design`.
-fn published(spec: &[u8], design: &[u8]) -> Provider {
+fn over_result(spec: &[u8], design: &[u8]) -> Provider {
     let provider = holding(spec, design);
     provider.vcs.labelleds.script(".", Ok(PUBLISHED.to_owned()));
     provider.vcs.descends.script(".", Ok(true));
@@ -146,11 +146,11 @@ fn assert_text(envelope: &Value, key: &str, fragment: &str) {
 // verifies a clean copy of that commit against the same assignment. The
 // assignment carries each retirement and change with the record as the
 // base held it, the record no operation names kept so the first
-// verification judges it, and the proposed pair whole. No branch moves,
-// the proposal stays staged, and both trees are removed once verified.
+// verification judges it, and the proposed pair whole.
 #[tokio::test]
-async fn first_build() {
+async fn published() {
     let (provider, id) = order_export().await;
+    let staged = provider.storage.snapshot().await;
     committing(&provider, TREE);
 
     let resp = cli_ok(&provider, &["emery", "build", "--config", PROJECT_CONFIG]).await;
@@ -204,21 +204,99 @@ async fn first_build() {
         "the build cuts a tree at the base, commits the candidate, and verifies a copy of it",
     );
     assert_eq!(calls_with(&provider, "commit ").len(), 1, "one candidate is committed");
-    assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
-    assert!(provider.storage.state(&slot(TARGET)).await.is_some(), "the proposal stays staged");
+    let label = format!("label {TREE} {BRANCH} {CANDIDATE} absent");
+    assert_eq!(calls_with(&provider, "label "), std::slice::from_ref(&label));
+    let calls = provider.vcs.calls();
+    assert!(
+        calls.ends_with(&[label, format!("head {TREE}"), format!("remove {TREE}")]),
+        "{calls:#?}"
+    );
+    assert_eq!(provider.storage.snapshot().await, staged);
 
     let stdout = String::from_utf8_lossy(&resp.stdout);
     assert_eq!(
         stdout,
         format!(
-            "built and verified proposal {id} for target {TARGET}\n  base {}\n  3 changes: retire \
+            "published proposal {id} for target {TARGET}\n  base {}\n  repository .\n  3 changes: retire \
              REQ-001, change REQ-002, change ADR-001\n  kept: REQ-003\n  covered 4/4, \
-             written 0 files\n  verified: 6 checks passed\n  candidate {}, not published\n  \
-             result branch {BRANCH} not created\n",
+             written 0 files\n  verified: 6 checks passed\n  candidate {CANDIDATE}\n  \
+             result branch {BRANCH} at {CANDIDATE}\n  git -C . diff {HEAD} {CANDIDATE}\n  the checkout did not move\n",
             &HEAD[..8],
-            &CANDIDATE[..8]
         )
     );
+}
+
+#[tokio::test]
+async fn publish_conflict() {
+    let (provider, _) = order_export().await;
+    committing(&provider, TREE);
+    provider.vcs.labels.script(TREE, Ok(Some(ELSEWHERE.to_owned())));
+    let refusal =
+        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "proposal-stale").await;
+    for expected in [BRANCH, ELSEWHERE, CANDIDATE, "unpublished"] {
+        assert_text(&refusal, "message", expected);
+    }
+    assert_eq!(calls_with(&provider, "label ").len(), 1);
+    assert_eq!(provider.vcs.branch(".", BRANCH).as_deref(), Some(ELSEWHERE));
+}
+
+#[tokio::test]
+async fn publish_unsupported() {
+    let (provider, _) = order_export().await;
+    committing(&provider, TREE);
+    provider
+        .vcs
+        .labels
+        .script(TREE, Err(omnia_wasi_vcs::Error::Unsupported("conditional bookmarks".into())));
+    let refusal =
+        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 3, "server_error").await;
+    assert_text(&refusal, "message", CANDIDATE);
+    assert_text(&refusal, "message", "conditional bookmarks");
+    assert_eq!(calls_with(&provider, "label ").len(), 1);
+    assert_eq!(provider.vcs.branch(".", BRANCH), None);
+}
+
+async fn completed(provider: &Provider, proposal: &str) {
+    // An unavailable adapter makes even an attempted load observable.
+    let config = provider.write_project(
+        "rerun.toml",
+        "[target]\nname = \"builder\"\nrepository = \".\"\nadapter = \"absent:builder@1.0.0\"\n",
+    );
+    let resp = cli_ok(provider, &["emery", "--format", "json", "build", "--config", &config]).await;
+    let receipt: Value = serde_json::from_slice(&resp.stdout).expect("receipt");
+    assert_eq!(
+        receipt,
+        json!({"outcome":"already-published", "proposal":proposal, "target":TARGET, "branch":BRANCH, "repository":".", "base":HEAD, "result":CANDIDATE})
+    );
+    assert_eq!(calls_with(provider, "label ").len(), 1);
+    assert_eq!(calls_with(provider, "commit ").len(), 1);
+    assert_eq!(provider.target.calls().len(), 1);
+    assert_eq!(provider.target.verifies().len(), 1);
+}
+
+#[tokio::test]
+async fn published_rerun() {
+    let (provider, id) = order_export().await;
+    committing(&provider, TREE);
+    cli_ok(&provider, &["emery", "build", "--config", PROJECT_CONFIG]).await;
+    completed(&provider, &id).await;
+}
+
+#[tokio::test]
+async fn published_copy_removal_fails() {
+    let (provider, id) = order_export().await;
+    committing(&provider, TREE);
+    provider.vcs.removes.script(TREE, Ok(()));
+    provider
+        .vcs
+        .removes
+        .script(TREE, Err(omnia_wasi_vcs::Error::Other("cannot remove copy".into())));
+    let refusal =
+        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 3, "server_error").await;
+    assert_text(&refusal, "message", &format!("published `{CANDIDATE}` to `{BRANCH}`"));
+    assert_text(&refusal, "message", &format!("left for inspection at `{TREE}`"));
+    assert_eq!(provider.vcs.branch(".", BRANCH).as_deref(), Some(CANDIDATE));
+    completed(&provider, &id).await;
 }
 
 // A later `specify` that claims the target once a build has read its
@@ -247,16 +325,16 @@ async fn pinned_build() {
     );
     assert!(
         String::from_utf8_lossy(&resp.stdout)
-            .starts_with(&format!("built and verified proposal {id} for target {TARGET}\n"))
+            .starts_with(&format!("published proposal {id} for target {TARGET}\n"))
     );
 }
 
 // After a result exists, the assignment keeps nothing: a retirement alone is
 // judged as a whole, by a check of its old record, and the JSON receipt
-// names where the result branch stands, unmoved.
+// names where the result branch now stands.
 #[tokio::test]
-async fn retire_only() {
-    let provider = published(PROPOSED_SPEC, PROPOSED_DESIGN);
+async fn published_over_result() {
+    let provider = over_result(PROPOSED_SPEC, PROPOSED_DESIGN);
     let spec = without(PROPOSED_SPEC, "requirements", |record| record["id"] != "REQ-003");
     let id =
         stage(&provider.storage, TARGET, PUBLISHED, Some(PUBLISHED), &spec, PROPOSED_DESIGN).await;
@@ -278,7 +356,8 @@ async fn retire_only() {
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
     assert_eq!(envelope["proposal"], id.as_str(), "{envelope}");
     assert_eq!(envelope["base"], PUBLISHED, "{envelope}");
-    assert_eq!(envelope["result"], PUBLISHED, "the branch did not move: {envelope}");
+    assert_eq!(envelope["result"], CANDIDATE);
+    assert_eq!(envelope["outcome"], "published");
     assert_eq!(envelope["candidate"], CANDIDATE, "the commit verified: {envelope}");
     assert_eq!(envelope["changes"], json!([{"operation": "retire", "id": "REQ-003"}]));
     assert!(envelope.get("keep").is_none(), "{envelope}");
@@ -287,7 +366,10 @@ async fn retire_only() {
     assert_eq!(checks.len(), 1, "{envelope}");
     assert_eq!(checks[0]["obligation"], "REQ-003");
     assert!(checks[0].get("scenario").is_none(), "a retirement is judged whole: {envelope}");
-    assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
+    assert_eq!(
+        calls_with(&provider, "label "),
+        [format!("label {TREE} {BRANCH} {CANDIDATE} matches({PUBLISHED})")]
+    );
 }
 
 // A proposal that changes one decision alone assigns that change, every
@@ -295,7 +377,7 @@ async fn retire_only() {
 // the decision.
 #[tokio::test]
 async fn decision_only() {
-    let provider = published(PAIR_SPEC, PAIR_DESIGN);
+    let provider = over_result(PAIR_SPEC, PAIR_DESIGN);
     stage(&provider.storage, TARGET, PUBLISHED, Some(PUBLISHED), PAIR_SPEC, PROPOSED_DESIGN).await;
 
     cli_ok(&provider, &["emery", "build", "--config", PROJECT_CONFIG]).await;
@@ -310,8 +392,7 @@ async fn decision_only() {
 // cut at the first commit `specify` gave it, which the adapter first
 // initialises and the engine gives an ignore file of its own directory. The
 // candidate is a commit over that first one, verified in a clean copy cut
-// at it once the build's tree is gone, and removed once verified. No second repository is made
-// and no branch moves.
+// at it once the build's tree is gone. No second repository is made.
 #[tokio::test]
 async fn bootstrap() {
     let provider = Provider::idle();
@@ -356,7 +437,10 @@ async fn bootstrap() {
     );
     assert_eq!(calls_with(&provider, "commit "), [format!("commit {TREE} Build proposal {id}")]);
     assert_eq!(calls_with(&provider, "init "), [] as [String; 0], "no repository is made");
-    assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
+    assert_eq!(
+        calls_with(&provider, "label "),
+        [format!("label {TREE} {BRANCH} {CANDIDATE} absent")]
+    );
     assert!(!provider.files.stands(TREE), "both trees are removed");
 
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
@@ -511,7 +595,7 @@ async fn candidate_committed() {
         ],
         "the verification's copy is cut at the candidate and held there",
     );
-    assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
+    assert_eq!(provider.vcs.branch(".", BRANCH).as_deref(), Some(CANDIDATE));
     assert!(provider.storage.state(&slot(TARGET)).await.is_some(), "the proposal stays staged");
 
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
@@ -521,6 +605,8 @@ async fn candidate_committed() {
         json!(["src/exports.mjs"]),
         "the pair is not written: {envelope}"
     );
+    assert_eq!(envelope["result"], envelope["candidate"]);
+    assert_eq!(envelope["outcome"], "published");
 }
 
 #[tokio::test]
@@ -693,6 +779,7 @@ async fn invalid_verdict() {
 
     assert_text(&envelope, "message", "returned an invalid verdict");
     assert_text(&envelope, "message", "judges `REQ-009`");
+    assert_eq!(calls_with(&provider, "label "), [] as [String; 0]);
 }
 
 // What the build wrote under `spec/` is refused before any verification.
@@ -705,6 +792,7 @@ async fn spec_rewritten() {
         fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "spec-rewritten").await;
 
     assert_text(&envelope, "message", "- spec/spec.json");
+    assert_eq!(calls_with(&provider, "label "), [] as [String; 0]);
     assert!(provider.target.verifies().is_empty(), "nothing is verified");
 }
 
@@ -720,6 +808,7 @@ async fn secret_detected() {
             .await;
 
     assert_text(&envelope, "message", "config/key.pem");
+    assert_eq!(calls_with(&provider, "label "), [] as [String; 0]);
     assert!(provider.target.verifies().is_empty(), "nothing is verified");
     assert_eq!(calls_with(&provider, "commit "), [] as [String; 0], "nothing is committed");
 }
@@ -789,11 +878,25 @@ async fn proposal_stale() {
 // over the same commit.
 #[tokio::test]
 async fn proposal_stale_result() {
-    let provider = published(PAIR_SPEC, PAIR_DESIGN);
+    let provider = over_result(PAIR_SPEC, PAIR_DESIGN);
     stage(&provider.storage, TARGET, PUBLISHED, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
 
     fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "proposal-stale").await;
     assert!(provider.target.calls().is_empty(), "nothing is built");
+}
+
+#[tokio::test]
+async fn result_not_the_proposal() {
+    for (parent, spec) in
+        [(ELSEWHERE, PROPOSED_SPEC.to_vec()), (HEAD, [PROPOSED_SPEC, b"\n"].concat())]
+    {
+        let provider = over_result(&spec, PROPOSED_DESIGN);
+        provider.vcs.commit_with_parents(".", &support::vcs::entry(PUBLISHED, "result"), &[parent]);
+        stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "proposal-stale").await;
+        assert!(provider.target.calls().is_empty(), "nothing is built");
+        assert_eq!(calls_with(&provider, "label "), [] as [String; 0]);
+    }
 }
 
 // A proposal an earlier grammar staged for a new target binds no commit: it
