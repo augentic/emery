@@ -5,7 +5,8 @@
 //! before it does, the commit the repository stands at is. [`Current`] reads
 //! that commit's `spec/` alone and sorts it into a [`Base`]:
 //!
-//! - nothing to read, for a repository that is absent or has no commit;
+//! - nothing to read, for a repository that is absent or has no commit, which
+//!   [`Current::start`] gives its first commit;
 //! - code with no `spec/`;
 //! - a grammar 11 pair;
 //! - grammar 10 documents, which only the verbs still drafting grammar 10 read.
@@ -13,7 +14,7 @@
 //! Anything else under `spec/` is refused, each refusal naming the commit.
 //! No cache, label of a revision, or staged item decides what is current.
 
-use omnia_sdk::Error;
+use omnia_sdk::{Error, bad_request};
 
 use crate::files::{self, Entry, EntryKind};
 use crate::pair::{Pair, Refusal};
@@ -137,9 +138,10 @@ impl Current {
         ))
     }
 
-    // The grammar 11 pair the target holds, `None` for a new target.
-    // Refuses `target-unmanaged` for code with no pair and `spec-legacy`
-    // for grammar 10 documents, which are never adopted directly.
+    // The grammar 11 pair the target holds, `None` while its repository is
+    // absent or has no commit. Refuses `target-unmanaged` for code with no
+    // pair and `spec-legacy` for grammar 10 documents, which are never
+    // adopted directly.
     pub fn pair(&self) -> Result<Option<&Pair>, Error> {
         match &self.base {
             Base::New => Ok(None),
@@ -158,20 +160,59 @@ impl Current {
         }
     }
 
-    // The pair a proposal for the target starts from, and a build of one
-    // builds over: the pair `pair` reads, or `None` for a new target, which
-    // only a repository the engine keeps may be. `repo` is the one `resolve`
-    // read. Refuses what `pair` refuses, and a project checkout with no
-    // commit (`base-not-sealed`).
-    pub fn start(&self, repo: &BuildRepo) -> Result<Option<&Pair>, Error> {
-        let held = self.pair()?;
-        if held.is_none() {
-            repo.require_root_seal()?;
+    // What a proposal for `target` starts from: what `resolve` reads, once a
+    // new target's repository has its first commit, an empty pair. Only a
+    // repository the engine keeps is started. Refuses, for what it returns,
+    // what `resolve`, `modifiable` and `unclaimed` refuse, and a project
+    // checkout with no commit (`base-not-sealed`).
+    pub async fn start(repo: &BuildRepo, target: &str) -> Result<Self, Error> {
+        let mut current = Self::resolve(repo, target).await?;
+        if current.commit.is_none() {
+            repo.init().await?;
+            current = Self::resolve(repo, target).await?;
         }
-        Ok(held)
+        current.modifiable()?;
+        current.unclaimed(repo).await?;
+        Ok(current)
     }
 
-    // Why no revision is current for a new target, for `spec-not-generated`.
+    // Refuses a result branch Git made, not a build: in a repository the
+    // engine keeps, the branch standing at a commit with no parent holding
+    // the empty pair. That is a first commit made on an initial branch Git
+    // spelled `emery/<target>` (`init.defaultBranch`), and no build makes a
+    // root commit, so the target would no longer read as new.
+    pub async fn unclaimed(&self, repo: &BuildRepo) -> Result<(), Error> {
+        let Some(tip) = &self.result else { return Ok(()) };
+        let empty = matches!(&self.base, Base::Pair(pair) if *pair == Pair::empty());
+        if !repo.is_kept() || !empty || repo.parent(tip).await?.is_some() {
+            return Ok(());
+        }
+        Err(bad_request!(
+            "result branch `{}` of `{}` stands at `{tip}`, the repository's first commit: Git \
+             named the repository's initial branch `{}`, as `init.defaultBranch` does, so the \
+             first commit made the result branch and no build did; run `git -C {} branch -m {} \
+             main`, then run again",
+            self.branch,
+            self.repository,
+            self.branch,
+            self.repository,
+            self.branch
+        ))
+    }
+
+    // Whether the target is new: a repository the engine keeps, with no
+    // result branch, whose commit holds the empty pair `start` gave it. A
+    // proposal for it states its first requirements, and its first build
+    // has the adapter initialise the tree. A pair emptied by retirement, or
+    // committed empty by hand, is not new.
+    pub fn is_new(&self, repo: &BuildRepo) -> bool {
+        self.result.is_none()
+            && repo.is_kept()
+            && matches!(&self.base, Base::Pair(pair) if *pair == Pair::empty())
+    }
+
+    // Why no revision is current for a target with no commit, for
+    // `spec-not-generated`.
     pub fn absence(&self) -> String {
         format!("`{}` has no commit", self.repository)
     }

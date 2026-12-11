@@ -488,7 +488,8 @@ async fn specified() -> (Roots, Bundle, String) {
 }
 
 // A new target with the greeting proposal staged for it: both mocks stored,
-// the source's turns spent, and nothing created. Returns the proposal.
+// the source's turns spent, and its repository started with an empty pair.
+// Returns the proposal.
 async fn staged() -> (Roots, Bundle, String) {
     let roots = Roots::new();
     roots.stored(SOURCE, MOCK_SOURCE);
@@ -546,11 +547,32 @@ async fn published() -> (Roots, Bundle, String, String) {
     (roots, backends, root, tip)
 }
 
+// The first commit `specify` gave the target's repository: the repository's
+// one commit, under its message, holding the empty pair and nothing else.
+fn first_commit(roots: &Roots) -> String {
+    let repo = roots.repo();
+    assert_eq!(roots.git.run(&repo, &["rev-list", "--all", "--count"]), "1", "one commit");
+    let first = roots.git.head(&repo);
+    assert_eq!(roots.git.subject(&repo, &first), "Start target target");
+    assert_eq!(
+        roots.git.run(&repo, &["ls-tree", "-r", "--name-only", &first]),
+        "spec/design.json\nspec/spec.json",
+        "the first commit holds the pair alone"
+    );
+    for (name, records) in [("spec", "requirements"), ("design", "decisions")] {
+        let shown = roots.git.run(&repo, &["show", &format!("{first}:spec/{name}.json")]);
+        let document: Value = serde_json::from_str(&shown).expect("a document");
+        assert_eq!(document, serde_json::json!({"emery": 11, records: []}), "{shown}");
+    }
+    first
+}
+
 // --- the store ---
 
 // A release the store holds is the adapter: nothing is fetched, the file is
 // read, and the run proceeds through every turn to a proposal staged for the
-// new target, which `show amendment` reads. Nothing is created or committed.
+// new target, which `show amendment` reads. The target's repository is
+// started with one commit of an empty pair, which `show spec` reads.
 #[tokio::test]
 async fn specify_stored() {
     let roots = Roots::new();
@@ -564,29 +586,143 @@ async fn specify_stored() {
     assert_ok(&run);
     model.assert_exhausted();
     let proposal = proposal_of(&run);
+    let first = first_commit(&roots);
     assert_eq!(
         run.stdout,
         format!(
-            "proposal {proposal} staged for target target\n  base: none, a new target\n  1 change: \
-             add REQ-001\n  `emery show amendment` reviews it\n"
+            "proposal {proposal} staged for target target\n  base {} ({BRANCH} not created \
+             yet)\n  1 change: add REQ-001\n  `emery show amendment` reviews it\n",
+            &first[..8]
         )
     );
     assert_eq!(roots.stored_files(), [stored_name(SOURCE)], "the store is read, never written");
-    assert!(!roots.repo().exists(), "nothing is created");
 
     let shown = roots.run_idle(&["show", "amendment"], &backends).await;
     assert_ok(&shown);
     assert!(shown.stdout.contains("greeting.behaviour"), "{}", shown.stdout);
     let run = roots.run_idle(&["--format", "json", "show", "spec"], &backends).await;
-    let envelope = refused(&run, 2, "spec-not-generated");
-    assert_message(&envelope, &format!("proposal `{proposal}` is staged and not built"));
+    assert_ok(&run);
+    let shown: Value = serde_json::from_str(&run.stdout).expect("one envelope");
+    assert_eq!(shown["revision"], first.as_str(), "{shown}");
+    assert_eq!(shown["document"]["requirements"], serde_json::json!([]), "{shown}");
+}
+
+// A new target is started once. A repository a run created and stopped in
+// before its first commit is completed by the next run, and a later run
+// finds the commit standing and makes none.
+#[tokio::test]
+async fn new_target_started() {
+    let roots = Roots::new();
+    roots.stored(SOURCE, MOCK_SOURCE);
+    let backends = roots.backends().await;
+    roots.targeted();
+    let repo = roots.repo();
+    fs::create_dir_all(&repo).expect("creating the repository's directory");
+    roots.git.run(&repo, &["init", "--quiet"]);
+
+    for _ in 0..2 {
+        let model = specifying();
+        assert_ok(&roots.run(&["specify", SOURCE, "--config"], &backends, &model).await);
+        model.assert_exhausted();
+    }
+
+    first_commit(&roots);
+    assert_eq!(roots.git.branches(&repo), ["main"], "no result branch is created");
+    assert_eq!(roots.git.run(&repo, &["status", "--porcelain"]), "", "nothing is left pending");
 }
 
 // --- the specification in the repository ---
 
+// A repository Emery keeps whose first commit would not hold the empty pair
+// alone is not started: an ignore rule leaving one document out, a file
+// standing beside the pair, and a document already standing there with
+// other bytes, which is never overwritten, each refuse the run naming the
+// path, with no commit made. Once the operator clears it, the next run
+// starts it.
+#[tokio::test]
+async fn new_target_unclean() {
+    for (blocker, named) in [
+        ("info/exclude", "`spec/design.json` is left out"),
+        ("notes.txt", "`notes.txt` stands beside the pair"),
+        ("spec/design.json", "`spec/design.json` holds other bytes than the empty pair"),
+    ] {
+        let roots = Roots::new();
+        roots.stored(SOURCE, MOCK_SOURCE);
+        let backends = roots.backends().await;
+        roots.targeted();
+        let repo = roots.repo();
+        fs::create_dir_all(&repo).expect("creating the repository's directory");
+        roots.git.run(&repo, &["init", "--quiet"]);
+        let in_tree = blocker != "info/exclude";
+        let path = if in_tree { repo.join(blocker) } else { repo.join(".git").join(blocker) };
+        let held = fs::read_to_string(&path).unwrap_or_default();
+        fs::create_dir_all(path.parent().expect("a parent")).expect("creating the parent");
+        fs::write(&path, format!("{held}spec/design.json\n")).expect("planting the blocker");
+
+        let run =
+            roots.run_idle(&["--format", "json", "specify", SOURCE, "--config"], &backends).await;
+
+        let envelope = refused(&run, 3, "server_error");
+        assert_message(&envelope, &format!("`./{TARGET_REPO}` would "));
+        assert_message(&envelope, named);
+        if in_tree {
+            let left = fs::read_to_string(&path).expect("the blocker stands");
+            assert_eq!(left, "spec/design.json\n", "{blocker}: never overwritten");
+        }
+        let unborn = roots.git.output(&repo, &["rev-parse", "--verify", "--quiet", "HEAD"]);
+        assert!(!unborn.status.success(), "{blocker}: nothing is committed");
+
+        // cleared, the next run starts the target
+        if in_tree {
+            fs::remove_file(&path).expect("removing the stray file");
+        } else {
+            fs::write(&path, held).expect("restoring the exclude file");
+        }
+        let model = specifying();
+        assert_ok(&roots.run(&["specify", SOURCE, "--config"], &backends, &model).await);
+        model.assert_exhausted();
+        first_commit(&roots);
+    }
+}
+
+// Git can spell a new repository's initial branch as the result branch
+// (`init.defaultBranch`), so the first commit makes `emery/<target>`. That
+// branch is no build's: `specify` and `build` refuse it, naming the branch
+// and the rename that clears it, and once renamed the target is new again.
+#[tokio::test]
+async fn new_target_initial_branch() {
+    let roots = Roots::new();
+    roots.stored(SOURCE, MOCK_SOURCE);
+    roots.stored(TARGET, MOCK_TARGET);
+    let backends = roots.backends().await;
+    roots.targeted();
+    let repo = roots.repo();
+    fs::create_dir_all(&repo).expect("creating the repository's directory");
+    roots.git.run(&repo, &["init", "--quiet", "--initial-branch", BRANCH]);
+
+    for argv in
+        [vec!["--format", "json", "specify", SOURCE, "--config"], vec!["--format", "json", "build"]]
+    {
+        let run = roots.run_idle(&argv, &backends).await;
+        let envelope = refused(&run, 1, "bad_request");
+        assert_message(&envelope, &format!("result branch `{BRANCH}` of `./{TARGET_REPO}`"));
+        assert_message(&envelope, &format!("branch -m {BRANCH} main"));
+    }
+    first_commit(&roots);
+
+    // renamed, the target is new: a bootstrap over the first commit
+    roots.git.run(&repo, &["branch", "-m", BRANCH, "main"]);
+    let model = specifying();
+    let run = roots.run(&["specify", SOURCE, "--config"], &backends, &model).await;
+    assert_ok(&run);
+    model.assert_exhausted();
+    assert!(run.stdout.contains(&format!("({BRANCH} not created yet)")), "{}", run.stdout);
+    assert_eq!(roots.git.branches(&repo), ["main"]);
+}
+
 // A proposal stands staged for its target: `show spec` reads the repository
-// alone and is refused naming the proposal it did not read, a second
-// `specify` replaces the proposal, and nothing is created throughout.
+// alone, the empty pair its first commit holds, a second `specify` replaces
+// the proposal, and no further commit is made.
 #[tokio::test]
 async fn specify_staged() {
     let roots = Roots::new();
@@ -602,17 +738,10 @@ async fn specify_staged() {
     model.assert_exhausted();
     let first = proposal_of(&run);
 
-    // what is current is read from the repository alone, naming the proposal
-    let run = roots.run_idle(&["--format", "json", "show", "spec"], &backends).await;
-    let envelope = refused(&run, 2, "spec-not-generated");
-    assert_message(
-        &envelope,
-        &format!(
-            "no specification revision is current for target `target`: `./{TARGET_REPO}` has no \
-             commit; proposal `{first}` is staged and not built"
-        ),
-    );
-    assert_hint(&envelope, "emery show amendment");
+    // what is current is read from the repository alone
+    let run = roots.run_idle(&["show", "spec"], &backends).await;
+    assert_ok(&run);
+    assert!(!run.stdout.contains("greeting.behaviour"), "{}", run.stdout);
 
     // a second run replaces the proposal
     let model = ScriptedModel::answering([EXTRACT_PAIR, GROUPING_PAIR, SCENARIOS_PAIR]);
@@ -624,7 +753,8 @@ async fn specify_staged() {
     let shown = roots.run_idle(&["show", "amendment"], &backends).await;
     assert_ok(&shown);
     assert!(shown.stdout.contains("farewell.behaviour"), "{}", shown.stdout);
-    assert!(!repo.exists(), "still nothing is created");
+    first_commit(&roots);
+    assert_eq!(roots.git.branches(&repo), ["main"], "no result branch is created");
 }
 
 // A run that resolves no target is refused before anything loads or is
@@ -1084,16 +1214,19 @@ async fn staged_document(backends: &Bundle, proposal: &str, name: &str) -> Vec<u
     container.get_data(latest, 0..u64::MAX).await.unwrap().expect("the staged document").to_vec()
 }
 
-// A new target's staged proposal is built in a throwaway repository: the
-// mock target initialises it with its layout, and the build turn writes the
-// greeting. The candidate is that repository's first commit, and the verify
-// turn checks its one scenario in a working copy cut from it beside it. The
-// target's own repository is never created, no branch exists, nothing lands
-// in the project, and both trees are removed.
+// A new target's staged proposal is built in a working copy of its
+// repository cut at the first commit `specify` gave it: the mock target
+// initialises it with its layout, and the build turn writes the greeting.
+// The candidate is a child of that first commit holding the staged pair
+// byte for byte, which the verify turn checks in a clean copy cut at it. No
+// ref moves, nothing lands in the project, and no working copy remains.
 #[tokio::test]
 async fn build_bootstrap() {
     let (roots, backends, proposal) = staged().await;
     let mount = roots.project.path();
+    let repo = roots.repo();
+    let first = first_commit(&roots);
+    let reflog = roots.git.reflog(&repo);
 
     let model = bootstrapping();
     let run = roots.run(&["build"], &backends, &model).await;
@@ -1102,10 +1235,10 @@ async fn build_bootstrap() {
     model.assert_exhausted();
     assert!(
         run.stdout.starts_with(&format!(
-            "built and verified proposal {proposal} for target target\n  base: none, a new \
-             target\n  repository ./{TARGET_REPO}\n  1 change: add REQ-001\n  initialised 2 \
-             files\n  covered 1/1, written 2 files\n  verified: 1 check passed\n  candidate \
-             "
+            "built and verified proposal {proposal} for target target\n  base {}\n  \
+             repository ./{TARGET_REPO}\n  1 change: add REQ-001\n  initialised 2 files\n  \
+             covered 1/1, written 2 files\n  verified: 1 check passed\n  candidate ",
+            &first[..8]
         )),
         "{}",
         run.stdout
@@ -1119,8 +1252,8 @@ async fn build_bootstrap() {
     let lent = lent(&model);
     assert_eq!(
         lent,
-        [TREE, NEXT_TREE],
-        "the build runs in the throwaway repository, and the verification in a copy of the candidate beside it"
+        [TREE, TREE],
+        "the build runs in a working copy, and the verification in a clean copy cut in its place"
     );
     assert!(
         seen[0].messages[0].starts_with(&format!(
@@ -1130,9 +1263,26 @@ async fn build_bootstrap() {
         seen[0].messages[0]
     );
     assert_eq!(seen[1].tools, ["list_docs", "read_doc"], "the verify turn writes nothing");
-    assert!(!roots.repo().exists(), "the target's repository is not created");
-    assert!(!mount.join(TREE).exists(), "the throwaway repository is removed");
-    assert!(!mount.join(NEXT_TREE).exists(), "the candidate's copy is removed");
+
+    // the candidate, over the first commit in the target's own repository
+    let short = run.stdout.split("candidate ").nth(1).and_then(|rest| rest.split(',').next());
+    let candidate = roots.git.run(&repo, &["rev-parse", short.expect("the candidate")]);
+    assert_eq!(roots.git.run(&repo, &["cat-file", "-t", &candidate]), "commit");
+    assert_eq!(roots.git.run(&repo, &["rev-parse", &format!("{candidate}^")]), first);
+    assert_eq!(roots.git.subject(&repo, &candidate), format!("Build proposal {proposal}"));
+    for name in ["spec.json", "design.json"] {
+        let committed = roots.git.output(&repo, &["show", &format!("{candidate}:spec/{name}")]);
+        assert_eq!(committed.stdout, staged_document(&backends, &proposal, name).await, "{name}");
+    }
+
+    // nothing moved, and no working copy remains
+    assert_eq!(roots.git.branches(&repo), ["main"], "no branch is created");
+    assert_eq!(roots.git.head(&repo), first, "`HEAD` stays on the first commit");
+    assert_eq!(roots.git.reflog(&repo), reflog, "`HEAD` never moves");
+    let listed = roots.git.run(&repo, &["worktree", "list", "--porcelain"]);
+    assert_eq!(listed.matches("worktree ").count(), 1, "{listed}");
+    assert!(!mount.join(TREE).exists(), "the build's tree is removed");
+    assert!(!mount.join(NEXT_TREE).exists(), "no second tree is claimed");
     assert!(roots.project.read("build/index.md").is_none(), "nothing lands in the project");
     assert!(!mount.join(".git").exists(), "the project is no repository");
 
@@ -1140,35 +1290,47 @@ async fn build_bootstrap() {
     assert_ok(&roots.run_idle(&["show", "amendment"], &backends).await);
 }
 
+// An ignore rule a build writes over the pair cannot leave it out of a new
+// target's candidate: the first commit tracks both documents, and Git
+// commits a change to a tracked file whatever is ignored.
 #[tokio::test]
 async fn build_bootstrap_ignored_pair() {
     let (roots, backends, _) = staged().await;
-    let holder = roots.project.path().join(TREE);
-    let model = ScriptedModel::answering([r#"{"covered":[],"written":[".gitignore"]}"#])
-        .calling(0, [("write_files", r#"{"files":[{"path":".gitignore","content":"*.json\n"}]}"#)]);
+    let repo = roots.repo();
+    let model = ScriptedModel::answering([REPORT_GREETING, VERDICT_GREETING]).calling(
+        0,
+        [(
+            "write_files",
+            r##"{"files": [{"path": ".gitignore", "content": "*.json\n"},
+                {"path": "build/index.md", "content": "# Index\n\n- REQ-001\n"},
+                {"path": "build/REQ-001.md", "content": "# REQ-001\n\nhello\n"}]}"##,
+        )],
+    );
     let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
 
-    let envelope = refused(&run, 1, "verify-failed");
-    assert_message(&envelope, "`spec/spec.json` byte for byte as staged");
-    let candidate = roots.git.head(&holder);
-    assert_message(&envelope, &format!("candidate `{candidate}` in repository `./{TREE}`"));
-    assert_eq!(roots.git.run(&holder, &["ls-tree", "-r", "--name-only", &candidate, "spec/"]), "");
-    assert_eq!(model.seen().len(), 1, "verification was not dispatched");
-    assert!(!roots.repo().exists(), "the candidate stays private");
+    assert_ok(&run);
+    model.assert_exhausted();
+    let receipt: Value = serde_json::from_str(&run.stdout).expect("one JSON receipt");
+    let candidate = receipt["candidate"].as_str().expect("the candidate");
+    assert_eq!(
+        roots.git.run(&repo, &["ls-tree", "-r", "--name-only", candidate, "spec/"]),
+        "spec/design.json\nspec/spec.json",
+        "the candidate carries both documents"
+    );
 }
 
-// A build that plants an executable hook in a new target's throwaway
-// repository, and points that repository's own config at it, runs nothing
-// when the engine commits the candidate: the version-control backend pins
-// hooks off for every command it runs. The harness's global config already
-// disables hooks, so the repository's own `core.hooksPath`, which overrides
-// it, is what would run the hook without the backend's pin.
+// A build that plants an executable hook in a new target's repository, and
+// points that repository's own config at it, runs nothing when the engine
+// commits the candidate: the version-control backend pins hooks off for
+// every command it runs. The harness's global config already disables
+// hooks, so the repository's own `core.hooksPath`, which overrides it, is
+// what would run the hook without the backend's pin.
 #[tokio::test]
 async fn build_bootstrap_hook() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let (roots, backends, _) = staged().await;
-    let gitdir = roots.project.path().join(TREE).join(".git");
+    let gitdir = roots.repo().join(".git");
     let marker = roots.registry.path().join("hook-ran");
 
     // the build turn plants the hook; the verify turn answers its verdict
@@ -1223,6 +1385,7 @@ async fn build_over_pair() {
     assert_eq!(receipt["base"], base.as_str(), "{receipt}");
     assert!(receipt.get("result").is_none(), "the tag is no result: {receipt}");
     assert_eq!(receipt["keep"], serde_json::json!(["REQ-001"]), "{receipt}");
+    assert!(receipt.get("initialised").is_none(), "an existing pair is not scaffolded: {receipt}");
     assert_eq!(receipt["written"], serde_json::json!(["build/REQ-002.md"]), "{receipt}");
     assert_eq!(receipt["checks"].as_array().map(Vec::len), Some(2), "{receipt}");
     assert_eq!(lent(&model)[0], TREE, "the build runs in a working copy");
@@ -1819,8 +1982,9 @@ async fn specify_repository() {
     let clones: Vec<PathBuf> = fs::read_dir(&repos)
         .expect("the clones")
         .map(|entry| entry.expect("a clone").path())
+        .filter(|clone| *clone != roots.repo())
         .collect();
-    let [clone] = clones.as_slice() else { panic!("one clone: {clones:?}") };
+    let [clone] = clones.as_slice() else { panic!("one clone beside the target's: {clones:?}") };
     assert_eq!(roots.git.run(clone, &["rev-parse", "v1^{commit}"]), tagged, "the clone is kept");
     assert!(!roots.project.path().join(".emery/vcs/sources").join("docs").exists());
     let listed = roots.git.run(clone, &["worktree", "list", "--porcelain"]);
@@ -1832,7 +1996,8 @@ async fn specify_repository() {
 
 // A local repository beneath no mount is out of reach, as one beside the
 // project is to the shipped binary, which mounts the project alone: the run
-// is refused before any adapter loads, and nothing is cloned.
+// is refused before any adapter loads, and no source is cloned. The new
+// target's repository, started before any source is read, stands beside.
 #[tokio::test]
 async fn specify_repository_unmounted() {
     let roots = Roots::new();
@@ -1862,9 +2027,10 @@ async fn specify_repository_unmounted() {
         .into_iter()
         .flatten()
         .map(|entry| entry.expect("a clone").path())
+        .filter(|clone| *clone != roots.repo())
         .filter(|clone| fs::read_dir(clone).is_ok_and(|mut held| held.next().is_some()))
         .collect();
-    assert_eq!(cloned, Vec::<PathBuf>::new(), "nothing is cloned");
+    assert_eq!(cloned, Vec::<PathBuf>::new(), "no source is cloned");
 }
 
 // A release the store lacks is fetched through the registry its namespace

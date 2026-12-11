@@ -75,7 +75,7 @@ impl Verdict {
     ///
     /// let assignment = Assignment {
     ///     proposal: "5e1f".into(),
-    ///     base: None,
+    ///     base: "1a2b3c4d".into(),
     ///     operations: vec![Operation::Add { id: "ADR-001".into() }],
     ///     keep: Vec::new(),
     ///     requirements: Vec::new(),
@@ -153,7 +153,7 @@ impl Verdict {
     ///
     /// let assignment = Assignment {
     ///     proposal: "5e1f".into(),
-    ///     base: None,
+    ///     base: "1a2b3c4d".into(),
     ///     operations: vec![Operation::Add { id: "ADR-001".into() }],
     ///     keep: Vec::new(),
     ///     requirements: Vec::new(),

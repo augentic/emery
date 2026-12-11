@@ -256,9 +256,10 @@ interface target {
     /// The proposal's id.
     proposal: string,
     /// The commit the proposal was drafted over, which a build's lent
-    /// tree sits on; absent for a new target. A verification's tree sits
-    /// on the candidate commit the engine made over it.
-    base: option<string>,
+    /// tree sits on: for a new target, the first commit of its
+    /// repository. A verification's tree sits on the candidate commit the
+    /// engine made over it.
+    base: string,
     /// What the proposal adds, changes, or retires: requirements, then
     /// decisions, each in id order.
     operations: list<operation>,

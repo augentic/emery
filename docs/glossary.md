@@ -56,7 +56,7 @@ What a verb reads for a target: the tip of its result branch where the branch ex
 
 ### New target
 
-A target Emery can bootstrap: `repository` is omitted from `[target]` and its managed repository is absent or has no commit. [`emery specify`](reference/cli/specify.md) proposes additions alone for it. It cannot bootstrap an empty project checkout or an empty remote.
+A target Emery starts and keeps: `repository` is omitted from `[target]`, and its managed repository has no result branch and holds an empty pair. While that repository is absent or has no commit, [`emery specify`](reference/cli/specify.md) creates it and makes a first commit holding a pair with no requirement and no decision, then proposes additions alone over it. [`emery build`](reference/cli/build.md) builds a new target like any other, in a working copy cut at that first commit, after the target adapter initialises it. Emery cannot start an empty project checkout or an empty remote.
 
 ### Baseline
 
@@ -132,7 +132,7 @@ The Git repository whose `spec/` on the result branch `emery/<target>` is the ta
 | --- | --- |
 | `"."` | Directly in your current project repository (the working tree outside `.emery/` must be clean before `emery build`). |
 | `"<url>"` | In a clone managed by Emery at `.emery/vcs/repos/<name>`, starting from `origin/HEAD`. |
-| Omitted | In a local Git repository Emery keeps at `.emery/vcs/repos/<name>`; while it is absent or has no commit, the target is new. |
+| Omitted | In a local Git repository Emery keeps at `.emery/vcs/repos/<name>`. `emery specify` creates it, with a first commit holding an empty pair, when it is absent or has no commit. While it has no result branch and holds an empty pair, the target is new. |
 
 ### Turn and brief
 

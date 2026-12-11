@@ -97,7 +97,7 @@ For `amendment`, `revision` is the proposal ID and `document` holds `target`, `b
 | Error code | Exit | Cause | Recovery |
 | --- | --- | --- | --- |
 | `build-target-required` | `1` | No `[target]` table in `--config` or `emery.toml`. | Add `[target]` to `emery.toml`, or pass `--config <path>` naming one. |
-| `spec-not-generated` | `2` | The target repository is absent or has no commit; the message names a proposal staged for it. | Review a staged proposal with `emery show amendment`. |
+| `spec-not-generated` | `2` | The target repository is absent or has no commit; the message names a proposal staged for it. A new target `emery specify` has started is not refused: its first commit holds an empty specification, which `show spec` prints. | Review a staged proposal with `emery show amendment`. |
 | `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
 | `nothing-staged` | `2` | `emery show amendment` was run with no proposal staged for the target. | Run `emery specify` first. |
 | `revision-not-found` | `2` | `emery show amendment`: the target repository no longer holds the commit the proposal was drafted over, which the message names. Otherwise, the target `repository` URL could not be found. | Run `emery specify` again to propose against what is current; otherwise check `repository` in `emery.toml`. |

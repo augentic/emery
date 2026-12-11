@@ -30,14 +30,11 @@ impl SpecifyOutput {
                 self.target
             )?,
         }
-        match (&self.base, &self.result) {
-            (Some(base), Some(_)) => {
-                writeln!(w, "  base {} on {}", short_commit(base), self.branch)?;
-            }
-            (Some(base), None) => {
-                writeln!(w, "  base {} ({} not created yet)", short_commit(base), self.branch)?;
-            }
-            (None, _) => writeln!(w, "  base: none, a new target")?,
+        let base = short_commit(&self.base);
+        if self.result.is_some() {
+            writeln!(w, "  base {base} on {}", self.branch)?;
+        } else {
+            writeln!(w, "  base {base} ({} not created yet)", self.branch)?;
         }
         writeln!(w, "  {}", self.changes)?;
         repositories(&self.repositories, w)?;
@@ -52,10 +49,7 @@ impl SpecifyOutput {
 impl Render for BuildOutput {
     fn render(&self, w: &mut dyn fmt::Write) -> fmt::Result {
         writeln!(w, "built and verified proposal {} for target {}", self.proposal, self.target)?;
-        match &self.base {
-            Some(base) => writeln!(w, "  base {}", short_commit(base))?,
-            None => writeln!(w, "  base: none, a new target")?,
-        }
+        writeln!(w, "  base {}", short_commit(&self.base))?;
         if self.repository != "." {
             writeln!(w, "  repository {}", self.repository)?;
         }

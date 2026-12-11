@@ -6,7 +6,7 @@ argument-hint: [<adapter>]
 
 # Build Skill
 
-`emery build` builds the proposal staged for the target with one target adapter (`namespace:name@version`), commits the result with the proposed pair as a private candidate, then verifies a clean copy of that commit without changing it. The adapter is assigned what the proposal adds, changes, and retires — the old record beside each change and retirement — and, on a target's first build over an existing pair, the records it leaves alone, which are kept, each kept requirement judged too. The build runs in a working copy cut at the commit the proposal was drafted over, or a throwaway repository for a new target. Emery decides the verdict from one result per check. No branch in the target repository moves and nothing is pushed. A failed verdict ends the run, and running `build` again builds a fresh candidate.
+`emery build` builds the proposal staged for the target with one target adapter (`namespace:name@version`), commits the result with the proposed pair as a private candidate, then verifies a clean copy of that commit without changing it. The adapter is assigned what the proposal adds, changes, and retires — the old record beside each change and retirement — and, on a target's first build over an existing pair, the records it leaves alone, which are kept, each kept requirement judged too. The build runs in a working copy cut at the commit the proposal was drafted over; for a new target that is the first commit `emery specify` made, and the adapter initialises the copy first. Emery decides the verdict from one result per check. No branch in the target repository moves and nothing is pushed. A failed verdict ends the run, and running `build` again builds a fresh candidate.
 
 ## Invocation
 
@@ -35,7 +35,7 @@ A build puts one build turn and one verify turn, and can take a while on a large
 
 ## Relay
 
-A successful run's envelope carries `proposal`, `target`, `repository`, `branch`, `base` (absent for a new target), `result` (where the result branch stands, unmoved; absent before it exists), `changes`, `keep` (first build only), `initialised` (new target only), `covered`, `uncovered`, `written`, and `checks`.
+A successful run's envelope carries `proposal`, `target`, `repository`, `branch`, `base` (always present), `result` (where the result branch stands, unmoved; absent before it exists), `changes`, `keep` (first build only), `initialised` (new target only), `covered`, `uncovered`, `written`, and `checks`.
 
 - Surface the CLI output verbatim — the proposal built, its base, its changes, any records kept, what the build covered and wrote, and how many checks passed.
 - Say plainly that nothing was committed and the result branch did not move. Never commit, copy, or apply the built tree through this skill; a passing build removes it.

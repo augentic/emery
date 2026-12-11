@@ -37,7 +37,7 @@ pub fn pinned(text: &str) -> Result<Option<Pin>, String> {
 pub fn check(pin: &Pin, root: Option<&str>) -> Result<(), String> {
     let path = &pin.path;
     let Some(root) = root else {
-        return Err(format!("`{path}` cannot be read: the target is new and holds no file yet"));
+        return Err(format!("`{path}` cannot be read: no tree of the target base is open"));
     };
     let unreadable = |error| format!("`{path}` cannot be read: {error}");
     let file = files::open_regular(root, path)

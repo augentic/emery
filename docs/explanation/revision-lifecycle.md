@@ -48,7 +48,7 @@ Each run writes its documents under its own run number, after which its record n
 
 ### Each proposal is bound to its base
 
-A proposal records the target it was drafted for as Emery read it: the target's name, the commit it read (none for a new target), and where the result branch stood (or that it did not exist yet). Its ID is a SHA-256 over the target, that commit, and both documents, so two proposals of the same documents over different bases are different proposals.
+A proposal records the target it was drafted for as Emery read it: the target's name, the commit it read (for a new target, the first commit `emery specify` gave its repository), and where the result branch stood (or that it did not exist yet). Its ID is a SHA-256 over the target, that commit, and both documents, so two proposals of the same documents over different bases are different proposals.
 
 ---
 
@@ -60,7 +60,7 @@ A target's specification lives inside the Git repository the `[target]` table in
 | --- | --- | --- |
 | `"."` | Directly inside your current project's Git repository. | The directory must be a Git repository (`repository-required`). During `emery build`, the working tree outside `.emery/` must also have no uncommitted changes. A project of code is no new target (`target-unmanaged`), and a project with no commit is refused (`base-not-sealed`). |
 | `"<url>"` | In a Git clone managed by Emery at `.emery/vcs/repos/<name>`. | Cloned on first use and fetched on subsequent runs. The head is the remote's default branch (`origin/HEAD`). |
-| Omitted | In a local Git repository Emery keeps at `.emery/vcs/repos/<name>`. | While it is absent or has no commit, the target is new. |
+| Omitted | In a local Git repository Emery keeps at `.emery/vcs/repos/<name>`. | `emery specify` creates it, with a first commit holding an empty pair, when it is absent or has no commit. While it has no result branch over that empty pair, the target is new. |
 
 Here `<name>` is `[target] name` in `emery.toml`, or the target adapter's package name if `name` is omitted. Each `.emery/vcs/repos/<name>` directory belongs permanently to the URL or managed repository that first created it, and deleting `.emery/vcs/repos/` deletes the result branch it holds.
 
@@ -74,7 +74,7 @@ What is **current** for a target is decided by that branch alone:
 
 - **The branch exists:** its tip is current, even if your checkout is on an orphan branch with no commit yet.
 - **The branch does not exist yet (first use):** the commit the repository stands at is current: `HEAD` for the project or a created repository, `origin/HEAD` for a clone.
-- **Neither ref names a commit:** only an Emery-managed target is a new target. An unborn project checkout is not one, and a remote must have a default branch with a commit.
+- **Neither ref names a commit:** only an Emery-managed repository is started, by `emery specify`, with a first commit holding an empty pair. An unborn project checkout is not, and a remote must have a default branch with a commit.
 
 Commit trailers, the content of `.emery/storage/`, and branches the remote holds under the same name are never read to decide it.
 
@@ -111,7 +111,8 @@ Emery reads the `spec/` directory of the commit that is current, and nothing els
 
 | `spec/` at that commit | What it is | What `emery specify` does |
 | --- | --- | --- |
-| No commit in an engine-managed repository | A new target | Proposes additions alone. |
+| No commit in an engine-managed repository | Not yet started | Creates the repository and its first commit, holding an empty pair, then proposes over it. |
+| The empty pair of an engine-managed repository with no result branch | A new target | Proposes additions alone, and refuses sources that state no requirement. |
 | No commit in the project checkout (`repository = "."`) | No base | Refuses `base-not-sealed`; omit `repository` to make the target new. |
 | No `spec/` entry | Code Emery does not manage | Refuses `target-unmanaged`. |
 | `spec.json` and `design.json` stamped grammar 10, with `plan.json` | A grammar 10 revision | Refuses `spec-legacy`, as `build` does. `show` still reads it. |
@@ -132,7 +133,7 @@ Requirements (`REQ-NNN`) and decisions (`ADR-NNN`) are records with stable IDs. 
 
 - carries every record no claim touches through byte for byte;
 - keeps a matched record's ID, whatever else changes about it;
-- allocates new IDs per kind above the highest that kind held in `spec/` anywhere in the history reachable from the base commit, through every parent, so an ID a retired record held is never given to another. A new target has no history.
+- allocates new IDs per kind above the highest that kind held in `spec/` anywhere in the history reachable from the base commit, through every parent, so an ID a retired record held is never given to another. A new target's history is its first commit, which holds no ID.
 
 ---
 

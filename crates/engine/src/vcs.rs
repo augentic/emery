@@ -2,9 +2,8 @@
 //!
 //! [`SourceClone`] manages cached source clones beneath [`ROOT`],
 //! [`BuildRepo`] resolves the target repository a specification lives in and a
-//! build lands in, [`WorkingCopy`] manages isolated worktrees, and
-//! [`Bootstrap`] is a new target's throwaway repository. A build claims its
-//! tree beneath [`WORKTREES`] for itself alone.
+//! build lands in, and [`WorkingCopy`] manages isolated worktrees. A build
+//! claims its tree beneath [`WORKTREES`] for itself alone.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -17,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::files;
+use crate::pair::Pair;
 use crate::revision::{AdrId, ReqId};
 
 /// The directory beneath the project root that holds every clone and working copy.
@@ -32,8 +32,7 @@ const HISTORY: &str = "./.emery/vcs/history";
 /// The directory each build claims the tree it builds and verifies in beneath, one of its own per run.
 ///
 /// A tree is `<target>.<n>`, for the lowest `n` nothing stands at: a
-/// [`WorkingCopy::claim`] cut at the proposal's base, or a new target's
-/// [`Bootstrap`].
+/// [`WorkingCopy::claim`] cut at the proposal's base.
 pub const WORKTREES: &str = "./.emery/vcs/worktrees";
 
 /// The remote a clone fetches from: the URL it was cloned from.
@@ -380,12 +379,18 @@ impl BuildRepo {
         }
     }
 
-    // Only a repository the engine owns may start a new target: the project
-    // checkout and a clone are never laid by the engine. Proposing and
-    // building agree on this through `Current::start`.
-    pub(crate) fn require_root_seal(&self) -> Result<(), Error> {
+    // Whether this is the repository the engine keeps, the only kind that
+    // may hold a new target.
+    pub(crate) const fn is_kept(&self) -> bool {
+        matches!(self, Self::Target { url: None, .. })
+    }
+
+    // The name of the repository the engine keeps, refusing the other two:
+    // the project checkout and a clone are never laid by the engine.
+    // Proposing and building agree on this.
+    pub(crate) fn kept(&self) -> Result<&str, Error> {
         match self {
-            Self::Target { url: None, .. } => Ok(()),
+            Self::Target { name, url: None } => Ok(name),
             Self::Project => Err(Error::bad_request(
                 "base-not-sealed",
                 "the project repository has no commit to hold the specification",
@@ -417,7 +422,8 @@ impl BuildRepo {
     /// - A created repository's is its head.
     ///
     /// `None` when the project checkout has no commit yet, or no run has
-    /// created the created repository, or created it and sealed nothing.
+    /// created the created repository, or one created it and stopped before
+    /// its first commit.
     ///
     /// # Errors
     ///
@@ -486,26 +492,74 @@ impl BuildRepo {
         Ok(head.to_owned())
     }
 
-    /// Creates the repository the engine keeps, or finds the one a run already created.
+    /// Starts the repository the engine keeps with a first commit holding an empty pair, and answers that commit.
     ///
-    /// The other two kinds are never created: the project is the
-    /// operator's and a clone is its origin's.
+    /// A repository a run created and left without a commit is completed,
+    /// and one that already has a commit is left as it stands. The other
+    /// two kinds are never started: the project is the operator's and a
+    /// clone is its origin's.
     ///
     /// # Errors
     ///
-    /// Returns [`omnia_sdk::ErrorKind::ServerError`] when the capability fails.
-    pub async fn init(&self) -> Result<(), Error> {
-        let Self::Target { name, url: None } = self else {
-            return Ok(());
-        };
+    /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code `base-not-sealed` for
+    ///   the project repository.
+    /// - Returns [`omnia_sdk::ErrorKind::ServerError`] for a clone; when a document
+    ///   already stands there with other bytes than the empty pair's, or Git
+    ///   would commit anything but the two documents, or leaves one out,
+    ///   naming the repository and each path, with nothing committed; when the first
+    ///   commit holds nothing; or when the capability fails.
+    pub async fn init(&self) -> Result<String, Error> {
+        let name = self.kept()?;
         let at = target_path(name);
-        match vcs::init(&at).await.map_err(|error| self.subject().refusal(error))? {
-            Ok(_workspace) => {
-                tracing::info!(repository = %at, "created the target repository");
-                Ok(())
-            }
-            Err(_occupied) => Ok(()),
+        if vcs::init(&at).await.map_err(|error| self.subject().refusal(error))?.is_ok() {
+            tracing::info!(repository = %at, "created the target repository");
         }
+        if let Some(first) = head(&at).await? {
+            return Ok(first);
+        }
+
+        // the empty pair, never over a document the operator left there,
+        // held to be all Git would commit, then the first commit; nothing
+        // pending is a commit another run made, or a pair Git leaves out whole
+        let documents = Pair::empty().documents()?;
+        let mut held = Vec::new();
+        for (companion, body) in &documents {
+            let path = format!("{SPECIFICATION}/{companion}");
+            if files::read_optional(&at, &path)?.is_some_and(|bytes| bytes != body.as_bytes()) {
+                held.push(format!("- `{path}` holds other bytes than the empty pair: move it out"));
+            }
+        }
+        if !held.is_empty() {
+            return Err(server_error!(
+                "the first commit of the target repository `{at}` would overwrite what stands \
+                 there, so nothing was written or committed:\n{}",
+                held.join("\n")
+            ));
+        }
+        let mut expected = BTreeSet::new();
+        for (companion, body) in documents {
+            let path = format!("{SPECIFICATION}/{companion}");
+            files::write(&at, &path, body.as_bytes())?;
+            expected.insert(path);
+        }
+        let pending: BTreeSet<String> =
+            pending(&at).await?.into_iter().map(|change| change.path).collect();
+        if !pending.is_empty() && pending != expected {
+            return Err(first_commit_refusal(&at, &expected, &pending));
+        }
+        if let Some(first) = commit(&at, &format!("Start target {name}")).await? {
+            tracing::info!(repository = %at, commit = %first, "started the target repository");
+            return Ok(first);
+        }
+
+        // nothing was pending: a concurrent run made the commit, or Git
+        // left the pair out
+        head(&at).await?.ok_or_else(|| {
+            server_error!(
+                "the first commit of the target repository `{at}` holds nothing: Git left \
+                 `{SPECIFICATION}/` out of it, so check the ignore rules that apply there"
+            )
+        })
     }
 
     /// The commit the local branch `name` points at; `None` when the repository has no such branch.
@@ -519,6 +573,19 @@ impl BuildRepo {
         self.open()
             .await?
             .bookmark(name.to_owned())
+            .await
+            .map_err(|error| self.subject().refusal(error))
+    }
+
+    /// The first parent of `commit`; `None` for a commit with no parent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`omnia_sdk::ErrorKind::ServerError`] when the capability fails.
+    pub async fn parent(&self, commit: &str) -> Result<Option<String>, Error> {
+        self.open()
+            .await?
+            .resolve(format!("{commit}^"))
             .await
             .map_err(|error| self.subject().refusal(error))
     }
@@ -773,53 +840,24 @@ impl WorkingCopy {
     }
 }
 
-/// A throwaway repository with no commit, claimed beneath [`WORKTREES`] for one build of a new target.
-///
-/// A new target's own repository holds no commit to cut a working copy at,
-/// so its build runs here. The repository is the run's alone, and
-/// [`discard`](Self::discard) removes it whole.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Bootstrap {
-    at: String,
-}
-
-impl Bootstrap {
-    /// Creates the repository in a directory claimed for this run alone, as [`WorkingCopy::claim`] claims one.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`omnia_sdk::ErrorKind::ServerError`] when no directory can be
-    /// claimed, a link stands on the way to it, or the capability fails.
-    pub async fn claim(stem: &str) -> Result<Self, Error> {
-        let at = files::claim(WORKTREES, stem)?;
-        let subject = Subject::WorkingCopy(&at);
-        let made = vcs::init(&at).await.map_err(|error| subject.refusal(error)).and_then(|made| {
-            made.map(|_workspace| ()).map_err(|_occupied| {
-                server_error!("the throwaway repository could not be made at `{at}`")
-            })
-        });
-        if let Err(error) = made {
-            give_up(&at);
-            return Err(error);
-        }
-        Ok(Self { at })
+// The refusal of a first commit that would not hold the empty pair alone:
+// each document Git does not see as a change, and each other path it would
+// commit. Nothing was committed.
+fn first_commit_refusal(
+    at: &str, expected: &BTreeSet<String>, pending: &BTreeSet<String>,
+) -> Error {
+    let mut listed = Vec::new();
+    for path in expected.difference(pending) {
+        listed.push(format!("- `{path}` is left out: check the ignore rules that apply there"));
     }
-
-    /// The deployment-local path of the repository.
-    #[must_use]
-    pub fn path(&self) -> &str {
-        &self.at
+    for path in pending.difference(expected) {
+        listed.push(format!("- `{path}` stands beside the pair: remove it"));
     }
-
-    /// Removes the repository and everything it holds, following no link.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`omnia_sdk::ErrorKind::ServerError`] when a link or a file
-    /// stands on the way to the repository, or it cannot be removed.
-    pub fn discard(self) -> Result<(), Error> {
-        files::remove_tree(&self.at)
-    }
+    server_error!(
+        "the first commit of the target repository `{at}` would not hold the empty pair alone, \
+         so nothing was committed:\n{}",
+        listed.join("\n")
+    )
 }
 
 // Gives up a claim nothing was laid in; a claim that will not go is logged,
@@ -843,7 +881,7 @@ pub async fn pending(at: &str) -> Result<Vec<Change>, Error> {
 /// Seals every pending change of the tree at `at`, a working copy or a repository's own checkout, as one commit under `message`.
 ///
 /// The tree then sits on the new commit. A detached working copy moves no
-/// branch. A new repository's own checkout advances its initial branch.
+/// branch. A repository's own checkout advances the branch it is on.
 /// `None` when nothing is pending.
 ///
 /// # Errors

@@ -237,9 +237,10 @@ async fn show_amendment() {
         "other.toml",
         "[target]\nname = \"other\"\nadapter = \"acme:builder@2.1.0\"\n",
     );
+    provider.started("other");
     for (target, field) in [(TARGET, "orderCount"), ("other", "visibleCount")] {
         let design = String::from_utf8_lossy(PROPOSED_DESIGN).replace("orderCount", field);
-        stage(&provider.storage, target, None, None, PROPOSED_SPEC, design.as_bytes()).await;
+        stage(&provider.storage, target, HEAD, None, PROPOSED_SPEC, design.as_bytes()).await;
     }
     for (config, own, other) in [
         (PROJECT_CONFIG, "orderCount", "visibleCount"),
@@ -259,8 +260,7 @@ async fn show_amendment() {
 #[tokio::test]
 async fn amendment_changes() {
     let provider = holding(&[("spec.json", PAIR_SPEC), ("design.json", PAIR_DESIGN)]);
-    let id =
-        stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    let id = stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
 
     let resp = cli_ok(
         &provider,
@@ -341,8 +341,7 @@ async fn amendment_changes() {
 #[tokio::test]
 async fn amendment_base_unavailable() {
     let provider = holding(&[("spec.json", PAIR_SPEC), ("design.json", PAIR_DESIGN)]);
-    let id =
-        stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    let id = stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     provider.vcs.adds.script(REVISION, Err(Error::NotFound(HEAD.to_owned())));
 
     let envelope = fail(
@@ -391,17 +390,34 @@ async fn show_amendment_none() {
         "{envelope}"
     );
 
-    stage(&provider.storage, "other", None, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    stage(&provider.storage, "other", HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     fail(&provider, &argv, 2, "nothing-staged").await;
     fail(&provider, &["emery", "show", "amendment"], 1, "build-target-required").await;
 }
 
-// A new target holds no revision to show, and says which proposal is staged
-// for it, hinted to review it.
+// A new target specified and not yet built shows the empty pair its first
+// commit holds, read at that commit, whatever is staged over it.
+#[tokio::test]
+async fn specified_not_built() {
+    let provider = Provider::idle();
+    provider.started(TARGET);
+    stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+
+    for (artifact, records) in [("spec", "requirements"), ("design", "decisions")] {
+        let argv = ["emery", "--format", "json", "show", artifact, "--config", CREATED_CONFIG];
+        let shown: Value =
+            serde_json::from_slice(&cli_ok(&provider, &argv).await.stdout).expect("one envelope");
+        assert_eq!(shown["revision"], HEAD, "{shown}");
+        assert_eq!(shown["document"][records], json!([]), "{shown}");
+    }
+}
+
+// A target whose repository is gone holds no revision to show, and says
+// which proposal is still staged for it, hinted to review it.
 #[tokio::test]
 async fn proposal_not_built() {
     let provider = Provider::idle();
-    let id = stage(&provider.storage, TARGET, None, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    let id = stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
 
     let envelope = fail(
         &provider,
@@ -494,8 +510,7 @@ async fn show_hand_mixed() {
 async fn corrupt_proposal() {
     let argv = ["emery", "show", "amendment", "--config", PROJECT_CONFIG];
     let provider = Provider::idle();
-    let id =
-        stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    let id = stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     let tampered = String::from_utf8_lossy(PROPOSED_SPEC).replace("as JSON", "as XML");
     provider
         .storage
@@ -510,7 +525,7 @@ async fn corrupt_proposal() {
     );
 
     let provider = Provider::idle();
-    let record = ready(1, "0123456789abcdef", TARGET, None, None);
+    let record = ready(1, "0123456789abcdef", TARGET, HEAD, None);
     provider.storage.insert_state(&slot(TARGET), record.as_bytes()).await;
     fail(&provider, &argv, 3, "server_error").await;
 

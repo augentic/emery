@@ -40,8 +40,9 @@ name = "docs"
 adapter = "example:source@0.1.0"
 path = "docs/"
 
-# The tutorial stages a proposal for the new target `greeting`. No repository
-# or result branch is created by specifying it.
+# The tutorial stages a proposal for the new target `greeting`. Specifying it
+# creates its repository under `.emery/vcs/repos/greeting` with a first
+# commit holding an empty pair; no result branch is created.
 [target]
 name = "greeting"
 adapter = "example:target@0.1.0"

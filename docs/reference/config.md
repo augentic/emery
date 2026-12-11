@@ -116,7 +116,7 @@ The single `[target]` table names the target [`emery specify`](cli/specify.md) p
 | --- | --- | --- |
 | `"."` | Project root directory | Reads what is current from the result branch `emery/<target>` in your project's own Git repository, or its head before the branch exists; a build cuts its working copy there. Requires `.` to be a Git repository. A project of code is no new target for `emery specify` (`target-unmanaged`). |
 | `"<url>"` | `.emery/vcs/repos/<name>` | Clones `<url>` on first use and fetches `origin/HEAD` on subsequent runs. A remote is named by host, never an IP address; a local repository lies beneath the project directory. The result branch `emery/<target>` is the clone's own. Never pushes, and never reads the origin's branch of that name. |
-| Omitted | `.emery/vcs/repos/<name>` | A local Git repository Emery keeps at `.emery/vcs/repos/<name>`. While it is absent or has no commit, the target is new. Your project directory does not need to be a Git repository. |
+| Omitted | `.emery/vcs/repos/<name>` | A local Git repository Emery keeps at `.emery/vcs/repos/<name>`. `emery specify` creates it when it is absent or has no commit, with a first commit holding an empty pair; while it has no result branch over that empty pair, the target is new. Your project directory does not need to be a Git repository. |
 
 See [Revision lifecycle](../explanation/revision-lifecycle.md#target-repository-modes) for details on how Emery manages target repositories.
 

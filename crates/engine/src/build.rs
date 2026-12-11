@@ -25,7 +25,7 @@ use crate::adapter::{self, AdapterRef, Loaded};
 use crate::files::{self, EntryKind};
 use crate::pair::{Changes, Companion, Pair, Summary, bound};
 use crate::store::Eligible;
-use crate::vcs::{Bootstrap, BuildRepo, WorkingCopy};
+use crate::vcs::{BuildRepo, WorkingCopy};
 use crate::{RETRIES, is_retryable, secrets, vcs};
 
 /// Builds the proposal staged for the target `input` names, commits it as a private candidate, and verifies a clean copy of that commit.
@@ -41,15 +41,15 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///
 /// The build runs in a tree claimed for this run alone beneath
 /// [`WORKTREES`](vcs::WORKTREES), so no other run's tree is ever removed: a
-/// working copy cut at that commit, or, for a new target, which has no
-/// commit to cut one at, a throwaway repository the adapter first
-/// initialises. After each task the tree must still stand on the commit it
-/// was cut at, or on none for a throwaway repository. What the build
-/// changed is held to the seal gates. The engine then writes the proposed
-/// pair under `spec/`, holds it to the secret gate, and commits everything
-/// pending as the candidate, a commit whose parent is the base and which no
-/// branch names; a new target's candidate is the first commit of its
-/// throwaway repository.
+/// working copy cut at that commit. A new target's is cut at the first
+/// commit [`specify`](crate::specify::specify) gave its repository, and the
+/// adapter first initialises it: a repository the engine keeps, with no
+/// result branch, whose base pair holds no requirement and no decision.
+/// After each task the tree must still stand on the commit it was cut at.
+/// What the build changed is held to the seal gates. The engine then writes
+/// the proposed pair under `spec/`, holds it to the secret gate, and
+/// commits everything pending as the candidate, a commit whose parent is
+/// the base and which no branch names.
 ///
 /// Each verification attempt runs in a fresh working copy of the candidate.
 /// Both documents must match the staged pair before the copy is lent.
@@ -76,12 +76,14 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///   - when the target's name is not kebab-case;
 ///   - with code `checkout-ahead` or `checkout-diverged`, when the
 ///     repository's head holds commits the result branch lacks;
+///   - when Git made the result branch at a new target's first commit, its
+///     repository's initial branch spelled `emery/<target>`;
 ///   - with code `target-unmanaged`, `spec-legacy`, and the other refusals
 ///     of what the target holds that [`specify`](crate::specify::specify)
 ///     names;
 ///   - with code `proposal-stale`, when the proposal was drafted over
 ///     another commit, or another standing of the result branch, than what
-///     is current;
+///     is current, a repository that no longer holds a commit among them;
 ///   - an adapter [`specify`](crate::specify::specify) would refuse: one that
 ///     is not a target adapter ([`Axis::Target`](crate::Axis)), an
 ///     incompatible one (code `unsupported-version`), a release the store
@@ -92,8 +94,8 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///     checkout as its repository ([`vcs::PROJECT`]) and the project is no
 ///     repository;
 ///   - with code `base-not-sealed`, when the project checkout holds pending
-///     changes outside `.emery/`, listed, or, for a new target, has no
-///     commit, since only a repository the engine keeps starts a new target;
+///     changes outside `.emery/`, listed, or has no commit, since only a
+///     repository the engine keeps holds a new target;
 ///   - with code `spec-rewritten`, when a path the initialisation or the
 ///     build changed lies under `spec/`, each listed;
 ///   - with code `secret-detected`, when a document of the staged proposal
@@ -123,9 +125,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         base,
         proposal,
     } = Eligible::resolve(&repo, &input.name).await?;
-    if let Some(commit) = &current.commit {
-        repo.base(commit).await?;
-    }
+    repo.base(proposal.binding.commit()).await?;
 
     // the staged documents, which source text reaches, held to the secret
     // gate before any adapter loads: no build can change them
@@ -151,19 +151,15 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     let Loaded { id: adapter, .. } =
         adapter::load_target(&input.adapter, input.digest.as_deref()).await?;
 
-    // the assignment: the change list, and on a first build over an
-    // existing pair every record it leaves as it was
-    let empty = Pair::empty();
-    let changes = Changes::between(base.as_ref().unwrap_or(&empty), &proposal.pair);
+    // the assignment: the change list, and on a first build every record
+    // of the base it leaves as it was, none over a new target's empty pair
+    let first = current.result.is_none();
+    let changes = Changes::between(&base, &proposal.pair);
     let summary = changes.summary();
-    let keep = if current.result.is_none() && base.is_some() {
-        untouched(&proposal.pair, &summary)
-    } else {
-        Vec::new()
-    };
+    let keep = if first { untouched(&proposal.pair, &summary) } else { Vec::new() };
     let assignment = Assignment {
         proposal: proposal.id.clone(),
-        base: proposal.binding.commit().map(str::to_owned),
+        base: proposal.binding.commit().to_owned(),
         operations: changes.operations(),
         keep,
         requirements: proposal.pair.spec.requirements.iter().map(Into::into).collect(),
@@ -172,7 +168,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     tracing::info!(
         proposal = %assignment.proposal,
         adapter = %adapter,
-        base = assignment.base.as_deref().unwrap_or("none"),
+        base = %assignment.base,
         operations = assignment.operations.len(),
         keep = assignment.keep.len(),
         "building"
@@ -184,6 +180,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         adapter: &adapter,
         target: &input.name,
         repo: &repo,
+        initialise: current.is_new(&repo),
         assignment: &assignment,
         pair: &proposal.pair,
         documents: &proposal.documents,
@@ -193,7 +190,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         scaffolded,
         report,
     } = run.build().await?;
-    let (written, commit) = run.commit(&tree, &scaffolded).await.map_err(|e| tree.left(e))?;
+    let (written, commit) = run.commit(&tree, &scaffolded).await.map_err(|e| left(&tree, e))?;
     let verdict = run.judge(tree, &commit).await?;
 
     let uncovered = report.uncovered(&assignment).into_iter().map(str::to_owned).collect();
@@ -266,10 +263,8 @@ pub struct BuildOutput {
     pub repository: String,
     /// The target's result branch, `emery/<target>`.
     pub branch: String,
-    /// The commit the proposal was drafted over and the build started from;
-    /// `None` for a new target.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub base: Option<String>,
+    /// The commit the proposal was drafted over and the build started from.
+    pub base: String,
     /// Where the result branch stands, which the build did not move; `None`
     /// before it exists.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -296,61 +291,29 @@ pub struct BuildOutput {
     pub written: Vec<String>,
     /// The candidate commit the verification judged: the build's changes and
     /// the proposed pair over the base, which no target branch names and nothing
-    /// publishes yet. A new target's is discarded with its throwaway
-    /// repository.
+    /// publishes yet.
     pub candidate: String,
     /// Every check the verification reported, each of which passed.
     pub checks: Vec<Check>,
 }
 
 // What one build shares: the adapter, the target the tree is claimed for,
-// the repository, the assignment, and the proposed pair's documents.
+// the repository, whether the adapter initialises the tree first, the
+// assignment, and the proposed pair's documents.
 struct Run<'a> {
     adapter: &'a str,
     target: &'a str,
     repo: &'a BuildRepo,
+    initialise: bool,
     assignment: &'a Assignment,
     pair: &'a Pair,
     documents: &'a [(Companion, Vec<u8>); 2],
 }
 
-// The tree one build claimed: a working copy cut at the proposal's base,
-// or a new target's throwaway repository. No other run claims it, so this
-// one alone removes it.
-enum Tree {
-    Copy(WorkingCopy),
-    Bootstrap(Bootstrap),
-}
-
-impl Tree {
-    fn path(&self) -> &str {
-        match self {
-            Self::Copy(copy) => copy.path(),
-            Self::Bootstrap(bootstrap) => bootstrap.path(),
-        }
-    }
-
-    async fn pending(&self) -> Result<Vec<Change>, Error> {
-        vcs::pending(self.path()).await
-    }
-
-    async fn dispose(self) -> Result<(), Error> {
-        match self {
-            Self::Copy(copy) => copy.remove().await,
-            Self::Bootstrap(bootstrap) => bootstrap.discard(),
-        }
-    }
-
-    // `error`, naming the tree it leaves for inspection.
-    fn left(&self, error: Error) -> Error {
-        left_if_present(error, self.path())
-    }
-}
-
-// What a build left: its tree, what the initialisation scaffolded there,
-// and the adapter's report.
+// What a build left: its tree, a working copy no other run claims, what
+// the initialisation scaffolded there, and the adapter's report.
 struct Built {
-    tree: Tree,
+    tree: WorkingCopy,
     scaffolded: Snapshot,
     report: Report,
 }
@@ -373,7 +336,7 @@ impl Run<'_> {
                             scaffolded,
                             report,
                         }),
-                        Err(error) => Err(tree.left(error)),
+                        Err(error) => Err(left(&tree, error)),
                     };
                 }
                 Err(error) if attempt < RETRIES && is_retryable(&error) => {
@@ -382,17 +345,19 @@ impl Run<'_> {
                         description = %error.description(),
                         "the build failed upstream or timed out; building again"
                     );
-                    tree.dispose().await?;
+                    tree.remove().await?;
                 }
-                Err(error) => return Err(tree.left(error)),
+                Err(error) => return Err(left(&tree, error)),
             }
         }
     }
 
     // The report the build answered, from a tree still on the commit it was
     // cut at.
-    async fn built(&self, tree: &Tree, task: &Task, outcome: Outcome) -> Result<Report, Error> {
-        self.unmoved(tree.path(), self.assignment.base.as_deref(), "the build").await?;
+    async fn built(
+        &self, tree: &WorkingCopy, task: &Task, outcome: Outcome,
+    ) -> Result<Report, Error> {
+        self.unmoved(tree.path(), &self.assignment.base, "the build").await?;
         let Outcome::Built(report) = outcome else {
             return Err(server_error!("`{}` answered {outcome} to {task}", self.adapter));
         };
@@ -408,27 +373,14 @@ impl Run<'_> {
         Ok(report)
     }
 
-    // A bootstrap repository holds the only copy of its candidate. Keep it
-    // until all verification copies have been removed and the verdict passes.
-    async fn judge(&self, tree: Tree, commit: &str) -> Result<Verdict, Error> {
+    // The candidate stands in the target's repository, so the build's tree
+    // goes before a clean copy of the commit is cut for the verification.
+    async fn judge(&self, tree: WorkingCopy, commit: &str) -> Result<Verdict, Error> {
         tracing::info!(candidate = %commit, "committed");
-        let repo = match &tree {
-            Tree::Copy(_) => self.repo.path(),
-            Tree::Bootstrap(bootstrap) => bootstrap.path().to_owned(),
-        };
+        let repo = self.repo.path();
         let judged = async {
-            let holder = match tree {
-                Tree::Copy(copy) => {
-                    remove_copy(copy).await?;
-                    None
-                }
-                Tree::Bootstrap(bootstrap) => Some(bootstrap),
-            };
-            let verdict = self.verify(&repo, commit).await?;
-            if let Some(bootstrap) = holder {
-                bootstrap.discard()?;
-            }
-            Ok(verdict)
+            remove_copy(tree).await?;
+            self.verify(&repo, commit).await
         };
         judged.await.map_err(|error| {
             crate::describe(&error, |description| {
@@ -441,7 +393,7 @@ impl Run<'_> {
     // proposed pair, which the secret gate holds too since source text
     // reaches it: the paths the build changed, and the commit.
     async fn commit(
-        &self, tree: &Tree, scaffolded: &Snapshot,
+        &self, tree: &WorkingCopy, scaffolded: &Snapshot,
     ) -> Result<(Vec<String>, String), Error> {
         let at = tree.path();
         let pending = tree.pending().await?;
@@ -531,13 +483,13 @@ impl Run<'_> {
             let outcome = target_adapter::run(self.adapter, at, &task).await;
             match outcome {
                 Ok(outcome) => {
-                    self.unmoved(at, Some(commit), "the verification").await.map_err(left)?;
+                    self.unmoved(at, commit, "the verification").await.map_err(left)?;
                     let verdict = self.verified(at, &task, outcome).await.map_err(left)?;
                     remove_copy(copy).await?;
                     return Ok(verdict);
                 }
                 Err(error) if attempt < RETRIES && is_retryable(&error) => {
-                    self.unmoved(at, Some(commit), "the verification").await.map_err(left)?;
+                    self.unmoved(at, commit, "the verification").await.map_err(left)?;
                     tracing::warn!(
                         attempt,
                         description = %error.description(),
@@ -550,8 +502,9 @@ impl Run<'_> {
         }
     }
 
-    // Writing a document before commit doesn't mean Git carried it: a new
-    // target's ignore rules can omit it. Check what the verifier will read.
+    // Writing a document before commit doesn't mean a checkout returns its
+    // bytes: the repository's attributes can convert them. Check what the
+    // verifier will read.
     fn check_pair(&self, at: &str) -> Result<(), Error> {
         for (companion, body) in self.documents {
             let path = format!("{SPECIFICATION}/{companion}");
@@ -579,34 +532,34 @@ impl Run<'_> {
         Ok(())
     }
 
-    // A tree claimed for the build: a working copy at the base, or, for a
-    // new target, a throwaway repository the adapter initialises.
-    async fn cut(&self) -> Result<(Tree, Snapshot), Error> {
-        if let Some(base) = &self.assignment.base {
-            let copy = WorkingCopy::claim(&self.repo.path(), self.target, base).await?;
-            return Ok((Tree::Copy(copy), Snapshot::default()));
+    // A tree claimed for the build: a working copy at the base, which the
+    // adapter initialises first for a new target.
+    async fn cut(&self) -> Result<(WorkingCopy, Snapshot), Error> {
+        let base = &self.assignment.base;
+        let tree = WorkingCopy::claim(&self.repo.path(), self.target, base).await?;
+        if !self.initialise {
+            return Ok((tree, Snapshot::default()));
         }
-        let tree = Tree::Bootstrap(Bootstrap::claim(self.target).await?);
         match self.initialised(&tree).await {
             Ok(scaffolded) => Ok((tree, scaffolded)),
-            Err(error) => Err(tree.left(error)),
+            Err(error) => Err(left(&tree, error)),
         }
     }
 
     // Has the adapter scaffold its layout into a new target's tree and
     // answers what the tree then holds, held to the seal gates. A new target
-    // is always a repository the engine keeps (`Current::start`), so it is
-    // given a `.gitignore` of the engine's own directory where the layout
-    // holds none, and its first result ignores it too. Not put again on a
-    // failure upstream: an init puts no turn, so a failure is the adapter's.
-    async fn initialised(&self, tree: &Tree) -> Result<Snapshot, Error> {
+    // is always a repository the engine keeps, so it is given a `.gitignore`
+    // of the engine's own directory where the layout holds none, and its
+    // first result ignores it too. Not put again on a failure upstream: an
+    // init puts no turn, so a failure is the adapter's.
+    async fn initialised(&self, tree: &WorkingCopy) -> Result<Snapshot, Error> {
         let at = tree.path();
         tracing::info!(tree = at, "initialising");
         let outcome = target_adapter::run(self.adapter, at, &Task::Init).await?;
         if outcome != Outcome::Initialised {
             return Err(server_error!("`{}` answered {outcome} to {}", self.adapter, Task::Init));
         }
-        self.unmoved(at, None, "the initialisation").await?;
+        self.unmoved(at, &self.assignment.base, "the initialisation").await?;
         let mut pending = tree.pending().await?;
         gated(at, "the initialisation", &pending)?;
         let (path, content) = IGNORE;
@@ -622,22 +575,17 @@ impl Run<'_> {
     }
 
     // Refuses the tree at `at` when its head is no longer `cut`, the commit
-    // it was cut at, or, for a throwaway repository not yet committed to,
-    // holds any commit: what `task` changed would read as pending against
+    // it was cut at: what `task` changed would read as pending against
     // another commit than the one it was given.
-    async fn unmoved(&self, at: &str, cut: Option<&str>, task: &str) -> Result<(), Error> {
+    async fn unmoved(&self, at: &str, cut: &str, task: &str) -> Result<(), Error> {
         let head = vcs::head(at).await?;
-        if head.as_deref() == cut {
+        if head.as_deref() == Some(cut) {
             return Ok(());
         }
-        let spelled = |commit: Option<&str>| {
-            commit.map_or_else(|| "no commit".to_owned(), |c| format!("`{c}`"))
-        };
+        let head = head.map_or_else(|| "no commit".to_owned(), |commit| format!("`{commit}`"));
         Err(server_error!(
-            "after {task}, the tree's head is {}, where it was cut at {}: `{}` made or moved \
-             commits of its own",
-            spelled(head.as_deref()),
-            spelled(cut),
+            "after {task}, the tree's head is {head}, where it was cut at `{cut}`: `{}` made or \
+             moved commits of its own",
             self.adapter
         ))
     }
@@ -769,6 +717,11 @@ fn gated(at: &str, wrote: &str, pending: &[Change]) -> Result<(), Error> {
         return Err(secrets::refusal(wrote, &leaks));
     }
     Ok(())
+}
+
+// `error`, naming the tree it leaves for inspection.
+fn left(tree: &WorkingCopy, error: Error) -> Error {
+    left_if_present(error, tree.path())
 }
 
 async fn remove_copy(copy: WorkingCopy) -> Result<(), Error> {
