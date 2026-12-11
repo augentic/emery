@@ -13,7 +13,7 @@ Every skill is an invoke-and-relay wrapper: it checks for missing arguments, inv
 
 ## Previewing a skill locally
 
-Launch Cursor Agent against the working-tree plugin directory to test changes before bumping the marketplace version:
+Launch Cursor Agent against the working-tree plugin directory to test changes before bumping the plugin version:
 
 ```bash
 cursor-agent --plugin-dir plugins/emery
