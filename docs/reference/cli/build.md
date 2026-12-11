@@ -77,7 +77,7 @@ For the design behind this, see [Building and verifying a proposal](../../explan
 
 Every build and verification turn runs inside an OS kernel sandbox (`omnia-confine`) with shell access restricted to the lent tree, network egress restricted to the target adapter's declared worker grants, and tool calls capped by `CURSOR_MAX_TOOL_CALLS` (default `128`). See [Security, sandboxing, and gates](../../explanation/security-and-sandbox.md).
 
-This is the CLI command invoked by the [`/emery:build`](../../../plugins/emery/skills/build/SKILL.md) Cursor skill.
+This is the CLI command invoked by the [`/emery:build`](../../../plugins/emery/skills/build/SKILL.md) agent skill.
 
 ---
 
