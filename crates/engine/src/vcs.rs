@@ -503,9 +503,10 @@ impl BuildRepo {
     ///
     /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code `base-not-sealed` for
     ///   the project repository.
-    /// - Returns [`omnia_sdk::ErrorKind::ServerError`] for a clone; when Git would
-    ///   commit anything but the two documents, or leaves one out, naming the
-    ///   repository and each path, with nothing committed; when the first
+    /// - Returns [`omnia_sdk::ErrorKind::ServerError`] for a clone; when a document
+    ///   already stands there with other bytes than the empty pair's, or Git
+    ///   would commit anything but the two documents, or leaves one out,
+    ///   naming the repository and each path, with nothing committed; when the first
     ///   commit holds nothing; or when the capability fails.
     pub async fn init(&self) -> Result<String, Error> {
         let name = self.kept()?;
@@ -517,11 +518,26 @@ impl BuildRepo {
             return Ok(first);
         }
 
-        // the empty pair, held to be all Git would commit, then the first
-        // commit; nothing pending is a commit another run made, or a pair
-        // Git leaves out whole
+        // the empty pair, never over a document the operator left there,
+        // held to be all Git would commit, then the first commit; nothing
+        // pending is a commit another run made, or a pair Git leaves out whole
+        let documents = Pair::empty().documents()?;
+        let mut held = Vec::new();
+        for (companion, body) in &documents {
+            let path = format!("{SPECIFICATION}/{companion}");
+            if files::read_optional(&at, &path)?.is_some_and(|bytes| bytes != body.as_bytes()) {
+                held.push(format!("- `{path}` holds other bytes than the empty pair: move it out"));
+            }
+        }
+        if !held.is_empty() {
+            return Err(server_error!(
+                "the first commit of the target repository `{at}` would overwrite what stands \
+                 there, so nothing was written or committed:\n{}",
+                held.join("\n")
+            ));
+        }
         let mut expected = BTreeSet::new();
-        for (companion, body) in Pair::empty().documents()? {
+        for (companion, body) in documents {
             let path = format!("{SPECIFICATION}/{companion}");
             files::write(&at, &path, body.as_bytes())?;
             expected.insert(path);

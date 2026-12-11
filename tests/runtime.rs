@@ -634,14 +634,17 @@ async fn new_target_started() {
 // --- the specification in the repository ---
 
 // A repository Emery keeps whose first commit would not hold the empty pair
-// alone is not started: an ignore rule leaving one document out, and a file
-// standing beside the pair, each refuse the run naming the path, with no
-// commit made. Once the operator clears it, the next run starts it.
+// alone is not started: an ignore rule leaving one document out, a file
+// standing beside the pair, and a document already standing there with
+// other bytes, which is never overwritten, each refuse the run naming the
+// path, with no commit made. Once the operator clears it, the next run
+// starts it.
 #[tokio::test]
 async fn new_target_unclean() {
     for (blocker, named) in [
         ("info/exclude", "`spec/design.json` is left out"),
         ("notes.txt", "`notes.txt` stands beside the pair"),
+        ("spec/design.json", "`spec/design.json` holds other bytes than the empty pair"),
     ] {
         let roots = Roots::new();
         roots.stored(SOURCE, MOCK_SOURCE);
@@ -650,28 +653,27 @@ async fn new_target_unclean() {
         let repo = roots.repo();
         fs::create_dir_all(&repo).expect("creating the repository's directory");
         roots.git.run(&repo, &["init", "--quiet"]);
-        let path = if blocker == "notes.txt" {
-            repo.join(blocker)
-        } else {
-            repo.join(".git").join(blocker)
-        };
+        let in_tree = blocker != "info/exclude";
+        let path = if in_tree { repo.join(blocker) } else { repo.join(".git").join(blocker) };
         let held = fs::read_to_string(&path).unwrap_or_default();
+        fs::create_dir_all(path.parent().expect("a parent")).expect("creating the parent");
         fs::write(&path, format!("{held}spec/design.json\n")).expect("planting the blocker");
 
         let run =
             roots.run_idle(&["--format", "json", "specify", SOURCE, "--config"], &backends).await;
 
         let envelope = refused(&run, 3, "server_error");
-        assert_message(
-            &envelope,
-            &format!("`./{TARGET_REPO}` would not hold the empty pair alone"),
-        );
+        assert_message(&envelope, &format!("`./{TARGET_REPO}` would "));
         assert_message(&envelope, named);
+        if in_tree {
+            let left = fs::read_to_string(&path).expect("the blocker stands");
+            assert_eq!(left, "spec/design.json\n", "{blocker}: never overwritten");
+        }
         let unborn = roots.git.output(&repo, &["rev-parse", "--verify", "--quiet", "HEAD"]);
         assert!(!unborn.status.success(), "{blocker}: nothing is committed");
 
         // cleared, the next run starts the target
-        if blocker == "notes.txt" {
+        if in_tree {
             fs::remove_file(&path).expect("removing the stray file");
         } else {
             fs::write(&path, held).expect("restoring the exclude file");
