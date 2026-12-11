@@ -17,7 +17,7 @@ Unless you are fixing a small, well-defined bug, please open a GitHub issue to d
 This repository contains two main surfaces:
 
 - **Rust workspace** (`src/`, `crates/`, `examples/`, `tests/`): The `emery` CLI and runtime binary, the engine guest, the adapter contract and SDK crates, and the mock adapters.
-- **Documentation and Cursor plugin** (`docs/`, `plugins/emery/`, `.cursor-plugin/`): The mdBook documentation suite (tutorials, how-to guides, explanation, and reference) and the `/emery:*` Cursor skill wrappers.
+- **Documentation and Cursor plugin** (`docs/`, `plugins/emery/`): The mdBook documentation suite (tutorials, how-to guides, explanation, and reference) and the `/emery:*` Cursor skill wrappers.
 
 First-party source and target adapters live in the sibling [`augentic/emery-adapters`](https://github.com/augentic/emery-adapters) repository.
 
@@ -26,7 +26,7 @@ To preview `/emery:*` skill changes against a local build of the CLI:
 1. Install the local binary: `cargo install --path . --locked`
 2. Launch Cursor with the local plugin directory: `cursor-agent --plugin-dir plugins/emery`
 
-When you modify files under `plugins/emery/`, bump the version in both `.cursor-plugin/marketplace.json` (`metadata.version`) and `plugins/emery/.cursor-plugin/plugin.json` (`version`) in the same pull request.
+When you modify files under `plugins/emery/`, bump the version in `plugins/emery/.cursor-plugin/plugin.json` (`version`) in the same pull request.
 
 ## Code style
 

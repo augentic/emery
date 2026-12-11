@@ -42,7 +42,7 @@ Three surfaces version independently—never force them to share a version numbe
 
 - **Engine guest:** Imports `emery:adapter/source` and `emery:adapter/target` without defining a separate WIT package. Its published component (`emery:engine@<version>`) always matches the host binary version.
 - **Host–adapter compatibility:** Declared via exact `namespace:name@version` references and each adapter's minimum `emery-version` field, rather than matching version numbers.
-- **Cursor plugin (`plugins/emery/`):** Versions independently in `.cursor-plugin/marketplace.json` and `plugins/emery/.cursor-plugin/plugin.json`. Bump it only when files under `plugins/emery/` change.
+- **Cursor plugin (`plugins/emery/`):** Versions independently in `plugins/emery/.cursor-plugin/plugin.json`. Bump it only when files under `plugins/emery/` change.
 - **Adapter resolution:** The `emery` binary embeds the engine guest and routes the `emery` namespace to `augentic.io`, reading cached `.wasm` components from `~/.emery/adapters` and fetching missing `emery:*` releases on demand ([Adapters](reference/adapters.md)). Adapters from other namespaces are installed manually with `wkg get <reference> -o ~/.emery/adapters/`.
 
 ---
