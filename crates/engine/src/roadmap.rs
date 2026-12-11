@@ -53,7 +53,7 @@ pub use self::breakdown::Coverage;
 pub use self::destination::{
     Authorized, Challenge, DESTINATION_KEY, Destination, Reason, Standing, authorize, destination,
 };
-pub use self::projection::PROJECTION_KEY;
+pub use self::projection::{LINEAGE_MOVED, PROJECTION_KEY};
 use self::publish::Publisher;
 pub use self::publish::{Progress, Publication, Published};
 #[cfg(test)]
@@ -498,13 +498,16 @@ pub async fn trace(target: TargetRef, lineage: &str, revision: &str) -> Result<T
 /// its issue, and the record as published and as proposed, so it carries
 /// over refinements of the same proposal and is stale once another
 /// proposal is staged. Storing it drops the confirmations given for
-/// another proposal. Nothing is written to GitHub.
+/// another proposal. A confirmation already stored for the proposal staged
+/// now stands, even once its issue is published across the candidate.
+/// Nothing is written to GitHub.
 ///
 /// # Errors
 ///
 /// - Returns every error class [`trace`] raises.
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when `confirmation`
-///   confirms no replacement candidate standing now; nothing is stored.
+///   confirms no replacement candidate standing now, and none stored for
+///   the proposal staged now; nothing is stored.
 /// - Returns [`omnia_sdk::ErrorKind::Conflict`] when another run changed the
 ///   lineage's confirmations meanwhile.
 pub async fn confirm(
@@ -546,8 +549,9 @@ pub struct Request {
 /// One call, in order:
 ///
 /// 1. The proposal staged for the target is pinned as [`pin`] pins it.
-/// 2. The destination must stand authorized, or be authorized by the
-///    request's `destination_confirmation`, as [`authorize`] does. Until then nothing
+/// 2. The destination must be the one the lineage published to, if it
+///    published, and stand authorized, or be authorized by the request's
+///    `destination_confirmation`, as [`authorize`] does. Until then nothing
 ///    else happens: no model turn, no storage write, and no GitHub write.
 /// 3. The breakdown is chosen:
 ///    - with no breakdown saved for the lineage, one is drafted, as
@@ -578,6 +582,9 @@ pub struct Request {
 ///     standing than the one staged, carrying [`STALE_BREAKDOWN`];
 ///   - when the request gives feedback and no breakdown is saved, carrying
 ///     [`NOTHING_TO_REFINE`].
+/// - Returns [`omnia_sdk::ErrorKind::Conflict`] carrying [`LINEAGE_MOVED`]
+///   when the lineage published to another project or issue repository
+///   than the destination names, before anything is authorized.
 pub async fn review(request: Request) -> Result<Reviewed, Error> {
     let Request {
         target,
@@ -592,10 +599,13 @@ pub async fn review(request: Request) -> Result<Reviewed, Error> {
     let pinned = pin(target.clone()).await?;
     let name = pinned.pin.target.name.clone();
 
-    // the destination, before any model turn or write
+    // the destination, kept where the lineage published, before any model
+    // turn or write
+    let standing = self::destination(&name, &destination).await?;
+    standing.require_kept().await?;
     match &destination_confirmation {
         Some(confirmation) => authorize(&name, &destination, confirmation).await?,
-        None => self::destination(&name, &destination).await?.authorized()?,
+        None => standing.authorized()?,
     };
 
     // the breakdown: drafted, refined, or resumed as saved

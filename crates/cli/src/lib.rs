@@ -20,7 +20,8 @@ use clap::{Parser, Subcommand};
 use emery_engine::build::{BuildInput, BuildOutput, STAGED_LEAK, build};
 use emery_engine::is_retryable;
 use emery_engine::roadmap::{
-    NO_CREDENTIAL, NOTHING_TO_REFINE, Request, Reviewed, STALE_BREAKDOWN, UNCONFIRMED_CARRY, review,
+    LINEAGE_MOVED, NO_CREDENTIAL, NOTHING_TO_REFINE, Request, Reviewed, STALE_BREAKDOWN,
+    UNCONFIRMED_CARRY, review,
 };
 use emery_engine::show::{Artifact, PROPOSAL_BASE, ShowInput, ShowOutput, show};
 use emery_engine::specify::{SpecifyInput, SpecifyOutput, specify};
@@ -582,6 +583,9 @@ impl Invoked {
             }
             "secret-detected" => {
                 "the credential came from the proposal into the breakdown; remove it from the sources, run `emery specify` again, then `emery roadmap --feedback <text>`"
+            }
+            "conflict" if description.contains(LINEAGE_MOVED) => {
+                "restore `[roadmap]` to the repository and board this lineage published to, or name a new `lineage` for the new destination"
             }
             "conflict" => {
                 "another run changed this lineage's breakdown, publishing state, or confirmations; let it finish, then run `emery roadmap` again"

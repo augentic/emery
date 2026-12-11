@@ -131,7 +131,7 @@ The `[roadmap]` table names the GitHub destination [`emery roadmap`](cli/roadmap
 | `organization` | `string` | The GitHub organization that owns the Projects v2 board. |
 | `project` | `integer` | The board's number within the organization, as its URL shows it. |
 | `repository` | `string` | The issue repository, `owner/name`. Its issues are public when it is, whatever the board's visibility. |
-| `lineage` | `string` | A kebab-case name for this breakdown. Keep it stable: Emery's saved breakdowns, destination confirmation, and publishing state are kept under the target and lineage. |
+| `lineage` | `string` | A kebab-case name for this breakdown. Keep it stable: Emery's saved breakdowns, destination confirmation, and publishing state are kept under the target and lineage. A lineage that has published never moves to another repository or board; name a new one instead. |
 
 `emery roadmap` reads the `[target]` and `[roadmap]` tables of `--config [<path>]`, or of the project-root `emery.toml`. A change file lacking either table inherits the project's.
 

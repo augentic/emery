@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use emery_engine::roadmap::{
-    CARRY_KEY, CONTAINER, DESTINATION_KEY, Destination, HEAD_KEY, PROJECTION_KEY, Pin,
+    CARRY_KEY, CONTAINER, DESTINATION_KEY, Destination, HEAD_KEY, LINEAGE_MOVED, PROJECTION_KEY,
+    Pin,
 };
 use emery_engine::vcs::{PROJECT, REVISION, TargetRef};
 use omnia_sdk::bad_gateway;
@@ -2923,7 +2924,7 @@ async fn roadmap_review() {
     let digest = confirmation_after(message(&envelope), "with confirmation `").to_owned();
 
     // confirmed: drafted and published
-    let mut exchanges = vec![Exchange::resolve(&resolved)];
+    let mut exchanges = vec![Exchange::resolve(&resolved), Exchange::resolve(&resolved)];
     exchanges.extend(publishes_both(true));
     let first = reviewed(&roadmap(&provider, &["--confirm-destination", &digest], exchanges).await);
     assert_eq!(first["breakdown"], "drafted");
@@ -3099,10 +3100,16 @@ async fn roadmap_question() {
 }
 
 // An issue carried across a replacement candidate stops the call before any
-// write, naming the confirmation; `--carry` with it then publishes.
+// write, naming the confirmation; `--carry` with it then updates the issue,
+// and the same call made again resumes, writing nothing.
 #[tokio::test]
 async fn roadmap_carry() {
-    let (provider, _) = published_audit([carried_answer()]).await;
+    let mut audit = kept(audit_item(), "ITEM-003");
+    audit["title"] = json!("Notify the operator of each order export");
+    let carried = json!({
+        "items": [kept(traced_csv(), "ITEM-001"), kept(traced_json(), "ITEM-002"), audit.clone()],
+    });
+    let (provider, _) = published_audit([carried.to_string()]).await;
     stage(&provider.storage, TARGET, Some(HEAD), None, &audited_spec(NOTIFIED), PROPOSED_DESIGN)
         .await;
     let resolved = Resolved::default();
@@ -3117,14 +3124,56 @@ async fn roadmap_carry() {
     assert!(text.contains("replacement candidate `REQ-004`"), "{text}");
     assert!(envelope["hint"].as_str().is_some_and(|hint| hint.contains("--carry")), "{envelope}");
     assert_eq!(sent(&provider, "Update"), 0);
-    let digest = confirmation_after(text, "confirmed by confirmation `").to_owned();
+    let digest = confirmation_after(text, "which waits for confirmation `").to_owned();
 
+    // confirmed: the audit issue is updated across the candidate
+    let audit_body = body(&audit_item(), "ITEM-003", &["Adds `REQ-004`", "Preserves `REQ-003`"]);
+    let original = audit_item();
+    let from = (title_of(&original), audit_body.as_str());
     let mut exchanges = vec![Exchange::resolve(&resolved)];
     exchanges.extend(opening(false));
+    exchanges.push(Exchange::issue(AUDIT_ISSUE, from.0, from.1, Some(false)));
+    exchanges.extend(updates(AUDIT_ISSUE, from, (title_of(&audit), &audit_body)));
     let published = reviewed(&roadmap(&provider, &["--carry", &digest], exchanges).await);
     assert_eq!(published["breakdown"], "resumed");
-    assert_eq!(traced_issue(&published["trace"], "ITEM-003")["action"], "unchanged");
+    assert_eq!(traced_issue(&published["trace"], "ITEM-003")["action"], "update");
     assert!(provider.storage.state(&carry_key()).await.is_some(), "the carry is confirmed");
+    assert_eq!(sent(&provider, "Update"), 1);
+
+    // the same call again: the carry stands, and nothing is written
+    let before = provider.storage.snapshot().await;
+    let mut exchanges = vec![Exchange::resolve(&resolved)];
+    exchanges.extend(opening(false));
+    let repeated = reviewed(&roadmap(&provider, &["--carry", &digest], exchanges).await);
+    assert_eq!(repeated["published"], published["published"]);
+    assert_eq!(provider.storage.snapshot().await, before, "a repeat writes nothing");
+    assert_eq!(sent(&provider, "Update"), 1);
+    provider.model.assert_exhausted();
+}
+
+// A lineage that published is never moved to another destination: once its
+// repository resolves to another node, the call is refused before anything
+// is authorized, drafted, or written, pointing at a new lineage.
+#[tokio::test]
+async fn roadmap_moved() {
+    let (provider, _) = published_both(Vec::<String>::new()).await;
+    let moved = Resolved {
+        repository_id: "R_2".to_owned(),
+        ..Resolved::default()
+    };
+    let before = provider.storage.snapshot().await;
+
+    for flags in [&["--feedback", COMBINE][..], &["--confirm-destination", UNSAVED][..]] {
+        let resp = roadmap(&provider, flags, [Exchange::resolve(&moved)]).await;
+
+        let envelope = roadmap_refused(&resp, 5, "conflict");
+        assert!(message(&envelope).contains(LINEAGE_MOVED), "{envelope}");
+        assert!(
+            envelope["hint"].as_str().is_some_and(|hint| hint.contains("new `lineage`")),
+            "{envelope}"
+        );
+    }
+    assert_eq!(provider.storage.snapshot().await, before, "nothing is written");
     provider.model.assert_exhausted();
 }
 

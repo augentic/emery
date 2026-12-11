@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+use super::projection;
 use crate::github::{self, Card, Issue, Matches, Observed, Project, Repository, Visibility};
 use crate::secrets;
 
@@ -262,6 +263,26 @@ pub enum Standing {
 }
 
 impl Standing {
+    // Requires the lineage, where it published before, to have published to
+    // the destination as GitHub resolves it now, by node id.
+    //
+    // # Errors
+    //
+    // As `projection::require_destination`.
+    pub(crate) async fn require_kept(&self) -> Result<(), Error> {
+        let challenge = match self {
+            Self::Authorized(authorized) => &authorized.challenge,
+            Self::Unconfirmed { challenge, .. } => challenge,
+        };
+        projection::require_destination(
+            &challenge.target,
+            challenge.lineage(),
+            &challenge.project.id,
+            &challenge.repository.id,
+        )
+        .await
+    }
+
     /// Returns the authorized destination.
     ///
     /// # Errors

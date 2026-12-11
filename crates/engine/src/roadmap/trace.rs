@@ -81,7 +81,7 @@ impl Trace {
                         confirmation: Some(confirmation),
                         confirmed: false,
                     } => Some(format!(
-                        "{} is carried across {UNCONFIRMED_CARRY} `{record}`, confirmed by \
+                        "{} is carried across {UNCONFIRMED_CARRY} `{record}`, which waits for \
                          confirmation `{confirmation}`",
                         described(traced.item, traced.issue.as_ref())
                     )),
@@ -320,6 +320,11 @@ impl Tracer {
     // Refusals are as `roadmap::confirm` documents.
     pub async fn confirm(&mut self, confirmation: &str) -> Result<(), Error> {
         let trace = self.trace();
+        // a carry confirmed for this proposal stands once its issue is
+        // published across it, when no trace gives it any more
+        if self.confirmations.holds_for(confirmation, &trace.proposal) {
+            return Ok(());
+        }
         if !trace.gives(confirmation) {
             return Err(bad_request!(
                 "`{confirmation}` confirms no replacement candidate of proposal `{}`; trace the \
@@ -622,6 +627,10 @@ impl Confirmations {
 
     fn holds(&self, confirmation: &str) -> bool {
         self.given.contains_key(confirmation)
+    }
+
+    fn holds_for(&self, confirmation: &str, proposal: &str) -> bool {
+        self.given.get(confirmation).is_some_and(|given_for| given_for == proposal)
     }
 
     // Stores `confirmation`, given for `proposal`, beside the others given

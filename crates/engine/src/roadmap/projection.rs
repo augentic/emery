@@ -27,6 +27,9 @@ use crate::revision::ItemId;
 /// The state-store key every lineage's publishing state is kept under, as `roadmap-projection.<target>.<lineage>`.
 pub const PROJECTION_KEY: &str = "roadmap-projection";
 
+/// The phrase the refusal to publish a lineage anywhere but the destination it published to carries.
+pub const LINEAGE_MOVED: &str = "a lineage never moves to another destination";
+
 fn key(target: &str, lineage: &str) -> String {
     format!("{PROJECTION_KEY}.{target}.{lineage}")
 }
@@ -180,6 +183,26 @@ impl State {
         Ok(Some((state, stored_at)))
     }
 
+    // Requires the state to bind the project and issue repository with node
+    // ids `project` and `repository`.
+    //
+    // # Errors
+    //
+    // A `conflict` carrying `LINEAGE_MOVED` otherwise.
+    fn require_destination(&self, project: &str, repository: &str) -> Result<(), Error> {
+        if (self.project.as_str(), self.repository.as_str()) == (project, repository) {
+            return Ok(());
+        }
+        Err(conflict!(
+            "target `{}`, lineage `{}`, publishes to project `{}` and repository `{}` by node \
+             id, not to project `{project}` and repository `{repository}`; {LINEAGE_MOVED}",
+            self.target,
+            self.lineage,
+            self.project,
+            self.repository
+        ))
+    }
+
     fn binding(&self, item: ItemId) -> Option<&Binding> {
         self.items.iter().find(|binding| binding.item == item)
     }
@@ -201,6 +224,23 @@ pub struct Journal {
     state: State,
     revision: String,
     when: Precondition,
+}
+
+// Requires `target`'s `lineage`, where it published before, to have
+// published to the project and issue repository with node ids `project`
+// and `repository`. A lineage that never published may go anywhere.
+//
+// # Errors
+//
+// - A `conflict` carrying `LINEAGE_MOVED` otherwise.
+// - A server error when the state does not read.
+pub async fn require_destination(
+    target: &str, lineage: &str, project: &str, repository: &str,
+) -> Result<(), Error> {
+    match State::read(&key(target, lineage), target, lineage).await? {
+        Some((state, _)) => state.require_destination(project, repository),
+        None => Ok(()),
+    }
 }
 
 impl Journal {
@@ -235,16 +275,7 @@ impl Journal {
             });
         };
 
-        // a lineage keeps its destination
-        if (&state.project, &state.repository) != (project, repository) {
-            return Err(conflict!(
-                "target `{target}`, lineage `{lineage}`, publishes to project `{}` and \
-                 repository `{}` by node id, not to project `{project}` and repository \
-                 `{repository}`; a lineage never moves to another destination",
-                state.project,
-                state.repository
-            ));
-        }
+        state.require_destination(project, repository)?;
         Ok(Self {
             key,
             state,

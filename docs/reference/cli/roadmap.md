@@ -57,6 +57,8 @@ Before any model turn, storage write, or GitHub write, the destination must stan
 
 The confirmation authorizes where Emery writes and who can see it. It is not approval of the breakdown's content, and later calls do not ask again while the destination stands as confirmed. A confirmation of the destination as it stood earlier is refused with the confirmation of the destination as it stands now.
 
+A lineage that has published keeps its repository and board. Pointing `[roadmap]` at another one, or at one GitHub now resolves to another node, is refused with `conflict` before anything is confirmed, drafted, or written. Restore the table, or name a new `lineage` for the new destination.
+
 ### Drafting, refining, and resuming
 
 | Saved breakdown for the lineage | `--feedback` | What the call does |
@@ -80,7 +82,7 @@ After a new `emery specify` run, the saved breakdown was drafted for an earlier 
 
 ### Replacement candidates
 
-Two proposals over the same base can give a new record ID different content. When a published issue is carried across such a record, the call stops before any write with `issue-conflict`, naming the item, its issue, the record, and a confirmation. If the record's history supports keeping that issue, re-run with `--carry <confirmation>` for each; otherwise refine with `--feedback` so the item is flagged. A confirmation stands for later refinements of the same proposal.
+Two proposals over the same base can give a new record ID different content. When a published issue is carried across such a record, the call stops before any write with `issue-conflict`, naming the item, its issue, the record, and a confirmation. If the record's history supports keeping that issue, re-run with `--carry <confirmation>` for each; otherwise refine with `--feedback` so the item is flagged. A confirmation stands for later refinements of the same proposal, and passing it again, as when resuming a stopped run, changes nothing.
 
 ---
 
@@ -142,6 +144,7 @@ See [CLI output shapes](../cli-output-shapes.md#emery-roadmap).
 | `destination-unconfirmed` | `1` | The destination is not confirmed, or changed since it was. | Check the message, then re-run with `--confirm-destination <confirmation>`. |
 | `issue-conflict` | `5` | An issue to update was edited on GitHub, or an issue waits for a carry across a replacement candidate. Nothing was written. | Restore the issue as Emery last applied it, refine so the item is flagged, or pass `--carry <confirmation>`. |
 | `publish-uncertain` | `5` | A create may have landed and no single issue carries its marker, or its card is archived. | Look in the repository, closed issues included, then run the command again. Never delete Emery's state to retry. |
+| `conflict` | `5` | The lineage published to another repository or board than `[roadmap]` names; or another run changed the lineage's breakdown, publishing state, or confirmations meanwhile. | Restore `[roadmap]` or name a new `lineage`; otherwise run the command again once the other run finishes. |
 | `projection-missing` | `5` | This workspace holds no publishing state for the lineage, yet issues carry its markers. | Publish from the workspace that holds the state, or restore it here. |
 | `secret-detected` | `1` | An issue's title or body carries a credential. Nothing is sent. | Remove the credential from the sources, re-run `emery specify`, then this command. |
 | `bad_gateway` | `4` | GitHub or the model failed upstream. A stopped publication names how far each item got. | Run the command again; it resumes. |

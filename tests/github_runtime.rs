@@ -433,7 +433,7 @@ async fn adapter_and_model_boundaries_with_environment() {
 
     // the host's own credential reaches GitHub
     let script = Script::new([resolve(), create(200), membership(false)]);
-    let github = Github::from_env(script.clone()).unwrap();
+    let github = Github::from_env(script.clone());
     let result = probe(github, "disposable", "sandbox", "disposable", 1, false).await;
     assert_eq!(result["phase"], "done");
     script.assert_exhausted();
@@ -444,7 +444,7 @@ async fn adapter_and_model_boundaries_with_environment() {
         std::fs::copy(artifact, store.path().join(format!("probe_{name}@0.1.0.wasm"))).unwrap();
     }
     let script = Script::new([]);
-    let github = Github::from_env(script.clone()).unwrap();
+    let github = Github::from_env(script.clone());
     let model = ScriptedModel::answering(["checked"]);
     let run =
         run(deployment(&project, &store, true).args([r#""adapters""#]), github, model.clone())
@@ -474,10 +474,41 @@ fn blank_github_token() {
 #[ignore = "run by blank_github_token with the environment it sets"]
 async fn blank_github_token_with_environment() {
     let script = Script::new([]);
-    let github = Github::from_env(script.clone()).unwrap();
+    let github = Github::from_env(script.clone());
     let result = probe(github, "disposable", "sandbox", "disposable", 1, false).await;
     assert_eq!(result, json!({"phase": "resolve", "failure": "missing-credential"}));
     script.assert_exhausted();
+}
+
+#[test]
+fn malformed_github_token() {
+    in_child("malformed_github_token_with_environment", &[(Github::TOKEN_VAR, "emery\nsentinel")]);
+}
+
+// A `GITHUB_TOKEN` no request can carry still lets the runtime start: a
+// command that never calls GitHub runs, and a GitHub operation fails as
+// unauthenticated, sending nothing.
+#[tokio::test]
+#[ignore = "run by malformed_github_token with the environment it sets"]
+async fn malformed_github_token_with_environment() {
+    let project = scratch();
+    let store = scratch();
+    let model = ScriptedModel::default();
+    let script = Script::new([]);
+    let github = Github::from_env(script.clone());
+    let run = run(
+        deployment(&project, &store, false).args(["completions", "bash"]),
+        github,
+        model.clone(),
+    )
+    .await;
+    assert_eq!(run.status, ExitStatus::SUCCESS, "{}\n{}", run.stderr, run.logs);
+
+    let github = Github::from_env(script.clone());
+    let result = probe(github, "disposable", "sandbox", "disposable", 1, false).await;
+    assert_eq!(result, json!({"phase": "resolve", "failure": "unauthenticated"}));
+    script.assert_exhausted();
+    model.assert_exhausted();
 }
 
 #[tokio::test]

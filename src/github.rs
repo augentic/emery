@@ -177,7 +177,7 @@ pub trait Transport: Send + Sync {
 /// operation it serves fails with [`Failure::MissingCredential`].
 #[derive(Clone)]
 pub struct Github {
-    authorization: Option<HeaderValue>,
+    credential: Credential,
     transport: Arc<dyn Transport>,
 }
 
@@ -185,7 +185,33 @@ impl Connect for Github {
     type ConnectOptions = NoOptions;
 
     fn connect_with(_: NoOptions) -> impl Future<Output = Result<Self>> {
-        ready(Self::from_env(Https::default()))
+        ready(Ok(Self::from_env(Https::default())))
+    }
+}
+
+// What the client sends GitHub as its credential.
+#[derive(Clone)]
+enum Credential {
+    Missing,
+    // A token that is no header value, so no request can carry it.
+    Malformed,
+    Bearer(HeaderValue),
+}
+
+impl Credential {
+    // `token` as a bearer credential, or `None` when it is no header value.
+    fn bearer(token: &str) -> Option<Self> {
+        let mut authorization = HeaderValue::from_str(&format!("Bearer {token}")).ok()?;
+        authorization.set_sensitive(true);
+        Some(Self::Bearer(authorization))
+    }
+
+    fn authorization(&self) -> ResultValue<HeaderValue> {
+        match self {
+            Self::Missing => Err(Failure::MissingCredential),
+            Self::Malformed => Err(Failure::Unauthenticated),
+            Self::Bearer(authorization) => Ok(authorization.clone()),
+        }
     }
 }
 
@@ -202,32 +228,35 @@ impl Github {
     ///
     /// Returns an error if a supplied token is empty or not a valid header value.
     pub fn new(transport: impl Transport + 'static, token: Option<&str>) -> Result<Self> {
-        let authorization = if let Some(token) = token {
-            let token = token.trim();
-            omnia::anyhow::ensure!(!token.is_empty(), "empty GitHub credential");
-            let mut authorization = HeaderValue::from_str(&format!("Bearer {token}"))
-                .map_err(|_header| omnia::anyhow::anyhow!("invalid GitHub credential"))?;
-            authorization.set_sensitive(true);
-            Some(authorization)
-        } else {
-            None
+        let credential = match token.map(str::trim) {
+            None => Credential::Missing,
+            Some("") => omnia::anyhow::bail!("empty GitHub credential"),
+            Some(token) => Credential::bearer(token)
+                .ok_or_else(|| omnia::anyhow::anyhow!("invalid GitHub credential"))?,
         };
         Ok(Self {
-            authorization,
+            credential,
             transport: Arc::new(transport),
         })
     }
 
     /// Constructs the client with the given native transport and the token in [`Github::TOKEN_VAR`], if set.
     ///
-    /// An unset or blank variable leaves the client without a credential.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the token is not a valid header value.
-    pub fn from_env(transport: impl Transport + 'static) -> Result<Self> {
-        let token = std::env::var(Self::TOKEN_VAR).ok().filter(|token| !token.trim().is_empty());
-        Self::new(transport, token.as_deref())
+    /// An unset or blank variable leaves the client without a credential, so
+    /// every operation fails with [`Failure::MissingCredential`]. A token that
+    /// is not a valid header value fails every operation with
+    /// [`Failure::Unauthenticated`] instead. Neither stops the runtime, so a
+    /// command that never calls GitHub is unaffected.
+    pub fn from_env(transport: impl Transport + 'static) -> Self {
+        let token = std::env::var(Self::TOKEN_VAR).ok();
+        let credential = match token.as_deref().map(str::trim) {
+            None | Some("") => Credential::Missing,
+            Some(token) => Credential::bearer(token).unwrap_or(Credential::Malformed),
+        };
+        Self {
+            credential,
+            transport: Arc::new(transport),
+        }
     }
 
     /// Constructs a client using only the fixed GitHub.com API endpoint.
@@ -353,7 +382,7 @@ impl Github {
     async fn query<T: serde::de::DeserializeOwned>(
         &self, query: &str, variables: Value,
     ) -> ResultValue<T> {
-        let authorization = self.authorization.clone().ok_or(Failure::MissingCredential)?;
+        let authorization = self.credential.authorization()?;
         let (status, response) = self
             .transport
             .send(authorization, json!({"query": query, "variables": variables}))
