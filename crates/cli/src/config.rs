@@ -6,6 +6,7 @@ use std::str::FromStr as _;
 
 use anyhow::Context;
 use emery_engine::build::BuildInput;
+use emery_engine::roadmap::Destination;
 use emery_engine::show::{Artifact, ShowInput};
 use emery_engine::specify::{Scope, SourceConfig, SourceContent, SourceRepository};
 use emery_engine::vcs::TargetRef;
@@ -14,6 +15,9 @@ use omnia_sdk::{Error, bad_request};
 
 // The config file a run naming no adapters looks for at the project root.
 pub const CONFIG_FILE: &str = "emery.toml";
+
+// The phrase the refusal of a roadmap run naming no destination carries.
+pub const NO_ROADMAP: &str = "no `[roadmap]` table names the GitHub destination";
 
 // Positional adapters, `--description` values, and an optional `--config` path.
 //
@@ -119,6 +123,20 @@ pub fn show(artifact: Artifact, config: Option<&Path>) -> Result<ShowInput, Erro
     Ok(ShowInput::new(artifact, target))
 }
 
+// Resolves the target and its GitHub destination from the `[target]` and
+// `[roadmap]` tables of `config` (or the discovered project-root file),
+// the target selected as for proposal review. A change file inherits each
+// table it lacks from the project's file.
+pub fn roadmap(config: Option<&Path>) -> Result<(TargetRef, Destination), Error> {
+    let file = ConfigFile::for_roadmap(config)?;
+    let (target, destination) = file.map_or((None, None), |file| (file.target, file.roadmap));
+    let target = target
+        .ok_or_else(|| build_target_required("no `[target]` table names the target to review"))?;
+    let destination =
+        destination.ok_or_else(|| bad_request!("{NO_ROADMAP} to publish the breakdown to"))?;
+    Ok((target.into_ref(), destination))
+}
+
 fn build_target_required(description: impl Into<String>) -> Error {
     Error::bad_request("build-target-required", description)
 }
@@ -182,6 +200,8 @@ struct ConfigFile {
     path: PathBuf,
     source: Vec<SourceEntry>,
     target: Option<TargetEntry>,
+    // Every key is required: none is inferred from a remote or a name.
+    roadmap: Option<Destination>,
 }
 
 impl ConfigFile {
@@ -194,6 +214,19 @@ impl ConfigFile {
             && change.path != Path::new(CONFIG_FILE)
         {
             change.target = Self::load(None)?.and_then(|project| project.target);
+        }
+        Ok(file)
+    }
+
+    // As `for_proposal`, where a change file naming no `[roadmap]` also
+    // inherits the project's.
+    fn for_roadmap(config: Option<&Path>) -> Result<Option<Self>, Error> {
+        let mut file = Self::for_proposal(config)?;
+        if let Some(change) = &mut file
+            && change.roadmap.is_none()
+            && change.path != Path::new(CONFIG_FILE)
+        {
+            change.roadmap = Self::load(None)?.and_then(|project| project.roadmap);
         }
         Ok(file)
     }

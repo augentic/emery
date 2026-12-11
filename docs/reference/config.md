@@ -1,6 +1,6 @@
 # Configuration (`emery.toml`)
 
-This page is the complete reference for the `emery.toml` configuration file, including all `[[source]]` and `[target]` fields, discovery rules, and how CLI flags layer over configuration entries. It is for developers and operators configuring Emery projects or change files.
+This page is the complete reference for the `emery.toml` configuration file, including all `[[source]]`, `[target]`, and `[roadmap]` fields, discovery rules, and how CLI flags layer over configuration entries. It is for developers and operators configuring Emery projects or change files.
 
 ## Contents
 
@@ -13,6 +13,7 @@ This page is the complete reference for the `emery.toml` configuration file, inc
   - [Authority rank defaults](#authority-rank-defaults)
 - [The `[target]` table](#the-target-table)
   - [Target repository modes](#target-repository-modes)
+- [The `[roadmap]` table](#the-roadmap-table)
 - [Validation and error conditions](#validation-and-error-conditions)
 - [Complete example](#complete-example)
 - [See also](#see-also)
@@ -121,6 +122,31 @@ See [Revision lifecycle](../explanation/revision-lifecycle.md#target-repository-
 
 ---
 
+## The `[roadmap]` table
+
+The `[roadmap]` table names the GitHub destination [`emery roadmap`](cli/roadmap.md) publishes a target's work breakdown to. No other command reads it. Every key is required; none is inferred from a remote, a checkout path, or the target's name.
+
+| Key | Type | Description |
+| --- | --- | --- |
+| `organization` | `string` | The GitHub organization that owns the Projects v2 board. |
+| `project` | `integer` | The board's number within the organization, as its URL shows it. |
+| `repository` | `string` | The issue repository, `owner/name`. Its issues are public when it is, whatever the board's visibility. |
+| `lineage` | `string` | A kebab-case name for this breakdown. Keep it stable: Emery's saved breakdowns, destination confirmation, and publishing state are kept under the target and lineage. A lineage that has published never moves to another repository or board; name a new one instead. |
+
+`emery roadmap` reads the `[target]` and `[roadmap]` tables of `--config [<path>]`, or of the project-root `emery.toml`. A change file lacking either table inherits the project's.
+
+The GitHub token is never configured here. The runtime reads it from the `GITHUB_TOKEN` environment variable, and no guest or adapter sees it.
+
+```toml
+[roadmap]
+organization = "acme"
+project = 7
+repository = "acme/orders-roadmap"
+lineage = "orders"
+```
+
+---
+
 ## Validation and error conditions
 
 Emery parses the entire configuration file strictly (`#[serde(deny_unknown_fields)]`) before loading any adapters:
@@ -136,7 +162,9 @@ Emery parses the entire configuration file strictly (`#[serde(deny_unknown_field
 | `repository` set without `revision`, `revision` set without `repository`, or `repository` combined with `description` | `bad_request` | `1` |
 | Two different versions of the same adapter package in one run, or one package pinned to two different `digest` values | `bad_request` | `1` |
 | `[target] name` is not kebab-case | `bad_request` | `1` |
-| No `[target]` table in the file read or the project-root `emery.toml`, for `specify` or `show`; no target adapter for `build` | `build-target-required` | `1` |
+| No `[roadmap]` table in the file read or the project-root `emery.toml`, for `roadmap` | `bad_request` | `1` |
+| `[roadmap] lineage` is not kebab-case, `organization` is not a GitHub login, `project` is not a positive number, or `repository` is not `owner/name` | `bad_request` | `1` |
+| No `[target]` table in the file read or the project-root `emery.toml`, for `specify`, `show`, or `roadmap`; no target adapter for `build` | `build-target-required` | `1` |
 
 ---
 
@@ -184,6 +212,13 @@ digest = "sha256:000000000000000000000000000000000000000000000000000000000000000
 name = "orders-service"
 adapter = "emery:omnia@0.39.0"
 repository = "."
+
+# Where `emery roadmap` publishes the target's work breakdown.
+[roadmap]
+organization = "acme"
+project = 7
+repository = "acme/orders-roadmap"
+lineage = "orders"
 ```
 
 ---
@@ -192,4 +227,5 @@ repository = "."
 
 - [`emery specify`](cli/specify.md) — proposing a target's next specification and design.
 - [`emery build`](cli/build.md) — building a sealed revision through the `[target]` adapter.
+- [`emery roadmap`](cli/roadmap.md) — publishing a proposal's work breakdown to the `[roadmap]` destination.
 - [Adapters](adapters.md) — package reference syntax and `~/.emery/adapters` store layout.

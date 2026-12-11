@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+use super::projection;
 use crate::github::{self, Card, Issue, Matches, Observed, Project, Repository, Visibility};
 use crate::secrets;
 
@@ -220,7 +221,8 @@ impl Challenge {
     }
 
     // The refusal of a write to this destination, which stands unconfirmed
-    // for the reason `why`.
+    // for the reason `why`. It names the digest that confirms the
+    // destination as it stands now.
     fn refusal(&self, why: impl Display) -> Error {
         let (target, lineage) = (&self.target, self.lineage());
         let public = if self.public_issues { "; its issues are public" } else { "" };
@@ -229,12 +231,13 @@ impl Challenge {
             format!(
                 "the GitHub destination of target `{target}`, lineage `{lineage}`, is not \
                  authorized: {why}. Confirm repository `{}` ({}) and project `{}` #{} ({}){public} \
-                 before Emery writes to them",
+                 before Emery writes to them, with confirmation `{}`",
                 self.repository.name,
                 self.repository.visibility,
                 self.project.organization,
                 self.project.number,
                 self.project.visibility,
+                self.confirmation,
             ),
         )
     }
@@ -260,6 +263,26 @@ pub enum Standing {
 }
 
 impl Standing {
+    // Requires the lineage, where it published before, to have published to
+    // the destination as GitHub resolves it now, by node id.
+    //
+    // # Errors
+    //
+    // As `projection::require_destination`.
+    pub(crate) async fn require_kept(&self) -> Result<(), Error> {
+        let challenge = match self {
+            Self::Authorized(authorized) => &authorized.challenge,
+            Self::Unconfirmed { challenge, .. } => challenge,
+        };
+        projection::require_destination(
+            &challenge.target,
+            challenge.lineage(),
+            &challenge.project.id,
+            &challenge.repository.id,
+        )
+        .await
+    }
+
     /// Returns the authorized destination.
     ///
     /// # Errors

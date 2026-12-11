@@ -24,7 +24,7 @@ async fn run() -> Response {
                 .any(|(name, value)| name == "EMERY_PROBE_ENV" && value == "emery-env-sentinel")
         );
         assert!(env.iter().all(|(name, value)| {
-            !name.starts_with("GITHUB_PROBE_") && !value.contains("emery-probe-sentinel")
+            !name.starts_with("GITHUB_") && !value.contains("emery-probe-sentinel")
         }));
         adapter_boundaries().await
     } else {

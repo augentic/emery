@@ -26,6 +26,9 @@
 //! - [`trace`] reports which published issues a saved revision affects and
 //!   why, without writing, and [`confirm`] stores the operator's
 //!   confirmation to carry an issue across a reused record id.
+//! - [`review`] is the one operation an operator's client calls: it
+//!   composes the steps above into drafting, refining, or resuming a
+//!   lineage's breakdown and publishing it.
 //!
 //! Neither [`pin`] nor [`Pin::recheck`] writes storage. Nothing here writes
 //! a branch, the staged proposal, or `spec/`.
@@ -50,7 +53,7 @@ pub use self::breakdown::Coverage;
 pub use self::destination::{
     Authorized, Challenge, DESTINATION_KEY, Destination, Reason, Standing, authorize, destination,
 };
-pub use self::projection::PROJECTION_KEY;
+pub use self::projection::{LINEAGE_MOVED, PROJECTION_KEY};
 use self::publish::Publisher;
 pub use self::publish::{Progress, Publication, Published};
 #[cfg(test)]
@@ -62,7 +65,7 @@ use self::saved::{Head, Stored};
 use self::trace::Tracer;
 pub use self::trace::{Action, CARRY_KEY, Finding, Holder, Trace, Traced};
 use crate::brief::Brief as _;
-pub use crate::github::Issue;
+pub use crate::github::{Issue, NO_CREDENTIAL};
 use crate::pair::{Changes, Design, Pair, Spec, Summary};
 use crate::store::{Binding, Eligible};
 use crate::vcs::TargetRef;
@@ -420,8 +423,8 @@ pub async fn refine(
 ///     its markers, or more issues match them than one search reads;
 ///   - with code `issue-conflict`, when an issue to update, or whose
 ///     update may have landed, no longer stands as Emery last applied it,
-///     or an issue waits for [`confirm`]; found before any write, nothing
-///     is written;
+///     or an issue waits for [`confirm`], named with its confirmation and
+///     [`UNCONFIRMED_CARRY`]; found before any write, nothing is written;
 ///   - when `revision` is not the lineage's head, the lineage publishes to
 ///     another project or repository, or another run changed the publishing
 ///     state.
@@ -495,13 +498,16 @@ pub async fn trace(target: TargetRef, lineage: &str, revision: &str) -> Result<T
 /// its issue, and the record as published and as proposed, so it carries
 /// over refinements of the same proposal and is stale once another
 /// proposal is staged. Storing it drops the confirmations given for
-/// another proposal. Nothing is written to GitHub.
+/// another proposal. A confirmation already stored for the proposal staged
+/// now stands, even once its issue is published across the candidate.
+/// Nothing is written to GitHub.
 ///
 /// # Errors
 ///
 /// - Returns every error class [`trace`] raises.
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when `confirmation`
-///   confirms no replacement candidate standing now; nothing is stored.
+///   confirms no replacement candidate standing now, and none stored for
+///   the proposal staged now; nothing is stored.
 /// - Returns [`omnia_sdk::ErrorKind::Conflict`] when another run changed the
 ///   lineage's confirmations meanwhile.
 pub async fn confirm(
@@ -510,6 +516,198 @@ pub async fn confirm(
     let mut tracer = Tracer::open(target, lineage, revision).await?;
     tracer.confirm(confirmation).await?;
     Ok(tracer.trace())
+}
+
+/// The phrase a `proposal-stale` refusal carries when a saved breakdown was drafted for an earlier proposal.
+///
+/// Refining the breakdown carries its items to the proposal staged now.
+pub const STALE_BREAKDOWN: &str = "refine it with feedback to carry its items to proposal";
+
+/// The phrase an `issue-conflict` refusal carries for an issue waiting on a carry across a replacement candidate.
+pub const UNCONFIRMED_CARRY: &str = "replacement candidate";
+
+/// The phrase a [`review`] refusal carries when it is given feedback and no breakdown is saved to refine.
+pub const NOTHING_TO_REFINE: &str = "no breakdown is saved to refine with feedback";
+
+/// What an operator asks of [`review`]: the target, its destination, and what this call adds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    /// The target whose staged proposal is reviewed.
+    pub target: TargetRef,
+    /// The GitHub destination, which names the roadmap lineage.
+    pub destination: Destination,
+    /// The operator's feedback to refine the lineage's saved breakdown with.
+    pub feedback: Option<String>,
+    /// The operator's confirmation of the destination, as [`Challenge::confirmation`] gives it.
+    pub destination_confirmation: Option<String>,
+    /// The operator's confirmations of carries across replacement candidates, as [`Finding::Replacement`] gives them.
+    pub carries: Vec<String>,
+}
+
+/// Drafts, refines, or resumes the roadmap breakdown of `target`'s staged proposal and publishes it to the destination.
+///
+/// One call, in order:
+///
+/// 1. The proposal staged for the target is pinned as [`pin`] pins it.
+/// 2. The destination must be the one the lineage published to, if it
+///    published, and stand authorized, or be authorized by the request's
+///    `destination_confirmation`, as [`authorize`] does. Until then nothing
+///    else happens: no model turn, no storage write, and no GitHub write.
+/// 3. The breakdown is chosen:
+///    - with no breakdown saved for the lineage, one is drafted, as
+///      [`draft`] does;
+///    - with `feedback`, the saved breakdown is refined, as [`refine`]
+///      does; a question in place of a revision ends the call;
+///    - otherwise the saved breakdown is published again as it stands,
+///      with no model turn.
+/// 4. Each of `carries` is confirmed, as [`confirm`] does.
+/// 5. The revision is traced, as [`trace`] does, and published, as
+///    [`publish`] does.
+///
+/// Confirming the destination authorizes where Emery writes and who can
+/// see it, never the breakdown's content. Nothing here builds, approves a
+/// specification, or moves a branch. One writer per target is assumed: a
+/// concurrent `review` or `specify` of the same target is not made safe.
+///
+/// # Errors
+///
+/// - Returns every error class [`pin`], [`destination`], [`authorize`],
+///   [`draft`], [`refine`], [`confirm`], [`trace`], and [`publish`] raise.
+/// - Returns [`omnia_sdk::ErrorKind::BadRequest`]:
+///   - with code `destination-unconfirmed`, when the destination stands
+///     unconfirmed and the request gives no confirmation, naming the
+///     confirmation that would authorize it as it stands now;
+///   - with code `proposal-stale`, when the request gives no feedback and
+///     the saved breakdown was drafted for another proposal or target
+///     standing than the one staged, carrying [`STALE_BREAKDOWN`];
+///   - when the request gives feedback and no breakdown is saved, carrying
+///     [`NOTHING_TO_REFINE`].
+/// - Returns [`omnia_sdk::ErrorKind::Conflict`] carrying [`LINEAGE_MOVED`]
+///   when the lineage published to another project or issue repository
+///   than the destination names, before anything is authorized.
+pub async fn review(request: Request) -> Result<Reviewed, Error> {
+    let Request {
+        target,
+        destination,
+        feedback,
+        destination_confirmation,
+        carries,
+    } = request;
+    let lineage = destination.lineage.as_str();
+
+    // the proposal, before GitHub is asked anything
+    let pinned = pin(target.clone()).await?;
+    let name = pinned.pin.target.name.clone();
+
+    // the destination, kept where the lineage published, before any model
+    // turn or write
+    let standing = self::destination(&name, &destination).await?;
+    standing.require_kept().await?;
+    match &destination_confirmation {
+        Some(confirmation) => authorize(&name, &destination, confirmation).await?,
+        None => standing.authorized()?,
+    };
+
+    // the breakdown: drafted, refined, or resumed as saved
+    let head = Head::read(&name, lineage).await?;
+    let (step, revision) = match (head.standing(), feedback) {
+        (None, None) => (BreakdownStep::Drafted, draft(target.clone(), lineage).await?.revision),
+        (None, Some(_)) => {
+            return Err(bad_request!(
+                "{NOTHING_TO_REFINE} for target `{name}`, lineage `{lineage}`; review it without \
+                 feedback to draft one"
+            ));
+        }
+        (Some(stored), Some(feedback)) => {
+            match refine(target.clone(), lineage, &stored.id, &feedback).await? {
+                Refined::Saved(saved) => (BreakdownStep::Refined, saved.revision),
+                Refined::Asked { revision, question } => {
+                    return Ok(Reviewed::Asked { revision, question });
+                }
+            }
+        }
+        (Some(stored), None) => {
+            stored.drafted_for(&pinned)?;
+            (BreakdownStep::Resumed, stored.id.clone())
+        }
+    };
+
+    // the operator's carries, then the trace the publication answers
+    for carry in &carries {
+        confirm(target.clone(), lineage, &revision, carry).await?;
+    }
+    let trace = trace(target.clone(), lineage, &revision).await?;
+    let published = publish(target, &revision, &destination).await?;
+    Ok(Reviewed::Published(Box::new(Review {
+        breakdown: step,
+        trace,
+        published,
+    })))
+}
+
+/// The outcome of a [`review`]: a published breakdown, or a question for the operator.
+///
+/// Serialises with `outcome` naming the variant: `published` with the
+/// fields of [`Review`], or `asked` with the `revision` that still stands
+/// and the [`Question`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case", tag = "outcome")]
+pub enum Reviewed {
+    /// The breakdown, published.
+    Published(Box<Review>),
+    /// A question in place of a refined revision; nothing was saved or published.
+    Asked {
+        /// The revision that still stands as the lineage's head.
+        revision: String,
+        /// The question in place of a revision.
+        question: Question,
+    },
+}
+
+/// A breakdown [`review`] published: how the revision was reached, what it affects, and where each item's issue stands.
+///
+/// Serialises as `breakdown` (`drafted`, `refined`, or `resumed`), the
+/// [`Trace`] taken before publishing, as `trace`, and the [`Published`]
+/// outcome, as `published`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Review {
+    breakdown: BreakdownStep,
+    trace: Trace,
+    published: Published,
+}
+
+impl Review {
+    /// Returns how the published revision was reached.
+    #[must_use]
+    pub const fn breakdown(&self) -> BreakdownStep {
+        self.breakdown
+    }
+
+    /// Returns the trace of the published issues, taken before publishing.
+    #[must_use]
+    pub const fn trace(&self) -> &Trace {
+        &self.trace
+    }
+
+    /// Returns where each item's issue stands.
+    #[must_use]
+    pub const fn published(&self) -> &Published {
+        &self.published
+    }
+}
+
+/// How [`review`] reached the breakdown revision it published.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, strum::Display)]
+#[serde(rename_all = "kebab-case")]
+#[strum(serialize_all = "kebab-case")]
+pub enum BreakdownStep {
+    /// No breakdown was saved for the lineage, so one was drafted.
+    Drafted,
+    /// The saved breakdown was refined from the operator's feedback.
+    Refined,
+    /// The saved breakdown was published again as it stands, with no model turn.
+    Resumed,
 }
 
 /// The outcome of a [`refine`]: a saved revision, or a question for the operator.

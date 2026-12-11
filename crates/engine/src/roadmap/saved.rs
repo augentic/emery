@@ -21,8 +21,8 @@ use omnia_sdk::{Error, bad_request, blobstore, conflict, keyvalue, not_found, se
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use super::Pinned;
 use super::breakdown::{Breakdown, VERSION};
+use super::{Pinned, STALE_BREAKDOWN};
 
 /// The state-store key every lineage's head is kept under, as `roadmap.<target>.<lineage>`.
 pub const HEAD_KEY: &str = "roadmap";
@@ -134,7 +134,7 @@ impl Stored {
             "proposal-stale",
             format!(
                 "breakdown revision `{}` was drafted for proposal `{}`, which is no longer staged \
-                 for target `{}` as it was: draft a breakdown of proposal `{}`",
+                 for target `{}` as it was: {STALE_BREAKDOWN} `{}`",
                 self.id, drafted.proposal, pinned.pin.target.name, pinned.pin.proposal,
             ),
         ))

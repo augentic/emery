@@ -59,6 +59,7 @@ The Emery engine and every source or target adapter are compiled to `wasm32-wasi
 
 - **No ambient host access:** Guests cannot spawn processes, open network sockets, or read environment variables unless explicitly provided through typed WIT interfaces.
 - **Host-mediated Git (`omnia:vcs`):** Guests never hold Git credentials, host filesystem paths, or `git` subprocesses. The engine passes deployment-local relative paths (such as `.`, `.emery/vcs/repos/<name>`, or `.emery/vcs/worktrees/<target>.<n>`) to the `omnia:vcs` host capability, which resolves them against the project mount and invokes `git` on the host.
+- **Host-mediated GitHub (`emery:github`):** Only the engine guest imports the GitHub interface; adapters and the model cannot. The native host reads the token from `GITHUB_TOKEN` and attaches it to each request, so no guest's environment, `emery.toml`, or output holds it. The engine writes to GitHub only through a destination the operator confirmed (see [`emery roadmap`](../reference/cli/roadmap.md#confirming-the-destination)), and screens each issue's title and body for credentials before it is sent.
 
 ---
 

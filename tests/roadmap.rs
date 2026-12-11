@@ -1,4 +1,4 @@
-//! Verifies the roadmap review's pin, recheck, saved and refined breakdown, GitHub destination gate, publication, and trace of affected issues through the engine guest driver.
+//! Verifies the roadmap review through the shipped `emery roadmap` command, and its pin, recheck, saved and refined breakdown, GitHub destination gate, publication, and trace of affected issues through the engine guest driver.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use emery_engine::roadmap::{
-    CARRY_KEY, CONTAINER, DESTINATION_KEY, Destination, HEAD_KEY, PROJECTION_KEY, Pin,
+    CARRY_KEY, CONTAINER, DESTINATION_KEY, Destination, HEAD_KEY, LINEAGE_MOVED, PROJECTION_KEY,
+    Pin,
 };
 use emery_engine::vcs::{PROJECT, REVISION, TargetRef};
 use omnia_sdk::bad_gateway;
@@ -2817,4 +2818,384 @@ async fn trace_replaced_withdrawal() {
     assert_eq!(traced_issue(&trace, "ITEM-003")["action"], "confirm");
     assert_eq!(findings(&trace, "ITEM-003"), ["replacement REQ-004"]);
     provider.model.assert_exhausted();
+}
+
+// --- the `emery roadmap` command ---
+
+// The project's target beside the scripted destination, under `LINEAGE`.
+const ROADMAP_CONFIG: &str = r#"[target]
+adapter = "acme:builder@2.1.0"
+repository = "."
+
+[roadmap]
+organization = "disposable"
+project = 1
+repository = "disposable/sandbox"
+lineage = "review"
+"#;
+
+// Runs `emery --format json roadmap --config roadmap.toml` with `flags`
+// over exactly `exchanges`, holding it to send those requests alone and to
+// write no commit, branch, `spec/`, or working copy.
+async fn roadmap(
+    provider: &Provider, flags: &[&str], exchanges: impl IntoIterator<Item = Exchange>,
+) -> Response {
+    roadmap_as(provider, "json", flags, exchanges).await
+}
+
+async fn roadmap_as(
+    provider: &Provider, format: &str, flags: &[&str],
+    exchanges: impl IntoIterator<Item = Exchange>,
+) -> Response {
+    let config = provider.write_project("roadmap.toml", ROADMAP_CONFIG);
+    let exchanges: Vec<Exchange> = exchanges.into_iter().collect();
+    let expected: Vec<String> =
+        exchanges.iter().map(|exchange| exchange.operation.clone()).collect();
+    let sent_before = provider.github.sent().len();
+    provider.github.expect(exchanges);
+    let mut argv = vec!["emery", "--format", format, "roadmap", "--config", config.as_str()];
+    argv.extend(flags);
+
+    let resp = cli(provider, &argv).await;
+
+    provider.github.assert_exhausted();
+    assert_eq!(provider.github.sent()[sent_before..], expected, "the GitHub requests sent");
+    let writes: Vec<String> = provider
+        .vcs
+        .calls()
+        .into_iter()
+        .filter(|call| WRITES.iter().any(|write| call.starts_with(write)))
+        .collect();
+    assert!(writes.is_empty(), "the review writes no repository: {writes:?}");
+    assert!(provider.files.writes().is_empty(), "no `spec/` write");
+    assert!(provider.files.worktree_writes().is_empty(), "no working-copy write");
+    resp
+}
+
+// The envelope of a refused `emery roadmap`, with its exit code and code.
+fn roadmap_refused(resp: &Response, exit: u8, code: &str) -> Value {
+    assert_eq!(resp.exit, exit, "{code}: {}", String::from_utf8_lossy(&resp.stderr));
+    assert!(resp.stdout.is_empty(), "{code}: a refusal writes nothing to stdout");
+    let envelope: Value =
+        serde_json::from_slice(envelope_bytes(&resp.stderr)).expect("one JSON envelope");
+    assert_eq!(envelope["error"], code, "{envelope}");
+    envelope
+}
+
+fn message(envelope: &Value) -> &str {
+    envelope["message"].as_str().expect("a message")
+}
+
+// The 64-digit confirmation that follows `after` in `text`.
+fn confirmation_after<'a>(text: &'a str, after: &str) -> &'a str {
+    let at = text.find(after).unwrap_or_else(|| panic!("`{after}` in `{text}`")) + after.len();
+    &text[at..at + 64]
+}
+
+// The published outcome of an `emery roadmap` call that succeeded.
+fn reviewed(resp: &Response) -> Value {
+    let reviewed = ok_json(resp);
+    assert_eq!(reviewed["outcome"], "published", "{reviewed}");
+    reviewed
+}
+
+// The operator's whole loop through the shipped command: the first call is
+// refused until the destination is confirmed, with no write, model turn,
+// or storage change; confirming drafts and publishes; feedback refines and
+// updates the same issue with no new confirmation; and a bare call resumes
+// with no model turn, writing nothing on a clean repeat.
+#[tokio::test]
+async fn roadmap_review() {
+    let provider = holding_answering([breakdown_answer(), merge_answer()]);
+    stage_order_export(&provider).await;
+    let resolved = Resolved::default();
+
+    // the destination challenge, before anything else
+    let before = provider.storage.snapshot().await;
+    let resp = roadmap(&provider, &[], [Exchange::resolve(&resolved)]).await;
+    let envelope = roadmap_refused(&resp, 1, "destination-unconfirmed");
+    assert_eq!(provider.storage.snapshot().await, before, "the challenge writes nothing");
+    assert!(provider.model.seen().is_empty(), "the challenge takes no model turn");
+    assert!(message(&envelope).contains("its issues are public"), "{envelope}");
+    assert!(
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("--confirm-destination")),
+        "{envelope}"
+    );
+    let digest = confirmation_after(message(&envelope), "with confirmation `").to_owned();
+
+    // confirmed: drafted and published
+    let mut exchanges = vec![Exchange::resolve(&resolved), Exchange::resolve(&resolved)];
+    exchanges.extend(publishes_both(true));
+    let first = reviewed(&roadmap(&provider, &["--confirm-destination", &digest], exchanges).await);
+    assert_eq!(first["breakdown"], "drafted");
+    let published = &first["published"];
+    assert_eq!(published["project"], "https://github.com/orgs/disposable/projects/1");
+    assert_eq!(progress(published), ["ITEM-001 published", "ITEM-002 published"]);
+    assert_eq!(published["items"][1]["issue"]["url"], issue_url(JSON_ISSUE));
+    assert!(provider.storage.state(&destination_key()).await.is_some(), "the confirmation stands");
+
+    // refined: the JSON issue keeps its URL, and nothing asks to confirm again
+    let combined = combined_item("ITEM-002");
+    let (json, joined) =
+        ((json_title(), json_body()), (title_of(&combined), combined_body(&combined)));
+    let mut exchanges = vec![Exchange::resolve(&resolved)];
+    exchanges.extend(opening(false));
+    exchanges.push(Exchange::issue(JSON_ISSUE, &json.0, &json.1, Some(false)));
+    exchanges.extend(updates(JSON_ISSUE, (&json.0, &json.1), (joined.0, &joined.1)));
+    let refined = reviewed(&roadmap(&provider, &["--feedback", COMBINE], exchanges).await);
+    assert_eq!(refined["breakdown"], "refined");
+    assert_eq!(progress(&refined["published"]), ["ITEM-002 published"]);
+    assert_eq!(refined["published"]["items"][0]["issue"]["url"], issue_url(JSON_ISSUE));
+    assert_eq!(refined["published"]["flagged"], json!(["ITEM-001"]));
+    let affected = actions(&refined["trace"]);
+    assert_eq!(
+        affected,
+        [
+            format!("ITEM-001 {} report-only", issue_url(CSV_ISSUE)),
+            format!("ITEM-002 {} update", issue_url(JSON_ISSUE)),
+        ]
+    );
+    provider.model.assert_exhausted();
+
+    // resumed: no model turn, and a clean repeat writes nothing
+    let before = provider.storage.snapshot().await;
+    let mut exchanges = vec![Exchange::resolve(&resolved)];
+    exchanges.extend(opening(false));
+    let resumed = reviewed(&roadmap(&provider, &[], exchanges).await);
+    assert_eq!(resumed["breakdown"], "resumed");
+    assert_eq!(resumed["published"], refined["published"]);
+    assert_eq!(provider.storage.snapshot().await, before, "a clean repeat writes nothing");
+    assert_eq!((sent(&provider, "Create"), sent(&provider, "Update")), (2, 1));
+}
+
+// The text output names the board, each item's issue, the flagged item,
+// and the issues the revision affects.
+#[tokio::test]
+async fn roadmap_text() {
+    let (provider, _) = published_both([merge_answer()]).await;
+    let combined = combined_item("ITEM-002");
+    let (json, joined) =
+        ((json_title(), json_body()), (title_of(&combined), combined_body(&combined)));
+    let mut exchanges = vec![Exchange::resolve(&Resolved::default())];
+    exchanges.extend(opening(false));
+    exchanges.push(Exchange::issue(JSON_ISSUE, &json.0, &json.1, Some(false)));
+    exchanges.extend(updates(JSON_ISSUE, (&json.0, &json.1), (joined.0, &joined.1)));
+
+    let resp = roadmap_as(&provider, "text", &["--feedback", COMBINE], exchanges).await;
+
+    assert_eq!(resp.exit, 0, "{}", String::from_utf8_lossy(&resp.stderr));
+    let text = String::from_utf8(resp.stdout).expect("utf-8 text");
+    assert!(text.starts_with("published breakdown "), "{text}");
+    assert!(text.contains("(refined)"), "{text}");
+    assert!(text.contains("  board https://github.com/orgs/disposable/projects/1\n"), "{text}");
+    assert!(text.contains("  issues in disposable/sandbox\n"), "{text}");
+    assert!(text.contains(&format!("  `ITEM-002` published ({})\n", issue_url(JSON_ISSUE))));
+    assert!(text.contains("  flagged, left for you to reconcile: ITEM-001\n"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "    item `ITEM-001` ({}) report-only: flagged (ITEM-002 now covers the CSV retirement)",
+            issue_url(CSV_ISSUE)
+        )),
+        "{text}"
+    );
+}
+
+// A publication that stops partway fails with the publication's exit code
+// and envelope, naming each item's progress and the issue it has; a bare
+// call then resumes it with no model turn and creates nothing twice.
+#[tokio::test]
+async fn roadmap_partial() {
+    let (provider, _) = publishable().await;
+    let resolved = Resolved::default();
+    let mut lost = vec![Exchange::resolve(&resolved)];
+    lost.extend(opening(true));
+    lost.extend([
+        Exchange::resolve(&resolved),
+        Exchange::create_numbered(&csv_title(), &csv_body(), CSV_ISSUE),
+        Exchange::resolve(&resolved),
+        Exchange::membership_numbered(CSV_ISSUE).answered(503),
+    ]);
+
+    let resp = roadmap(&provider, &[], lost).await;
+
+    let envelope = roadmap_refused(&resp, 4, "bad_gateway");
+    assert_eq!(envelope["exit-code"], 4);
+    let text = message(&envelope);
+    assert!(
+        text.contains(&format!("`ITEM-001` pending-membership ({})", issue_url(CSV_ISSUE))),
+        "{text}"
+    );
+    assert!(text.contains("`ITEM-002` unattempted"), "{text}");
+
+    let mut resumed = vec![Exchange::resolve(&resolved)];
+    resumed.extend(opening(false));
+    resumed.push(Exchange::card(CSV_ISSUE, Some(false)));
+    resumed.extend(creates(&json_title(), &json_body(), JSON_ISSUE));
+    let published = reviewed(&roadmap(&provider, &[], resumed).await);
+    assert_eq!(published["breakdown"], "resumed");
+    assert_eq!(progress(&published["published"]), ["ITEM-001 published", "ITEM-002 published"]);
+    assert_eq!(published["published"]["items"][0]["issue"]["url"], issue_url(CSV_ISSUE));
+    assert_eq!(creates_sent(&provider), 2);
+    provider.model.assert_exhausted();
+}
+
+// With nothing staged, the call is refused before GitHub is asked anything,
+// and nothing falls back to the current pair.
+#[tokio::test]
+async fn roadmap_nothing_staged() {
+    let provider = holding();
+    let before = provider.storage.snapshot().await;
+
+    let resp = roadmap(&provider, &[], []).await;
+
+    let envelope = roadmap_refused(&resp, 2, "nothing-staged");
+    assert!(envelope["hint"].as_str().is_some_and(|hint| hint.contains("emery specify")));
+    assert_eq!(provider.storage.snapshot().await, before, "nothing is written");
+    roadmap_untouched(&provider).await;
+}
+
+// A breakdown drafted for an earlier proposal is not published as it
+// stands: a bare call is refused, pointing at `--feedback`, before any
+// write or model turn.
+#[tokio::test]
+async fn roadmap_stale() {
+    let (provider, _) = published_both(Vec::<String>::new()).await;
+    stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, EMPTY_DESIGN).await;
+    let before = provider.storage.snapshot().await;
+
+    let resp = roadmap(&provider, &[], [Exchange::resolve(&Resolved::default())]).await;
+
+    let envelope = roadmap_refused(&resp, 1, "proposal-stale");
+    assert!(message(&envelope).contains("refine it with feedback"), "{envelope}");
+    assert!(
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("--feedback")),
+        "{envelope}"
+    );
+    assert_eq!(provider.storage.snapshot().await, before, "nothing is written");
+    provider.model.assert_exhausted();
+}
+
+// Feedback the model answers with a question publishes nothing and exits
+// cleanly, naming the revision that still stands.
+#[tokio::test]
+async fn roadmap_question() {
+    let text = "Keeping the CSV export changes REQ-001, which the proposal retires.";
+    let answer = json!({ "question": { "ask": "specify", "text": text } });
+    let (provider, first) = published_both([answer.to_string()]).await;
+    let before = provider.storage.snapshot().await;
+
+    let resp = roadmap(
+        &provider,
+        &["--feedback", "Keep the CSV export after all."],
+        [Exchange::resolve(&Resolved::default())],
+    )
+    .await;
+
+    let asked = ok_json(&resp);
+    assert_eq!(asked["outcome"], "asked");
+    assert_eq!(asked["revision"], first);
+    assert_eq!(asked["question"], json!({ "ask": "specify", "text": text }));
+    assert_eq!(provider.storage.snapshot().await, before, "nothing is saved");
+    provider.model.assert_exhausted();
+}
+
+// An issue carried across a replacement candidate stops the call before any
+// write, naming the confirmation; `--carry` with it then updates the issue,
+// and the same call made again resumes, writing nothing.
+#[tokio::test]
+async fn roadmap_carry() {
+    let mut audit = kept(audit_item(), "ITEM-003");
+    audit["title"] = json!("Notify the operator of each order export");
+    let carried = json!({
+        "items": [kept(traced_csv(), "ITEM-001"), kept(traced_json(), "ITEM-002"), audit.clone()],
+    });
+    let (provider, _) = published_audit([carried.to_string()]).await;
+    stage(&provider.storage, TARGET, Some(HEAD), None, &audited_spec(NOTIFIED), PROPOSED_DESIGN)
+        .await;
+    let resolved = Resolved::default();
+
+    let mut exchanges = vec![Exchange::resolve(&resolved)];
+    exchanges.extend(opening(false));
+    let resp = roadmap(&provider, &["--feedback", CARRY], exchanges).await;
+
+    let envelope = roadmap_refused(&resp, 5, "issue-conflict");
+    let text = message(&envelope);
+    assert!(text.contains(&format!("item `ITEM-003` ({})", issue_url(AUDIT_ISSUE))), "{text}");
+    assert!(text.contains("replacement candidate `REQ-004`"), "{text}");
+    assert!(envelope["hint"].as_str().is_some_and(|hint| hint.contains("--carry")), "{envelope}");
+    assert_eq!(sent(&provider, "Update"), 0);
+    let digest = confirmation_after(text, "which waits for confirmation `").to_owned();
+
+    // confirmed: the audit issue is updated across the candidate
+    let audit_body = body(&audit_item(), "ITEM-003", &["Adds `REQ-004`", "Preserves `REQ-003`"]);
+    let original = audit_item();
+    let from = (title_of(&original), audit_body.as_str());
+    let mut exchanges = vec![Exchange::resolve(&resolved)];
+    exchanges.extend(opening(false));
+    exchanges.push(Exchange::issue(AUDIT_ISSUE, from.0, from.1, Some(false)));
+    exchanges.extend(updates(AUDIT_ISSUE, from, (title_of(&audit), &audit_body)));
+    let published = reviewed(&roadmap(&provider, &["--carry", &digest], exchanges).await);
+    assert_eq!(published["breakdown"], "resumed");
+    assert_eq!(traced_issue(&published["trace"], "ITEM-003")["action"], "update");
+    assert!(provider.storage.state(&carry_key()).await.is_some(), "the carry is confirmed");
+    assert_eq!(sent(&provider, "Update"), 1);
+
+    // the same call again: the carry stands, and nothing is written
+    let before = provider.storage.snapshot().await;
+    let mut exchanges = vec![Exchange::resolve(&resolved)];
+    exchanges.extend(opening(false));
+    let repeated = reviewed(&roadmap(&provider, &["--carry", &digest], exchanges).await);
+    assert_eq!(repeated["published"], published["published"]);
+    assert_eq!(provider.storage.snapshot().await, before, "a repeat writes nothing");
+    assert_eq!(sent(&provider, "Update"), 1);
+    provider.model.assert_exhausted();
+}
+
+// A lineage that published is never moved to another destination: once its
+// repository resolves to another node, the call is refused before anything
+// is authorized, drafted, or written, pointing at a new lineage.
+#[tokio::test]
+async fn roadmap_moved() {
+    let (provider, _) = published_both(Vec::<String>::new()).await;
+    let moved = Resolved {
+        repository_id: "R_2".to_owned(),
+        ..Resolved::default()
+    };
+    let before = provider.storage.snapshot().await;
+
+    for flags in [&["--feedback", COMBINE][..], &["--confirm-destination", UNSAVED][..]] {
+        let resp = roadmap(&provider, flags, [Exchange::resolve(&moved)]).await;
+
+        let envelope = roadmap_refused(&resp, 5, "conflict");
+        assert!(message(&envelope).contains(LINEAGE_MOVED), "{envelope}");
+        assert!(
+            envelope["hint"].as_str().is_some_and(|hint| hint.contains("new `lineage`")),
+            "{envelope}"
+        );
+    }
+    assert_eq!(provider.storage.snapshot().await, before, "nothing is written");
+    provider.model.assert_exhausted();
+}
+
+// A configuration naming no destination, and feedback with no breakdown to
+// refine, are refused before any model turn or write.
+#[tokio::test]
+async fn roadmap_unconfigured() {
+    let (provider, _) = staged_order_export().await;
+    let config = provider.write_project(
+        "target-only.toml",
+        "[target]\nadapter = \"acme:builder@2.1.0\"\nrepository = \".\"\n",
+    );
+    let resp = cli(&provider, &["emery", "--format", "json", "roadmap", "--config", &config]).await;
+    let envelope = roadmap_refused(&resp, 1, "bad_request");
+    assert!(message(&envelope).contains("`[roadmap]`"), "{envelope}");
+    assert!(envelope["hint"].as_str().is_some_and(|hint| hint.contains("`[roadmap]`")));
+
+    authorized(&provider, &Resolved::default()).await;
+    let resp =
+        roadmap(&provider, &["--feedback", COMBINE], [Exchange::resolve(&Resolved::default())])
+            .await;
+    let envelope = roadmap_refused(&resp, 1, "bad_request");
+    assert!(message(&envelope).contains("no breakdown is saved"), "{envelope}");
+    roadmap_untouched(&provider).await;
 }

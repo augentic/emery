@@ -5,6 +5,7 @@ use std::fmt;
 use omnia_sdk::command::Render;
 
 use crate::build::BuildOutput;
+use crate::roadmap::{Ask, Question, Review, Reviewed};
 use crate::show::ShowOutput;
 use crate::specify::{RepositorySource, SpecifyOutput};
 
@@ -90,6 +91,68 @@ impl Render for ShowOutput {
         // write the document body alone so the Markdown can be piped directly
         w.write_str(&self.body)
     }
+}
+
+impl Render for Reviewed {
+    fn render(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        match self {
+            Self::Published(review) => review.render(w),
+            Self::Asked { revision, question } => asked(revision, question, w),
+        }
+    }
+}
+
+impl Render for Review {
+    fn render(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        let published = self.published();
+        writeln!(
+            w,
+            "published breakdown {} ({})",
+            short_revision(published.revision()),
+            self.breakdown()
+        )?;
+        writeln!(w, "  board {}", published.project())?;
+        writeln!(w, "  issues in {}", published.repository())?;
+        for item in published.items() {
+            writeln!(w, "  {item}")?;
+        }
+        if !published.flagged().is_empty() {
+            writeln!(
+                w,
+                "  flagged, left for you to reconcile: {}",
+                comma_separated(published.flagged())
+            )?;
+        }
+        if !published.uncovered().is_empty() {
+            writeln!(w, "  uncovered by any item: {}", published.uncovered())?;
+        }
+        let mut affected = self.trace().affected().peekable();
+        if affected.peek().is_some() {
+            writeln!(w, "  affected issues:")?;
+            for traced in affected {
+                writeln!(w, "    {traced}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+// A refinement's question in place of a revision; `revision` still stands.
+fn asked(revision: &str, question: &Question, w: &mut dyn fmt::Write) -> fmt::Result {
+    writeln!(
+        w,
+        "nothing published: the refinement asks a question, and breakdown {} stands",
+        short_revision(revision)
+    )?;
+    let ask = match question.ask() {
+        Ask::Clarify => "clarify the feedback",
+        Ask::Specify => "this changes an obligation; take it through `emery specify`",
+    };
+    writeln!(w, "  {ask}: {}", question.text())
+}
+
+fn short_revision(revision: &str) -> &str {
+    revision.get(..12).unwrap_or(revision)
 }
 
 fn repositories(reads: &[RepositorySource], w: &mut dyn fmt::Write) -> fmt::Result {
