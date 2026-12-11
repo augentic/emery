@@ -26,8 +26,9 @@
 # stands in that repository. `specify` proposes over the current grammar 11
 # pair, or starts empty for a new managed target. `build` builds that
 # proposal in a working copy of its own, commits it as a private candidate
-# no branch names, and verifies a clean copy of that commit; it moves no
-# branch and pushes nothing.
+# no branch names, and verifies a clean copy of that commit. On a pass it
+# publishes the candidate to the local result branch without moving the
+# checkout or pushing.
 #
 # The `emery` namespace is fetched from augentic.io; any other namespace is
 # put in the store by hand, `wkg get <reference> -o ~/.emery/adapters/` or a

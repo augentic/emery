@@ -28,14 +28,14 @@ emery specify --config
 emery show amendment
 ```
 
-The proposal is not committed. For a new target, `specify` first commits an empty specification and design to the repository Emery keeps for it. To replace the proposal, run `emery specify` with the new inputs and use the review command it prints. The [tutorial](docs/tutorials/quickstart.md) shows a change file that inherits the project target without replaying its sources. `emery show spec` reads the committed specification, not this proposal; `emery build` does not consume it.
+The proposal is not committed. For a new target, `specify` first commits an empty specification and design to the repository Emery keeps for it. To replace the proposal, run `emery specify` with the new inputs and use the review command it prints. The [tutorial](docs/tutorials/quickstart.md) shows how to replace the greeting with a Markdown farewell and publish it. `emery show spec` reads the committed specification; it shows the farewell after `emery build` publishes it.
 
 ## CLI overview
 
 | Command | Purpose |
 | --- | --- |
 | `emery specify <adapter>...` | Proposes a target's next `spec.json` and `design.json` from its sources: requirements and decisions matched by record and ranked by authority, only what the sources support changed, both documents staged for the target. The target comes from the file read or the project's `emery.toml`; a new target omits `[target] repository`. |
-| `emery build [<adapter>]` | Builds the proposal staged for the target in a working copy cut at its base, assigning the adapter what the proposal adds, changes, and retires, commits the result with the proposed pair as a private candidate, then verifies a clean copy of that commit without changing it. It moves no branch yet. |
+| `emery build [<adapter>]` | Builds the staged proposal in a working copy cut at its base and verifies a clean copy of the candidate commit. On a pass, it publishes that commit to the local result branch if the branch still stands as proposed. The checkout does not move and nothing is pushed. |
 | `emery show <spec\|design\|plan\|amendment>` | Renders what is current for the target, or the proposal staged for it (`amendment`), as Markdown or JSON (`--format json`). |
 | `emery roadmap` | Publishes the work breakdown of the proposal staged for the target as GitHub issues on the board its `[roadmap]` table names, drafting or refining it from feedback. |
 | `emery completions <shell>` | Prints shell auto-completion scripts for `bash`, `elvish`, `fish`, `powershell`, or `zsh`. |

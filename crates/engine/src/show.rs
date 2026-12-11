@@ -108,7 +108,7 @@ impl ShowInput {
         let current = Current::resolve(&repo, &self.required_target()?.name).await?;
         let read = match &current.base {
             Base::Legacy(legacy) => Read::Revision(legacy.id.clone(), legacy.revision.clone()),
-            Base::Pair(pair) => {
+            Base::Pair { pair, .. } => {
                 Read::Pair(current.commit.clone().unwrap_or_default(), pair.clone())
             }
             Base::Unmanaged => return Err(current.unmanaged()),
@@ -141,7 +141,7 @@ async fn baseline(target: &TargetRef, proposal: &Proposal) -> Result<Pair, Error
         .await
         .map_err(|error| crate::describe(&error, unread))?
     {
-        Base::Pair(pair) => Ok(pair),
+        Base::Pair { pair, .. } => Ok(pair),
         Base::New | Base::Unmanaged | Base::Legacy(_) => Err(server_error!(
             "proposal `{}` {PROPOSAL_BASE} `{commit}`, which holds no grammar 11 pair",
             proposal.id

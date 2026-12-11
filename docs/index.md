@@ -16,7 +16,7 @@ Emery separates specification authoring from code generation:
 1. **Specify (`emery specify`):** Runs source adapters over your inputs (such as natural-language intent, Markdown documentation, or existing TypeScript and Python code), groups related claims, matches them to the target's requirements and decisions by record, resolves disagreements by source authority rank, and stages a **proposal** of the target's next behavioural specification (`spec.json`) and design decisions (`design.json`). Records no source touches stay byte for byte.
 2. **Review (`emery show amendment`):** Reads the proposal staged for the selected target.
 3. **Read (`emery show spec`, `emery show design`):** Renders what is current for the target, read from `spec/` on its result branch `emery/<target>`.
-4. **Build (`emery build`):** Builds the reviewed proposal through a target adapter in a working copy cut at its base, assigning the adapter what the proposal adds, changes, and retires, commits the result with the proposed pair as a private candidate, then verifies a clean copy of that commit read-only. Emery decides the verdict from one result per check. The result branch does not move yet.
+4. **Build (`emery build`):** Builds the reviewed proposal through a target adapter and verifies a clean copy of the candidate commit. If the checks pass and the result branch still stands as proposed, Emery publishes that commit locally. The receipt names the result and gives you a `git diff` command to inspect it without switching branches.
 
 ## Quickstart
 
@@ -29,11 +29,11 @@ emery specify --config
 # 2. Review the proposal
 emery show amendment
 
-# 3. Build it and verify the result, committing nothing
+# 3. Build, verify, and publish the result locally
 emery build
 ```
 
-Staging does not make the proposal current, and neither does building it. To replace it using different sources, follow [Your first proposal](tutorials/quickstart.md).
+Staging does not make the proposal current. A passing build publishes the verified commit to the local result branch without moving your checkout. To replace a proposal before building it, follow [Your first proposal](tutorials/quickstart.md).
 
 ## Navigating this documentation
 

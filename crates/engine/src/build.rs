@@ -6,9 +6,8 @@
 //! Between the two, the engine writes the proposed pair beside what the
 //! build left and commits both as the candidate, without moving a target branch.
 //! The verification runs in a clean working copy of that commit, and the
-//! engine derives the verdict from its check results. The result branch
-//! does not move: the trees are removed once the verification passes, and
-//! left for inspection when anything fails.
+//! engine derives the verdict from its check results. A passing candidate
+//! becomes the result only while the proposal's branch precondition holds.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,7 +23,7 @@ use sha2::{Digest as _, Sha256};
 use crate::adapter::{self, AdapterRef, Loaded};
 use crate::files::{self, EntryKind};
 use crate::pair::{Changes, Companion, Pair, Summary, bound};
-use crate::store::Eligible;
+use crate::store::{Eligible, Standing};
 use crate::vcs::{BuildRepo, WorkingCopy};
 use crate::{RETRIES, is_retryable, secrets, vcs};
 
@@ -63,8 +62,10 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///
 /// A build or a verification that fails upstream or runs out of the
 /// backend's time is put once more: a build from the base, a verification
-/// from the same candidate. The result branch does not move and the checkout is
-/// never touched. A post-commit error names the candidate and its repository.
+/// from the same candidate. A pass publishes that commit to the result branch
+/// only while it stands as it did when drafted. The checkout never moves.
+/// Building a proposal already published reports its result without loading
+/// an adapter. A post-commit error names the candidate and its repository.
 ///
 /// # Errors
 ///
@@ -122,9 +123,23 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     let repo = BuildRepo::settle(&input.name, input.repository.as_deref())?;
     let Eligible {
         current,
-        base,
+        standing,
         proposal,
     } = Eligible::resolve(&repo, &input.name).await?;
+    let base = match standing {
+        Standing::Pending(base) => base,
+        Standing::Published(result) => {
+            return Ok(BuildOutput {
+                proposal: proposal.id,
+                target: input.name,
+                repository: repo.path(),
+                branch: current.branch,
+                base: proposal.binding.commit().to_owned(),
+                result,
+                outcome: BuildOutcome::AlreadyPublished,
+            });
+        }
+    };
     repo.base(proposal.binding.commit()).await?;
 
     // the staged documents, which source text reaches, held to the secret
@@ -191,7 +206,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         report,
     } = run.build().await?;
     let (written, commit) = run.commit(&tree, &scaffolded).await.map_err(|e| left(&tree, e))?;
-    let verdict = run.judge(tree, &commit).await?;
+    let verdict = run.publish(tree, &commit, &current.branch, proposal.binding.result()).await?;
 
     let uncovered = report.uncovered(&assignment).into_iter().map(str::to_owned).collect();
     Ok(BuildOutput {
@@ -200,15 +215,17 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         repository: repo.path(),
         branch: current.branch,
         base: assignment.base,
-        result: current.result,
-        changes: summary,
-        keep: assignment.keep,
-        initialised: scaffolded.paths(),
-        covered: report.covered,
-        uncovered,
-        written,
-        candidate: commit,
-        checks: verdict.checks,
+        result: commit.clone(),
+        outcome: BuildOutcome::Published(Publication {
+            changes: summary,
+            keep: assignment.keep,
+            initialised: scaffolded.paths(),
+            covered: report.covered,
+            uncovered,
+            written,
+            candidate: commit,
+            checks: verdict.checks,
+        }),
     })
 }
 
@@ -249,7 +266,7 @@ pub struct BuildInput {
     pub repository: Option<String>,
 }
 
-/// What a successful [`build`] built and verified.
+/// The result of a successful [`build`], including whether it published a commit.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct BuildOutput {
@@ -265,10 +282,26 @@ pub struct BuildOutput {
     pub branch: String,
     /// The commit the proposal was drafted over and the build started from.
     pub base: String,
-    /// Where the result branch stands, which the build did not move; `None`
-    /// before it exists.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub result: Option<String>,
+    /// The commit published on the result branch.
+    pub result: String,
+    /// Whether this run published the result or found it already there.
+    #[serde(flatten)]
+    pub outcome: BuildOutcome,
+}
+
+/// Whether the build published a verified commit or recognised an existing result.
+#[derive(Debug, Serialize)]
+#[serde(tag = "outcome", rename_all = "kebab-case")]
+pub enum BuildOutcome {
+    /// This run built and verified the commit it published.
+    Published(Publication),
+    /// The proposal was already published; this run dispatched no work.
+    AlreadyPublished,
+}
+
+/// The work performed by the run that published the verified commit.
+#[derive(Debug, Serialize)]
+pub struct Publication {
     /// Every record the proposal adds, changes, or retires.
     pub changes: Summary,
     /// The records the proposal leaves as they were that a target's first
@@ -290,8 +323,7 @@ pub struct BuildOutput {
     /// as it was.
     pub written: Vec<String>,
     /// The candidate commit the verification judged: the build's changes and
-    /// the proposed pair over the base, which no target branch names and nothing
-    /// publishes yet.
+    /// the proposed pair over the base, now published as the result.
     pub candidate: String,
     /// Every check the verification reported, each of which passed.
     pub checks: Vec<Check>,
@@ -375,14 +407,23 @@ impl Run<'_> {
 
     // The candidate stands in the target's repository, so the build's tree
     // goes before a clean copy of the commit is cut for the verification.
-    async fn judge(&self, tree: WorkingCopy, commit: &str) -> Result<Verdict, Error> {
+    async fn publish(
+        &self, tree: WorkingCopy, commit: &str, branch: &str, expected: Option<&str>,
+    ) -> Result<Verdict, Error> {
         tracing::info!(candidate = %commit, "committed");
         let repo = self.repo.path();
-        let judged = async {
+        let publication = async {
             remove_copy(tree).await?;
-            self.verify(&repo, commit).await
+            let (copy, verdict) = self.verify(&repo, commit).await?;
+            copy.publish(branch, commit, expected).await.map_err(|error| left(&copy, error))?;
+            remove_copy(copy).await.map_err(|error| {
+                crate::describe(&error, |description| {
+                    format!("published `{commit}` to `{branch}`, but cleanup failed: {description}")
+                })
+            })?;
+            Ok(verdict)
         };
-        judged.await.map_err(|error| {
+        publication.await.map_err(|error| {
             crate::describe(&error, |description| {
                 format!("{description}\n\ncandidate `{commit}` in repository `{repo}`")
             })
@@ -471,7 +512,7 @@ impl Run<'_> {
 
     // Ignored and untracked output can survive an upstream failure. Each
     // attempt gets its own checkout, not just the same HEAD.
-    async fn verify(&self, repo: &str, commit: &str) -> Result<Verdict, Error> {
+    async fn verify(&self, repo: &str, commit: &str) -> Result<(WorkingCopy, Verdict), Error> {
         let task = Task::Verify(self.assignment.clone());
         let mut attempt = 0;
         loop {
@@ -485,8 +526,7 @@ impl Run<'_> {
                 Ok(outcome) => {
                     self.unmoved(at, commit, "the verification").await.map_err(left)?;
                     let verdict = self.verified(at, &task, outcome).await.map_err(left)?;
-                    remove_copy(copy).await?;
-                    return Ok(verdict);
+                    return Ok((copy, verdict));
                 }
                 Err(error) if attempt < RETRIES && is_retryable(&error) => {
                     self.unmoved(at, commit, "the verification").await.map_err(left)?;

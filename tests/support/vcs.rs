@@ -43,7 +43,8 @@ impl History {
 
     fn ancestor(&self, revision: &str) -> Option<String> {
         if let Some((id, n)) = revision.rsplit_once('^') {
-            return self.parents(id).get(n.parse::<usize>().ok()?.checked_sub(1)?).cloned();
+            let nth = if n.is_empty() { 1 } else { n.parse::<usize>().ok()? };
+            return self.parents(id).get(nth.checked_sub(1)?).cloned();
         }
         let (mut id, n) = revision.rsplit_once('~')?;
         for _ in 0..n.parse::<usize>().ok()? {
@@ -86,6 +87,18 @@ impl<T> Queue<T> {
     }
 }
 
+#[derive(Debug, Default)]
+struct Branches {
+    owners: BTreeMap<String, String>,
+    tips: BTreeMap<(String, String), String>,
+}
+
+impl Branches {
+    fn key(&self, place: &str, name: String) -> (String, String) {
+        (self.owners.get(place).cloned().unwrap_or_else(|| place.to_owned()), name)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct VcsScript {
     pub pending: Queue<Vec<Change>>,
@@ -100,14 +113,15 @@ pub struct VcsScript {
     pub clones: Queue<()>,
     pub adds: Queue<()>,
     pub removes: Queue<()>,
-    pub labels: Queue<()>,
+    // A competing tip that arrives just before the label precondition is tested.
+    pub labels: Queue<Option<String>>,
     history: Arc<Mutex<BTreeMap<String, History>>>,
     pub calls: Arc<Mutex<Vec<String>>>,
     pub messages: Arc<Mutex<Vec<String>>>,
     cut: Arc<Mutex<BTreeMap<String, String>>>,
     // the commit each branch stands at, by repository and name, as the
     // engine last moved it or a scripted read last answered it
-    branches: Arc<Mutex<BTreeMap<(String, String), String>>>,
+    branches: Arc<Mutex<Branches>>,
     project: Arc<Mutex<Option<PathBuf>>>,
     inited: Arc<Mutex<BTreeSet<String>>>,
     // the repositories `init` created that no commit has landed in, whose
@@ -169,6 +183,11 @@ impl VcsScript {
 
     pub fn calls(&self) -> Vec<String> {
         self.calls.lock().expect("calls").clone()
+    }
+
+    pub fn branch(&self, repo: &str, name: &str) -> Option<String> {
+        let branches = self.branches.lock().expect("branches");
+        branches.tips.get(&branches.key(repo, name.to_owned())).cloned()
     }
 
     pub fn assert_subsequence(&self, expected: &[String], reason: &str) {
@@ -280,6 +299,11 @@ impl VcsClient for VcsScript {
             Ok(Some(format!("{word}-commit")))
         });
         if let Ok(Some(commit)) = &answer {
+            if let Some(repo) = self.branches.lock().expect("branches").owners.get(&key)
+                && let Some(parent) = self.cut.lock().expect("cut").get(&key)
+            {
+                self.commit_with_parents(repo, &entry(commit, &first), &[parent]);
+            }
             if let Some(files) = self.files.lock().expect("files").as_ref() {
                 files.commit(&key, commit);
             }
@@ -340,7 +364,8 @@ impl VcsClient for VcsScript {
             {
                 files.checkout(&at_key, &revision);
             }
-            self.cut.lock().expect("cut").insert(at_key, revision);
+            self.cut.lock().expect("cut").insert(at_key.clone(), revision);
+            self.branches.lock().expect("branches").owners.insert(at_key, repo_key);
         }
         async move { answer.map_err(Into::into) }.boxed()
     }
@@ -350,6 +375,9 @@ impl VcsClient for VcsScript {
         self.record(format!("remove {key}"));
         let answer = self.removes.take(&key).unwrap_or(Ok(()));
         self.forget(&key);
+        if answer.is_ok() {
+            self.branches.lock().expect("branches").owners.remove(&key);
+        }
         if answer.is_ok()
             && key.contains("worktrees")
             && let Some(files) = self.files.lock().expect("files").as_ref()
@@ -387,16 +415,25 @@ impl VcsClient for VcsScript {
         &self, repo: Place, name: String, revision: String, when: Option<Precondition>,
     ) -> FutureResult<Result<(), Conflict>> {
         let key = self.place_key(&repo);
-        self.record(format!("label {key} {name} {revision}"));
-        let answer = self.labels.take(&key).unwrap_or(Ok(()));
+        let precondition = match &when {
+            Some(Precondition::Absent) => "absent".to_owned(),
+            Some(Precondition::Matches(tip)) => format!("matches({tip})"),
+            None => "unconditional".to_owned(),
+        };
+        self.record(format!("label {key} {name} {revision} {precondition}"));
+        let answer = self.labels.take(&key).unwrap_or(Ok(None));
         let mut branches = self.branches.lock().expect("branches");
-        let current = branches.get(&(key.clone(), name.clone())).cloned();
-        let answer = answer.map(|()| match when {
-            Some(when) if !when.holds(current.as_deref()) => Err(Conflict { current }),
-            _ => {
-                branches.insert((key, name), revision);
-                Ok(())
+        let branch = branches.key(&key, name);
+        let answer = answer.map(|competing| {
+            if let Some(tip) = competing {
+                branches.tips.insert(branch.clone(), tip);
             }
+            let current = branches.tips.get(&branch).cloned();
+            if when.is_some_and(|when| !when.holds(current.as_deref())) {
+                return Err(Conflict { current });
+            }
+            branches.tips.insert(branch, revision);
+            Ok(())
         });
         drop(branches);
         async move { answer.map_err(Into::into) }.boxed()
@@ -406,15 +443,14 @@ impl VcsClient for VcsScript {
         let key = self.place_key(&repo);
         self.record(format!("labelled {key} {name}"));
         let mut branches = self.branches.lock().expect("branches");
-        let answer = self.labelleds.take(&key).unwrap_or_else(|| {
-            branches
-                .get(&(key.clone(), name.clone()))
-                .cloned()
-                .ok_or_else(|| Error::NotFound(name.clone()))
-        });
+        let branch = branches.key(&key, name.clone());
+        let answer = self
+            .labelleds
+            .take(&key)
+            .unwrap_or_else(|| branches.tips.get(&branch).cloned().ok_or(Error::NotFound(name)));
         match &answer {
-            Ok(tip) => branches.insert((key, name), tip.clone()),
-            Err(_) => branches.remove(&(key, name)),
+            Ok(tip) => branches.tips.insert(branch, tip.clone()),
+            Err(_) => branches.tips.remove(&branch),
         };
         drop(branches);
         async move { answer.map_err(Into::into) }.boxed()

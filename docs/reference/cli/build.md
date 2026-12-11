@@ -33,7 +33,7 @@ emery build                          # discovers the project-root emery.toml
 
 ## Description
 
-`emery build` reads what is current for the target and the proposal staged over it, loads the configured **target adapter** (`namespace:name@version`), and puts one build to it. Emery commits what the build left, with the proposed pair, as a private **candidate** and verifies a clean copy of that commit. No target branch moves and the operator's checkout is never touched. Publishing the verified candidate comes with the follow-up issue #424.
+`emery build` builds the staged proposal through the configured **target adapter** (`namespace:name@version`). Emery commits what the build left together with the proposed pair, verifies a clean copy of that **candidate**, and publishes the same commit to the local result branch on a pass. The operator's checkout does not move and nothing is pushed.
 
 ### What is current, and the proposal
 
@@ -45,7 +45,7 @@ The target and its repository come from `[target]` in [`emery.toml`](../config.m
 
 What is current is the tip of the result branch `emery/<target>` where it exists, else the commit the repository stands at. A checkout holding commits the branch lacks is refused (`checkout-ahead`, `checkout-diverged`). The commit must hold a grammar 11 pair or nothing at all: code with no `spec/` is `target-unmanaged`, grammar 10 documents are `spec-legacy`, and a malformed `spec/` is refused under its own `spec-*` code.
 
-The build then reads the proposal staged for the target (`nothing-staged` when there is none, including one an earlier Emery staged for a new target over no commit). The proposal must have been drafted over what is current — the same commit and the same standing of the result branch — or it is `proposal-stale`, and nothing is loaded; a proposal whose repository has since been removed is stale too. Run `emery specify` again to propose against what is current.
+The build reads the proposal staged for the target (`nothing-staged` when there is none, including one an earlier Emery staged over no commit). If the result tip's first parent is the proposal's base and its two documents match the staged bytes, the build reports `already-published` without loading an adapter. Otherwise the commit and result branch must still stand as proposed. A different standing or a removed repository is `proposal-stale`.
 
 ### The assignment
 
@@ -65,7 +65,9 @@ The proposed specification and design come whole beside them, for reference. On 
 4. **The candidate:** Emery writes the proposed `spec/spec.json` and `spec/design.json` beside what the build left, holds them to the secret gate (`secret-detected`; the staged documents are already checked before the adapter loads), and commits everything pending as `Build proposal <id>`, a child of the base in a detached working copy. Before lending a fresh copy, Emery checks both documents in it against the staged bytes. If either is missing or differs, the build is `verify-failed` without dispatching verification.
 5. **The verification (`Task::Verify`):** A clean working copy of the candidate is claimed as the build's tree was. The adapter runs its checks there with no tool that writes it, and answers one result per check, naming the record — and, for a requirement, the scenario — it judges. A verification that changed a file the candidate tracks is refused whatever it answered; a new file it wrote is its checks' own output. Emery passes the verdict only when no check failed or was skipped and every record the assignment needs judged has a check: each scenario of an added or changed requirement, each retired requirement as a whole, each added or changed decision, and each kept requirement. Otherwise it is `verify-failed`, naming each and the candidate judged. A failed verdict ends the run: `emery build` again builds a fresh candidate from the same base.
 
-A verification that times out or fails upstream is retried once, in a fresh working copy of the same candidate. A build that passes removes its trees. A failure after commit names the full candidate ID and its repository, and identifies a working copy left for inspection if one remains. Remove a tree you are done with yourself: `git -C <repository> worktree remove <tree>`.
+6. **Publication:** From the passing verification copy, Emery moves `emery/<target>` to the verified commit only if the branch is still absent or matches the tip the proposal expected. A competing move is `proposal-stale`; the error names the observed standing and the unpublished candidate. A branch checked out by another working copy cannot be moved. The proposal stays staged.
+
+A verification that times out or fails upstream is retried once, in a fresh copy of the same candidate. A passing build removes its trees. A post-commit error names the full candidate ID, repository and any working copy left for inspection. If cleanup fails after publication, the result stands; rerunning does not rebuild it. Remove a tree you are done with yourself: `git -C <repository> worktree remove <tree>`.
 
 For a record with a `Bound file (v1):` reference, the builder and verifier read the named target-relative file. Before dispatching verification, Emery refuses a candidate whose repository attributes could convert that file on checkout, even if the checkout matches the reviewed bytes. Otherwise it checks the file against the size and SHA-256 in the reviewed assignment. Replacing the table alongside the implementation cannot change the expected result. A digest mismatch reports both sizes and digests. Target adapters read the block with `emery_adapter::bound::Bound::split`.
 
@@ -108,39 +110,24 @@ repository = "git@github.com:acme/shop.git"  # URL clone, "." for project checko
 
 ## JSON output
 
-When `--format json` is passed, `emery build` writes a single JSON object to `stdout` (see [CLI output shapes](../cli-output-shapes.md#emery-build) for a full example):
-
-| Field | Type | When present | Description |
-| --- | --- | --- | --- |
-| `proposal` | `string` | Always | ID of the proposal built. |
-| `target` | `string` | Always | The target it was built for. |
-| `repository` | `string` | Always | Target repository path (`"."` or `"./.emery/vcs/repos/<name>"`). |
-| `branch` | `string` | Always | The target's result branch, `emery/<target>`. |
-| `base` | `string` | Always | The commit the proposal was drafted over and the build started from: for a new target, the first commit `emery specify` made. |
-| `result` | `string` | When the result branch exists | Where the result branch stands; the build did not move it. |
-| `changes` | `object[]` | Always | Each record the proposal adds, changes, or retires: `{ operation, id }`. |
-| `keep` | `string[]` | On a first build over an existing pair | The records the proposal leaves as they were, kept standing; each kept requirement is among what the checks judged. |
-| `initialised` | `string[]` | For a new target | The paths the initialisation scaffolded, sorted. |
-| `covered` | `string[]` | Always | The record IDs the build reported satisfied. |
-| `uncovered` | `string[]` | When any | The assignment's record IDs the build did not report satisfied. |
-| `written` | `string[]` | Always | The paths the build changed, read from the tree, sorted. The proposed pair is not among them. |
-| `candidate` | `string` | Always | The candidate commit the verification judged, in the target's repository. No target branch names it. |
-| `checks` | `object[]` | Always | Every check the verification reported, each passed: `{ name, obligation, scenario?, command, status, output }`. |
+With `--format json`, `outcome` is `published` or `already-published`. Both receipts identify the proposal, target, repository, branch, base and result. Only a fresh publication includes a build and verification report; its `result` equals `candidate`. See [CLI output shapes](../cli-output-shapes.md#emery-build) for the fields and an example.
 
 ---
 
 ## Text output
 
 ```text
-built and verified proposal 5e1f9a0c… for target shop
+published proposal 5e1f9a0c… for target shop
   base 1a2b3c4d
   repository ./.emery/vcs/repos/shop
   3 changes: retire REQ-001, change REQ-002, change ADR-001
   kept: REQ-003
   covered 4/4, written 2 files
   verified: 6 checks passed
-  candidate 7c1d2e3f, not published
-  result branch emery/shop not created
+  candidate 7c1d2e3f77777777777777777777777777777777
+  result branch emery/shop at 7c1d2e3f77777777777777777777777777777777
+  git -C ./.emery/vcs/repos/shop diff 1a2b3c4d11111111111111111111111111111111 7c1d2e3f77777777777777777777777777777777
+  the checkout did not move
 ```
 
 ---

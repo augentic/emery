@@ -68,7 +68,7 @@ Here `<name>` is `[target] name` in `emery.toml`, or the target adapter's packag
 
 ## The result branch
 
-Every target has exactly one **result branch**, `emery/<target>`: a local branch in the target's repository, named for the target rather than for any revision. No verb moves it yet: `emery build` verifies a proposal without publishing it, and the operator moves the branch onto a commit they have verified. A proposal drafted before the branch moved is stale (`proposal-stale`). Emery never pushes it.
+Every target has exactly one **result branch**, `emery/<target>`: a local branch in the target's repository, named for the target rather than for any revision. A passing `emery build` points it at the verified commit only if it still stands as it did when the proposal was drafted. A competing move is `proposal-stale`; building an already-published proposal reports its result without another move. Emery never pushes it.
 
 What is **current** for a target is decided by that branch alone:
 

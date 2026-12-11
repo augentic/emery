@@ -213,6 +213,15 @@ impl Git {
         self.run(at, &["rev-parse", "HEAD"])
     }
 
+    fn checkout(&self, at: &Path) -> [String; 4] {
+        [
+            self.run(at, &["symbolic-ref", "HEAD"]),
+            self.head(at),
+            self.run(at, &["status", "--porcelain"]),
+            self.run(at, &["remote", "-v"]),
+        ]
+    }
+
     // The revision id the `Revision <id>` commit at `commit` sealed.
     fn revision_at(&self, at: &Path, commit: &str) -> String {
         let subject = self.subject(at, commit);
@@ -1218,8 +1227,8 @@ async fn staged_document(backends: &Bundle, proposal: &str, name: &str) -> Vec<u
 // repository cut at the first commit `specify` gave it: the mock target
 // initialises it with its layout, and the build turn writes the greeting.
 // The candidate is a child of that first commit holding the staged pair
-// byte for byte, which the verify turn checks in a clean copy cut at it. No
-// ref moves, nothing lands in the project, and no working copy remains.
+// byte for byte, which the verify turn checks in a clean copy cut at it.
+// Nothing lands in the project, and no working copy remains.
 #[tokio::test]
 async fn build_bootstrap() {
     let (roots, backends, proposal) = staged().await;
@@ -1235,16 +1244,11 @@ async fn build_bootstrap() {
     model.assert_exhausted();
     assert!(
         run.stdout.starts_with(&format!(
-            "built and verified proposal {proposal} for target target\n  base {}\n  \
+            "published proposal {proposal} for target target\n  base {}\n  \
              repository ./{TARGET_REPO}\n  1 change: add REQ-001\n  initialised 2 files\n  \
              covered 1/1, written 2 files\n  verified: 1 check passed\n  candidate ",
             &first[..8]
         )),
-        "{}",
-        run.stdout
-    );
-    assert!(
-        run.stdout.ends_with(&format!(", not published\n  result branch {BRANCH} not created\n")),
         "{}",
         run.stdout
     );
@@ -1265,8 +1269,8 @@ async fn build_bootstrap() {
     assert_eq!(seen[1].tools, ["list_docs", "read_doc"], "the verify turn writes nothing");
 
     // the candidate, over the first commit in the target's own repository
-    let short = run.stdout.split("candidate ").nth(1).and_then(|rest| rest.split(',').next());
-    let candidate = roots.git.run(&repo, &["rev-parse", short.expect("the candidate")]);
+    let candidate = roots.git.result(&repo);
+    assert!(run.stdout.contains(&format!("  candidate {candidate}\n")));
     assert_eq!(roots.git.run(&repo, &["cat-file", "-t", &candidate]), "commit");
     assert_eq!(roots.git.run(&repo, &["rev-parse", &format!("{candidate}^")]), first);
     assert_eq!(roots.git.subject(&repo, &candidate), format!("Build proposal {proposal}"));
@@ -1275,8 +1279,8 @@ async fn build_bootstrap() {
         assert_eq!(committed.stdout, staged_document(&backends, &proposal, name).await, "{name}");
     }
 
-    // nothing moved, and no working copy remains
-    assert_eq!(roots.git.branches(&repo), ["main"], "no branch is created");
+    // the checkout stays at the first commit, and no working copy remains
+    assert_eq!(roots.git.branches(&repo), [BRANCH, "main"]);
     assert_eq!(roots.git.head(&repo), first, "`HEAD` stays on the first commit");
     assert_eq!(roots.git.reflog(&repo), reflog, "`HEAD` never moves");
     let listed = roots.git.run(&repo, &["worktree", "list", "--porcelain"]);
@@ -1288,6 +1292,14 @@ async fn build_bootstrap() {
 
     // the proposal stays staged and reviewable
     assert_ok(&roots.run_idle(&["show", "amendment"], &backends).await);
+    let model = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
+    let next =
+        roots.run(&["--format", "json", "specify", SOURCE, "--config"], &backends, &model).await;
+    assert_ok(&next);
+    model.assert_exhausted();
+    let summary: Value = serde_json::from_str(&next.stdout).expect("the proposal");
+    assert_eq!(summary["base"], candidate);
+    assert_eq!(roots.git.reflog(&repo), reflog);
 }
 
 // An ignore rule a build writes over the pair cannot leave it out of a new
@@ -1364,9 +1376,8 @@ async fn build_bootstrap_hook() {
 // A pair on first use is built in a working copy of its repository cut at
 // the proposal's base: the welcome added, the greeting kept and judged, and
 // a tag spelled as the result branch never read as one. The candidate is a
-// child of the base holding the welcome and the proposed pair, which no
-// branch names: no branch is created or moved, `HEAD` stays, and both trees
-// are removed.
+// child of the base holding the welcome and the proposed pair. Only the
+// local branch of that name moves, not the tag.
 #[tokio::test]
 async fn build_over_pair() {
     let (roots, backends, base, proposal) = welcomed().await;
@@ -1383,7 +1394,8 @@ async fn build_over_pair() {
     let receipt: Value = serde_json::from_str(&run.stdout).expect("one JSON receipt");
     assert_eq!(receipt["proposal"], proposal.as_str(), "{receipt}");
     assert_eq!(receipt["base"], base.as_str(), "{receipt}");
-    assert!(receipt.get("result").is_none(), "the tag is no result: {receipt}");
+    assert_eq!(receipt["result"], receipt["candidate"]);
+    assert_eq!(roots.git.run(&repo, &["rev-parse", &format!("refs/tags/{BRANCH}")]), base);
     assert_eq!(receipt["keep"], serde_json::json!(["REQ-001"]), "{receipt}");
     assert!(receipt.get("initialised").is_none(), "an existing pair is not scaffolded: {receipt}");
     assert_eq!(receipt["written"], serde_json::json!(["build/REQ-002.md"]), "{receipt}");
@@ -1393,20 +1405,59 @@ async fn build_over_pair() {
     assert!(brief.contains("### Add `REQ-002`"), "{brief}");
     assert!(brief.contains("## Kept records"), "{brief}");
 
-    assert_eq!(roots.git.branches(&repo), ["main"], "no branch is created");
+    assert_eq!(roots.git.branches(&repo), [BRANCH, "main"]);
     assert_eq!(roots.git.head(&repo), base, "`HEAD` stays");
     assert_eq!(roots.git.reflog(&repo), reflog, "`HEAD` never moves");
     let candidate = receipt["candidate"].as_str().expect("the candidate");
     assert_eq!(roots.git.run(&repo, &["rev-parse", &format!("{candidate}^")]), base);
     assert_eq!(roots.git.subject(&repo, candidate), format!("Build proposal {proposal}"));
-    assert_eq!(
-        roots.git.run(&repo, &["rev-list", "--all", "--count"]),
-        "1",
-        "no ref reaches the candidate"
-    );
+    assert_eq!(roots.git.result(&repo), candidate);
     assert!(!mount.join(TREE).exists(), "the working copy is removed");
     let listed = roots.git.run(&repo, &["worktree", "list", "--porcelain"]);
     assert_eq!(listed.matches("worktree ").count(), 1, "{listed}");
+}
+
+#[tokio::test]
+async fn publish_over_pair() {
+    let (roots, backends, base, _) = welcomed().await;
+    let repo = roots.repo();
+    let before = roots.git.checkout(&repo);
+    let model = welcoming();
+    let run = roots.run(&["build"], &backends, &model).await;
+    assert_ok(&run);
+    model.assert_exhausted();
+    let result = roots.git.result(&repo);
+    assert_eq!(roots.git.run(&repo, &["rev-parse", &format!("{result}^")]), base);
+    assert_eq!(roots.git.run(&repo, &["reflog", "show", "--format=%H", BRANCH]), result);
+    assert_eq!(roots.git.checkout(&repo), before);
+    for line in [
+        format!("  repository ./{TARGET_REPO}"),
+        format!("  candidate {result}"),
+        format!("  result branch {BRANCH} at {result}"),
+        format!("  git -C ./{TARGET_REPO} diff {base} {result}"),
+        "  the checkout did not move".into(),
+    ] {
+        assert!(run.stdout.lines().any(|actual| actual == line), "{}", run.stdout);
+    }
+}
+
+#[tokio::test]
+async fn publish_checked_out() {
+    let (roots, backends, base) = paired().await;
+    let repo = roots.repo();
+    roots.git.run(&repo, &["switch", "-c", BRANCH]);
+    let before = roots.git.checkout(&repo);
+    let model = ScriptedModel::answering([EXTRACT_REWORD, SCENARIOS_REWORD]);
+    assert_ok(&roots.run(&["specify", SOURCE, "--config"], &backends, &model).await);
+    model.assert_exhausted();
+    let model = ScriptedModel::answering([REPORT_REWORD, VERDICT_REWORD]);
+    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let refusal = refused(&run, 3, "server_error");
+    model.assert_exhausted();
+    assert_message(&refusal, BRANCH);
+    assert_message(&refusal, "another working copy has checked out");
+    assert_eq!(roots.git.result(&repo), base);
+    assert_eq!(roots.git.checkout(&repo), before);
 }
 
 // A verify turn whose shell rewrote a file the candidate carries is refused
@@ -1492,7 +1543,7 @@ async fn build_candidate_clean() {
         );
     }
     assert_eq!(receipt["written"], serde_json::json!([".gitignore", "build/REQ-002.md"]));
-    assert_eq!(roots.git.branches(&repo), ["main"], "no branch is created");
+    assert_eq!(roots.git.result(&repo), candidate);
     assert_eq!(roots.git.head(&repo), base, "`HEAD` stays");
     assert!(!copy.exists(), "the candidate's copy is removed");
 }
@@ -1924,7 +1975,7 @@ async fn build_cloned() {
         run.stdout
     );
     let clone = roots.project.path().join(".emery/vcs/repos/shop");
-    assert_eq!(roots.git.branches(&clone), ["main"], "no result branch is created");
+    assert_eq!(roots.git.branches(&clone), ["emery/shop", "main"]);
     assert_eq!(roots.git.branches(&origin), ["emery/shop", "main"], "nothing is pushed");
     assert_eq!(roots.git.run(&origin, &["rev-parse", "emery/shop"]), forged);
     assert!(!roots.project.path().join(".git").exists(), "the project is no repository");

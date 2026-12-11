@@ -2,6 +2,10 @@
 
 Unreleased
 
+### Breaking
+
+- `emery build` publishes its verified commit locally (#424). A passing build creates or advances `emery/<target>` only from the branch standing the proposal expected. Nothing is pushed and the checkout does not move. `BuildOutput.result` is now always the published tip. The new `outcome` is `published` with the build report, or `already-published` with the result identifiers and no new checks.
+
 ### Added
 
 - `emery roadmap` publishes the work a staged proposal implies as GitHub issues on a Projects v2 board, and refines it from your feedback (#474). Name the board, the issue repository, and a lineage in a new `[roadmap]` table of `emery.toml`, and export a GitHub token as `GITHUB_TOKEN`; the runtime holds it, and no guest or adapter sees it. The first call is refused with `destination-unconfirmed`, naming the repository, the board, the visibility of each, whether the issues are public, and a confirmation; re-run with `--confirm-destination <confirmation>`. Later calls do not ask again until the destination or its visibility changes. With no saved breakdown the call drafts one; `--feedback <text>` refines it and updates the surviving issues in place, at the same URLs; a bare call publishes the saved breakdown again with no model turn, resuming a run that stopped and writing nothing on a clean repeat. A question in place of a refinement is printed and nothing is published. After a new `emery specify`, a bare call is refused (`proposal-stale`) until `--feedback` carries the breakdown over, and an issue carried across a reused record ID waits for `--carry <confirmation>` (`issue-conflict`). Emery never overwrites an edit made on GitHub, and never closes, archives, or deletes an issue. Run one writer per target: `emery roadmap` and `emery specify` for the same target must not overlap. See the new how-to, *Review a proposal's work on GitHub*.
