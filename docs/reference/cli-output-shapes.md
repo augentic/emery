@@ -81,11 +81,11 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `retire-unmatched` | `1` | `specify` | A `retire` claim matches no standing requirement, or names a decision the current design does not hold. |
 | `spec-mismatch` | `1` | All verbs reading the target | Grammar 10 documents at the target's commit read as no one revision: tampered JSON, or hand-merged conflict state. |
 | `repository-required` | `1` | `specify`, `build`, `show` | `[target] repository = "."` is set, but the project directory is not a Git repository. |
-| `base-not-sealed` | `1` | `specify`, `build` | `specify` or `build` found a project checkout (`repository = "."`) with no commit, which never starts a new target; or `build` found uncommitted changes outside `.emery/`. |
+| `base-not-sealed` | `1` | `specify`, `build` | `specify` or `build` found a project checkout (`repository = "."`) with no commit, which Emery never starts; or `build` found uncommitted changes outside `.emery/`. |
 | `verify-failed` | `1` | `build` | The candidate copy lacks the exact staged pair or a file one of its records binds by digest, verification changed a tracked file, or the verdict has failed, skipped or missing checks. The message names the document, path or checks at issue, the candidate and its repository, and any copy left for inspection. |
 | `secret-detected` | `1` | `build`, `roadmap` | Secret gate caught a credential filename or token pattern in what the build or the initialisation wrote, or in a document of the staged proposal. A staged document is checked before any adapter loads, and the message then says the proposal `as staged carries a credential`; only a new `specify` clears it. Nothing is committed. |
 | `spec-rewritten` | `1` | `build` | What the build or the initialisation wrote touches root-level `spec/`. |
-| `spec-not-generated` | `2` | `show` | The target is new: its repository is absent or has no commit. The message names a proposal staged for it. |
+| `spec-not-generated` | `2` | `show` | The target's repository is absent or has no commit, as before `emery specify` first runs for a new target. The message names a proposal staged for it. |
 | `nothing-staged` | `2` | `show amendment`, `build`, `roadmap` | No proposal is staged for the target. Where a run of `specify` claimed the target last, the message names it: one that has not finished or stopped early, or one whose sources change nothing. |
 | `destination-unconfirmed` | `1` | `roadmap` | The GitHub destination of the target's lineage is not confirmed, changed since it was (its repository, board, or either one's visibility), or `--confirm-destination` named another confirmation. The message names both, whether the issues are public, and the confirmation of the destination as it stands now. Nothing else ran. |
 | `issue-conflict` | `5` | `roadmap` | An issue Emery would update no longer stands as it last applied it (title, body, repository, or card), or an issue is carried across a replacement candidate the operator has not confirmed; the message names each issue and, for a candidate, its confirmation. Nothing was written to GitHub. |
@@ -162,7 +162,7 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | --- | --- | --- | --- |
 | `target` | `string` | Always | The target the proposal is for. |
 | `branch` | `string` | Always | The target's result branch, `emery/<target>`. |
-| `base` | `string` | Optional | The commit the proposal was drafted over. Omitted for a new target with no commit. |
+| `base` | `string` | Always | The commit the proposal was drafted over: for a new target, the first commit this or an earlier run gave its repository. |
 | `result` | `string` | Optional | Where the result branch stood. Omitted before the branch exists. |
 | `proposal` | `string` | Optional | The staged proposal's ID: a SHA-256 over the target, the base commit, and both documents. Omitted when the sources change nothing and nothing is staged. |
 | `changes` | `{ operation, id }[]` | Always | Each record the proposal adds, changes, or retires against the base, compared by ID: `operation` is `add`, `change`, or `retire`, and `id` is `REQ-NNN` or `ADR-NNN`. Requirements come first, then decisions, each in ID order. Empty when nothing is staged. |
@@ -214,7 +214,7 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | `target` | `string` | Always | The target it was built for. |
 | `repository` | `string` | Always | Target repository path (`"."` or `"./.emery/vcs/repos/<name>"`). |
 | `branch` | `string` | Always | The target's result branch, `emery/<target>`. |
-| `base` | `string` | Optional | The commit the proposal was drafted over and the build started from. Omitted for a new target. |
+| `base` | `string` | Always | The commit the proposal was drafted over and the build started from. |
 | `result` | `string` | Optional | Where the result branch stands; the build did not move it. Omitted before the branch exists. |
 | `changes` | `{ operation, id }[]` | Always | Each record the proposal adds, changes, or retires, as `emery specify` reported it. |
 | `keep` | `string[]` | Optional | On a target's first build over an existing pair, the records the proposal leaves as they were, kept standing; each kept requirement is among what the checks judged. |
@@ -222,7 +222,7 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | `covered` | `string[]` | Always | The record IDs the build reported satisfied. A report is never a verdict. |
 | `uncovered` | `string[]` | Optional | The assignment's record IDs the build did not report satisfied. |
 | `written` | `string[]` | Always | The paths the build changed, read from the tree rather than the report, sorted. The proposed pair is not among them. |
-| `candidate` | `string` | Always | The candidate commit the verification judged. No target branch names it; a new target's is discarded with its throwaway repository. |
+| `candidate` | `string` | Always | The candidate commit the verification judged, in the target's repository. No target branch names it. |
 | `checks` | `Check[]` | Always | Every check the verification reported, each passed: `{ name, obligation, scenario, command, status, output }`, `scenario` (1-based) omitted for a check of a record as a whole. |
 
 ---
@@ -253,7 +253,7 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | `document` field | Type | Description |
 | --- | --- | --- |
 | `target` | `string` | The target the proposal is for. |
-| `base` | `{ commit, result }` | The commit the proposal was drafted over (`null` for a new target) and where the result branch stood (`null` before it existed). |
+| `base` | `{ commit, result }` | The commit the proposal was drafted over and where the result branch stood (`null` before it existed). |
 | `changes` | `object[]` | One entry per record added, changed, or retired: `operation` (`add`, `change`, `retire`), `id`, `old` (the grammar 11 record at the base commit; absent for `add`), and `new` (the proposed record; absent for `retire`). Requirements come first, then decisions, each in ID order. |
 | `spec`, `design` | `object` | The complete proposed documents, as staged. |
 | `citations` | `object` | The source claims that explain each record in `changes`, by record ID, and no other record. They explain; they bind nothing. |

@@ -81,33 +81,32 @@ fn names() -> [String; 3] {
 }
 
 // The target a proposal was drafted for, as `Current` read it then: the
-// commit read, `None` for a new target with no commit, and where the result
-// branch stood, `None` before it existed.
+// commit read, and where the result branch stood, `None` before it existed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Binding {
     target: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    commit: Option<String>,
+    commit: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     result: Option<String>,
 }
 
 impl Binding {
-    pub fn of(current: &Current) -> Self {
-        Self {
+    // `None` while the target has no commit to bind a proposal to.
+    pub fn of(current: &Current) -> Option<Self> {
+        Some(Self {
             target: current.target.clone(),
-            commit: current.commit.clone(),
+            commit: current.commit.clone()?,
             result: current.result.clone(),
-        }
+        })
     }
 
     pub fn target(&self) -> &str {
         &self.target
     }
 
-    pub fn commit(&self) -> Option<&str> {
-        self.commit.as_deref()
+    pub fn commit(&self) -> &str {
+        &self.commit
     }
 
     pub fn result(&self) -> Option<&str> {
@@ -116,11 +115,25 @@ impl Binding {
 
     // Where the target stood when read: its commit and its result branch.
     pub fn standing(&self, branch: &str) -> String {
-        let commit =
-            self.commit().map_or_else(|| "no commit".to_owned(), |commit| format!("`{commit}`"));
-        let result = self.result().map_or_else(|| "absent".to_owned(), |tip| format!("at `{tip}`"));
-        format!("{commit}, `{branch}` {result}")
+        standing(Some(&self.commit), self.result(), branch)
     }
+}
+
+// Where a target stands: its commit, and its result branch.
+fn standing(commit: Option<&str>, result: Option<&str>, branch: &str) -> String {
+    let commit = commit.map_or_else(|| "no commit".to_owned(), |commit| format!("`{commit}`"));
+    let result = result.map_or_else(|| "absent".to_owned(), |tip| format!("at `{tip}`"));
+    format!("{commit}, `{branch}` {result}")
+}
+
+// A binding as an earlier grammar wrote it for a new target: no commit.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct Unbound {
+    #[serde(rename = "target")]
+    _target: String,
+    #[serde(default, rename = "result")]
+    _result: Option<String>,
 }
 
 // The record at a target's slot: the latest run to claim the target, and
@@ -140,9 +153,15 @@ impl Record {
         }
     }
 
-    // The previous slot format had no run to own its documents. It is
-    // ineligible, but unlike a malformed record it is not a storage error.
+    // Two earlier slot formats are ineligible, but unlike a malformed
+    // record they are no storage error: one had no run to own its
+    // documents, and one bound a new target's proposal to no commit.
     fn decode(entry: &Entry) -> serde_json::Result<Option<Self>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "kebab-case")]
+        enum State {
+            Ready,
+        }
         #[derive(Deserialize)]
         #[serde(untagged, deny_unknown_fields)]
         enum Stored {
@@ -153,10 +172,20 @@ impl Record {
                 #[serde(rename = "binding")]
                 _binding: Binding,
             },
+            Unbound {
+                #[serde(default, rename = "state")]
+                _state: Option<State>,
+                #[serde(default, rename = "run")]
+                _run: Option<u64>,
+                #[serde(rename = "id")]
+                _id: String,
+                #[serde(rename = "binding")]
+                _binding: Unbound,
+            },
         }
         Ok(match serde_json::from_slice(&entry.value)? {
             Stored::Numbered(record) => Some(record),
-            Stored::Unnumbered { .. } => None,
+            Stored::Unnumbered { .. } | Stored::Unbound { .. } => None,
         })
     }
 
@@ -183,12 +212,7 @@ pub struct Proposal {
 fn identify(binding: &Binding, spec: &[u8], design: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"emery proposal\n");
-    for field in [
-        binding.target.as_bytes(),
-        binding.commit.as_deref().unwrap_or("").as_bytes(),
-        spec,
-        design,
-    ] {
+    for field in [binding.target.as_bytes(), binding.commit.as_bytes(), spec, design] {
         hasher.update(field.len().to_string().as_bytes());
         hasher.update(b"\n");
         hasher.update(field);
@@ -445,45 +469,52 @@ fn assemble(
 // rule `build` and the roadmap review apply before they act on a proposal.
 pub struct Eligible {
     pub current: Current,
-    // The pair the proposal was drafted over, `None` for a new target.
-    pub base: Option<Pair>,
+    // The pair the proposal was drafted over.
+    pub base: Pair,
     pub proposal: Proposal,
 }
 
 impl Eligible {
     // Reads what is current for `target` in `repo`, then the proposal staged
     // for it, and requires that proposal to have been drafted over that
-    // commit and that standing of the result branch.
+    // commit and that standing of the result branch. Nothing is created: a
+    // target with no commit has no eligible proposal.
     //
     // # Errors
     //
-    // - What `Current::resolve`, `Current::modifiable`, and `Current::start`
-    //   refuse, before the slot is read.
+    // - What `Current::resolve`, `Current::modifiable`, `Current::pair`, and
+    //   `Current::unclaimed` refuse, and a project checkout with no commit
+    //   (`base-not-sealed`), before the slot is read.
     // - `nothing-staged` when no proposal is staged for `target`.
     // - `proposal-stale` when the proposal was drafted over another commit
-    //   or result-branch standing than what is current.
+    //   or result-branch standing than what is current, a repository that
+    //   no longer holds a commit among them.
     // - A server error when storage fails or the staged documents no longer
     //   read as the pair the proposal's id names.
     pub async fn resolve(repo: &BuildRepo, target: &str) -> Result<Self, Error> {
         let current = Current::resolve(repo, target).await?;
         current.modifiable()?;
-        let base = current.start(repo)?.cloned();
-        let proposal = proposal(target).await?;
-        let expected = Binding::of(&current);
-        if proposal.binding != expected {
-            return Err(stale(&proposal, &current.branch, &expected));
+        let base = current.pair()?.cloned();
+        if base.is_none() {
+            repo.kept()?;
         }
-        Ok(Self {
-            current,
-            base,
-            proposal,
-        })
+        current.unclaimed(repo).await?;
+        let proposal = proposal(target).await?;
+        match base {
+            Some(base) if Binding::of(&current).as_ref() == Some(&proposal.binding) => Ok(Self {
+                current,
+                base,
+                proposal,
+            }),
+            _ => Err(stale(&proposal, &current)),
+        }
     }
 }
 
 // The `proposal-stale` refusal: the proposal was drafted over another
 // standing of the target than what is current.
-fn stale(proposal: &Proposal, branch: &str, current: &Binding) -> Error {
+fn stale(proposal: &Proposal, current: &Current) -> Error {
+    let branch = &current.branch;
     Error::bad_request(
         "proposal-stale",
         format!(
@@ -491,8 +522,8 @@ fn stale(proposal: &Proposal, branch: &str, current: &Binding) -> Error {
              eligible",
             proposal.id,
             proposal.binding.standing(branch),
-            current.target(),
-            current.standing(branch),
+            current.target,
+            standing(current.commit.as_deref(), current.result.as_deref(), branch),
         ),
     )
 }

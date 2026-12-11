@@ -43,7 +43,7 @@ impl Report {
     ///
     /// let assignment = Assignment {
     ///     proposal: "5e1f".into(),
-    ///     base: Some("1a2b3c4d".into()),
+    ///     base: "1a2b3c4d".into(),
     ///     operations: vec![Operation::Add { id: "REQ-001".into() }],
     ///     keep: Vec::new(),
     ///     requirements: Vec::new(),

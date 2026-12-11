@@ -19,14 +19,14 @@ use support::{cli_ok, fail};
 // The config building `acme:builder@2.1.0` over the project checkout,
 // `repository = "."`, under the adapter's name, `builder`.
 const PROJECT_CONFIG: &str = "tests/build/project.toml";
-// A target naming no repository: new until a result is published.
+// A target naming no repository: the one the engine keeps under its name.
 const CREATED_CONFIG: &str = "tests/build/created.toml";
+const CREATED_REPO: &str = "./.emery/vcs/repos/builder";
 const TARGET: &str = "builder";
 const BRANCH: &str = "emery/builder";
 
-// The tree a build claims for the target `builder`: a working copy over a
-// commit, or a new target's throwaway repository; and the one it claims
-// beside a tree an earlier run left.
+// The tree a build claims for the target `builder`, a working copy over a
+// commit, and the one it claims beside a tree an earlier run left.
 const TREE: &str = "./.emery/vcs/worktrees/builder.1";
 const NEXT_TREE: &str = "./.emery/vcs/worktrees/builder.2";
 
@@ -64,8 +64,7 @@ fn holding(spec: &[u8], design: &[u8]) -> Provider {
 // its amendment staged over that head; returns the proposal's id.
 async fn order_export() -> (Provider, String) {
     let provider = holding(PAIR_SPEC, PAIR_DESIGN);
-    let id =
-        stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    let id = stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     (provider, id)
 }
 
@@ -162,7 +161,7 @@ async fn first_build() {
     assert_eq!(guest, "acme:builder");
     assert!(tree.ends_with(".emery/vcs/worktrees/builder.1"), "{tree}");
     assert_eq!(assignment.proposal, id);
-    assert_eq!(assignment.base.as_deref(), Some(HEAD));
+    assert_eq!(assignment.base, HEAD);
     assert_eq!(
         operations(assignment),
         [
@@ -237,7 +236,7 @@ async fn pinned_build() {
     assert_eq!(calls.len(), 1, "one build: {calls:?}");
     let (_, assignment, _) = &calls[0];
     assert_eq!(assignment.proposal, id, "the proposal the build read");
-    assert_eq!(assignment.base.as_deref(), Some(HEAD));
+    assert_eq!(assignment.base, HEAD);
     let ids: Vec<&str> = assignment.requirements.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, ["REQ-002", "REQ-003"], "the pair it read, whole");
     assert_eq!(calls_with(&provider, "commit "), [format!("commit {TREE} Build proposal {id}")]);
@@ -260,8 +259,7 @@ async fn retire_only() {
     let provider = published(PROPOSED_SPEC, PROPOSED_DESIGN);
     let spec = without(PROPOSED_SPEC, "requirements", |record| record["id"] != "REQ-003");
     let id =
-        stage(&provider.storage, TARGET, Some(PUBLISHED), Some(PUBLISHED), &spec, PROPOSED_DESIGN)
-            .await;
+        stage(&provider.storage, TARGET, PUBLISHED, Some(PUBLISHED), &spec, PROPOSED_DESIGN).await;
     committing(&provider, TREE);
 
     let resp =
@@ -271,7 +269,7 @@ async fn retire_only() {
     let (_, assignment, _) = &provider.target.calls()[0];
     assert_eq!(operations(assignment), [(Action::Retire, "REQ-003", true)]);
     assert_eq!(assignment.keep, [] as [String; 0], "a later build keeps nothing");
-    assert_eq!(assignment.base.as_deref(), Some(PUBLISHED));
+    assert_eq!(assignment.base, PUBLISHED);
     provider.vcs.assert_subsequence(
         &[format!("add . {TREE} {PUBLISHED}"), format!("remove {TREE}")],
         "the tree is cut at the published tip",
@@ -298,8 +296,7 @@ async fn retire_only() {
 #[tokio::test]
 async fn decision_only() {
     let provider = published(PAIR_SPEC, PAIR_DESIGN);
-    stage(&provider.storage, TARGET, Some(PUBLISHED), Some(PUBLISHED), PAIR_SPEC, PROPOSED_DESIGN)
-        .await;
+    stage(&provider.storage, TARGET, PUBLISHED, Some(PUBLISHED), PAIR_SPEC, PROPOSED_DESIGN).await;
 
     cli_ok(&provider, &["emery", "build", "--config", PROJECT_CONFIG]).await;
 
@@ -309,15 +306,17 @@ async fn decision_only() {
     assert_eq!(assignment.judged().len(), 1, "the decision alone is judged");
 }
 
-// A new target has no commit to cut a working copy at: the build runs in a
-// throwaway repository the adapter first initialises, given an ignore file
-// of the engine's directory. Its candidate is that repository's first
-// commit, verified in a working copy cut from it beside it, and both are
-// removed once verified. The target's own repository is never created.
+// A new target is built like any other, in a working copy of its repository
+// cut at the first commit `specify` gave it, which the adapter first
+// initialises and the engine gives an ignore file of its own directory. The
+// candidate is a commit over that first one, verified in a clean copy cut
+// at it once the build's tree is gone, and removed once verified. No second repository is made
+// and no branch moves.
 #[tokio::test]
 async fn bootstrap() {
     let provider = Provider::idle();
-    let id = stage(&provider.storage, TARGET, None, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    provider.started(TARGET);
+    let id = stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     committing(&provider, TREE);
 
     let resp =
@@ -329,9 +328,10 @@ async fn bootstrap() {
     assert!(inits[0].ends_with(".emery/vcs/worktrees/builder.1"), "{inits:?}");
     let (_, assignment, tree) = &provider.target.calls()[0];
     assert_eq!(tree, &inits[0], "the build runs in the tree initialised");
-    assert_eq!(assignment.base, None);
+    assert_eq!(assignment.base, HEAD);
+    assert!(assignment.keep.is_empty(), "an empty pair keeps nothing: {assignment:?}");
     let verifies = provider.target.verifies();
-    assert!(verifies[0].1.ends_with(".emery/vcs/worktrees/builder.2"), "{verifies:?}");
+    assert!(verifies[0].1.ends_with(".emery/vcs/worktrees/builder.1"), "{verifies:?}");
     assert_eq!(
         operations(assignment),
         [
@@ -342,29 +342,53 @@ async fn bootstrap() {
     );
     provider.vcs.assert_subsequence(
         &[
-            format!("init {TREE}"),
+            format!("add {CREATED_REPO} {TREE} {HEAD}"),
             format!("pending {TREE}"),
             format!("pending {TREE}"),
             format!("commit {TREE} Build proposal {id}"),
-            format!("add {TREE} {NEXT_TREE} {CANDIDATE}"),
-            format!("pending {NEXT_TREE}"),
-            format!("remove {NEXT_TREE}"),
+            format!("remove {TREE}"),
+            format!("add {CREATED_REPO} {TREE} {CANDIDATE}"),
+            format!("pending {TREE}"),
+            format!("remove {TREE}"),
         ],
-        "the throwaway repository is made, initialised, built, committed, and verified in a copy",
+        "a working copy is cut at the first commit, initialised, built, committed, and verified \
+         in a copy of the candidate",
     );
-    assert_eq!(
-        calls_with(&provider, "init ./.emery/vcs/repos"),
-        [] as [String; 0],
-        "the target's repository is not created"
-    );
-    assert!(!provider.files.stands(TREE), "the throwaway repository is removed");
-    assert!(!provider.files.stands(NEXT_TREE), "the verification's copy is removed");
+    assert_eq!(calls_with(&provider, "commit "), [format!("commit {TREE} Build proposal {id}")]);
+    assert_eq!(calls_with(&provider, "init "), [] as [String; 0], "no repository is made");
+    assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
+    assert!(!provider.files.stands(TREE), "both trees are removed");
 
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
     assert_eq!(envelope["proposal"], id.as_str(), "{envelope}");
-    assert!(envelope.get("base").is_none(), "{envelope}");
+    assert_eq!(envelope["base"], HEAD, "{envelope}");
     assert_eq!(envelope["initialised"], json!([".gitignore"]), "{envelope}");
     assert_eq!(envelope["candidate"], CANDIDATE, "{envelope}");
+}
+
+// A repository the engine keeps that already holds a pair, with no result
+// branch, is a first build over an existing pair, not a new target: the
+// records the change list leaves alone are kept, and nothing is
+// initialised over the code that stands there.
+#[tokio::test]
+async fn first_build_created() {
+    let provider = holding(PAIR_SPEC, PAIR_DESIGN);
+    provider.vcs.mark_ready(CREATED_REPO);
+    stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    committing(&provider, TREE);
+
+    let resp =
+        cli_ok(&provider, &["emery", "--format", "json", "build", "--config", CREATED_CONFIG])
+            .await;
+
+    assert_eq!(provider.target.inits(), [] as [String; 0], "an existing pair is not scaffolded");
+    let (_, assignment, tree) = &provider.target.calls()[0];
+    assert!(tree.ends_with(".emery/vcs/worktrees/builder.1"), "{tree}");
+    assert_eq!(assignment.base, HEAD);
+    assert_eq!(assignment.keep, ["REQ-003"], "the untouched record is kept");
+    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
+    assert!(envelope.get("initialised").is_none(), "{envelope}");
+    assert_eq!(calls_with(&provider, "init "), [] as [String; 0], "no repository is made");
 }
 
 // A build that fails upstream is put once more, in a fresh tree: the first
@@ -616,7 +640,7 @@ async fn verify_failed() {
     // The candidate left for inspection must carry the bytes identified by
     // the proposal even when reserializing its pair would spell them differently.
     let spec = [PROPOSED_SPEC, b"\n"].concat();
-    let id = stage(&provider.storage, TARGET, Some(HEAD), None, &spec, PROPOSED_DESIGN).await;
+    let id = stage(&provider.storage, TARGET, HEAD, None, &spec, PROPOSED_DESIGN).await;
     committing(&provider, TREE);
     provider.target.verdict(Ok(Verdict {
         checks: vec![
@@ -712,7 +736,7 @@ async fn secret_in_proposal() {
         json!("An authorized operator exports orders with key AKIAABCDEFGHIJKLMNOP.");
     let mut spec = serde_json::to_vec_pretty(&spec).expect("JSON");
     spec.push(b'\n');
-    let id = stage(&provider.storage, TARGET, Some(HEAD), None, &spec, PROPOSED_DESIGN).await;
+    let id = stage(&provider.storage, TARGET, HEAD, None, &spec, PROPOSED_DESIGN).await;
 
     let envelope =
         fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "secret-detected")
@@ -749,7 +773,7 @@ async fn nothing_staged() {
 #[tokio::test]
 async fn proposal_stale() {
     let provider = holding(PAIR_SPEC, PAIR_DESIGN);
-    stage(&provider.storage, TARGET, Some(ELSEWHERE), None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    stage(&provider.storage, TARGET, ELSEWHERE, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
 
     let envelope =
         fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "proposal-stale").await;
@@ -766,10 +790,45 @@ async fn proposal_stale() {
 #[tokio::test]
 async fn proposal_stale_result() {
     let provider = published(PAIR_SPEC, PAIR_DESIGN);
-    stage(&provider.storage, TARGET, Some(PUBLISHED), None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    stage(&provider.storage, TARGET, PUBLISHED, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
 
     fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "proposal-stale").await;
     assert!(provider.target.calls().is_empty(), "nothing is built");
+}
+
+// A proposal an earlier grammar staged for a new target binds no commit: it
+// reads as nothing staged, not as a storage error, and nothing is created.
+#[tokio::test]
+async fn staged_unbound() {
+    let provider = Provider::idle();
+    let record = json!({
+        "state": "ready", "run": 1, "id": "0123456789abcdef", "binding": { "target": TARGET }
+    });
+    provider.storage.insert_state(&slot(TARGET), record.to_string().as_bytes()).await;
+
+    let envelope =
+        fail(&provider, &["emery", "build", "--config", CREATED_CONFIG], 2, "nothing-staged").await;
+
+    assert_text(&envelope, "hint", "emery specify");
+    assert!(provider.target.calls().is_empty(), "nothing is built");
+    assert_eq!(calls_with(&provider, "init "), [] as [String; 0], "no repository is made");
+}
+
+// A build never creates the target's repository: a proposal whose
+// repository is gone was drafted over a commit the target no longer holds.
+#[tokio::test]
+async fn repository_gone() {
+    let provider = Provider::idle();
+    stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+
+    let envelope =
+        fail(&provider, &["emery", "build", "--config", CREATED_CONFIG], 1, "proposal-stale").await;
+
+    assert_text(&envelope, "message", &format!("drafted over `{HEAD}`"));
+    assert_text(&envelope, "message", "now stands at no commit");
+    assert_text(&envelope, "hint", "emery specify");
+    assert!(provider.target.calls().is_empty(), "nothing is built");
+    assert_eq!(calls_with(&provider, "init "), [] as [String; 0], "no repository is made");
 }
 
 // A grammar 10 revision is never built, and code with no pair has nothing

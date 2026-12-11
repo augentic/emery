@@ -47,9 +47,9 @@ Each run claims a tree of its own under `.emery/vcs/worktrees/`, named `<target>
 
 The build runs in a working copy of the target's repository, cut there at the commit the proposal was drafted over. The checkout and the result branch are never touched.
 
-A new target has no commit to cut a working copy at. Its build runs in a throwaway repository claimed the same way, which the adapter first initialises with its layout. The target's own repository is not created. Only a repository Emery keeps starts a new target; a project checkout with no commit is refused (`base-not-sealed`), as `emery specify` refuses it.
+A new target is built the same way. `emery specify` started its repository with a first commit holding an empty pair, and the build's working copy is cut at that commit. Before the build, the adapter initialises the copy with its layout. That happens only for a new target: a repository Emery keeps, with no result branch, whose pair holds no requirement and no decision. A first build over a pair already committed there is not initialised. A build never creates a repository; a project checkout with no commit is refused (`base-not-sealed`), as `emery specify` refuses it.
 
-What the build changed is read as Git's pending changes against the commit the tree was cut at. So after every task the engine checks that the tree still stands on that commit, or on none for a throwaway repository. An adapter whose shell made or moved commits there is refused before its changes are read against another commit.
+What the build changed is read as Git's pending changes against the commit the tree was cut at. So after every task the engine checks that the tree still stands on that commit. An adapter whose shell made or moved commits there is refused before its changes are read against another commit.
 
 Before anything is committed, what the build changed is held to two gates: nothing under `spec/`, which only the engine writes (`spec-rewritten`), and no credential (`secret-detected`).
 
@@ -58,11 +58,10 @@ Before anything is committed, what the build changed is held to two gates: nothi
 Once the build's changes pass the gates, Emery writes the proposed `spec/spec.json` and `spec/design.json` beside them, byte for byte as staged, and holds the two documents to the secret gate too, since source text reaches them. The staged documents are already checked before any adapter loads, so a credential in the proposal is refused without spending a build; the check after writing them is a safety net. Building again refuses the same documents, so the fix is in the sources and a new `emery specify`. It then commits everything pending as one commit, `Build proposal <id>`, whose parent is the proposal's base. That commit is the candidate:
 
 - No branch of the target repository moves. The operator's checkout is never touched.
-- For an existing target, its objects land in that repository (the operator's own for `repository = "."`). No branch points to the candidate, so Git can eventually prune it.
+- Its objects land in the target's repository (the operator's own for `repository = "."`), a new target's included. No branch points to the candidate, so Git can eventually prune it.
 - A file Git ignores is no part of it. Build output the build left beside its code is not carried, so a check cannot pass on a file no commit would hold.
-- A new target's candidate is the first commit of its throwaway repository, and is discarded with it after a successful run.
 
-Each verification attempt gets a fresh working copy of the same commit. Before lending it, Emery compares `spec/spec.json` and `spec/design.json` in that copy with the staged documents, byte for byte. If either is missing or differs, the adapter never runs. In particular, a new target's Git ignore rules cannot silently drop its pair. This checks the files as checked out; the version-control capability does not expose raw Git blobs.
+Each verification attempt gets a fresh working copy of the same commit. Before lending it, Emery compares `spec/spec.json` and `spec/design.json` in that copy with the staged documents, byte for byte. If either is missing or differs, the adapter never runs, as when the repository's attributes convert a document at checkout. Both documents are tracked from a target's first commit, so an ignore rule cannot leave them out. This checks the files as checked out; the version-control capability does not expose raw Git blobs.
 
 If verification times out or fails upstream, Emery removes the attempt's copy before trying once more. Ignored caches and untracked test output from the first attempt do not reach the second. Neither attempt rebuilds or commits anything.
 

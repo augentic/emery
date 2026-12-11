@@ -116,12 +116,12 @@ Run [`emery specify`](../reference/cli/specify.md) to extract claims from `docs/
 
 ```text
 proposal <proposal-id> staged for target greeting
-  base: none, a new target
+  base <first-commit> (emery/greeting not created yet)
   1 change: add REQ-001
   `emery show amendment` reviews it
 ```
 
-The third line lists each requirement or decision the proposal adds, changes, or retires. A new target starts empty, so everything is an addition. Nothing is committed and no repository is created. The proposal sits in the local staging area (`.emery/storage/`), in the one slot the target `greeting` has. Use the review command printed by `specify`:
+The second line names the commit the proposal was drafted over. For a new target, `specify` creates the target's repository at `.emery/vcs/repos/greeting` and makes that first commit, holding a specification and design with no records, so `emery show spec` already reads an empty specification. The third line lists each requirement or decision the proposal adds, changes, or retires. A new target starts empty, so everything is an addition. The proposal itself is not committed: it sits in the local staging area (`.emery/storage/`), in the one slot the target `greeting` has. Use the review command printed by `specify`:
 
 ```bash
 "$emery" show amendment

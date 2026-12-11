@@ -453,7 +453,7 @@ async fn binding_table_unavailable() {
     );
 
     // a repository source's table over the limit, which a new target's
-    // base cannot hold, so no scenario is drafted for it
+    // first commit does not hold, so no scenario is drafted for it
     let mut provider = Provider::idle();
     provider.files.holds(
         "./.emery/vcs/sources/upstream",
@@ -481,7 +481,7 @@ async fn binding_table_unavailable() {
         "`delivery.zone` (a new requirement) binds data its readers cannot be given: the \
          target base cannot supply `delivery/zones.csv` in the target tree, 16385 bytes",
     );
-    assert_message(&envelope, "the target is new and holds no file yet");
+    assert_message(&envelope, "`delivery/zones.csv` is absent");
     assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is staged");
 
     // a losing claim's missing data binds nothing

@@ -32,7 +32,7 @@ emery specify                        # discovers the project-root emery.toml
 
 ## Description
 
-`emery specify` resolves what is current for the target, runs your configured source adapters concurrently, and matches their claims to the target's requirements and decisions by record, under [authority rank](../../explanation/synthesis-and-authority.md). It stages both proposed documents whole for that target in `.emery/storage/`, outside the target's repository, and commits nothing. Review the proposal with [`emery show amendment`](show.md).
+`emery specify` resolves what is current for the target, runs your configured source adapters concurrently, and matches their claims to the target's requirements and decisions by record, under [authority rank](../../explanation/synthesis-and-authority.md). It stages both proposed documents whole for that target in `.emery/storage/`, outside the target's repository. The proposal is not committed. For a new target, `specify` first commits an empty specification and design to the repository Emery keeps for it. Review the proposal with [`emery show amendment`](show.md).
 
 You can provide sources on the command line, in [`emery.toml`](../config.md), or both:
 
@@ -55,7 +55,8 @@ Emery reads `spec/` at the tip of the target's result branch `emery/<target>` wh
 
 | What the commit holds | Outcome |
 | --- | --- |
-| Nothing: a target with no `repository` key whose managed repository is absent or has no commit | A **new target**. Every requirement and decision is new. |
+| Nothing: a target with no `repository` key whose managed repository is absent or has no commit | Emery creates the repository and makes a first commit, `Start target <name>`, holding a pair with no requirement and no decision, before any source is read. It then reads that pair, a **new target**. |
+| The empty pair of a new target's first commit, with no result branch | A **new target**. Every requirement and decision is new, and the sources must state at least one requirement. |
 | A grammar 11 pair | The pair is the base the proposal changes. |
 | Code and no `spec/` | Refused `target-unmanaged`. |
 | A grammar 10 revision | Refused `spec-legacy`: a grammar 10 revision is never amended in place. Name a new target. |
@@ -167,7 +168,7 @@ proposal 2c9f41d0… staged for target shop
   `emery show amendment --config changes/csv.toml` reviews it
 ```
 
-A new target reads `  base: none, a new target`; a target with no result branch yet reads `  base <commit8> (emery/<target> not created yet)`. The review command carries the run's `--config` when it named a file other than `emery.toml`. A run that changes nothing reads `nothing staged for target <target>: the sources change nothing`, then `  0 changes`, and ends `  nothing is ready to build`.
+A target with no result branch yet, a new target included, reads `  base <commit8> (emery/<target> not created yet)`. The review command carries the run's `--config` when it named a file other than `emery.toml`. A run that changes nothing reads `nothing staged for target <target>: the sources change nothing`, then `  0 changes`, and ends `  nothing is ready to build`.
 
 ---
 
@@ -184,13 +185,14 @@ A new target reads `  base: none, a new target`; a target with no result branch 
 | `spec-incomplete` / `spec-malformed` / `spec-unsupported` / `spec-ambiguous` | `1` | The target's `spec/` holds one pair document alone, a broken record, another grammar, or something beside the pair. | Fix what the message names on a branch you own, then select that commit. |
 | `spec-mismatch` | `1` | Grammar 10 documents at the target's commit were edited or merged by hand. | Restore one side's three files whole on a branch you own. |
 | `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |
+| `bad_request` | `1` | In the repository Emery keeps, the result branch stands at its first commit, holding the empty pair: Git named the repository's initial branch `emery/<target>` (`init.defaultBranch`), so the first commit made the result branch. | Rename the branch with the `git -C <repository> branch -m emery/<target> main` the message names, then run again. |
 | `adapter-reference` | `1` | An adapter argument is not an exact `namespace:name@version` reference. | Specify the full reference (for example, `emery:typescript@1.2.0`). |
 | `refused` | `1` | Adapter missing from `~/.emery/adapters` under an unrouted namespace, digest mismatch, or invalid Wasm component. | Populate the store with `wkg get <reference> -o ~/.emery/adapters/` or fix the `digest` pin (see [Adapters](../adapters.md)). |
 | `unsupported-version` | `1` | The adapter requires a newer `emery` binary version. | Upgrade `emery`. |
 | `repository-required` | `1` | `[target] repository = "."` is set, but the project directory is not a Git repository. | For a new specification, omit `repository` from `[target]`. |
 | `base-not-sealed` | `1` | `[target] repository = "."` has no commits. | Omit `repository` from `[target]` so Emery keeps a repository of its own. |
 | `revision-not-found` | `2` | A source `repository` / `revision` or target `repository` URL could not be found. | Verify the URL and branch/tag/commit in `emery.toml`. |
-| `server_error` | `3` | A source adapter emitted claims the claim gate rejected, a local I/O failure, or the target's staging slot could not be read or claimed. | Check `-v` logs; nothing was drafted. |
+| `server_error` | `3` | A source adapter emitted claims the claim gate rejected, a local I/O failure, the target's staging slot could not be read or claimed, or a new target's first commit failed, held nothing, or would have held anything but the two documents, naming the repository and each path. | Check `-v` logs; nothing was drafted. For a first commit, nothing was committed: fix the ignore rule or remove the file each path names, then run again. |
 | `proposal-superseded` | `5` | A later `emery specify` for the same target claimed it before this run finished. This run staged nothing. | Review what the later run staged with `emery show amendment`, or run `emery specify` again once it finishes. |
 | `bad_gateway` / `unavailable` | `4` | Upstream model backend error, Git remote failure, or adapter registry unreachable. | Check network connectivity and model credentials, then retry. |
 

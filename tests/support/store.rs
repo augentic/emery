@@ -11,12 +11,15 @@ pub fn seed(files: &Files, spec: &[u8], design: &[u8], plan: &[u8]) -> String {
     files.seed(spec, design, plan)
 }
 
+// The documents of the empty pair a new target's first commit holds.
+pub const EMPTY_SPEC: &[u8] = b"{\n  \"emery\": 11,\n  \"requirements\": []\n}\n";
+pub const EMPTY_DESIGN: &[u8] = b"{\n  \"emery\": 11,\n  \"decisions\": []\n}\n";
+
 // Stages `spec` and `design` for `target` as a run of `specify` would,
 // under the target's next run number, drafted over `commit` with the result
 // branch at `result`, `None` for absent. Returns the proposal's id.
 pub async fn stage(
-    storage: &Storage, target: &str, commit: Option<&str>, result: Option<&str>, spec: &[u8],
-    design: &[u8],
+    storage: &Storage, target: &str, commit: &str, result: Option<&str>, spec: &[u8], design: &[u8],
 ) -> String {
     let id = proposal(target, commit, spec, design);
     let run = next_run(storage, target).await;
@@ -38,13 +41,8 @@ pub async fn documents(
 }
 
 // The record of run `run`, which staged proposal `id` for `target`.
-pub fn ready(
-    run: u64, id: &str, target: &str, commit: Option<&str>, result: Option<&str>,
-) -> String {
-    let mut binding = json!({ "target": target });
-    if let Some(commit) = commit {
-        binding["commit"] = commit.into();
-    }
+pub fn ready(run: u64, id: &str, target: &str, commit: &str, result: Option<&str>) -> String {
+    let mut binding = json!({ "target": target, "commit": commit });
     if let Some(result) = result {
         binding["result"] = result.into();
     }
@@ -88,10 +86,10 @@ pub async fn record(storage: &Storage, target: &str) -> Option<Value> {
 }
 
 // A proposal's id, as the engine derives it.
-pub fn proposal(target: &str, commit: Option<&str>, spec: &[u8], design: &[u8]) -> String {
+pub fn proposal(target: &str, commit: &str, spec: &[u8], design: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"emery proposal\n");
-    for field in [target.as_bytes(), commit.unwrap_or("").as_bytes(), spec, design] {
+    for field in [target.as_bytes(), commit.as_bytes(), spec, design] {
         hasher.update(field.len().to_string().as_bytes());
         hasher.update(b"\n");
         hasher.update(field);

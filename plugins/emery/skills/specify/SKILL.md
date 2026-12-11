@@ -12,9 +12,9 @@ argument-hint: <adapter>
 - a matched requirement keeps its ID, and a new one takes an ID the target never held;
 - a `retire` claim withdraws the requirement it matches, or the decision its statement names (`ADR-NNN`).
 
-Both documents are staged whole for the target in `.emery/storage`, outside its repository, replacing the target's earlier proposal. Nothing is committed, and `emery build` does not read the proposal.
+Both documents are staged whole for the target in `.emery/storage`, outside its repository, replacing the target's earlier proposal. The proposal itself is not committed.
 
-A new target has no repository yet: omit `[target] repository`. A target holding grammar 10 documents, code with no `spec/` pair, or a `spec/` that is incomplete, malformed, or ambiguous is refused before any source is extracted.
+For a new target, omit `[target] repository`: `emery specify` creates the repository Emery keeps and gives it a first commit holding an empty pair. A target holding grammar 10 documents, code with no `spec/` pair, or a `spec/` that is incomplete, malformed, or ambiguous is refused before any source is extracted.
 
 ## Invocation
 
@@ -45,7 +45,7 @@ Specify dispatches model judgment and can take a while on large workspaces. Trac
 
 ## Relay
 
-- Surface the CLI output verbatim. It names the target, the base commit (`base: none, a new target` before any), each requirement or decision the proposal adds, changes, or retires by ID (`3 changes: retire REQ-001, change REQ-002, change ADR-001`), and the proposal ID, or says the sources change nothing (`0 changes`) and nothing is staged. `emery show amendment` shows each listed record whole, old and new.
+- Surface the CLI output verbatim. It names the target, the base commit (a new target's is the first commit `specify` made), each requirement or decision the proposal adds, changes, or retires by ID (`3 changes: retire REQ-001, change REQ-002, change ADR-001`), and the proposal ID, or says the sources change nothing (`0 changes`) and nothing is staged. `emery show amendment` shows each listed record whole, old and new.
 - Offer the review command printed by `emery specify`; preserve its `--config` argument so `emery show amendment` reads the same target's proposal. Never read or edit `.emery/storage` state by hand, and never edit `spec/` in the target repository.
 - On non-zero exit, surface the structured error and stop — never hand-roll spec documents:
   - `proposal-unresolved` lists everything the sources leave open: each conflict between sources tied at the top rank, with their statements and ranks; each claim that could revise or withdraw two records; and each scenario no source evidences an outcome for. Relay the list and the hint — correct a source, or change a source's `rank` — and let the operator decide. Nothing is staged, the earlier proposal included.

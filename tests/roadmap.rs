@@ -274,7 +274,7 @@ fn holding() -> Provider {
 // The order-export amendment staged over the checkout's head of `provider`;
 // returns the proposal's id.
 async fn stage_order_export(provider: &Provider) -> String {
-    stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN).await
+    stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await
 }
 
 async fn staged_order_export() -> (Provider, String) {
@@ -441,7 +441,7 @@ async fn order_export() {
     let breakdown = &saved.breakdown;
     assert_eq!(breakdown.pin.proposal(), id);
     assert_eq!(breakdown.pin.target(), &project_target());
-    assert_eq!(breakdown.pin.commit(), Some(HEAD));
+    assert_eq!(breakdown.pin.commit(), HEAD);
     assert_eq!(breakdown.pin.result(), None);
     assert_eq!(listed(&breakdown.changes), ["retire REQ-001", "change REQ-002", "change ADR-001"]);
     assert_eq!((breakdown.version, breakdown.lineage.as_str()), (2, LINEAGE));
@@ -494,7 +494,7 @@ async fn trigger_change() {
     let mut spec: Value = serde_json::from_slice(PAIR_SPEC).expect("spec JSON");
     spec["requirements"][1]["trigger"]["http"]["path"] = json!("/orders/export.json");
     let spec = serde_json::to_vec_pretty(&spec).expect("spec JSON");
-    stage(&provider.storage, TARGET, Some(HEAD), None, &spec, PAIR_DESIGN).await;
+    stage(&provider.storage, TARGET, HEAD, None, &spec, PAIR_DESIGN).await;
 
     let saved = drafted(&provider, project_target()).await;
 
@@ -878,11 +878,13 @@ async fn obligation_feedback() {
 
 // --- pinning ---
 
-// A new target's proposal is pinned against an empty pair.
+// A new target's proposal is pinned against the empty pair its first commit
+// holds.
 #[tokio::test]
 async fn bootstrap() {
     let provider = Provider::idle();
-    stage(&provider.storage, TARGET, None, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    provider.started(TARGET);
+    stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
 
     let view = pinned(&provider, bootstrap_target()).await;
 
@@ -898,7 +900,7 @@ async fn bootstrap() {
 #[tokio::test]
 async fn nothing_staged() {
     let provider = holding();
-    stage(&provider.storage, "other", Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    stage(&provider.storage, "other", HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
 
     let refusal = pin_refused(&provider, project_target(), 2, "nothing-staged").await;
 
@@ -911,14 +913,14 @@ async fn nothing_staged() {
 #[tokio::test]
 async fn stale() {
     let provider = holding();
-    stage(&provider.storage, TARGET, Some(ELSEWHERE), None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    stage(&provider.storage, TARGET, ELSEWHERE, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     let refusal = pin_refused(&provider, project_target(), 1, "proposal-stale").await;
     refusal.assert_mentions(&format!("`{ELSEWHERE}`"));
 
     let provider = holding();
     provider.vcs.labelleds.script(".", Ok(PUBLISHED.to_owned()));
     provider.vcs.descends.script(".", Ok(true));
-    stage(&provider.storage, TARGET, Some(PUBLISHED), None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    stage(&provider.storage, TARGET, PUBLISHED, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     pin_refused(&provider, project_target(), 1, "proposal-stale").await;
 }
 
@@ -933,7 +935,7 @@ async fn unreviewable_targets() {
         include_bytes!("build/design.json"),
         include_bytes!("build/plan.json"),
     );
-    stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     pin_refused(&provider, project_target(), 1, "spec-legacy").await;
 
     let provider = Provider::idle();
@@ -945,15 +947,8 @@ async fn unreviewable_targets() {
     provider.vcs.labelleds.script(".", Ok(PUBLISHED.to_owned()));
     provider.vcs.descends.script(".", Ok(false));
     provider.vcs.descends.script(".", Ok(true));
-    stage(
-        &provider.storage,
-        TARGET,
-        Some(PUBLISHED),
-        Some(PUBLISHED),
-        PROPOSED_SPEC,
-        PROPOSED_DESIGN,
-    )
-    .await;
+    stage(&provider.storage, TARGET, PUBLISHED, Some(PUBLISHED), PROPOSED_SPEC, PROPOSED_DESIGN)
+        .await;
     pin_refused(&provider, project_target(), 1, "checkout-ahead").await;
 }
 
@@ -1006,7 +1001,7 @@ async fn recheck_replaced() {
     let view = pinned(&provider, project_target()).await;
 
     let replacement =
-        stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, EMPTY_DESIGN).await;
+        stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, EMPTY_DESIGN).await;
     let refusal = recheck_refused(&provider, view.pin, 1, "proposal-stale").await;
 
     refusal.assert_mentions(&format!("proposal `{id}`"));
@@ -1022,8 +1017,7 @@ async fn recheck_restaged() {
 
     provider.vcs.labelleds.script(".", Ok(HEAD.to_owned()));
     let restaged =
-        stage(&provider.storage, TARGET, Some(HEAD), Some(HEAD), PROPOSED_SPEC, PROPOSED_DESIGN)
-            .await;
+        stage(&provider.storage, TARGET, HEAD, Some(HEAD), PROPOSED_SPEC, PROPOSED_DESIGN).await;
     assert_eq!(restaged, id, "the id does not name the result branch's standing");
 
     let refusal = recheck_refused(&provider, view.pin, 1, "proposal-stale").await;
@@ -1872,7 +1866,7 @@ async fn publish_stale() {
     let resp = publishing(&provider, &first, []).await;
     parse_refusal(&resp, 5, "conflict").assert_mentions(&format!("is revision `{second}`"));
 
-    stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, EMPTY_DESIGN).await;
+    stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, EMPTY_DESIGN).await;
     let resp = publishing(&provider, &second, []).await;
     parse_refusal(&resp, 1, "proposal-stale");
     assert_eq!(creates_sent(&provider), 2);
@@ -2195,7 +2189,7 @@ async fn lost_update() {
 async fn publish_confirmed() {
     let (provider, published) = published_audit([carried_answer(), carried_answer()]).await;
     let notified = audited_spec(NOTIFIED);
-    stage(&provider.storage, TARGET, Some(HEAD), None, &notified, PROPOSED_DESIGN).await;
+    stage(&provider.storage, TARGET, HEAD, None, &notified, PROPOSED_DESIGN).await;
     let revision = refined(&provider, &published, CARRY).await.revision;
     let digest = confirmation(&traced(&provider, &revision).await, "ITEM-003");
     ok_json(&run(&provider, confirm_of(&revision, &digest)).await);
@@ -2205,7 +2199,7 @@ async fn publish_confirmed() {
     let id = stage(
         &provider.storage,
         TARGET,
-        Some(HEAD),
+        HEAD,
         None,
         &reworded_scenario(&notified),
         PROPOSED_DESIGN,
@@ -2225,8 +2219,7 @@ async fn publish_confirmed() {
 #[tokio::test]
 async fn publish_unconfirmed() {
     let (provider, published) = published_audit([carried_answer()]).await;
-    stage(&provider.storage, TARGET, Some(HEAD), None, &audited_spec(NOTIFIED), PROPOSED_DESIGN)
-        .await;
+    stage(&provider.storage, TARGET, HEAD, None, &audited_spec(NOTIFIED), PROPOSED_DESIGN).await;
     let revision = refined(&provider, &published, CARRY).await.revision;
     let before = provider.storage.snapshot().await;
 
@@ -2343,8 +2336,7 @@ async fn published_audit<T: Into<String>>(
     let first = json!({ "items": [traced_csv(), traced_json(), audit_item()] }).to_string();
     let provider =
         holding_answering(std::iter::once(first).chain(answers.into_iter().map(Into::into)));
-    stage(&provider.storage, TARGET, Some(HEAD), None, &audited_spec(AUDITED), PROPOSED_DESIGN)
-        .await;
+    stage(&provider.storage, TARGET, HEAD, None, &audited_spec(AUDITED), PROPOSED_DESIGN).await;
     let revision = drafted(&provider, project_target()).await.revision;
     authorized(&provider, &Resolved::default()).await;
 
@@ -2468,7 +2460,7 @@ async fn trace_affected() {
     let proposal = edited(&reworded_scenario(&audited_spec(AUDITED)), |spec| {
         spec["requirements"].as_array_mut().expect("requirements").retain(|r| r["id"] != "REQ-003");
     });
-    let id = stage(&provider.storage, TARGET, Some(HEAD), None, &proposal, PROPOSED_DESIGN).await;
+    let id = stage(&provider.storage, TARGET, HEAD, None, &proposal, PROPOSED_DESIGN).await;
     let revision = refined(&provider, &published, CARRY).await.revision;
     let state = projection(&provider).await;
 
@@ -2548,8 +2540,7 @@ async fn trace_routine() {
 #[tokio::test]
 async fn trace_replacement() {
     let (provider, published) = published_audit([carried_answer(), carried_answer()]).await;
-    stage(&provider.storage, TARGET, Some(HEAD), None, &audited_spec(NOTIFIED), PROPOSED_DESIGN)
-        .await;
+    stage(&provider.storage, TARGET, HEAD, None, &audited_spec(NOTIFIED), PROPOSED_DESIGN).await;
     let revision = refined(&provider, &published, CARRY).await.revision;
 
     let trace = traced(&provider, &revision).await;
@@ -2587,7 +2578,7 @@ async fn trace_replacement() {
     stage(
         &provider.storage,
         TARGET,
-        Some(HEAD),
+        HEAD,
         None,
         &reworded_scenario(&audited_spec(NOTIFIED)),
         PROPOSED_DESIGN,
@@ -2627,7 +2618,7 @@ async fn trace_continuity() {
     stage(
         &provider.storage,
         TARGET,
-        Some(PUBLISHED),
+        PUBLISHED,
         Some(PUBLISHED),
         &audited_spec(NOTIFIED),
         PROPOSED_DESIGN,
@@ -2674,7 +2665,7 @@ async fn refine_carried() {
     let id = stage(
         &provider.storage,
         TARGET,
-        Some(HEAD),
+        HEAD,
         None,
         &reworded_scenario(PROPOSED_SPEC),
         PROPOSED_DESIGN,
@@ -2775,7 +2766,7 @@ async fn refine_unflagged() {
         .expect("the base's REQ-002")
         .clone();
     let proposal = edited(PROPOSED_SPEC, |spec| spec["requirements"][0] = count);
-    stage(&provider.storage, TARGET, Some(HEAD), None, &proposal, PAIR_DESIGN).await;
+    stage(&provider.storage, TARGET, HEAD, None, &proposal, PAIR_DESIGN).await;
 
     let flagged = refined(&provider, &first, CARRY).await;
     let saved = refined(&provider, &flagged.revision, "Let the JSON count stand again.").await;
@@ -2802,15 +2793,8 @@ async fn trace_replaced_withdrawal() {
     });
     let (provider, published) = published_audit([refinement.to_string()]).await;
     publish_result_branch(&provider, &audited_spec(NOTIFIED));
-    stage(
-        &provider.storage,
-        TARGET,
-        Some(PUBLISHED),
-        Some(PUBLISHED),
-        PROPOSED_SPEC,
-        PROPOSED_DESIGN,
-    )
-    .await;
+    stage(&provider.storage, TARGET, PUBLISHED, Some(PUBLISHED), PROPOSED_SPEC, PROPOSED_DESIGN)
+        .await;
     let revision = refined(&provider, &published, CARRY).await.revision;
 
     let trace = traced(&provider, &revision).await;
@@ -3060,7 +3044,7 @@ async fn roadmap_nothing_staged() {
 #[tokio::test]
 async fn roadmap_stale() {
     let (provider, _) = published_both(Vec::<String>::new()).await;
-    stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, EMPTY_DESIGN).await;
+    stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, EMPTY_DESIGN).await;
     let before = provider.storage.snapshot().await;
 
     let resp = roadmap(&provider, &[], [Exchange::resolve(&Resolved::default())]).await;
@@ -3110,8 +3094,7 @@ async fn roadmap_carry() {
         "items": [kept(traced_csv(), "ITEM-001"), kept(traced_json(), "ITEM-002"), audit.clone()],
     });
     let (provider, _) = published_audit([carried.to_string()]).await;
-    stage(&provider.storage, TARGET, Some(HEAD), None, &audited_spec(NOTIFIED), PROPOSED_DESIGN)
-        .await;
+    stage(&provider.storage, TARGET, HEAD, None, &audited_spec(NOTIFIED), PROPOSED_DESIGN).await;
     let resolved = Resolved::default();
 
     let mut exchanges = vec![Exchange::resolve(&resolved)];

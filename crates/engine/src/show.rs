@@ -28,8 +28,7 @@ use crate::vcs::TargetRef;
 /// grammar 10 revision's alone. The [`Amendment`](Artifact::Amendment) reads
 /// the proposal `specify` staged for the target and compares it by record id
 /// with the pair at the commit it was drafted over, however the result branch
-/// has moved since; a proposal for a new target is compared with an empty
-/// pair.
+/// has moved since; a new target's first commit holds an empty pair.
 ///
 /// # Errors
 ///
@@ -127,13 +126,11 @@ impl ShowInput {
 /// `revision-not-found`, and a caller can key its recovery hint on it.
 pub const PROPOSAL_BASE: &str = "was drafted over commit";
 
-// The pair `proposal` was drafted over: an empty one for a new target, else
-// what its base commit holds. A commit's tree never changes, so the review
-// reads the same base the drafting did, and never the result branch's tip.
+// The pair `proposal` was drafted over: what its base commit holds. A
+// commit's tree never changes, so the review reads the same base the
+// drafting did, and never the result branch's tip.
 async fn baseline(target: &TargetRef, proposal: &Proposal) -> Result<Pair, Error> {
-    let Some(commit) = proposal.binding.commit() else {
-        return Ok(Pair::empty());
-    };
+    let commit = proposal.binding.commit();
     let unread = |why: &str| {
         format!(
             "proposal `{}` {PROPOSAL_BASE} `{commit}`, which cannot be read: {why}",
@@ -232,13 +229,13 @@ impl ShowOutput {
             "design": serde_json::to_value(&proposal.pair.design).context("the proposed design does not serialise")?,
             "citations": proposal.citations,
         });
-        let commit = binding.commit().unwrap_or("none");
         Ok(Self {
             body: format!(
-                "---\nemery: {}\nproposal: {}\ntarget: {}\nbase: {commit}\n---\n\n{changes}\n{}\n{}",
+                "---\nemery: {}\nproposal: {}\ntarget: {}\nbase: {}\n---\n\n{changes}\n{}\n{}",
                 pair::EMERY,
                 proposal.id,
                 binding.target(),
+                binding.commit(),
                 proposal.pair.spec,
                 proposal.pair.design
             ),

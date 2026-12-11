@@ -75,7 +75,7 @@ use crate::vcs::TargetRef;
 /// Selects `target` the same way [`specify`](crate::specify::specify) does.
 /// The proposal must be staged for `target` and drafted over the current
 /// commit and result-branch standing. A new target's proposal is compared
-/// with an empty pair.
+/// with the empty pair its first commit holds.
 ///
 /// # Errors
 ///
@@ -96,7 +96,6 @@ use crate::vcs::TargetRef;
 pub async fn pin(target: TargetRef) -> Result<Pinned, Error> {
     let repo = target.repo()?;
     let Eligible { base, proposal, .. } = Eligible::resolve(&repo, &target.name).await?;
-    let base = base.unwrap_or_else(Pair::empty);
     let changes = Changes::between(&base, &proposal.pair);
     tracing::info!(target = %target.name, proposal = %proposal.id, "pinned");
     Ok(Pinned {
@@ -135,9 +134,9 @@ impl Pin {
         &self.proposal
     }
 
-    /// Returns the commit the pinned proposal was drafted over, or `None` for a new target.
+    /// Returns the commit the pinned proposal was drafted over.
     #[must_use]
-    pub fn commit(&self) -> Option<&str> {
+    pub fn commit(&self) -> &str {
         self.binding.commit()
     }
 

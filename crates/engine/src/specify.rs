@@ -5,7 +5,7 @@
 //! pair record by record under authority rank. It drafts only what the
 //! sources touch, carries every other requirement and decision through
 //! byte for byte, and stages both complete documents for the target. A new
-//! target starts from an empty pair.
+//! target's repository is started with a first commit holding an empty pair.
 
 mod basis;
 mod decisions;
@@ -54,10 +54,12 @@ use crate::{Rank, preopen_path, vcs};
 /// The source list is checked first, then the target, before any adapter
 /// loads. What is current for the target is the tip of its result branch,
 /// `emery/<target>`, where it exists, else the commit the repository stands
-/// at: a grammar 11 pair, or nothing for a new target, one whose
-/// engine-managed repository is absent or has no commit. The target's
-/// earlier proposal is then cleared, so a run that fails, stops, or changes
-/// nothing leaves none eligible; another target's proposal is untouched.
+/// at: a grammar 11 pair. A new target, one whose engine-managed repository
+/// is absent or has no commit, is first given its repository and a first
+/// commit holding an empty pair, which a run that then fails leaves
+/// standing. The target's earlier proposal is then cleared, so a run that
+/// fails, stops, or changes nothing leaves none eligible; another target's
+/// proposal is untouched.
 ///
 /// A source read from a repository is checked out at its revision after the
 /// adapters load, each repository fetched or cloned once however many
@@ -95,6 +97,8 @@ use crate::{Rank, preopen_path, vcs};
 ///   - the repository's head holding commits the result branch lacks, with
 ///     code `checkout-ahead`, or neither holding the other, with code
 ///     `checkout-diverged`;
+///   - a result branch Git made at a new target's first commit, its
+///     repository's initial branch spelled `emery/<target>`;
 ///   - code with no `spec/` pair, with code `target-unmanaged`; grammar 10
 ///     documents, with code `spec-legacy`; one document of the pair alone,
 ///     with code `spec-incomplete`; a pair under another grammar or two,
@@ -128,7 +132,9 @@ use crate::{Rank, preopen_path, vcs};
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when evidence has [`Evidence::findings`],
 ///   or serialisation, storage, or version control fails, the target's
 ///   earlier proposal among them: nothing is drafted when it cannot be
-///   cleared.
+///   cleared. A new target's first commit that Git refuses, that holds
+///   nothing, or that would hold anything but the two documents is one,
+///   naming the repository and each path before any adapter loads.
 /// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when an adapter, its acquisition, the
 ///   model, or a repository's remote fails upstream.
 ///
@@ -148,30 +154,26 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
     // what is current for the target, read before any load so a target no
     // proposal may start from is refused unspent
     let repo = target.repo()?;
-    let current = Current::resolve(&repo, &target.name).await?;
-    current.modifiable()?;
-    let held = current.start(&repo)?;
+    let current = Current::start(&repo, &target.name).await?;
+    let (Some(base), Some(binding)) = (current.pair()?, Binding::of(&current)) else {
+        return Err(server_error!("`{}` has no commit after it was started", repo.path()));
+    };
 
     // all arguments and the base are valid: claim the target, so even a
     // failed history read supersedes the old proposal
     let claim = store::claim(&target.name).await?;
-    let binding = Binding::of(&current);
-    let used = match (&current.commit, held) {
-        (Some(commit), Some(_)) => repo.used(commit).await?,
-        _ => Used::default(),
-    };
+    let used = repo.used(binding.commit()).await?;
     let Extracted {
         extracts,
         repositories,
     } = Bound::extract_all(&bound, adapters).await?;
-    let empty = Pair::empty();
-    let base = held.unwrap_or(&empty);
 
     // the proposal, held to the target base its references name, which is
     // removed whether or not drafting succeeds
-    let target_base = TargetBase::open(&repo, current.commit.as_deref(), base, &extracts).await?;
+    let bootstrap = current.is_new(&repo);
+    let target_base = TargetBase::open(&repo, binding.commit(), base, &extracts).await?;
     let drafted = async {
-        let drafted = draft(base, held.is_none(), &extracts, used, target_base.root()).await?;
+        let drafted = draft(base, bootstrap, &extracts, used, target_base.root()).await?;
         target_base.check(&drafted.pair)?;
         Ok::<_, Error>(drafted)
     }
@@ -194,7 +196,7 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
     Ok(SpecifyOutput {
         target: target.name,
         branch: current.branch.clone(),
-        base: binding.commit().map(str::to_owned),
+        base: binding.commit().to_owned(),
         result: binding.result().map(str::to_owned),
         proposal,
         changes,
@@ -578,9 +580,9 @@ pub struct SpecifyOutput {
     pub target: String,
     /// The target's result branch, `emery/<target>`.
     pub branch: String,
-    /// The commit the proposal was drafted over; absent for a new target with no commit.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub base: Option<String>,
+    /// The commit the proposal was drafted over: for a new target, the
+    /// first commit the run gave its repository.
+    pub base: String,
     /// Where the result branch stood; absent before it exists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,

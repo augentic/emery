@@ -193,8 +193,10 @@ const SPECIFY_DESC: &str = "Propose the next spec.json and design.json for a tar
     sources or names that file. A run with no target is refused (`build-target-required`). \
     What is current is resolved before any adapter loads: the tip of the result branch \
     `emery/<target>` where it exists, else the commit the repository stands at. It is the \
-    target's grammar 11 pair, or nothing for a new target, whose repository Emery creates \
-    and keeps (no `repository` key); anything else is refused, among it code with no \
+    target's grammar 11 pair. A new target's repository, the one Emery keeps when no \
+    `repository` key is set, is created first where it is absent or has no commit, with a \
+    first commit holding an empty pair, and a proposal for it states additions alone; \
+    anything else is refused, among it code with no \
     `spec/` pair (`target-unmanaged`), grammar 10 documents (`spec-legacy`), and an \
     incomplete, unsupported, malformed, or ambiguous `spec/`. The target's earlier \
     proposal is then no longer eligible, whatever the run's outcome.\n\n\
@@ -238,9 +240,8 @@ const BUILD_DESC: &str = "Build the proposal staged for a target through a targe
     verification judges each kept requirement.\n\n\
     Each run claims a tree of its own under `.emery/vcs/worktrees/<name>.<n>`, never \
     removing one another run holds. The adapter builds there in a working copy cut at \
-    that commit; a new target, which has no commit, builds in a throwaway repository \
-    that the adapter first initialises, and only a repository Emery keeps starts one. \
-    After each task the tree must stand on the commit it was cut at. What the build \
+    that commit, which for a new target is the first commit `emery specify` made and \
+    which the adapter first initialises. A build never creates a repository. After each task the tree must stand on the commit it was cut at. What the build \
     changed may not touch `spec/` (`spec-rewritten`) or carry a credential \
     (`secret-detected`). Emery then writes the proposed pair beside it and commits both as \
     a private candidate. Emery checks the staged pair in a clean copy, and the adapter verifies \

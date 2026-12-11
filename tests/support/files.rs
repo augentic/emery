@@ -128,6 +128,11 @@ impl Files {
         self.committed.lock().expect("committed").insert(revision.to_owned(), snapshot);
     }
 
+    // Whether a scripted commit left `revision`.
+    pub fn committed(&self, revision: &str) -> bool {
+        self.committed.lock().expect("committed").contains_key(revision)
+    }
+
     pub fn checkout(&self, at: &str, revision: &str) {
         let paths = self
             .committed

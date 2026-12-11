@@ -91,9 +91,10 @@ pub struct Assignment {
     /// The proposal's id.
     pub proposal: String,
     /// The commit the proposal was drafted over, which a build's lent tree
-    /// sits on; `None` for a new target. A verification's tree sits on the
-    /// candidate commit the engine made over it.
-    pub base: Option<String>,
+    /// sits on: for a new target, the first commit of its repository. A
+    /// verification's tree sits on the candidate commit the engine made
+    /// over it.
+    pub base: String,
     /// What the proposal adds, changes, or retires: requirements, then
     /// decisions, each in id order.
     pub operations: Vec<Operation>,

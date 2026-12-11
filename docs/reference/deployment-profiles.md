@@ -76,7 +76,7 @@ All local state created by Emery inside your project directory sits under `.emer
 | `.emery/vcs/revision` | Ephemeral worktree | Temporary Git worktree used to read `spec/` at the current commit. Removed immediately after use. |
 | `.emery/vcs/history` | Ephemeral worktree | Temporary Git worktree `specify` reads each earlier commit's `spec/` in, for the highest IDs the target's history held. Removed after each commit is read. |
 | `.emery/vcs/sources/<name>` | Ephemeral worktree | Temporary Git worktree checked out at `[[source]] revision` during `specify`. Removed as soon as extraction finishes. |
-| `.emery/vcs/worktrees/<target>.<n>` | Ephemeral worktree or repository | The tree one build claims for itself, `n` the lowest free: a Git worktree of the target's repository cut at the proposal's base, or, for a new target, a throwaway Git repository. Removed by its own run when the verification passes; kept on disk for inspection when anything fails, and never removed or reused by another run. |
+| `.emery/vcs/worktrees/<target>.<n>` | Ephemeral worktree | The tree one build claims for itself, `n` the lowest free: a Git worktree of the target's repository cut at the proposal's base. Removed by its own run when the verification passes; kept on disk for inspection when anything fails, and never removed or reused by another run. |
 
 ### What each guest may reach
 

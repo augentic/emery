@@ -28,7 +28,7 @@ emery specify --config
 emery show amendment
 ```
 
-Nothing is committed. To replace the proposal, run `emery specify` with the new inputs and use the review command it prints. The [tutorial](docs/tutorials/quickstart.md) shows a change file that inherits the project target without replaying its sources. `emery show spec` reads the committed specification, not this proposal; `emery build` does not consume it.
+The proposal is not committed. For a new target, `specify` first commits an empty specification and design to the repository Emery keeps for it. To replace the proposal, run `emery specify` with the new inputs and use the review command it prints. The [tutorial](docs/tutorials/quickstart.md) shows a change file that inherits the project target without replaying its sources. `emery show spec` reads the committed specification, not this proposal; `emery build` does not consume it.
 
 ## CLI overview
 

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use emery_adapter::source::{Backing, Claim, ClaimKind, Evidence, SourceInput};
 use emery_adapter::target::{Assignment, Report, Verdict};
+use emery_engine::vcs::{REVISION, SPECIFICATION};
 use futures::FutureExt as _;
 use futures::executor::block_on;
 use omnia::{Digest, HostCtx, Provides, RegistryConfig, SourceSpec};
@@ -30,6 +31,7 @@ use super::github::{Github, GithubScript, WasiGithub};
 use super::guest::engine_guest;
 use super::prefix::{PrefixedBlobStore, PrefixedKeyValue};
 use super::storage::Storage;
+use super::store::{EMPTY_DESIGN, EMPTY_SPEC};
 use super::vcs::VcsScript;
 
 type Recorded = Vec<(String, SourceInput)>;
@@ -241,6 +243,15 @@ impl Provider {
         next.vcs.bind_project(next.project.path());
         next.model_override = self.model_override;
         next
+    }
+
+    // The repository the engine keeps for `target` as `emery specify` starts
+    // one: standing at `HEAD`, its first commit holding an empty pair.
+    pub fn started(&self, target: &str) {
+        self.vcs.mark_ready(&format!("./.emery/vcs/repos/{target}"));
+        for (name, body) in [("spec.json", EMPTY_SPEC), ("design.json", EMPTY_DESIGN)] {
+            self.files.holds_bytes(REVISION, &format!("{SPECIFICATION}/{name}"), body);
+        }
     }
 
     pub fn write_project(&self, relative: &str, contents: impl AsRef<[u8]>) -> String {

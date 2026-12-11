@@ -27,6 +27,9 @@ use support::{cli, cli_ok, envelope_bytes, fail, fail_claimed};
 const SOURCE: &str = "acme:source@1.0.0";
 // A target no commit holds yet: the repository the engine creates for it.
 const CREATED_CONFIG: &str = "tests/build/created.toml";
+// That repository, and the first commit the scripted double answers for it.
+const CREATED_REPO: &str = "./.emery/vcs/repos/builder";
+const FIRST: &str = "Start-commit";
 // A target whose repository is the project checkout, at `HEAD`.
 const PROJECT_CONFIG: &str = "tests/build/project.toml";
 // Both configs name the target for its adapter's package.
@@ -218,22 +221,23 @@ async fn refused(provider: &Provider, argv: &[&str], exit: u8, code: &str) -> Va
 
 // --- a new target ---
 
-// A new target is bootstrapped with additions alone: both documents staged
-// whole outside its repository, bound to the target with no commit, and
-// read back by `show amendment`. Nothing is committed.
+// A new target is bootstrapped with additions alone. Its repository is
+// created with a first commit holding an empty pair, and both documents are
+// staged whole outside it, bound to that commit and read back by `show
+// amendment`. Nothing else is committed.
 #[tokio::test]
 async fn bootstrap() {
     let provider = Provider::answering([GREETING_DRAFT]);
     provider.write_project("emery.toml", "[target]\nadapter = \"acme:project@1.0.0\"\n");
-    staging::stage(&provider.storage, "project", None, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    staging::stage(&provider.storage, "project", HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     let config = provider.write_project("changes/team's proposal.toml", TARGET_TABLE);
 
     let resp = cli_ok(&provider, &["emery", "specify", SOURCE, "--config", &config]).await;
 
     let (record, spec, design) = proposal(&provider).await;
     let id = record["id"].as_str().expect("an id");
-    assert_eq!(record["binding"], json!({"target": TARGET}), "{record}");
-    assert_eq!(id, staging::proposal(TARGET, None, &spec, &design), "the id names the documents");
+    assert_eq!(record["binding"], json!({"target": TARGET, "commit": FIRST}), "{record}");
+    assert_eq!(id, staging::proposal(TARGET, FIRST, &spec, &design), "the id names the documents");
     assert_eq!(String::from_utf8_lossy(&spec), GREETING_SPEC, "spec.json is canonical");
     assert_eq!(String::from_utf8_lossy(&design), EMPTY_DESIGN, "no decision is stated");
     let summary = String::from_utf8_lossy(&resp.stdout);
@@ -247,13 +251,68 @@ async fn bootstrap() {
     assert_eq!(
         summary,
         format!(
-            "proposal {id} staged for target {TARGET}\n  base: none, a new target\n  1 change: add \
-             REQ-001\n  `{review}` reviews it\n"
+            "proposal {id} staged for target {TARGET}\n  base {} (emery/{TARGET} not created \
+             yet)\n  1 change: add REQ-001\n  `{review}` reviews it\n",
+            &FIRST[..8]
         )
     );
     assert_eq!(citations(&provider, "REQ-001").await, ["source:greeting.behaviour"]);
-    assert!(provider.vcs.messages().is_empty(), "nothing is committed");
+
+    // the repository, started once with the empty pair
+    provider.vcs.assert_subsequence(
+        &[format!("init {CREATED_REPO}"), format!("commit {CREATED_REPO} Start target {TARGET}")],
+        "the repository is created, then given its first commit",
+    );
+    assert_eq!(provider.vcs.messages(), [format!("Start target {TARGET}")], "one commit");
+    assert_eq!(provider.files.read_at(CREATED_REPO, "spec/spec.json"), staging::EMPTY_SPEC);
+    assert_eq!(provider.files.read_at(CREATED_REPO, "spec/design.json"), staging::EMPTY_DESIGN);
     provider.model.assert_exhausted();
+}
+
+// A first commit that holds nothing, as an ignore rule covering `spec/`
+// leaves it, ends the run before any source is read: the repository is
+// named, and the staging slot stands as it stood.
+#[tokio::test]
+async fn first_commit_empty() {
+    let provider = Provider::idle();
+    provider.vcs.commits.script(CREATED_REPO, Ok(None));
+
+    let envelope = fail(
+        &provider,
+        &["emery", "specify", SOURCE, "--config", CREATED_CONFIG],
+        3,
+        "server_error",
+    )
+    .await;
+
+    assert_message(&envelope, "`./.emery/vcs/repos/builder` holds nothing");
+    assert!(provider.source.calls().is_empty(), "no source is dispatched");
+}
+
+// A first commit that would carry one document alone, as an ignore rule
+// covering the other leaves it, is not made: the repository and the
+// missing document are named, and no source is read.
+#[tokio::test]
+async fn first_commit_partial() {
+    let provider = Provider::idle();
+    let spec = omnia_wasi_vcs::Change {
+        path: "spec/spec.json".to_owned(),
+        kind: omnia_wasi_vcs::ChangeKind::Added,
+    };
+    provider.vcs.pending.script(CREATED_REPO, Ok(vec![spec]));
+
+    let envelope = fail(
+        &provider,
+        &["emery", "specify", SOURCE, "--config", CREATED_CONFIG],
+        3,
+        "server_error",
+    )
+    .await;
+
+    assert_message(&envelope, "`./.emery/vcs/repos/builder` would not hold the empty pair alone");
+    assert_message(&envelope, "`spec/design.json` is left out");
+    assert!(provider.vcs.messages().is_empty(), "nothing is committed");
+    assert!(provider.source.calls().is_empty(), "no source is dispatched");
 }
 
 // A new target's sources must state a requirement; a decision alone is no
@@ -653,8 +712,7 @@ async fn whole_scope() {
     assert_eq!(citations(&provider, "REQ-001").await, ["code:orders.export-csv"]);
 
     let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
-    staging::stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN)
-        .await;
+    staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![json_export])));
     let path = provider.write_project("whole.toml", config("intent"));
     let resp = cli_ok(&provider, &["emery", "specify", "--config", &path]).await;
@@ -708,9 +766,8 @@ async fn unresolved_together() {
     let grouping = r#"{"groups":[{"claims":[0,5],"classes":[[0],[5]]},
         {"claims":[1,3,6],"classes":[[1],[3],[6]]},{"claims":[2,4,7],"classes":[[2],[4],[7]]}]}"#;
     let mut provider = holding(&[grouping, unknown], PAIR_SPEC, PAIR_DESIGN);
-    staging::stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN)
-        .await;
-    staging::stage(&provider.storage, "other", None, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    staging::stage(&provider.storage, "other", HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     provider.source.evidence.insert(
         "docs".to_owned(),
         Ok(evidence(vec![
@@ -841,16 +898,10 @@ async fn retired_ids_held() {
 async fn replaced_per_target() {
     let fresh = || async {
         let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
-        let id = staging::stage(
-            &provider.storage,
-            TARGET,
-            Some(HEAD),
-            None,
-            PROPOSED_SPEC,
-            PROPOSED_DESIGN,
-        )
-        .await;
-        staging::stage(&provider.storage, "other", None, None, PROPOSED_SPEC, PROPOSED_DESIGN)
+        let id =
+            staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN)
+                .await;
+        staging::stage(&provider.storage, "other", HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN)
             .await;
         provider
             .source
@@ -902,7 +953,7 @@ async fn replaced_per_target() {
         include_bytes!("build/design.json"),
         include_bytes!("build/plan.json"),
     );
-    staging::stage(&legacy.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    staging::stage(&legacy.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     fail(&legacy, &argv(&over_pair(&["docs"])), 1, "spec-legacy").await;
     assert_eq!(staged(&provider.storage, TARGET).await.expect("intact")["id"], id);
     assert!(staged(&legacy.storage, TARGET).await.is_some(), "a refused target's is intact");
@@ -912,10 +963,9 @@ async fn replaced_per_target() {
 async fn ancestor_checkout_failed() {
     const ANCESTOR: &str = "c0ffee0000000000000000000000000000000000";
     let provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
-    staging::stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN)
-        .await;
+    staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     let other =
-        staging::stage(&provider.storage, "other", None, None, PAIR_SPEC, PAIR_DESIGN).await;
+        staging::stage(&provider.storage, "other", HEAD, None, PAIR_SPEC, PAIR_DESIGN).await;
     provider.vcs.commit_with_parents(".", &entry(HEAD, "the pair"), &[ANCESTOR]);
     provider.vcs.adds.script(HISTORY, Err(Error::NotFound(ANCESTOR.to_owned())));
 
@@ -936,8 +986,7 @@ async fn ancestor_checkout_failed() {
 async fn invalidation_failed() {
     for read in [true, false] {
         let provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
-        staging::stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN)
-            .await;
+        staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
         if read {
             provider.faults.fail_read(&slot(TARGET));
         } else {
@@ -979,24 +1028,18 @@ async fn superseded_after_claim() {
 
     for changes in [true, false] {
         let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
-        let monday = staging::stage(
-            &provider.storage,
-            TARGET,
-            Some(HEAD),
-            None,
-            PROPOSED_SPEC,
-            PROPOSED_DESIGN,
-        )
-        .await;
+        let monday =
+            staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN)
+                .await;
         let other =
-            staging::stage(&provider.storage, "other", None, None, PAIR_SPEC, PAIR_DESIGN).await;
+            staging::stage(&provider.storage, "other", HEAD, None, PAIR_SPEC, PAIR_DESIGN).await;
         if changes {
             retiring(&mut provider);
         } else {
             provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![])));
         }
         // run 3 claims the target just after run 2 does, and stages the same pair
-        let later = ready(3, &id, TARGET, Some(HEAD), None);
+        let later = ready(3, &id, TARGET, HEAD, None);
         staging::documents(&provider.storage, &id, 3, &spec, &design, b"{\"later\": []}").await;
         provider.faults.after_write(&slot(TARGET), later.clone());
 
@@ -1035,8 +1078,7 @@ async fn superseded_after_claim() {
 #[tokio::test]
 async fn superseded_before_claim() {
     let provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
-    staging::stage(&provider.storage, TARGET, Some(HEAD), None, PROPOSED_SPEC, PROPOSED_DESIGN)
-        .await;
+    staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     provider.faults.after_read(&slot(TARGET), drafting(3));
 
     let envelope = refused(&provider, &argv(&over_pair(&["docs"])), 5, "proposal-superseded").await;
@@ -2157,7 +2199,7 @@ mod reference {
     #[tokio::test]
     async fn version_collision() {
         let provider = Provider::idle();
-        staging::stage(&provider.storage, TARGET, None, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+        staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
         let config = provider.write_project(
             "emery.toml",
             format!(
@@ -2244,7 +2286,7 @@ mod digest {
     #[tokio::test]
     async fn conflict() {
         let provider = Provider::idle();
-        staging::stage(&provider.storage, TARGET, None, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+        staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
         let config = provider.write_project(
             "emery.toml",
             format!(

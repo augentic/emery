@@ -333,8 +333,10 @@ impl VcsClient for VcsScript {
         self.record(format!("add {repo_key} {at_key} {revision}"));
         let answer = self.adds.take(&at_key).unwrap_or(Ok(()));
         if answer.is_ok() {
-            if at_key.contains("worktrees")
-                && let Some(files) = self.files.lock().expect("files").as_ref()
+            // a build's tree holds what its commit did; any other copy
+            // holds what a scripted commit left, where one made its revision
+            if let Some(files) = self.files.lock().expect("files").as_ref()
+                && (at_key.contains("worktrees") || files.committed(&revision))
             {
                 files.checkout(&at_key, &revision);
             }

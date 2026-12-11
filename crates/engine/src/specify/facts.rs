@@ -160,15 +160,14 @@ pub struct TargetBase {
 
 impl TargetBase {
     pub async fn open(
-        repo: &BuildRepo, commit: Option<&str>, base: &Pair, extracts: &[Extract],
+        repo: &BuildRepo, commit: &str, base: &Pair, extracts: &[Extract],
     ) -> Result<Self, Error> {
         let needed = extracts.iter().flat_map(|extract| extract.facts.values()).any(Fact::pins)
             || bound::pins(base).any(|(_, pin)| matches!(pin, Ok(Some(_))));
-        let copy = match commit {
-            Some(commit) if needed => {
-                Some(WorkingCopy::claim(&repo.path(), "bound-target", commit).await?)
-            }
-            _ => None,
+        let copy = if needed {
+            Some(WorkingCopy::claim(&repo.path(), "bound-target", commit).await?)
+        } else {
+            None
         };
         Ok(Self { copy })
     }

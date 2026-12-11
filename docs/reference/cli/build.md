@@ -41,11 +41,11 @@ The target and its repository come from `[target]` in [`emery.toml`](../config.m
 
 - **`repository = "."` (project repository):** The directory must be a Git repository (`repository-required`) with **no uncommitted changes outside `.emery/` and `.git/`** (`base-not-sealed`, listing any dirty paths). Add `.emery/` to your `.gitignore`.
 - **`repository = "<url>"` (remote clone):** Clones `<url>` into `.emery/vcs/repos/<name>` on first use and fetches `origin/HEAD` on later runs. Nothing is pushed.
-- **Omitted (engine-managed repository):** The repository Emery keeps at `.emery/vcs/repos/<name>`; a new target has none yet, and a build does not create it.
+- **Omitted (engine-managed repository):** The repository Emery keeps at `.emery/vcs/repos/<name>`. `emery specify` starts it with a first commit holding an empty pair; a build never creates it.
 
 What is current is the tip of the result branch `emery/<target>` where it exists, else the commit the repository stands at. A checkout holding commits the branch lacks is refused (`checkout-ahead`, `checkout-diverged`). The commit must hold a grammar 11 pair or nothing at all: code with no `spec/` is `target-unmanaged`, grammar 10 documents are `spec-legacy`, and a malformed `spec/` is refused under its own `spec-*` code.
 
-The build then reads the proposal staged for the target (`nothing-staged` when there is none). The proposal must have been drafted over what is current — the same commit and the same standing of the result branch — or it is `proposal-stale`, and nothing is loaded. Run `emery specify` again to propose against what is current.
+The build then reads the proposal staged for the target (`nothing-staged` when there is none, including one an earlier Emery staged for a new target over no commit). The proposal must have been drafted over what is current — the same commit and the same standing of the result branch — or it is `proposal-stale`, and nothing is loaded; a proposal whose repository has since been removed is stale too. Run `emery specify` again to propose against what is current.
 
 ### The assignment
 
@@ -59,13 +59,13 @@ The proposed specification and design come whole beside them, for reference. On 
 
 ### The build and its verification
 
-1. **The tree:** Each run claims a tree of its own under `.emery/vcs/worktrees/`, named `<target>.<n>` for the lowest `n` nothing stands at, so a tree an earlier or a concurrent run holds is never removed or reused. A working copy of the target's repository is cut at the proposal's base there. A new target has no commit to cut one at, so the build runs in a throwaway repository there instead, which the adapter first initialises (`Task::Init`, no model turn), and which is given a `.gitignore` of `.emery/` where the layout holds none. Only a repository Emery keeps starts a new target: a project checkout with no commit is `base-not-sealed`. After each task the tree must still stand on the commit it was cut at, or on none for a throwaway repository; an adapter that made or moved commits there is refused (`server_error`).
+1. **The tree:** Each run claims a tree of its own under `.emery/vcs/worktrees/`, named `<target>.<n>` for the lowest `n` nothing stands at, so a tree an earlier or a concurrent run holds is never removed or reused. A working copy of the target's repository is cut at the proposal's base there. For a new target — a repository Emery keeps, with no result branch, whose pair is empty — that base is the first commit `emery specify` made, and the adapter first initialises the copy (`Task::Init`, no model turn), which is given a `.gitignore` of `.emery/` where the layout holds none. A project checkout with no commit is `base-not-sealed`. After each task the tree must still stand on the commit it was cut at; an adapter that made or moved commits there is refused (`server_error`).
 2. **The build (`Task::Build`):** The adapter implements the assignment in the tree and reports what it covered and wrote. A report is never a verdict. A build that fails upstream or runs out of the model's time is put once more, in a fresh tree.
 3. **The gates:** What the build changed may not touch `spec/` (`spec-rewritten`) or carry a credential (`secret-detected`). Neither is committed or verified.
-4. **The candidate:** Emery writes the proposed `spec/spec.json` and `spec/design.json` beside what the build left, holds them to the secret gate (`secret-detected`; the staged documents are already checked before the adapter loads), and commits everything pending as `Build proposal <id>`. An existing target's candidate is a child of the base in a detached working copy. A new target's is the first commit in its throwaway repository. Before lending a fresh copy, Emery checks both documents in it against the staged bytes. If either is missing or differs, the build is `verify-failed` without dispatching verification.
+4. **The candidate:** Emery writes the proposed `spec/spec.json` and `spec/design.json` beside what the build left, holds them to the secret gate (`secret-detected`; the staged documents are already checked before the adapter loads), and commits everything pending as `Build proposal <id>`, a child of the base in a detached working copy. Before lending a fresh copy, Emery checks both documents in it against the staged bytes. If either is missing or differs, the build is `verify-failed` without dispatching verification.
 5. **The verification (`Task::Verify`):** A clean working copy of the candidate is claimed as the build's tree was. The adapter runs its checks there with no tool that writes it, and answers one result per check, naming the record — and, for a requirement, the scenario — it judges. A verification that changed a file the candidate tracks is refused whatever it answered; a new file it wrote is its checks' own output. Emery passes the verdict only when no check failed or was skipped and every record the assignment needs judged has a check: each scenario of an added or changed requirement, each retired requirement as a whole, each added or changed decision, and each kept requirement. Otherwise it is `verify-failed`, naming each and the candidate judged. A failed verdict ends the run: `emery build` again builds a fresh candidate from the same base.
 
-A verification that times out or fails upstream is retried once, in a fresh working copy of the same candidate. A build that passes removes its trees. A failure after commit names the full candidate ID and its repository, and identifies a working copy left for inspection if one remains. Remove a tree you are done with yourself: `git -C <repository> worktree remove <tree>` for a working copy, or the directory for a throwaway repository.
+A verification that times out or fails upstream is retried once, in a fresh working copy of the same candidate. A build that passes removes its trees. A failure after commit names the full candidate ID and its repository, and identifies a working copy left for inspection if one remains. Remove a tree you are done with yourself: `git -C <repository> worktree remove <tree>`.
 
 For a record with a `Bound file (v1):` reference, the builder and verifier read the named target-relative file. Before dispatching verification, Emery refuses a candidate whose repository attributes could convert that file on checkout, even if the checkout matches the reviewed bytes. Otherwise it checks the file against the size and SHA-256 in the reviewed assignment. Replacing the table alongside the implementation cannot change the expected result. A digest mismatch reports both sizes and digests. Target adapters read the block with `emery_adapter::bound::Bound::split`.
 
@@ -116,7 +116,7 @@ When `--format json` is passed, `emery build` writes a single JSON object to `st
 | `target` | `string` | Always | The target it was built for. |
 | `repository` | `string` | Always | Target repository path (`"."` or `"./.emery/vcs/repos/<name>"`). |
 | `branch` | `string` | Always | The target's result branch, `emery/<target>`. |
-| `base` | `string` | When the target has a commit | The commit the proposal was drafted over and the build started from. |
+| `base` | `string` | Always | The commit the proposal was drafted over and the build started from: for a new target, the first commit `emery specify` made. |
 | `result` | `string` | When the result branch exists | Where the result branch stands; the build did not move it. |
 | `changes` | `object[]` | Always | Each record the proposal adds, changes, or retires: `{ operation, id }`. |
 | `keep` | `string[]` | On a first build over an existing pair | The records the proposal leaves as they were, kept standing; each kept requirement is among what the checks judged. |
@@ -124,7 +124,7 @@ When `--format json` is passed, `emery build` writes a single JSON object to `st
 | `covered` | `string[]` | Always | The record IDs the build reported satisfied. |
 | `uncovered` | `string[]` | When any | The assignment's record IDs the build did not report satisfied. |
 | `written` | `string[]` | Always | The paths the build changed, read from the tree, sorted. The proposed pair is not among them. |
-| `candidate` | `string` | Always | The candidate commit the verification judged. No target branch names it; a new target's is discarded with its throwaway repository. |
+| `candidate` | `string` | Always | The candidate commit the verification judged, in the target's repository. No target branch names it. |
 | `checks` | `object[]` | Always | Every check the verification reported, each passed: `{ name, obligation, scenario?, command, status, output }`. |
 
 ---
@@ -150,12 +150,13 @@ built and verified proposal 5e1f9a0c… for target shop
 | Error code | Exit | Cause | Recovery |
 | --- | --- | --- | --- |
 | `build-target-required` | `1` | No target adapter passed and no `[target]` table found in `emery.toml`. | Pass `<adapter>` or configure `[target]` in `emery.toml`. |
-| `nothing-staged` | `2` | No proposal is staged for the target. | Run `emery specify` for the target. |
-| `proposal-stale` | `1` | The proposal was drafted over another commit or result-branch standing than what is current. | Run `emery specify` again to propose against what is current. |
+| `nothing-staged` | `2` | No proposal is staged for the target, or the one staged binds no commit. | Run `emery specify` for the target. |
+| `proposal-stale` | `1` | The proposal was drafted over another commit or result-branch standing than what is current, or its repository is gone. | Run `emery specify` again to propose against what is current. |
 | `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
 | `spec-legacy` | `1` | The target's commit holds a grammar 10 revision. | Name a new target with no `repository` key and run `emery specify`. |
 | `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |
-| `base-not-sealed` | `1` | Under `repository = "."`, the project working tree has uncommitted changes outside `.emery/`, or it has no commit and the proposal is for a new target. | Commit or stash pending changes (and add `.emery/` to `.gitignore`), then re-run. |
+| `bad_request` | `1` | In the repository Emery keeps, the result branch stands at its first commit, holding the empty pair: Git named the repository's initial branch `emery/<target>` (`init.defaultBranch`), so the first commit made the result branch. | Rename the branch with the `git -C <repository> branch -m emery/<target> main` the message names, then run again. |
+| `base-not-sealed` | `1` | Under `repository = "."`, the project working tree has uncommitted changes outside `.emery/`, or it has no commit. | Commit or stash pending changes (and add `.emery/` to `.gitignore`), then re-run. |
 | `repository-required` | `1` | Under `repository = "."`, the project directory is not a Git repository. | Initialize Git (`git init`) and commit, or remove `repository = "."`. |
 | `spec-mismatch` / other `spec-*` | `1` | `spec/` is inconsistent, malformed, unsupported, or ambiguous. | Fix what the message names on a branch you own, then select that commit. |
 | `spec-rewritten` | `1` | What the build wrote touches root-level `spec/`. | Correct the target adapter or its prompt and re-run `emery build`. |

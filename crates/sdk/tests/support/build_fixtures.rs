@@ -30,7 +30,7 @@ fn add(id: &str) -> Operation {
 pub fn assignment() -> Assignment {
     Assignment {
         proposal: "5e1fproposal".to_owned(),
-        base: Some("1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".to_owned()),
+        base: "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".to_owned(),
         operations: vec![add("REQ-001"), add("REQ-002")],
         keep: Vec::new(),
         requirements: vec![
@@ -109,7 +109,7 @@ pub fn order_export() -> Assignment {
     );
     Assignment {
         proposal: "0rderexport".to_owned(),
-        base: Some("1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".to_owned()),
+        base: "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".to_owned(),
         operations: vec![
             Operation::Retire {
                 old: Item::Requirement(csv()),

@@ -11,29 +11,25 @@ use crate::quoted;
 
 // The sentence naming the commit a build's lent tree sits on.
 pub fn base(assignment: &Assignment) -> impl Display + '_ {
-    fmt::from_fn(move |f| match &assignment.base {
-        Some(commit) => write!(
+    fmt::from_fn(move |f| {
+        write!(
             f,
-            "The tree sits on commit `{commit}`, the commit the proposal was drafted over."
-        ),
-        None => f.write_str("The target is new: the tree sits on no commit yet."),
+            "The tree sits on commit `{}`, the commit the proposal was drafted over.",
+            assignment.base
+        )
     })
 }
 
 // The sentence naming the commit a verification's lent tree sits on: the
 // candidate the engine committed over the base.
 pub fn candidate(assignment: &Assignment) -> impl Display + '_ {
-    fmt::from_fn(move |f| match &assignment.base {
-        Some(commit) => write!(
+    fmt::from_fn(move |f| {
+        write!(
             f,
-            "The tree sits on the candidate commit the engine made over `{commit}`, the commit \
-             the proposal was drafted over: the build's changes and the proposed pair under \
-             `spec/`."
-        ),
-        None => f.write_str(
-            "The target is new: the tree sits on the candidate commit the engine made as its \
-             first, holding the build's files and the proposed pair under `spec/`.",
-        ),
+            "The tree sits on the candidate commit the engine made over `{}`, the commit the \
+             proposal was drafted over: the build's changes and the proposed pair under `spec/`.",
+            assignment.base
+        )
     })
 }
 
