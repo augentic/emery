@@ -58,7 +58,7 @@ When authoritative inputs are incomplete, preserve the gap as `[unknown]` rather
 | `tests/` | Root scenario suites over `tests/support/`'s `Provider` façade (`omnia_test::host::Deployment`, scripted adapters, `ScriptedModel`, `VcsScript`), `runtime.rs` under the real runtime, the opt-in RFC 0001 `journey.rs`, and fixtures under `tests/{build,runtime}/` |
 | `wit/` | The WIT package |
 | `docs/` | The Diataxis documentation book (mdBook, deployed to emery.augentic.io): `glossary.md`, `tutorials/`, `how-to/`, `explanation/`, and `reference/` with `reference/config.md`, one page per verb under `reference/cli/`, and `cli-output-shapes.md` for the JSON envelopes and recovery codes. `release.md` is the release runbook |
-| `plugins/emery/` | The Cursor plugin: `skills/{specify,build}/SKILL.md` and `rules/emery.mdc`, which `tests/plugin.rs` holds to the clap surface. Its `plugin.json` version moves with the root `.cursor-plugin/marketplace.json`, a minor bump for a new skill and a patch bump when only skill wording changes |
+| `plugins/emery/` | The Cursor plugin: `skills/{specify,build}/SKILL.md` and `rules/emery.mdc`, which `tests/plugin.rs` holds to the clap surface. Its `plugin.json` version takes a minor bump for a new skill and a patch bump when only skill wording changes |
 
 Dependency direction, leaf to root: `prose`, `adapter`, `lexicon` → `sdk`; `prose`, `adapter`, `lexicon` → `engine` → `cli` → root. Never `engine → cli`; nothing in production depends on `sdk`.
 
