@@ -55,7 +55,7 @@ const MISSING: &str = "projection-missing";
 
 // The code of a stop over an issue that does not stand as Emery last
 // applied it, or waits for the operator's confirmation.
-const CONFLICT: &str = "issue-conflict";
+pub const CONFLICT: &str = "issue-conflict";
 
 // How the operator settles an issue conflict, since Emery overwrites no edit.
 const RECONCILE: &str = "Emery never overwrites an edit made on GitHub or restores a card. \
@@ -81,10 +81,40 @@ pub struct Published {
 }
 
 impl Published {
+    /// Returns the id of the breakdown revision published.
+    #[must_use]
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    /// Returns the address of the project board the issues are on.
+    #[must_use]
+    pub fn project(&self) -> &str {
+        &self.project
+    }
+
+    /// Returns the issue repository, as `owner/name`.
+    #[must_use]
+    pub fn repository(&self) -> &str {
+        &self.repository
+    }
+
     /// Returns each item's publication, in the breakdown's order.
     #[must_use]
     pub fn items(&self) -> &[Publication] {
         &self.items
+    }
+
+    /// Returns the flagged items, whose issues are left as they are.
+    #[must_use]
+    pub fn flagged(&self) -> &[ItemId] {
+        &self.flagged
+    }
+
+    /// Returns the changes of the proposal that no item names.
+    #[must_use]
+    pub const fn uncovered(&self) -> &Summary {
+        &self.uncovered
     }
 }
 
@@ -303,7 +333,7 @@ impl Publisher {
             self.require_unclaimed().await?;
         }
         let trace = self.tracer.trace();
-        self.require_confirmed(&trace)?;
+        trace.require_confirmed()?;
         let plan = self.preflight(&trace).await?;
 
         let items: Vec<Item> = self.standing().cloned().collect();
@@ -373,31 +403,6 @@ impl Publisher {
                 claimed.join(", ")
             ))),
         }
-    }
-
-    // Requires no issue to wait for the operator's confirmation of a carry
-    // across a replacement, since the run would leave it behind.
-    fn require_confirmed(&self, trace: &Trace) -> Result<(), Error> {
-        let waiting: Vec<String> = trace
-            .issues()
-            .iter()
-            .filter(|traced| traced.action() == Action::Confirm)
-            .map(|traced| described(traced.item(), traced.issue()))
-            .collect();
-        if waiting.is_empty() {
-            return Ok(());
-        }
-        Err(Error::conflict(
-            CONFLICT,
-            format!(
-                "{} {} carried across a replacement the operator has not confirmed, so Emery \
-                 wrote nothing: confirm the carry from the trace of revision `{}`, or refine the \
-                 breakdown, then publish again",
-                waiting.join(", "),
-                if waiting.len() == 1 { "is" } else { "are" },
-                self.revision()
-            ),
-        ))
     }
 
     // Reads every issue the run would update, or whose update a stopped run
@@ -832,8 +837,14 @@ impl Publisher {
 }
 
 // `item `ITEM-001` (https://…)`, the address where known.
-fn described(item: ItemId, issue: Option<&Issue>) -> String {
-    issue.map_or_else(|| format!("item `{item}`"), |issue| format!("item `{item}` ({})", issue.url))
+pub fn described(item: ItemId, issue: Option<&Issue>) -> impl Display {
+    fmt::from_fn(move |f| {
+        write!(f, "item `{item}`")?;
+        if let Some(issue) = issue {
+            write!(f, " ({})", issue.url)?;
+        }
+        Ok(())
+    })
 }
 
 // `ITEM-001 published (https://…)`, the address where known.

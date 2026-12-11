@@ -19,6 +19,9 @@ use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 use emery_engine::build::{BuildInput, BuildOutput, STAGED_LEAK, build};
 use emery_engine::is_retryable;
+use emery_engine::roadmap::{
+    NO_CREDENTIAL, NOTHING_TO_REFINE, Request, Reviewed, STALE_BREAKDOWN, UNCONFIRMED_CARRY, review,
+};
 use emery_engine::show::{Artifact, PROPOSAL_BASE, ShowInput, ShowOutput, show};
 use emery_engine::specify::{SpecifyInput, SpecifyOutput, specify};
 use omnia_sdk::command::{Format, Render, Response, Shell, Verbosity, completions};
@@ -39,6 +42,7 @@ pub fn router() -> Router {
         .command("specify", specify_command)
         .command("build", build_command)
         .command("show", show_command)
+        .command("roadmap", roadmap_command)
         .command("completions", completions_command)
         .into_router()
         .name(NAME)
@@ -102,6 +106,11 @@ async fn build_command(args: BuildArgs) -> Result<BuildOutput, Error> {
 async fn show_command(args: ShowArgs) -> Result<ShowOutput, Error> {
     INVOKED.set(Some(Invoked::Show));
     show(ShowInput::try_from(args)?).await
+}
+
+async fn roadmap_command(args: RoadmapArgs) -> Result<Reviewed, Error> {
+    INVOKED.set(Some(Invoked::Roadmap));
+    review(Request::try_from(args)?).await
 }
 
 async fn completions_command(args: CompletionsArgs) -> Result<CompletionScript, Error> {
@@ -255,12 +264,75 @@ const SHOW_DESC: &str = "Print an artifact of a target's current revision, or th
     project's target when the named file has none. If that target has no proposal, the \
     command returns `nothing-staged`. Text output contains only the artifact body.";
 
+const ROADMAP_DESC: &str = "Publish the work breakdown of the proposal staged for a target as GitHub issues on a project board.\n\n\
+    The target is the `[target]` table of `--config [<path>]` (default: `emery.toml`), \
+    selected as for `emery show amendment`; the destination is its `[roadmap]` table: the \
+    `organization` owning a Projects v2 board, the board's `project` number, the issue \
+    `repository` (`owner/name`), and the `lineage` naming this breakdown. A change file \
+    lacking either table inherits the project's. GitHub is reached with the token in \
+    `GITHUB_TOKEN`, which the runtime reads and no guest sees.\n\n\
+    Before anything else, the destination must stand confirmed. The first call, or one \
+    after the repository, the board, or either's visibility changed, is refused \
+    (`destination-unconfirmed`), naming both, whether the issues are public, and a \
+    confirmation; re-run with `--confirm-destination <confirmation>` to authorize it. \
+    Confirming is about where Emery writes and who can see it, not the breakdown's content, \
+    and later calls do not ask again.\n\n\
+    With no breakdown saved for the lineage, the call drafts one. With `--feedback`, it \
+    refines the saved breakdown, keeping each surviving item's issue; a question in place \
+    of a revision is printed and nothing is published. With neither, it publishes the \
+    saved breakdown again without a model turn, resuming a stopped run; a breakdown drafted \
+    for an earlier proposal needs `--feedback` to carry it over (`proposal-stale`). Each \
+    item that stands gets one issue, created once and put on the board, or its title and \
+    body updated in place; Emery never overwrites an edit made on GitHub \
+    (`issue-conflict`), and never closes, archives, or deletes an issue. An issue carried \
+    across a replacement candidate waits for `--carry <confirmation>`. The output names \
+    the board, each item's issue and progress, flagged items, changes no item covers, and \
+    the issues the revision affects.\n\n\
+    Run one writer per target: `emery roadmap` and `emery specify` for the same target \
+    must not overlap. Nothing here builds, approves a specification, or moves a branch.";
+
 #[derive(Debug, Subcommand)]
 enum Verb {
     Specify(SpecifyArgs),
     Build(BuildArgs),
     Show(ShowArgs),
+    Roadmap(RoadmapArgs),
     Completions(CompletionsArgs),
+}
+
+#[derive(Debug, clap::Args)]
+#[command(
+    about = "Publish the breakdown of the proposal staged for a target as GitHub issues, drafting or refining it",
+    long_about = ROADMAP_DESC
+)]
+struct RoadmapArgs {
+    /// Refine the saved breakdown with this feedback, in plain words.
+    #[arg(long, value_name = "TEXT")]
+    feedback: Option<String>,
+    /// Authorize the destination with the confirmation a `destination-unconfirmed` refusal names.
+    #[arg(long, value_name = "CONFIRMATION")]
+    confirm_destination: Option<String>,
+    /// Confirm carrying an issue across a replacement candidate, with the confirmation the refusal names; repeatable.
+    #[arg(long, value_name = "CONFIRMATION")]
+    carry: Vec<String>,
+    /// Operator-owned config naming the target and its `[roadmap]` destination; the omitted value selects emery.toml.
+    #[arg(long, short = 'c', num_args = 0..=1, default_missing_value = config::CONFIG_FILE)]
+    config: Option<PathBuf>,
+}
+
+impl TryFrom<RoadmapArgs> for Request {
+    type Error = Error;
+
+    fn try_from(args: RoadmapArgs) -> Result<Self, Error> {
+        let (target, destination) = config::roadmap(args.config.as_deref())?;
+        Ok(Self {
+            target,
+            destination,
+            feedback: args.feedback,
+            destination_confirmation: args.confirm_destination,
+            carries: args.carry,
+        })
+    }
 }
 
 #[derive(Debug, clap::Args)]
@@ -377,6 +449,7 @@ enum Invoked {
     Specify,
     Build,
     Show,
+    Roadmap,
     Completions,
 }
 
@@ -385,6 +458,11 @@ impl Invoked {
 
     fn hint(self, error: &Error) -> Option<&'static str> {
         if let Some(hint) = Self::adoption_hint(error.code()) {
+            return Some(hint);
+        }
+        if self == Self::Roadmap
+            && let Some(hint) = Self::roadmap_hint(error)
+        {
             return Some(hint);
         }
         let hint = match error.code() {
@@ -480,6 +558,39 @@ impl Invoked {
         Some(hint)
     }
 
+    // The hints `emery roadmap` gives in place of, or beside, every verb's.
+    fn roadmap_hint(error: &Error) -> Option<&'static str> {
+        let description = error.description();
+        let hint = match error.code() {
+            "destination-unconfirmed" => {
+                "check the repository, the board, and their visibility in the message; if Emery may write there, re-run `emery roadmap --confirm-destination <confirmation>`"
+            }
+            "proposal-stale" if description.contains(STALE_BREAKDOWN) => {
+                "re-run `emery roadmap --feedback <text>` to carry the breakdown to the staged proposal"
+            }
+            "issue-conflict" if description.contains(UNCONFIRMED_CARRY) => {
+                "if the record's history supports carrying an issue, re-run `emery roadmap --carry <confirmation>` for it; otherwise refine with `--feedback` so the item is flagged"
+            }
+            "bad_request" if description.contains(NO_CREDENTIAL) => {
+                "export a GitHub token that can write the repository's issues and the board in `GITHUB_TOKEN`, then re-run"
+            }
+            "bad_request" if description.contains(config::NO_ROADMAP) => {
+                "add a `[roadmap]` table with `organization`, `project`, `repository` and `lineage` to `emery.toml`"
+            }
+            "bad_request" if description.contains(NOTHING_TO_REFINE) => {
+                "run `emery roadmap` without `--feedback` to draft and publish the first breakdown"
+            }
+            "secret-detected" => {
+                "the credential came from the proposal into the breakdown; remove it from the sources, run `emery specify` again, then `emery roadmap --feedback <text>`"
+            }
+            "conflict" => {
+                "another run changed this lineage's breakdown, publishing state, or confirmations; let it finish, then run `emery roadmap` again"
+            }
+            _ => return None,
+        };
+        Some(hint)
+    }
+
     fn unsealed_hint(description: &str) -> &'static str {
         if description.starts_with("the project repository has no commit") {
             Self::NEW_TARGET_HINT
@@ -502,7 +613,7 @@ impl Invoked {
             Self::Build => {
                 "pass `<adapter>` to `emery build`, or add a `[target]` table to `emery.toml`"
             }
-            Self::Specify | Self::Show | Self::Completions => {
+            Self::Specify | Self::Show | Self::Roadmap | Self::Completions => {
                 "add a `[target]` table to `emery.toml`, or pass `--config <path>` naming one"
             }
         }

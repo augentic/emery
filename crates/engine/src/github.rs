@@ -7,6 +7,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The phrase a refusal of a GitHub call carries when the host holds no GitHub credential.
+pub const NO_CREDENTIAL: &str = "no GitHub credential is configured";
+
 #[cfg(target_arch = "wasm32")]
 pub use self::linked::{
     create_issue, ensure_membership, find_issues, project_item, read_issue, resolve, update_issue,
@@ -102,7 +105,10 @@ mod linked {
     use omnia_sdk::{Error, bad_gateway, bad_request, not_found};
 
     use self::generated::emery::github::projection as wit;
-    use super::{Card, Found, Issue, Matches, Observed, Project, Repository, Resolved, Visibility};
+    use super::{
+        Card, Found, Issue, Matches, NO_CREDENTIAL, Observed, Project, Repository, Resolved,
+        Visibility,
+    };
 
     mod generated {
         #![allow(
@@ -241,7 +247,7 @@ mod linked {
     fn refused(what: &str, failure: wit::Failure) -> Error {
         match failure {
             wit::Failure::MissingCredential => {
-                bad_request!("{what} on GitHub: no GitHub credential is configured")
+                bad_request!("{what} on GitHub: {NO_CREDENTIAL}")
             }
             wit::Failure::Unauthenticated => {
                 bad_request!("{what} on GitHub: GitHub did not accept the credential")

@@ -57,6 +57,12 @@ impl Display for Change {
 pub struct Summary(pub Vec<Change>);
 
 impl Summary {
+    /// Returns whether the summary lists no change.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Returns whether the proposal adds, changes, or retires the record `id` names.
     #[must_use]
     pub fn names(&self, id: &str) -> bool {

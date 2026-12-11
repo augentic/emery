@@ -14,6 +14,7 @@
 //! `<CARRY_KEY>.<target>.<lineage>`.
 
 use std::collections::BTreeMap;
+use std::fmt::{self, Display, Formatter};
 
 use emery_adapter::is_kebab;
 use omnia_sdk::keyvalue::Precondition;
@@ -22,9 +23,9 @@ use serde::{Deserialize, Serialize};
 
 use super::breakdown::{Effect, Item, Ledger, RecordStamp};
 use super::projection::{Applied, Binding};
-use super::publish::{digest, render};
+use super::publish::{CONFLICT, described, digest, render};
 use super::saved::{Head, Stored};
-use super::{Pin, Pinned, pin};
+use super::{Pin, Pinned, UNCONFIRMED_CARRY, pin};
 use crate::github::Issue;
 use crate::revision::ItemId;
 use crate::vcs::TargetRef;
@@ -52,6 +53,54 @@ pub struct Trace {
 impl Trace {
     pub(crate) fn issues(&self) -> &[Traced] {
         &self.issues
+    }
+
+    // The issues that need the operator's attention: each with a finding,
+    // or an action other than `unchanged`.
+    pub(crate) fn affected(&self) -> impl Iterator<Item = &Traced> {
+        self.issues
+            .iter()
+            .filter(|traced| !traced.findings.is_empty() || traced.action != Action::Unchanged)
+    }
+
+    // Requires no issue to wait for the operator's confirmation of a carry
+    // across a replacement, since a publication would leave it behind.
+    //
+    // # Errors
+    //
+    // A `conflict` with code `issue-conflict` otherwise, naming each issue
+    // and the confirmation it waits for; nothing is written.
+    pub(crate) fn require_confirmed(&self) -> Result<(), Error> {
+        let waiting: Vec<String> = self
+            .issues
+            .iter()
+            .flat_map(|traced| {
+                traced.findings.iter().filter_map(move |finding| match finding {
+                    Finding::Replacement {
+                        record,
+                        confirmation: Some(confirmation),
+                        confirmed: false,
+                    } => Some(format!(
+                        "{} is carried across {UNCONFIRMED_CARRY} `{record}`, confirmed by \
+                         confirmation `{confirmation}`",
+                        described(traced.item, traced.issue.as_ref())
+                    )),
+                    _ => None,
+                })
+            })
+            .collect();
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        Err(Error::conflict(
+            CONFLICT,
+            format!(
+                "{}. The operator has not confirmed {}, so Emery wrote nothing: confirm each \
+                 carry the record's history supports, or refine the breakdown, then publish again",
+                waiting.join("; "),
+                if waiting.len() == 1 { "it" } else { "them" },
+            ),
+        ))
     }
 
     // Whether `confirmation` confirms a carry across a replacement this
@@ -162,10 +211,6 @@ pub enum Finding {
 impl Traced {
     pub(crate) const fn item(&self) -> ItemId {
         self.item
-    }
-
-    pub(crate) const fn issue(&self) -> Option<&Issue> {
-        self.issue.as_ref()
     }
 
     pub(crate) const fn action(&self) -> Action {
@@ -435,6 +480,71 @@ impl Tracer {
             confirmation,
             confirmed,
         })
+    }
+}
+
+// `item `ITEM-001` (https://…)`, the address where known.
+impl Display for Holder {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        described(self.item, self.issue.as_ref()).fmt(f)
+    }
+}
+
+// `item `ITEM-001` (https://…) report-only: flagged (why); withdrawn REQ-001`.
+impl Display for Traced {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", described(self.item, self.issue.as_ref()), self.action)?;
+        for (position, finding) in self.findings.iter().enumerate() {
+            f.write_str(if position == 0 { ": " } else { "; " })?;
+            write!(f, "{finding}")?;
+        }
+        Ok(())
+    }
+}
+
+// Each holder, comma-separated.
+fn holders(holders: &[Holder]) -> impl Display {
+    fmt::from_fn(move |f| {
+        for (position, holder) in holders.iter().enumerate() {
+            if position > 0 {
+                f.write_str(", ")?;
+            }
+            holder.fmt(f)?;
+        }
+        Ok(())
+    })
+}
+
+impl Display for Finding {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Dropped => f.write_str("dropped from the breakdown"),
+            Self::Flagged { reason } => write!(f, "flagged ({reason})"),
+            Self::Changed { record } => write!(f, "changed {record}"),
+            Self::Withdrawn { record } => write!(f, "withdrawn {record}"),
+            Self::Absent { record } => write!(f, "{record} no longer exists"),
+            Self::Replacement {
+                record,
+                confirmation,
+                confirmed,
+            } => {
+                write!(f, "{record} may be a replacement")?;
+                match (confirmation, confirmed) {
+                    (_, true) => f.write_str(", carry confirmed"),
+                    (Some(confirmation), false) => write!(f, ", confirm with `{confirmation}`"),
+                    (None, false) => Ok(()),
+                }
+            }
+            Self::Moved { record, to } => write!(f, "{record} moved to {}", holders(to)),
+            Self::Unlinked { record } => write!(f, "{record} no longer named by any item"),
+            Self::Linked { record, from } => {
+                write!(f, "now names {record}")?;
+                if !from.is_empty() {
+                    write!(f, ", which {} named", holders(from))?;
+                }
+                Ok(())
+            }
+        }
     }
 }
 

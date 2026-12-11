@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use omnia::futures::future::BoxFuture;
-use omnia::{Connect, ExitStatus, HostCtx, ManifestSource, Provides};
+use omnia::{ExitStatus, HostCtx, ManifestSource, Provides};
 use omnia_test::host::{Deployment, Run, Scratch, ScriptedModel, precompiled, scratch};
 use omnia_wasi_blobstore::WasiBlobStore;
 use omnia_wasi_keyvalue::WasiKeyValue;
@@ -399,15 +399,14 @@ async fn github_operation_without_credential() {
 }
 
 // The runtime reads guest environments from the process, which this suite must not mutate.
-// The scenario reruns in a child process holding an exported token and an engine variable.
-#[test]
-fn adapter_and_model_boundaries() {
-    let child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "adapter_and_model_boundaries_with_environment", "--ignored"])
-        .env("GITHUB_PROBE_TOKEN", TOKEN)
-        .env("EMERY_PROBE_ENV", ENV_SENTINEL)
-        .output()
-        .unwrap();
+// Each scenario reruns in a child process holding the environment it names.
+fn in_child(test: &str, environment: &[(&str, &str)]) {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", test, "--ignored"]);
+    for (name, value) in environment {
+        command.env(name, value);
+    }
+    let child = command.output().unwrap();
     let stdout = String::from_utf8_lossy(&child.stdout);
     assert!(
         child.status.success() && stdout.contains("1 passed"),
@@ -416,18 +415,36 @@ fn adapter_and_model_boundaries() {
     );
 }
 
+#[test]
+fn adapter_and_model_boundaries() {
+    in_child(
+        "adapter_and_model_boundaries_with_environment",
+        &[(Github::TOKEN_VAR, TOKEN), ("EMERY_PROBE_ENV", ENV_SENTINEL)],
+    );
+}
+
+// The host takes the token from `GITHUB_TOKEN` and sends it to GitHub,
+// while neither the engine guest, an adapter, nor the model sees it.
 #[tokio::test]
 #[ignore = "run by adapter_and_model_boundaries with the environment it sets"]
 async fn adapter_and_model_boundaries_with_environment() {
-    assert_eq!(std::env::var("GITHUB_PROBE_TOKEN").as_deref(), Ok(TOKEN));
+    assert_eq!(std::env::var(Github::TOKEN_VAR).as_deref(), Ok(TOKEN));
     assert_eq!(std::env::var("EMERY_PROBE_ENV").as_deref(), Ok(ENV_SENTINEL));
+
+    // the host's own credential reaches GitHub
+    let script = Script::new([resolve(), create(200), membership(false)]);
+    let github = Github::from_env(script.clone()).unwrap();
+    let result = probe(github, "disposable", "sandbox", "disposable", 1, false).await;
+    assert_eq!(result["phase"], "done");
+    script.assert_exhausted();
+
     let project = scratch();
     let store = scratch();
     for (name, artifact) in [("env", ADAPTER_GITHUB_ENVIRONMENT), ("github", ADAPTER_GITHUB)] {
         std::fs::copy(artifact, store.path().join(format!("probe_{name}@0.1.0.wasm"))).unwrap();
     }
     let script = Script::new([]);
-    let github = Github::new(script.clone(), Some(TOKEN)).unwrap();
+    let github = Github::from_env(script.clone()).unwrap();
     let model = ScriptedModel::answering(["checked"]);
     let run =
         run(deployment(&project, &store, true).args([r#""adapters""#]), github, model.clone())
@@ -446,11 +463,28 @@ async fn adapter_and_model_boundaries_with_environment() {
     script.assert_exhausted();
 }
 
+#[test]
+fn blank_github_token() {
+    in_child("blank_github_token_with_environment", &[(Github::TOKEN_VAR, "  ")]);
+}
+
+// A blank `GITHUB_TOKEN` is no credential: a GitHub operation fails as
+// one with none, sending nothing.
+#[tokio::test]
+#[ignore = "run by blank_github_token with the environment it sets"]
+async fn blank_github_token_with_environment() {
+    let script = Script::new([]);
+    let github = Github::from_env(script.clone()).unwrap();
+    let result = probe(github, "disposable", "sandbox", "disposable", 1, false).await;
+    assert_eq!(result, json!({"phase": "resolve", "failure": "missing-credential"}));
+    script.assert_exhausted();
+}
+
 #[tokio::test]
 async fn existing_command_without_github_credential() {
     let project = scratch();
     let store = scratch();
-    let github = Github::connect().await.unwrap();
+    let github = Github::https(None).unwrap();
     let model = ScriptedModel::default();
     let run = run(
         deployment(&project, &store, false).args(["completions", "bash"]),

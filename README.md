@@ -37,6 +37,7 @@ Nothing is committed. To replace the proposal, run `emery specify` with the new 
 | `emery specify <adapter>...` | Proposes a target's next `spec.json` and `design.json` from its sources: requirements and decisions matched by record and ranked by authority, only what the sources support changed, both documents staged for the target. The target comes from the file read or the project's `emery.toml`; a new target omits `[target] repository`. |
 | `emery build [<adapter>]` | Builds the proposal staged for the target in a working copy cut at its base, assigning the adapter what the proposal adds, changes, and retires, commits the result with the proposed pair as a private candidate, then verifies a clean copy of that commit without changing it. It moves no branch yet. |
 | `emery show <spec\|design\|plan\|amendment>` | Renders what is current for the target, or the proposal staged for it (`amendment`), as Markdown or JSON (`--format json`). |
+| `emery roadmap` | Publishes the work breakdown of the proposal staged for the target as GitHub issues on the board its `[roadmap]` table names, drafting or refining it from feedback. |
 | `emery completions <shell>` | Prints shell auto-completion scripts for `bash`, `elvish`, `fish`, `powershell`, or `zsh`. |
 
 In Cursor, the [`plugins/emery`](plugins/emery/README.md) plugin wraps the core workflow:

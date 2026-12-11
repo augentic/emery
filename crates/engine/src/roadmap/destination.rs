@@ -220,7 +220,8 @@ impl Challenge {
     }
 
     // The refusal of a write to this destination, which stands unconfirmed
-    // for the reason `why`.
+    // for the reason `why`. It names the digest that confirms the
+    // destination as it stands now.
     fn refusal(&self, why: impl Display) -> Error {
         let (target, lineage) = (&self.target, self.lineage());
         let public = if self.public_issues { "; its issues are public" } else { "" };
@@ -229,12 +230,13 @@ impl Challenge {
             format!(
                 "the GitHub destination of target `{target}`, lineage `{lineage}`, is not \
                  authorized: {why}. Confirm repository `{}` ({}) and project `{}` #{} ({}){public} \
-                 before Emery writes to them",
+                 before Emery writes to them, with confirmation `{}`",
                 self.repository.name,
                 self.repository.visibility,
                 self.project.organization,
                 self.project.number,
                 self.project.visibility,
+                self.confirmation,
             ),
         )
     }

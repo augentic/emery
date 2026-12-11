@@ -18,6 +18,7 @@
 - [Retire requirements and decisions](how-to/retire-requirements.md)
 - [Install, pin, and vendor Wasm adapters](how-to/manage-adapters.md)
 - [Author a custom source or target adapter](how-to/author-an-adapter.md)
+- [Review a proposal's work on GitHub](how-to/review-on-github.md)
 
 ---
 
@@ -38,6 +39,7 @@
   - [emery specify](reference/cli/specify.md)
   - [emery build](reference/cli/build.md)
   - [emery show](reference/cli/show.md)
+  - [emery roadmap](reference/cli/roadmap.md)
   - [CLI output shapes](reference/cli-output-shapes.md)
 - [Adapters](reference/adapters.md)
 - [Deployment profiles](reference/deployment-profiles.md)

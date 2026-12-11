@@ -13,6 +13,7 @@ This page defines the canonical JSON output schemas, exit codes, recovery error 
   - [`emery specify`](#emery-specify)
   - [`emery build`](#emery-build)
   - [`emery show <spec|design|plan|amendment>`](#emery-show-specdesignplanamendment)
+  - [`emery roadmap`](#emery-roadmap)
   - [`emery completions <shell>`](#emery-completions-shell)
 
 ---
@@ -39,7 +40,7 @@ This page defines the canonical JSON output schemas, exit codes, recovery error 
 | `2` | `not_found` | Missing revision, nothing staged, or Git repository/revision not found. |
 | `3` | `server_error` | Claim gate or report gate violation, corrupted storage blob, or local I/O error. |
 | `4` | `bad_gateway` | Upstream model backend error, Git remote error, or unreachable adapter registry. |
-| `5` | `conflict` | Loader or store conflict (for example, two different digest pins for the same package), or a `specify` run a later one superseded. |
+| `5` | `conflict` | Loader or store conflict (for example, two different digest pins for the same package), a `specify` run a later one superseded, or a `roadmap` publication that stopped on GitHub state it will not overwrite or guess at. |
 | `64` | *(usage)* | Clap CLI usage error (unknown flag, a removed flag such as `--budget`, or a missing required argument). Printed on `stderr` with no JSON envelope (`EX_USAGE`). |
 
 ---
@@ -64,11 +65,11 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `error` discriminant | Exit | Raised by | When it occurs |
 | --- | --- | --- | --- |
 | `specify-source-required` | `1` | `specify` | No sources passed on the CLI and no `emery.toml` found. |
-| `build-target-required` | `1` | `specify`, `build`, `show` | No `[target]` table in the file read or the project-root `emery.toml`, or no target adapter for `build`. |
+| `build-target-required` | `1` | `specify`, `build`, `show`, `roadmap` | No `[target]` table in the file read or the project-root `emery.toml`, or no target adapter for `build`. |
 | `adapter-reference` | `1` | `specify`, `build` | Adapter string is not an exact `namespace:name@version` package reference. |
 | `unsupported-version` | `1` | `specify`, `build` | Adapter component requires a newer `emery-version` than this binary supports. |
 | `proposal-unresolved` | `1` | `specify` | Top-ranked sources disagree (including on bound data), a claim could revise or withdraw two records, a scenario lacks an evidenced outcome, or the record's data cannot be supplied. Correct the sources or ranks, inline a smaller range, or supply the referenced file in the target base. Nothing is staged. |
-| `proposal-stale` | `1` | `build` | The proposal staged for the target was drafted over another commit or result-branch standing than what is current. Nothing is loaded or built. |
+| `proposal-stale` | `1` | `build`, `roadmap` | The proposal staged for the target was drafted over another commit or result-branch standing than what is current. Nothing is loaded or built. Under `roadmap`, also: the saved breakdown was drafted for an earlier proposal and the call gave no `--feedback` to carry it over, or the proposal changed while the call ran; nothing more is written. |
 | `checkout-ahead` | `1` | `specify`, `build` | The repository's head (`HEAD`, or `origin/HEAD` for a clone) holds commits the result branch `emery/<target>` lacks, the tip among its ancestors. The message names both refs and both commits. |
 | `checkout-diverged` | `1` | `specify`, `build` | The repository's head and the result branch each hold commits the other lacks. The message names both refs and both commits. |
 | `target-unmanaged` | `1` | `specify`, `build`, `show` | The commit the target resolves to holds code and no `spec/`, so the target is neither new nor holds a specification. |
@@ -82,10 +83,14 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `repository-required` | `1` | `specify`, `build`, `show` | `[target] repository = "."` is set, but the project directory is not a Git repository. |
 | `base-not-sealed` | `1` | `specify`, `build` | `specify` or `build` found a project checkout (`repository = "."`) with no commit, which never starts a new target; or `build` found uncommitted changes outside `.emery/`. |
 | `verify-failed` | `1` | `build` | The candidate copy lacks the exact staged pair or a file one of its records binds by digest, verification changed a tracked file, or the verdict has failed, skipped or missing checks. The message names the document, path or checks at issue, the candidate and its repository, and any copy left for inspection. |
-| `secret-detected` | `1` | `build` | Secret gate caught a credential filename or token pattern in what the build or the initialisation wrote, or in a document of the staged proposal. A staged document is checked before any adapter loads, and the message then says the proposal `as staged carries a credential`; only a new `specify` clears it. Nothing is committed. |
+| `secret-detected` | `1` | `build`, `roadmap` | Secret gate caught a credential filename or token pattern in what the build or the initialisation wrote, or in a document of the staged proposal. A staged document is checked before any adapter loads, and the message then says the proposal `as staged carries a credential`; only a new `specify` clears it. Nothing is committed. |
 | `spec-rewritten` | `1` | `build` | What the build or the initialisation wrote touches root-level `spec/`. |
 | `spec-not-generated` | `2` | `show` | The target is new: its repository is absent or has no commit. The message names a proposal staged for it. |
-| `nothing-staged` | `2` | `show amendment`, `build` | No proposal is staged for the target. Where a run of `specify` claimed the target last, the message names it: one that has not finished or stopped early, or one whose sources change nothing. |
+| `nothing-staged` | `2` | `show amendment`, `build`, `roadmap` | No proposal is staged for the target. Where a run of `specify` claimed the target last, the message names it: one that has not finished or stopped early, or one whose sources change nothing. |
+| `destination-unconfirmed` | `1` | `roadmap` | The GitHub destination of the target's lineage is not confirmed, changed since it was (its repository, board, or either one's visibility), or `--confirm-destination` named another confirmation. The message names both, whether the issues are public, and the confirmation of the destination as it stands now. Nothing else ran. |
+| `issue-conflict` | `5` | `roadmap` | An issue Emery would update no longer stands as it last applied it (title, body, repository, or card), or an issue is carried across a replacement candidate the operator has not confirmed; the message names each issue and, for a candidate, its confirmation. Nothing was written to GitHub. |
+| `publish-uncertain` | `5` | `roadmap` | An issue whose create may have landed is carried by no issue, by several, or cannot be searched for, or its card on the board is archived. The message names how far each item got. |
+| `projection-missing` | `5` | `roadmap` | This workspace holds no publishing state for the lineage, yet issues of the repository carry its markers, or more match than one search reads. Nothing was written. |
 | `proposal-superseded` | `5` | `specify` | A later run of `specify` for the same target claimed it before this run finished. This run staged nothing, and the later run's claim and documents stand. |
 | `revision-not-found` | `2` | `specify`, `build`, `show` | Remote Git repository URL or `revision` ref could not be found, or (`show amendment`) the target repository no longer holds the commit the proposal was drafted over, which the message names. |
 
@@ -302,6 +307,78 @@ The following schemas describe **current** documents, not the proposal review.
 | `spec` | `emery` (`u32`), `parent` (`string \| null`), `preamble` (`string[]`), `requirements` (`Requirement[]`) | Each `Requirement` has `id` (`REQ-NNN`), `subject`, `status` (`"agreed"` \| `"divergence"` \| `"conflict"`), `covered` (`bool`), `trigger` (`{ "http": { "method", "path" } }` \| `{ "message": "<name>" }` \| `null`), `sources` (`{ source, claim, path }[]`), `body` (`string[]`), `losers` (`{ sources, kind, rank, claim, statement }[]`), and `scenarios` (`{ name, given, when, then, and }[]`). |
 | `design` | `emery` (`u32`), `parent` (`string \| null`), `preamble` (`string[]`), `sections` (`Section[]`) | Each `Section` has `kind` (`"overview"` \| `"domain-model"` \| `"apis"` \| `"technical-logic"` \| `"ui-layout"` \| `"observability"`) and `blocks` (`{ "text": "<paragraph>" }` or `{ "type": { "key", "signature", "role": "data" \| "mechanism" } }`). |
 | `plan` | `emery` (`u32`), `parent` (`string \| null`), `preamble` (`string[]`), `parts` (`Part[]`) | Each `Part` has `id` (`PART-NNN`), `name`, `requirements` (`REQ-NNN[]`), `types` (`string[]` of owned `data` type keys), `uses` (`string[]` of `data` type keys used without owning), `depends-on` (`PART-NNN[]`, engine-derived), and `brief` (`string[]`). |
+
+---
+
+### `emery roadmap`
+
+A published breakdown (`"outcome": "published"`):
+
+```json
+{
+  "outcome": "published",
+  "breakdown": "refined",
+  "trace": {
+    "revision": "3f9a0c51…",
+    "proposal": "2c9f41d0…",
+    "published": "8d27b6e4…",
+    "issues": [
+      {
+        "item": "ITEM-001",
+        "issue": { "id": "I_kwDO…", "url": "https://github.com/acme/orders-roadmap/issues/21" },
+        "proposal": "2c9f41d0…",
+        "action": "report-only",
+        "findings": [{ "kind": "flagged", "reason": "ITEM-002 now covers the CSV retirement" }]
+      }
+    ],
+    "create": []
+  },
+  "published": {
+    "revision": "3f9a0c51…",
+    "project": "https://github.com/orgs/acme/projects/7",
+    "repository": "acme/orders-roadmap",
+    "items": [
+      {
+        "id": "ITEM-002",
+        "title": "Replace CSV export with a counted JSON export",
+        "progress": "published",
+        "issue": { "id": "I_kwDO…", "url": "https://github.com/acme/orders-roadmap/issues/22" },
+        "project-item": "PVTI_lADO…"
+      }
+    ],
+    "flagged": ["ITEM-001"],
+    "uncovered": []
+  }
+}
+```
+
+| Field | Type | Presence | Description |
+| --- | --- | --- | --- |
+| `outcome` | `string` | Always | `published`, or `asked` for a refinement answered with a question. |
+| `breakdown` | `string` | `published` | How the published revision was reached: `drafted`, `refined`, or `resumed` (published again with no model turn). |
+| `trace` | `object` | `published` | The trace taken before publishing: the `revision` traced, the `proposal` it was drafted for, the revision last `published` where one was, one entry per item Emery started to publish in `issues`, and the standing items it never started to publish in `create`. |
+| `trace.issues[].action` | `string` | `published` | `update`, `unchanged`, `confirm` (waits for `--carry`), `report-only` (flagged or dropped; left as it is), or `pending` (a create that may have landed). |
+| `trace.issues[].findings` | `object[]` | `published` | Why the issue needs attention, each with `kind`: `dropped`, `flagged` (`reason`), `changed`, `withdrawn`, `absent`, `unlinked` (each `record`), `replacement` (`record`, `confirmation` where the item still names it, `confirmed`), `moved` (`record`, `to`), or `linked` (`record`, `from`), where `to` and `from` are `{ item, issue? }[]`. |
+| `published.revision` | `string` | `published` | The breakdown revision published. |
+| `published.project` | `string` | `published` | The board's URL. |
+| `published.repository` | `string` | `published` | The issue repository, `owner/name`. |
+| `published.items` | `object[]` | `published` | One per item that stands as work, in the breakdown's order: `id`, `title`, `progress` (`published`, `pending-create`, `pending-membership`, `pending-update`, or `unattempted`), and `issue` (`id`, `url`) and `project-item` where known. |
+| `published.flagged` | `string[]` | `published` | The flagged items, whose issues are left as they are. |
+| `published.uncovered` | `{ operation, id }[]` | `published` | Changes of the proposal no item names. |
+
+A question in place of a refinement (`"outcome": "asked"`) publishes nothing and exits `0`:
+
+```json
+{
+  "outcome": "asked",
+  "revision": "8d27b6e4…",
+  "question": { "ask": "specify", "text": "Keeping the CSV export changes REQ-001, which the proposal retires." }
+}
+```
+
+`revision` is the breakdown that still stands. `question.ask` is `clarify` when the feedback cannot be grounded in the records, or `specify` when it would change an obligation, which goes through `emery specify`.
+
+A publication that stops partway fails with the error's own code and exit, and its `message` ends with how far each item got, such as ``Publishing stopped at item `ITEM-001`: `ITEM-001` pending-membership (https://github.com/acme/orders-roadmap/issues/21); `ITEM-002` unattempted``. Running the command again resumes it.
 
 ---
 

@@ -172,8 +172,9 @@ pub trait Transport: Send + Sync {
 
 /// A GitHub client that accepts credentials only through native construction.
 ///
-/// The runtime connects it without a credential, so every operation it
-/// serves fails with [`Failure::MissingCredential`].
+/// The runtime connects it with the token in [`Github::TOKEN_VAR`], read by
+/// the host alone; no guest's environment holds it. Without one, every
+/// operation it serves fails with [`Failure::MissingCredential`].
 #[derive(Clone)]
 pub struct Github {
     authorization: Option<HeaderValue>,
@@ -184,11 +185,17 @@ impl Connect for Github {
     type ConnectOptions = NoOptions;
 
     fn connect_with(_: NoOptions) -> impl Future<Output = Result<Self>> {
-        ready(Self::https(None))
+        ready(Self::from_env(Https::default()))
     }
 }
 
 impl Github {
+    /// The host environment variable the runtime reads the GitHub token from.
+    ///
+    /// It is not an `EMERY_*` name, since the runtime passes those to the
+    /// engine guest.
+    pub const TOKEN_VAR: &str = "GITHUB_TOKEN";
+
     /// Constructs the client with the given native transport and optional token.
     ///
     /// # Errors
@@ -209,6 +216,18 @@ impl Github {
             authorization,
             transport: Arc::new(transport),
         })
+    }
+
+    /// Constructs the client with the given native transport and the token in [`Github::TOKEN_VAR`], if set.
+    ///
+    /// An unset or blank variable leaves the client without a credential.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the token is not a valid header value.
+    pub fn from_env(transport: impl Transport + 'static) -> Result<Self> {
+        let token = std::env::var(Self::TOKEN_VAR).ok().filter(|token| !token.trim().is_empty());
+        Self::new(transport, token.as_deref())
     }
 
     /// Constructs a client using only the fixed GitHub.com API endpoint.

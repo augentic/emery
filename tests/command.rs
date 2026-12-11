@@ -50,7 +50,7 @@ async fn route_budget() {
     let help = cli(&provider, &["emery", "--help"]).await;
     assert_eq!(help.exit, 0);
     let help = String::from_utf8_lossy(&help.stdout);
-    assert_eq!(verbs(&help), ["build", "completions", "help", "show", "specify"]);
+    assert_eq!(verbs(&help), ["build", "completions", "help", "roadmap", "show", "specify"]);
     for gone in ["init", "plan", "slice", "system", "journal", "debt", "adapter", "apply", "amend"]
     {
         assert!(
