@@ -26,7 +26,7 @@ const TARGET: &str = "builder";
 const SPEC: &[u8] = include_bytes!("build/spec.json");
 const DESIGN: &[u8] = include_bytes!("build/design.json");
 const PLAN: &[u8] = include_bytes!("build/plan.json");
-// The grammar 11 pair the RFC 0001 journey seeds its target with.
+// The grammar 11 pair the order-export journey seeds its target with.
 const PAIR_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
 const PAIR_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/design.json");
 // The pair the order-export change proposes.

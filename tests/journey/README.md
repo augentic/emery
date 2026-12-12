@@ -14,11 +14,11 @@ Use the [command and prerequisites in the fixture](../../design/order-export/REA
 
 Only the **current** handler, tests and pair seed the target. Change inputs go into its ignored `.scratch/changes/`; adapter dispatch logs live under `.emery/script/`. The throwaway Git repository, adapter store and remote are separate from the developer's. Results are read by commit, not by switching the checkout. The controlled builder can write code and tests, never `spec/`.
 
-## As the RFC lands
+## The first amendment
 
 Start with **no result ref**. The existing grammar 11 pair is a valid base for staging (#419); first-use verification must judge the entire proposed pair against the candidate, including the untouched permission requirement. Do not seed a branch to simulate adoption.
 
-A1 and A2 assert #421's change list. The [first experiment](../../design/0001-amendment-first-builds.md#first-experiment-does-the-reviewed-amendment-determine-the-verified-code) runs before A3's publication:
+A1 and A2 assert #421's change list. Two builds run before A3's publication:
 
 - **A3a: CSV left live.** The controlled builder writes `build/exports-csv-live.mjs`, which adds the count but keeps the CSV route. Every scripted check passes except CSV retirement (`REQ-001`); the journey checks that this is the only reason for refusal. The HTTP probe of the named candidate shows CSV still answering while JSON counts and denial hold. No ref moves.
 - **A3: the corrected candidate.** The receipt must name the published result. The journey checks its diff from the seed, both documents against the oracle, the committed tests, and the HTTP probe.

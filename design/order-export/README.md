@@ -19,7 +19,7 @@ Exit status 1 means differences were found. Read the two JSON diffs together: re
 
 **What `build` would do:** check that the proposal's base commit is still current; remove CSV from the handler, implement the count, and retain shared authorization. Verify an authorized caller cannot export CSV, JSON counts the orders actually returned (including zero), and a denied caller gets no orders. On success, the updated code, tests and proposed document pair become current in one commit. On failure the current pair stays put.
 
-This is a hand-written illustration of [RFC 0001](../0001-amendment-first-builds.md), not a capture from the released CLI. The directory names show the two locations; in a real run Emery binds staging to the target and exact base commit. Run `node --test design/order-export/current/exports.test.mjs` (Node 22+) to check the **baseline**, including that CSV still works and JSON has no count.
+This is a hand-written illustration of an amendment before its build, not a capture from the released CLI. The directory names show the two locations; in a real run Emery binds staging to the target and exact base commit. Run `node --test design/order-export/current/exports.test.mjs` (Node 22+) to check the **baseline**, including that CSV still works and JSON has no count.
 
 ## Run the two-amendment acceptance journey
 
