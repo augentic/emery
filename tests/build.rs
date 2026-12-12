@@ -37,7 +37,7 @@ const PUBLISHED: &str = "e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4";
 // The candidate commit a build makes of what it left and the proposed pair.
 const CANDIDATE: &str = "c4nd1da7e0123456789abcdef0123456789abcde";
 
-// The RFC 0001 order-export pair, and the amendment it is proposed into.
+// The order-export pair, and the amendment it is proposed into.
 const PAIR_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
 const PAIR_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/design.json");
 const PROPOSED_SPEC: &[u8] = include_bytes!("../design/order-export/proposed/spec.json");

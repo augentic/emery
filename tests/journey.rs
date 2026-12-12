@@ -1,4 +1,4 @@
-//! RFC 0001 acceptance target, run by `make test` and the required CI test check.
+//! Order-export acceptance target, run by `make test` and the required CI test check.
 
 #![cfg(not(target_arch = "wasm32"))]
 

@@ -39,7 +39,7 @@ const TARGET_TABLE: &str = "\n[target]\nadapter = \"acme:builder@2.1.0\"\n";
 // The working copy each commit of a target's history is read in.
 const HISTORY: &str = "./.emery/vcs/history";
 
-// The grammar 11 pair the RFC 0001 order-export fixture starts from, and
+// The grammar 11 pair the order-export fixture starts from, and
 // the one it proposes.
 const PAIR_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
 const PAIR_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/design.json");

@@ -39,7 +39,7 @@ const SPECIFY: [&str; 5] = ["emery", "specify", "acme:docs@1.0.0", "--config", P
 const ELSEWHERE: &str = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d";
 const PUBLISHED: &str = "e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4";
 
-// The RFC 0001 order-export pair, and the amendment it is proposed into.
+// The order-export pair, and the amendment it is proposed into.
 const PAIR_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
 const PAIR_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/design.json");
 const PROPOSED_SPEC: &[u8] = include_bytes!("../design/order-export/proposed/spec.json");

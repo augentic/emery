@@ -1,6 +1,6 @@
 # Bound data: the postcode-to-zone experiment
 
-The fixture for RFC 0001's second experiment ([#455](https://github.com/augentic/emery/issues/455)): can the reviewer, the builder and the verifier hold the same source data after the source branch moves?
+The fixture for [#455](https://github.com/augentic/emery/issues/455): can the reviewer, the builder and the verifier hold the same source data after the source branch moves?
 
 `binding_table_after_branch_move` in [`tests/runtime.rs`](../../runtime.rs) runs it under the real runtime and real Git:
 
