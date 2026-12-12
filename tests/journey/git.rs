@@ -26,7 +26,8 @@ impl Repo {
         project.write(".gitignore", "/.emery/\n/.scratch/\n");
         project.write(
             "emery.toml",
-            "[target]\nname = \"orders\"\nadapter = \"acme:builder@0.1.0\"\nrepository = \".\"\n",
+            "[[source]]\nadapter = \"acme:intent@0.1.0\"\n\n\
+             [target]\nname = \"orders\"\nadapter = \"acme:builder@0.1.0\"\nrepository = \".\"\n",
         );
         let git = Git::new();
         let at = project.path();

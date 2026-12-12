@@ -108,13 +108,22 @@ async fn bad_description() {
     fail(&provider, &["emery", "specify", "--description", "no-equals"], 1, "bad_request").await;
 }
 
-// Superseded spellings are gone from the grammar, not aliased: the slice
-// build's `--budget` and `--jobs`, and the schedule view, among them; a
-// `[target] budget` is no key of the file.
+// Superseded spellings are gone from the grammar, not aliased: the
+// amendment and seal verbs and their flags, the slice build's `--budget` and
+// `--jobs`, and the plan and schedule views among them; a `[target] budget`
+// is no key of the file.
 #[tokio::test]
 async fn old_flags() {
     let provider = Provider::idle();
     for argv in [
+        &["emery", "amend"][..],
+        &["emery", "apply"][..],
+        &["emery", "specify", "--apply"][..],
+        &["emery", "specify", "--fresh"][..],
+        &["emery", "show", "plan"][..],
+        &["emery", "show", "schedule"][..],
+        &["emery", "build", "--budget", "1"][..],
+        &["emery", "build", "--jobs", "1"][..],
         &["emery", "specify", "--sources", "emery.toml"][..],
         &["emery", "specify", "--value", "intent=text"][..],
         &["emery", "build", "acme:builder@1.0.0", "--budget", "4"][..],
@@ -185,17 +194,15 @@ async fn no_revision() {
     assert_eq!(response.exit, 2);
     let stderr = String::from_utf8_lossy(&response.stderr);
     assert!(stderr.contains("spec-not-generated"), "{stderr}");
-    for artifact in ["design", "plan"] {
-        fail(
-            &provider,
-            &["emery", "show", artifact, "--config", CREATED_CONFIG],
-            2,
-            "spec-not-generated",
-        )
-        .await;
-    }
+    fail(
+        &provider,
+        &["emery", "show", "design", "--config", CREATED_CONFIG],
+        2,
+        "spec-not-generated",
+    )
+    .await;
     fail(&provider, &["emery", "build", "acme:builder@1.0.0"], 2, "nothing-staged").await;
-    for artifact in ["spec", "design", "plan"] {
+    for artifact in ["spec", "design"] {
         fail(
             &provider,
             &["emery", "show", artifact, "--config", PROJECT_CONFIG],
@@ -215,16 +222,13 @@ async fn no_revision() {
     .await;
 }
 
-// `amend`, `apply`, `--apply`, and `--staged` are deleted from the grammar,
+// `--staged` and `show --repository` are deleted from the grammar,
 // not aliased; `show` takes the `--config` naming the target, and its help
 // names the proposal it reads.
 #[tokio::test]
 async fn cutover_grammar() {
     let provider = Provider::idle();
     for argv in [
-        &["emery", "apply"][..],
-        &["emery", "amend", "acme:source@1.0.0"][..],
-        &["emery", "specify", "acme:source@1.0.0", "--apply"][..],
         &["emery", "show", "spec", "--staged"][..],
         &["emery", "build", "--staged"][..],
         &["emery", "show", "spec", "--repository", "."][..],

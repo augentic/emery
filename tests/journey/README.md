@@ -7,7 +7,7 @@ Use the [command and prerequisites in the fixture](../../design/order-export/REA
 | Baseline | The seed's own tests pass. Over HTTP, the same owner can export CSV and JSON, JSON has no count, and denied requests disclose nothing and never read orders. |
 | A1–A2: propose and review | `specify --config .scratch/changes/first.toml` sends the intent text and design-note path to their configured adapters. The target is inherited from the project. The default summary names the seed and reads `3 changes: retire REQ-001, change REQ-002, change ADR-001`. `show amendment` lists exactly those operations against the seed: the old CSV route and its successful download, the JSON behaviour before and after (counts of two and zero), and `ADR-001` before and after (integer `orderCount`). The permission requirement appears in no operation and stands verbatim in the complete proposed pair, equal to `proposed/`. No ref moves. |
 | A3: build and inspect | A new result ref points at a child of the seed. The diff changes exactly the handler, its tests and the two complete documents. Compare them to the oracle by stable ID. Run the committed tests **and** probe the committed handler: CSV is gone, JSON counts visible orders (including zero), and denial still holds. |
-| C1: amend again | With the operator still at the seed, `specify --intent` renames `orderCount` to `exportedCount` under the same `ADR-001`, starting from the first result. |
+| C1: amend again | With the operator still at the seed, `specify -d intent="…"` names the project's configured intent source and renames `orderCount` to `exportedCount` under the same `ADR-001`, starting from the first result. |
 | C2: fail verification | The controlled builder updates the tests for the rename but leaves the old field in the handler. A scripted failing verdict must surface as a build failure. The result ref and its reflog are unchanged, and `show design` still shows the first decision. |
 | C3: retry | Bare `build`, without restaging, writes the corrected handler. The same ref advances exactly once to a child of the first result. `spec.json` is byte-identical; only the ADR's wire name changes. Repeat the Git, test and HTTP checks against the new commit. |
 | C6: completed rerun | A final `build` neither dispatches work nor updates any ref. Every command leaves the local checkout and scratch origin unchanged. |
@@ -25,4 +25,4 @@ A1 and A2 assert #421's change list. The [first experiment](../../design/0001-am
 
 Each candidate and its outcomes are printed. C1 starts from A3's published result; C6 must recognise C3's result without another dispatch or branch move.
 
-Repeat the first experiment with the real first-party adapter (augentic/emery-adapters#225). Making this journey a required check belongs to #425.
+The journey runs in `make test` and the required `ci / Test` check. Repeating both amendments with the real first-party adapter is augentic/emery-adapters#253.

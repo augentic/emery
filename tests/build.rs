@@ -857,6 +857,34 @@ async fn nothing_staged() {
     assert!(provider.target.calls().is_empty(), "nothing is built");
 }
 
+#[tokio::test]
+async fn malformed_adapter_reference() {
+    let provider = Provider::idle();
+    let envelope = fail(&provider, &["emery", "build", "acme:rust"], 1, "adapter-reference").await;
+    assert_eq!(envelope["message"], "adapter `acme:rust` names no version");
+    assert_eq!(
+        envelope["hint"],
+        "an adapter is an exact package reference, `namespace:name@version`"
+    );
+}
+
+// A change file naming no target builds the project's, the slot `specify`
+// staged and `show amendment` reviewed for it.
+#[tokio::test]
+async fn change_file_inherited() {
+    let provider = holding(PAIR_SPEC, PAIR_DESIGN);
+    provider.write_project("emery.toml", include_str!("build/project.toml"));
+    let change = provider
+        .write_project("changes/export.toml", "[[source]]\nadapter = \"acme:intent@1.0.0\"\n");
+    stage(&provider.storage, TARGET, ELSEWHERE, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+
+    let envelope =
+        fail(&provider, &["emery", "build", "--config", &change], 1, "proposal-stale").await;
+
+    assert_text(&envelope, "message", &format!("`{ELSEWHERE}`"));
+    assert!(provider.target.calls().is_empty(), "nothing is built");
+}
+
 // A proposal drafted over another commit than what is current is stale,
 // refused before the adapter is loaded.
 #[tokio::test]

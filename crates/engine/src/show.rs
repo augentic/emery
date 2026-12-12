@@ -8,7 +8,7 @@
 use std::fmt::Display;
 
 use anyhow::Context as _;
-use omnia_sdk::{Error, bad_request, server_error};
+use omnia_sdk::{Error, server_error};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use strum::{AsRefStr, EnumString, VariantArray};
@@ -24,8 +24,8 @@ use crate::vcs::TargetRef;
 /// What is current for [`ShowInput::target`] is the tip of the target's
 /// result branch where it exists, else the commit the repository stands at,
 /// whatever the checkout holds beyond it. The spec and design of a grammar
-/// 11 pair are shown as well as a grammar 10 revision's; the plan is a
-/// grammar 10 revision's alone. The [`Amendment`](Artifact::Amendment) reads
+/// 11 pair are shown as well as a grammar 10 revision's. The
+/// [`Amendment`](Artifact::Amendment) reads
 /// the proposal `specify` staged for the target and compares it by record id
 /// with the pair at the commit it was drafted over, however the result branch
 /// has moved since; a new target's first commit holds an empty pair.
@@ -39,8 +39,7 @@ use crate::vcs::TargetRef;
 ///   `revision-not-found` when the target repository no longer holds the
 ///   commit the proposal was drafted over, naming that commit.
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code `build-target-required` when
-///   no target names the repository, when the plan is asked of a grammar 11
-///   pair, and the refusals of what the target holds that
+///   no target names the repository, and the refusals of what the target holds that
 ///   [`specify`](crate::specify::specify) names otherwise.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage, validation, or serialisation
 ///   fails, a staged document rewritten beneath the engine among them.
@@ -61,10 +60,6 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
             Read::Revision(id, revision) => ShowOutput::new(&revision.design, id),
             Read::Pair(commit, pair) => ShowOutput::pair(&pair.design, commit),
         },
-        Artifact::Plan => {
-            let (id, revision) = input.revision().await?;
-            ShowOutput::new(&revision.plan, id)
-        }
     }
 }
 
@@ -88,18 +83,6 @@ impl ShowInput {
 
     fn required_target(&self) -> Result<&TargetRef, Error> {
         self.target.as_ref().ok_or_else(|| store::target_required("`emery show`"))
-    }
-
-    // The revision a plan is read from, with its id.
-    async fn revision(&self) -> Result<(String, Revision), Error> {
-        match self.read().await? {
-            Read::Revision(id, revision) => Ok((id, revision)),
-            Read::Pair(commit, _) => Err(bad_request!(
-                "commit `{commit}` holds a grammar 11 specification pair, which has no {}; `emery \
-                 show spec` and `emery show design` read it",
-                self.artifact.as_ref()
-            )),
-        }
     }
 
     // What is current for `self.target`.
@@ -159,7 +142,7 @@ enum Read {
 /// A document available from a specification revision, or the staged amendment.
 ///
 /// String parsing, [`AsRef::as_ref`], and Serde use the lowercase names `spec`,
-/// `design`, `plan`, and `amendment`.
+/// `design`, and `amendment`.
 ///
 /// # Examples
 ///
@@ -169,7 +152,6 @@ enum Read {
 /// let artifact: Artifact = "spec".parse()?;
 /// assert_eq!(artifact, Artifact::Spec);
 /// assert_eq!(Artifact::Design.as_ref(), "design");
-/// assert_eq!(Artifact::Plan.as_ref(), "plan");
 /// assert_eq!(Artifact::Amendment.as_ref(), "amendment");
 /// # Ok::<(), strum::ParseError>(())
 /// ```
@@ -183,8 +165,6 @@ pub enum Artifact {
     Spec,
     /// The rebuild design, rendered as `design.md`.
     Design,
-    /// The build plan, rendered as `plan.md`.
-    Plan,
     /// The proposal staged for the target, not its current specification.
     Amendment,
 }

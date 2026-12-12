@@ -1,6 +1,6 @@
 # `emery show`
 
-This page is the CLI reference for `emery show`, which renders a Markdown projection (or typed JSON envelope) of `spec`, `design`, or `plan` from what is current for a target, or of the proposal staged for it as `amendment`. It is for developers and operators reviewing specifications, designs, build plans, and proposals.
+This page is the CLI reference for `emery show`, which renders a Markdown projection (or typed JSON envelope) of `spec` or `design` from what is current for a target, or of the proposal staged for it as `amendment`. It is for developers and operators reviewing specifications, designs, and proposals.
 
 ## Contents
 
@@ -21,7 +21,6 @@ This page is the CLI reference for `emery show`, which renders a Markdown projec
 ```bash
 emery show spec
 emery show design
-emery show plan
 emery show spec --config [<path>]    # name the [target] in another file
 emery show amendment                 # read the proposal emery specify staged for the target
 ```
@@ -30,16 +29,15 @@ emery show amendment                 # read the proposal emery specify staged fo
 
 ## Description
 
-`emery show` renders a read-only Markdown projection of one of four artifacts for the target the `[target]` table of `--config [<path>]` (or the project-root `emery.toml`) names. A run naming no target is refused with `build-target-required`.
+`emery show` renders a read-only Markdown projection of one of three artifacts for the target the `[target]` table of `--config [<path>]` (or the project-root `emery.toml`) names. A run naming no target is refused with `build-target-required`.
 
 - **`spec`:** Current behavioural requirements: their IDs, subjects, statements, known triggers and scenarios. A grammar 10 revision also carries requirement status and source notes.
 - **`design`:** Current design decisions and their requirement links for a grammar 11 pair, or the design sections of a grammar 10 revision.
-- **`plan`:** A grammar 10 revision's dependency-ordered build plan (`# Plan`), listing each `## Part: <name>` block with its `ID:`, `Requirements:`, `Types:`, `Uses:`, `Depends on:`, and prose brief.
 - **`amendment`:** The proposal [`emery specify`](specify.md) staged for the target.
 
 ### Reading what is current
 
-`spec`, `design`, and `plan` read what is current for the target: the tip of its result branch `emery/<target>` where the branch exists, else the commit the repository stands at, whatever the checkout holds beyond it. Nothing in `.emery/storage/` decides it, so a fresh clone reads the same. A grammar 11 pair there is read by `spec` and `design`, under front matter naming the grammar and the commit; `plan` is a grammar 10 revision's alone.
+`spec` and `design` read what is current for the target: the tip of its result branch `emery/<target>` where the branch exists, else the commit the repository stands at, whatever the checkout holds beyond it. Nothing in `.emery/storage/` decides it, so a fresh clone reads the same. A grammar 11 pair there is read by `spec` and `design`, under front matter naming the grammar and the commit.
 
 ### Reviewing a proposal (`emery show amendment`)
 
@@ -55,7 +53,7 @@ The Markdown opens with front matter naming the proposal, the target, and the ba
 
 In default `text` mode, `emery show` writes **only** the Markdown document to `stdout` with no status prefix line, so you can redirect it cleanly to a file (`emery show spec > spec.md`).
 
-For a grammar 10 revision's `spec`, `design`, and `plan`, the Markdown begins with YAML front matter carrying the schema version and revision digest:
+For a grammar 10 revision's `spec` and `design`, the Markdown begins with YAML front matter carrying the schema version and revision digest:
 
 ```markdown
 ---
@@ -72,7 +70,7 @@ revision: 9f8e7d6c…
 
 | Option | Short | Description |
 | --- | --- | --- |
-| `<spec\|design\|plan\|amendment>` | — | Positional artifact name to render. |
+| `<spec\|design\|amendment>` | — | Positional artifact name to render. |
 | `--config [<path>]` | `-c` | Configuration file containing the `[target]` (defaults to `emery.toml` when `<path>` is omitted; discovered automatically for bare `show`). |
 | `--format <text\|json>` | — | Output format (`text` outputs raw Markdown; `json` wraps the Markdown and typed document in a JSON object). |
 
@@ -80,13 +78,13 @@ revision: 9f8e7d6c…
 
 ## JSON output
 
-For the current `spec`, `design`, or `plan`, `--format json` writes a single JSON object to `stdout` (see [CLI output shapes](../cli-output-shapes.md#emery-show-specdesignplanamendment)):
+For the current `spec` or `design`, `--format json` writes a single JSON object to `stdout` (see [CLI output shapes](../cli-output-shapes.md#emery-show-specdesignamendment)):
 
 | Field | Type | Description |
 | --- | --- | --- |
 | `revision` | `string` | The SHA-256 ID of a grammar 10 revision or the commit a grammar 11 pair was read at. |
 | `body` | `string` | Complete Markdown projection (identical to `text` mode output). |
-| `document` | `object` | The underlying typed JSON document (`Spec`, `Design`, or `Plan`). |
+| `document` | `object` | The underlying typed JSON document (`Spec` or `Design`). |
 
 For `amendment`, `revision` is the proposal ID and `document` holds `target`, `base` (`{ commit, result }`), `changes`, the complete proposed `spec` and `design`, and `citations`, the source claims behind each record in `changes`. Each entry of `changes` is `{ operation, id, old, new }`: `old` is the record as the base commit holds it (absent for an `add`), and `new` the record as proposed (absent for a `retire`). Requirements come first, then decisions, each in ID order.
 
@@ -103,7 +101,6 @@ For `amendment`, `revision` is the proposal ID and `document` holds `target`, `b
 | `revision-not-found` | `2` | `emery show amendment`: the target repository no longer holds the commit the proposal was drafted over, which the message names. Otherwise, the target `repository` URL could not be found. | Run `emery specify` again to propose against what is current; otherwise check `repository` in `emery.toml`. |
 | `spec-mismatch` | `1` | Grammar 10 documents at the target's commit were edited by hand or have unresolved merge conflicts. | Keep one line's `spec/` whole (`git checkout <branch> -- spec/`) on a branch you own, then select that commit. |
 | `spec-incomplete` / `spec-malformed` / `spec-unsupported` / `spec-ambiguous` | `1` | The target's `spec/` holds one pair document alone, a broken record, another grammar, or something beside the pair. | Fix what the message names on a branch you own, then select that commit. |
-| `bad_request` | `1` | `plan` was asked of a grammar 11 pair, which has none. | Use `emery show spec` or `emery show design`. |
 | `server_error` | `3` | A staged proposal's documents are missing, corrupted, or fail their ID. | Run `emery specify` again. |
 
 ---
@@ -112,4 +109,4 @@ For `amendment`, `revision` is the proposal ID and `document` holds `target`, `b
 
 - [`emery specify`](specify.md) — stage the proposal `emery show amendment` reads.
 - [`emery build`](build.md) — build and verify the proposal staged for the target.
-- [CLI output shapes](../cli-output-shapes.md#emery-show-specdesignplanamendment) — the documents read from the current revision or pair.
+- [CLI output shapes](../cli-output-shapes.md#emery-show-specdesignamendment) — the documents read from the current revision or pair.

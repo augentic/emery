@@ -175,15 +175,6 @@ async fn pair_target() {
         "{envelope}"
     );
 
-    let envelope =
-        fail(&provider, &["emery", "show", "plan", "--config", PROJECT_CONFIG], 1, "bad_request")
-            .await;
-    assert!(
-        envelope["message"].as_str().is_some_and(|message| {
-            message.contains("holds a grammar 11 specification pair, which has no plan")
-        }),
-        "{envelope}"
-    );
     assert!(provider.vcs.messages().is_empty(), "nothing is committed");
 }
 

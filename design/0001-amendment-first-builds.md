@@ -7,11 +7,11 @@
 From a configured project, a one-sentence change needs no change file:
 
 ```sh
-emery specify --intent "Retire CSV order export. Keep JSON export and its authorization."
+emery specify -d intent="Retire CSV order export. Keep JSON export and its authorization."
 emery build
 ```
 
-Discover the **target** from the project even when the operator supplies inline intent. Take **sources** from this invocation: `--intent` supplies one intent source; `--config change.toml` can select several sources and inherits the project target if it omits one. Do not silently replay the project's bootstrap sources. To use those sources again, select their configuration explicitly. Inline intent goes through the same pinned source-adapter and authority rules as a file, not a privileged path around synthesis.
+Discover the **target** from the project even when the operator supplies inline intent. Take **sources** from this invocation: `-d intent="…"` gives this run's text to the project's configured `intent` source, by name, and runs no other; `--config change.toml` can select several sources and inherits the project target if it omits one. Do not silently replay the project's bootstrap sources. To use those sources again, select their configuration explicitly. Inline intent goes through the same pinned source-adapter and authority rules as a file, not a privileged path around synthesis.
 
 `specify` prints the target, base commit and short diff by default; it says whether anything is ready to build. `show amendment` expands that same diff, not an approval gate. For a richer example, the [order-export fixture](order-export/README.md) adds a count to JSON as well as retiring CSV. A design note names the integer field `orderCount`. The summary is **retire `REQ-001`, change `REQ-002`, revise `ADR-001`**; permission (`REQ-003`) stands. No target files have changed yet.
 

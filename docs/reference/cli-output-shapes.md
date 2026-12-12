@@ -12,7 +12,7 @@ This page defines the canonical JSON output schemas, exit codes, recovery error 
 - [Command output schemas](#command-output-schemas)
   - [`emery specify`](#emery-specify)
   - [`emery build`](#emery-build)
-  - [`emery show <spec|design|plan|amendment>`](#emery-show-specdesignplanamendment)
+  - [`emery show <spec|design|amendment>`](#emery-show-specdesignamendment)
   - [`emery roadmap`](#emery-roadmap)
   - [`emery completions <shell>`](#emery-completions-shell)
 
@@ -66,7 +66,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | --- | --- | --- | --- |
 | `specify-source-required` | `1` | `specify` | No sources passed on the CLI and no `emery.toml` found. |
 | `build-target-required` | `1` | `specify`, `build`, `show`, `roadmap` | No `[target]` table in the file read or the project-root `emery.toml`, or no target adapter for `build`. |
-| `adapter-reference` | `1` | `specify`, `build` | Adapter string is not an exact `namespace:name@version` package reference. |
+| `adapter-reference` | `1` | `specify`, `build` | Adapter string is not an exact `namespace:name@version` package reference, or a `specify` source given by name matches no configured `[[source]]`. |
 | `unsupported-version` | `1` | `specify`, `build` | Adapter component requires a newer `emery-version` than this binary supports. |
 | `proposal-unresolved` | `1` | `specify` | Top-ranked sources disagree (including on bound data), a claim could revise or withdraw two records, a scenario lacks an evidenced outcome, or the record's data cannot be supplied. Correct the sources or ranks, inline a smaller range, or supply the referenced file in the target base. Nothing is staged. |
 | `proposal-stale` | `1` | `build`, `roadmap` | The staged proposal no longer matches the target. If the branch moved during a build, the refusal names the observed standing and the candidate it did not publish. An already-published proposal succeeds for `build` but is stale for `roadmap`. Under `roadmap`, also: the saved breakdown was drafted for an earlier proposal and the call gave no `--feedback` to carry it over, or the proposal changed while the call ran; nothing more is written. |
@@ -105,7 +105,7 @@ On any error (exit codes `1`–`5`), Emery writes a flat JSON object to `stderr`
   "error": "specify-source-required",
   "message": "no sources",
   "exit-code": 1,
-  "hint": "pass one or more adapters to `emery specify`, or add `emery.toml`"
+  "hint": "pass one or more sources to `emery specify`, or add `emery.toml`"
 }
 ```
 
@@ -120,7 +120,7 @@ In `text` mode, the same failure is rendered on `stderr` as:
 
 ```text
 error[specify-source-required]: no sources
-  hint: pass one or more adapters to `emery specify`, or add `emery.toml`
+  hint: pass one or more sources to `emery specify`, or add `emery.toml`
 ```
 
 ---
@@ -230,7 +230,7 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 
 ---
 
-### `emery show <spec|design|plan|amendment>`
+### `emery show <spec|design|amendment>`
 
 `show amendment` reads the proposal staged for the selected target, or fails with `nothing-staged`, and compares it with the pair at the commit it was drafted over:
 
@@ -301,7 +301,7 @@ The following schemas describe **current** documents, not the proposal review.
 | --- | --- | --- |
 | `revision` | `string` | SHA-256 ID of a grammar 10 revision; for the `spec` or `design` of a grammar 11 pair, the commit the pair was read at. |
 | `body` | `string` | Rendered Markdown projection (identical to `text` mode output). |
-| `document` | `Spec` \| `Design` \| `Plan` | For a grammar 11 pair, the pair's `spec.json` or `design.json` as committed. For grammar 10, see below. |
+| `document` | `Spec` \| `Design` | For a grammar 11 pair, the pair's `spec.json` or `design.json` as committed. For grammar 10, see below. |
 
 #### Grammar 10 `document` schema by artifact
 
@@ -309,7 +309,6 @@ The following schemas describe **current** documents, not the proposal review.
 | --- | --- | --- |
 | `spec` | `emery` (`u32`), `parent` (`string \| null`), `preamble` (`string[]`), `requirements` (`Requirement[]`) | Each `Requirement` has `id` (`REQ-NNN`), `subject`, `status` (`"agreed"` \| `"divergence"` \| `"conflict"`), `covered` (`bool`), `trigger` (`{ "http": { "method", "path" } }` \| `{ "message": "<name>" }` \| `null`), `sources` (`{ source, claim, path }[]`), `body` (`string[]`), `losers` (`{ sources, kind, rank, claim, statement }[]`), and `scenarios` (`{ name, given, when, then, and }[]`). |
 | `design` | `emery` (`u32`), `parent` (`string \| null`), `preamble` (`string[]`), `sections` (`Section[]`) | Each `Section` has `kind` (`"overview"` \| `"domain-model"` \| `"apis"` \| `"technical-logic"` \| `"ui-layout"` \| `"observability"`) and `blocks` (`{ "text": "<paragraph>" }` or `{ "type": { "key", "signature", "role": "data" \| "mechanism" } }`). |
-| `plan` | `emery` (`u32`), `parent` (`string \| null`), `preamble` (`string[]`), `parts` (`Part[]`) | Each `Part` has `id` (`PART-NNN`), `name`, `requirements` (`REQ-NNN[]`), `types` (`string[]` of owned `data` type keys), `uses` (`string[]` of `data` type keys used without owning), `depends-on` (`PART-NNN[]`, engine-derived), and `brief` (`string[]`). |
 
 ---
 

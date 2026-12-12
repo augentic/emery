@@ -241,7 +241,13 @@ async fn bootstrap() {
     assert_eq!(String::from_utf8_lossy(&spec), GREETING_SPEC, "spec.json is canonical");
     assert_eq!(String::from_utf8_lossy(&design), EMPTY_DESIGN, "no decision is stated");
     let summary = String::from_utf8_lossy(&resp.stdout);
-    let review = summary.split('`').nth(1).expect("a review command");
+    let quoted: Vec<_> = summary.split('`').skip(1).step_by(2).collect();
+    let [build, review] = quoted[..] else { panic!("a build and a review command: {summary}") };
+    assert_eq!(
+        shlex::split(build).expect("a shell command"),
+        ["emery", "build", "--config", config.as_str()],
+        "the build selects the same target"
+    );
     let command = shlex::split(review).expect("a shell command");
     let reviewed = cli_ok(&provider, &argv(&command)).await;
     assert!(
@@ -252,7 +258,8 @@ async fn bootstrap() {
         summary,
         format!(
             "proposal {id} staged for target {TARGET}\n  base {} (emery/{TARGET} not created \
-             yet)\n  1 change: add REQ-001\n  `{review}` reviews it\n",
+             yet)\n  1 change: add REQ-001\n  ready to build with `{build}`; review it with \
+             `{review}`\n",
             &FIRST[..8]
         )
     );
@@ -1317,6 +1324,163 @@ async fn description_source() {
     provider.model.assert_exhausted();
 }
 
+// The project's sources, which a run naming a source by name selects from
+// without replaying the others.
+fn named_project(provider: &Provider, intent: &str) {
+    provider.write_project(
+        "emery.toml",
+        format!(
+            "[[source]]\nadapter = \"{}\"\ndescription = \"Bootstrap.\"\nrank = 1\n{intent}\n\
+             [[source]]\nname = \"docs\"\nadapter = \"{}\"\npath = \"docs\"\n{TARGET_TABLE}",
+            reference("intent"),
+            reference("api")
+        ),
+    );
+}
+
+// A source named on the command line by its configured name runs alone,
+// through that entry's adapter and pin, with the command line's input, for
+// the project's target.
+#[tokio::test]
+async fn source_by_name() {
+    for (args, name, guest_name, content) in [
+        (
+            &["--description", "intent=Retire CSV export."][..],
+            "intent",
+            "intent",
+            SourceContent::Value("Retire CSV export.".into()),
+        ),
+        (&["docs"][..], "docs", "api", SourceContent::Workspace(".".into())),
+    ] {
+        let provider = Provider::answering([GREETING_DRAFT]);
+        named_project(&provider, "");
+        let mut argv = vec!["emery", "specify"];
+        argv.extend(args);
+
+        cli_ok(&provider, &argv).await;
+
+        let calls = provider.source.calls();
+        let [(id, input)] = calls.as_slice() else { panic!("one source runs: {calls:?}") };
+        assert_eq!(*id, guest(guest_name), "the configured adapter runs");
+        assert_eq!(input.name, name, "under its configured name");
+        assert_eq!(input.content, content, "with the command line's input");
+        assert!(staged(&provider.storage, TARGET).await.is_some(), "staged for the project target");
+        provider.model.assert_exhausted();
+    }
+
+    // the entry's pin goes with it, held by the loader
+    let provider = Provider::idle();
+    named_project(&provider, "digest = \"sha256:9f2c44aa\"\n");
+    let envelope =
+        fail_claimed(&provider, &["emery", "specify", "-d", "intent=x"], 3, "invalid", TARGET)
+            .await;
+    assert_message(&envelope, "is not 64 hex characters");
+    assert!(provider.source.calls().is_empty(), "a refused pin extracts nothing");
+}
+
+// Over `--config`, a source named by name takes the place of the file's
+// entry of that name, keeping its adapter, and the file's others still run.
+#[tokio::test]
+async fn source_name_layered() {
+    let grouping = baseline_grouping(2);
+    let provider = Provider::answering([grouping.as_str(), GREETING_DRAFT]);
+    named_project(&provider, "");
+
+    cli_ok(
+        &provider,
+        &["emery", "specify", "--description", "intent=Ship it.", "--config", "emery.toml"],
+    )
+    .await;
+
+    let calls = provider.source.calls();
+    let by_name: std::collections::BTreeMap<_, _> = calls
+        .iter()
+        .map(|(id, input)| (input.name.as_str(), (id.as_str(), &input.content)))
+        .collect();
+    assert_eq!(by_name.len(), 2, "the file's two sources: {calls:?}");
+    assert_eq!(
+        by_name["intent"],
+        (guest("intent").as_str(), &SourceContent::Value("Ship it.".into()))
+    );
+    assert_eq!(
+        by_name["docs"],
+        (guest("api").as_str(), &SourceContent::Workspace("./docs".into())),
+        "an entry no argument names is read as the file has it"
+    );
+    drop(calls);
+    provider.model.assert_exhausted();
+}
+
+// A name no `[[source]]` configures is refused before anything is claimed or
+// extracted.
+#[tokio::test]
+async fn source_name_unconfigured() {
+    for args in [&["-d", "notes=Ship it."][..], &["notes"][..]] {
+        let provider = Provider::idle();
+        named_project(&provider, "");
+        let mut argv = vec!["emery", "specify"];
+        argv.extend(args);
+
+        let envelope = fail(&provider, &argv, 1, "adapter-reference").await;
+
+        assert_eq!(envelope["message"], "`notes` names no configured `[[source]]`");
+        assert!(provider.source.calls().is_empty(), "nothing is extracted: {args:?}");
+    }
+}
+
+#[tokio::test]
+async fn source_name_ambiguous() {
+    let provider = Provider::idle();
+    provider.write_project(
+        "emery.toml",
+        format!(
+            "[[source]]\nadapter = \"acme:intent@1.0.0\"\n\
+             [[source]]\nname = \"intent\"\nadapter = \"acme:api@1.0.0\"\n{TARGET_TABLE}"
+        ),
+    );
+    for argv in [
+        &["emery", "specify", "-d", "intent=Ship it."][..],
+        &["emery", "specify", "--config=emery.toml", "intent"][..],
+    ] {
+        let envelope = fail(&provider, argv, 1, "bad_request").await;
+        assert_eq!(envelope["message"], "source `intent` appears twice");
+        assert!(provider.source.calls().is_empty(), "an ambiguous name extracts nothing");
+    }
+}
+
+// Over a change file, a name is looked up in that file alone. The project's
+// sources resolve no name for it, while its target is still the project's.
+#[tokio::test]
+async fn source_name_change_file() {
+    let change = format!("[[source]]\nname = \"notes\"\nadapter = \"{}\"\n", reference("api"));
+
+    let provider = Provider::idle();
+    named_project(&provider, "");
+    let config = provider.write_project("changes/notes.toml", &change);
+    let envelope = fail(
+        &provider,
+        &["emery", "specify", "-d", "intent=Ship it.", "--config", &config],
+        1,
+        "adapter-reference",
+    )
+    .await;
+    assert_eq!(envelope["message"], "`intent` names no configured `[[source]]`");
+    assert!(provider.source.calls().is_empty(), "the project's `intent` does not run");
+
+    let provider = Provider::answering([GREETING_DRAFT]);
+    named_project(&provider, "");
+    let config = provider.write_project("changes/notes.toml", &change);
+    cli_ok(&provider, &["emery", "specify", "-d", "notes=Ship it.", "--config", &config]).await;
+
+    let calls = provider.source.calls();
+    let [(id, input)] = calls.as_slice() else { panic!("one source runs: {calls:?}") };
+    assert_eq!(*id, guest("api"), "the change file's adapter runs");
+    assert_eq!(input.name, "notes");
+    assert_eq!(input.content, SourceContent::Value("Ship it.".into()));
+    assert!(staged(&provider.storage, TARGET).await.is_some(), "staged for the project target");
+    provider.model.assert_exhausted();
+}
+
 // --- extraction ---
 
 // Invalid adapter output is an internal error, not the operator's.
@@ -2155,10 +2319,12 @@ mod reference {
         let cases: &[(&str, &str)] = &[
             ("emery:demo", "adapter `emery:demo` names no version"),
             ("demo@1.2.0", "adapter `demo@1.2.0` names no namespace"),
-            ("demo", "adapter `demo` names no version"),
+            ("demo", "`demo` names no configured `[[source]]`"),
             ("emery:demo@main", "adapter `emery:demo@main` has an invalid version `main`"),
             ("emery:@1.2.0", "adapter `emery:@1.2.0` is not `namespace:name@version`"),
             ("Emery:demo@1.2.0", "adapter `Emery:demo@1.2.0` is not `namespace:name@version`"),
+            ("Demo", "adapter `Demo` names no version"),
+            ("", "adapter reference is empty"),
             ("./demo.wasm", "adapter `./demo.wasm` names no version"),
             ("/tmp/demo.wasm", "adapter `/tmp/demo.wasm` names no version"),
             ("https://github.com/acme/api", "GitHub URLs are not supported"),
@@ -2170,7 +2336,8 @@ mod reference {
             assert_message(&envelope, fragment);
             assert_eq!(
                 envelope["hint"],
-                "an adapter is an exact package reference, `namespace:name@version`",
+                "an adapter is an exact package reference, `namespace:name@version`; a \
+                 command-line source may instead be the `name` of a configured `[[source]]`",
                 "{envelope}"
             );
             assert!(
@@ -2229,9 +2396,8 @@ mod reference {
         assert_message(&envelope, "source `documentation` appears twice");
     }
 
-    // An argv run reads only the project file's `[target]`: a file that does
-    // not parse refuses it, as it does a run over the file, while a source
-    // entry the file would refuse is never read.
+    // The whole file must deserialize, but an unselected source's workspace
+    // path is not resolved.
     #[tokio::test]
     async fn argv_with_bad_config() {
         let argv = ["emery", "specify", "acme:ledger@2.1.0"];

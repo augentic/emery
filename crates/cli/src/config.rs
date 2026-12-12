@@ -19,16 +19,19 @@ pub const CONFIG_FILE: &str = "emery.toml";
 // The phrase the refusal of a roadmap run naming no destination carries.
 pub const NO_ROADMAP: &str = "no `[roadmap]` table names the GitHub destination";
 
-// Positional adapters, `--description` values, and an optional `--config` path.
+// Positional sources, `--description` values, and an optional `--config` path.
 //
-// The file's `[[source]]` tables are the base and the argv sources layer
-// over them: an argv source takes the place of the file source of its
-// name, whole, and is appended otherwise, in argv order. A run naming
-// sources and no file takes no sources from the project-root file; one
-// naming neither discovers its sources there. The target is resolved as
-// for proposal review.
+// Each argv source is selected by an adapter reference or by the name of a
+// `[[source]]` the file configures, whose adapter, digest, rank, and scope
+// it takes with the argv content. The file's `[[source]]` tables are the
+// base and the argv sources layer over them: an argv source takes the
+// place of the file source of its name, whole, and is appended otherwise,
+// in argv order. A run naming sources and no file takes no sources from
+// the project-root file, which only resolves names; one naming neither
+// discovers its sources there. The target is resolved as for proposal
+// review.
 pub struct SourceCarriers {
-    pub adapters: Vec<String>,
+    pub positional: Vec<String>,
     pub descriptions: Vec<String>,
     pub config: Option<PathBuf>,
 }
@@ -36,15 +39,27 @@ pub struct SourceCarriers {
 impl SourceCarriers {
     pub fn resolve(self) -> Result<(Vec<SourceConfig>, Option<TargetRef>), Error> {
         let Self {
-            adapters,
+            positional,
             descriptions,
             config,
         } = self;
-        let argv = !adapters.is_empty() || !descriptions.is_empty();
+        let file = ConfigFile::for_proposal(config.as_deref())?;
+        let mut over = Vec::with_capacity(positional.len() + descriptions.len());
+        for selector in positional {
+            over.push(argv_source(
+                &selector,
+                SourceContent::Workspace(".".to_owned()),
+                file.as_ref(),
+            )?);
+        }
+        for entry in descriptions {
+            let (selector, text) = description(&entry)?;
+            over.push(argv_source(selector, SourceContent::Value(text.to_owned()), file.as_ref())?);
+        }
 
-        // the file, named or discovered, and the sources and target it states
-        let (path, mut sources, target) = match ConfigFile::for_proposal(config.as_deref())? {
-            Some(file) if config.is_none() && argv => {
+        // an implicit file must deserialize, but its unselected sources need no workspace paths
+        let (path, mut sources, target) = match file {
+            Some(file) if config.is_none() && !over.is_empty() => {
                 (None, Vec::new(), file.target.map(TargetEntry::into_ref))
             }
             Some(file) => {
@@ -53,17 +68,9 @@ impl SourceCarriers {
             }
             None => (None, Vec::new(), None),
         };
-        let held = sources.len();
 
         // the argv sources, each in the place of the file source of its name
-        let mut over = Vec::with_capacity(adapters.len() + descriptions.len());
-        for reference in &adapters {
-            over.push(argv_source(reference, SourceContent::Workspace(".".to_owned()))?);
-        }
-        for entry in &descriptions {
-            let (reference, text) = description(entry)?;
-            over.push(argv_source(reference, SourceContent::Value(text.to_owned()))?);
-        }
+        let held = sources.len();
         let mut replaced = vec![false; held];
         for source in over {
             if let Some(at) = (0..held).find(|&at| !replaced[at] && sources[at].name == source.name)
@@ -85,8 +92,28 @@ impl SourceCarriers {
     }
 }
 
-fn argv_source(reference: &str, content: SourceContent) -> Result<SourceConfig, Error> {
-    let adapter = AdapterRef::from_str(reference)?;
+// A selector spelled as a source name selects a configured source; any other
+// is held to an adapter reference, which no name spells.
+fn argv_source(
+    selector: &str, content: SourceContent, file: Option<&ConfigFile>,
+) -> Result<SourceConfig, Error> {
+    if SourceConfig::is_name(selector) {
+        if let Some(file) = file
+            && let Some(source) = file.named_source(selector)?
+        {
+            return Ok(SourceConfig {
+                content,
+                repository: None,
+                ..source
+            });
+        }
+        return Err(Error::bad_request(
+            "adapter-reference",
+            format!("`{selector}` names no configured `[[source]]`"),
+        ));
+    }
+
+    let adapter = AdapterRef::from_str(selector)?;
     Ok(SourceConfig {
         name: adapter.name().to_owned(),
         adapter,
@@ -100,7 +127,9 @@ fn argv_source(reference: &str, content: SourceContent) -> Result<SourceConfig, 
 
 fn description(entry: &str) -> Result<(&str, &str), Error> {
     entry.split_once('=').filter(|(reference, _)| !reference.is_empty()).ok_or_else(|| {
-        bad_request!("invalid argument --description: expected `<adapter>=<text>`, got `{entry}`")
+        bad_request!(
+            "invalid argument --description: expected `<adapter|source>=<text>`, got `{entry}`"
+        )
     })
 }
 
@@ -149,7 +178,8 @@ fn build_target_required(description: impl Into<String>) -> Error {
 // pinned the file's, under the file's `name` where it states one, and a
 // `--repository` takes the place of its `repository`. A run naming an
 // adapter and no file reads none; one naming no adapter discovers the
-// project-root file.
+// project-root file. A change file naming no `[target]` inherits the
+// project's, as staging and review do, so a build selects their slot.
 pub struct TargetCarriers {
     pub adapter: Option<String>,
     pub repository: Option<String>,
@@ -168,7 +198,7 @@ impl TargetCarriers {
         let (path, mut target) = if let (None, Some(reference)) = (&config, &adapter) {
             (None, TargetEntry::argv(reference)?)
         } else {
-            let file = ConfigFile::load(config.as_deref())?
+            let file = ConfigFile::for_proposal(config.as_deref())?
                 .ok_or_else(|| build_target_required("no target adapter"))?;
             let (path, target) = file.require_target()?;
             (Some(path), target)
@@ -250,16 +280,32 @@ impl ConfigFile {
         Ok(file)
     }
 
-    fn into_parts(self) -> Result<(PathBuf, Vec<SourceConfig>, Option<TargetRef>), Error> {
-        let base = self
-            .path
+    // The directory the file's `path` keys are relative to.
+    fn base(&self) -> &Path {
+        self.path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
+            .unwrap_or_else(|| Path::new("."))
+    }
+
+    // The engine refuses a repeated name among the sources it is given. A
+    // run that selects one entry gives it only that one, so a name two
+    // entries share is refused here.
+    fn named_source(&self, name: &str) -> Result<Option<SourceConfig>, Error> {
+        let mut matches = self.source.iter().filter(|entry| entry.name() == name);
+        let entry = matches.next();
+        if matches.next().is_some() {
+            return Err(bad_request!("source `{name}` appears twice"));
+        }
+        entry.cloned().map(|entry| entry.into_config(self.base())).transpose()
+    }
+
+    fn into_parts(self) -> Result<(PathBuf, Vec<SourceConfig>, Option<TargetRef>), Error> {
+        let base = self.base().to_owned();
         let sources = self
             .source
             .into_iter()
-            .map(|entry| entry.into_config(base))
+            .map(|entry| entry.into_config(&base))
             .collect::<Result<_, _>>()?;
         Ok((self.path, sources, self.target.map(TargetEntry::into_ref)))
     }
@@ -286,7 +332,7 @@ fn discover() -> Result<Option<PathBuf>, Error> {
     Ok(found.then(|| path.to_owned()))
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct SourceEntry {
     // Omitted, the adapter's package name, as on the command line.
@@ -303,11 +349,15 @@ struct SourceEntry {
 }
 
 impl SourceEntry {
+    fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or_else(|| self.adapter.name())
+    }
+
     // `base` is the directory the file's `path` keys are relative to; with
     // a `repository`, `path` is relative to the clone instead.
     fn into_config(self, base: &Path) -> Result<SourceConfig, Error> {
+        let name = self.name().to_owned();
         let adapter = self.adapter;
-        let name = self.name.unwrap_or_else(|| adapter.name().to_owned());
 
         let repository = match (self.repository, self.revision) {
             (Some(url), Some(revision)) => Some(SourceRepository { url, revision }),

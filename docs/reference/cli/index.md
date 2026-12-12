@@ -30,7 +30,7 @@ Every `emery` subcommand accepts these global options:
 | --- | --- |
 | [`emery specify`](specify.md) | Propose a target's next `spec.json` and `design.json` from its sources, changing only what they support, and stage the proposal for the target. |
 | [`emery build`](build.md) | Build the proposal staged for a target through a target adapter, and verify it without changing it. |
-| [`emery show`](show.md) | Render `spec`, `design`, or `plan` from what is current for a target, or the proposal staged for it as `amendment`, as Markdown or JSON. |
+| [`emery show`](show.md) | Render `spec` or `design` from what is current for a target, or the proposal staged for it as `amendment`, as Markdown or JSON. |
 | [`emery roadmap`](roadmap.md) | Publish the work breakdown of the proposal staged for a target as GitHub issues on a project board, drafting or refining it. |
 | `emery completions <shell>` | Print a shell-completion script (`bash`, `zsh`, `fish`, `elvish`, `powershell`) to `stdout`. |
 

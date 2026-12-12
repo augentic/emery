@@ -1,4 +1,4 @@
-//! RFC 0001 acceptance target. Run explicitly until #425 makes it a release gate.
+//! RFC 0001 acceptance target, run by `make test` and the required CI test check.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -212,8 +212,9 @@ impl Journey {
         let model = ScriptedModel::answering([DESIGN_DRAFT.replace(FIRST, SECOND)]);
         // only the inline intent: the first proposal's sources are not replayed
         let sources = [("acme:intent".into(), SourceInput::value("intent", RENAME))];
+        let intent = format!("intent={RENAME}");
         let run = self
-            .propose("C1 inline rename", &["specify", "--intent", RENAME], &model, &sources, first)
+            .propose("C1 inline rename", &["specify", "-d", &intent], &model, &sources, first)
             .await;
         assert!(run.stdout.contains("ADR-001"), "C1: missing ADR-001 in summary: {}", run.stdout);
     }
