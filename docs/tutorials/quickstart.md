@@ -119,10 +119,10 @@ Run [`emery specify`](../reference/cli/specify.md) to extract claims from `docs/
 proposal <proposal-id> staged for target greeting
   base <first-commit> (emery/greeting not created yet)
   1 change: add REQ-001
-  `emery show amendment` reviews it
+  ready to build with `emery build`; review it with `emery show amendment`
 ```
 
-The second line names the commit the proposal was drafted over. For a new target, `specify` creates the target's repository at `.emery/vcs/repos/greeting` and makes that first commit, holding a specification and design with no records, so `emery show spec` already reads an empty specification. The third line lists each requirement or decision the proposal adds, changes, or retires. A new target starts empty, so everything is an addition. The proposal itself is not committed: it sits in the local staging area (`.emery/storage/`), in the one slot the target `greeting` has. Use the review command printed by `specify`:
+The second line names the commit the proposal was drafted over. For a new target, `specify` creates the target's repository at `.emery/vcs/repos/greeting` and makes that first commit, holding a specification and design with no records, so `emery show spec` already reads an empty specification. The third line lists each requirement or decision the proposal adds, changes, or retires, and the last names the two commands that follow. A new target starts empty, so everything is an addition. The proposal itself is not committed: it sits in the local staging area (`.emery/storage/`), in the one slot the target `greeting` has. Use the review command printed by `specify`:
 
 ```bash
 "$emery" show amendment
@@ -158,6 +158,10 @@ EOF
 ```
 
 The new proposal replaces the first. Each target has one slot; after the target and arguments pass validation, `specify` claims that slot, so the first proposal is no longer eligible, before reading sources. It starts from the **committed** specification, not the previous proposal. Since `greeting` is still new, this proposal contains the farewell alone. To propose both behaviours, supply both sources in the same run.
+
+`specify` printed `ready to build with emery build --config changes/farewell.toml`. A change file with no `[target]` builds the project's target, so the bare `emery build` below builds the same proposal.
+
+In a real project, a one-sentence change needs no change file. Configure an intent source once in `emery.toml` (for example, `[[source]]` with `name = "intent"` and `adapter = "emery:intent@1.0.0"`), then name it with the text: `emery specify -d intent="Replace the greeting with a farewell."`, then `emery build`. Only that source runs, for the project's target. See [Configure sources](../how-to/configure-sources.md#pass-an-inline-text-description-description----description).
 
 ---
 

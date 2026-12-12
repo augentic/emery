@@ -31,12 +31,12 @@ How a command locates `emery.toml` depends on the flags you pass:
 | `--config <path>` (or `-c <path>`) | Reads the explicit project-relative file at `<path>`. If the file does not exist, the command fails (`server_error`, exit `3`). |
 | `--config` (or `-c` with no value) | Explicitly selects `emery.toml` in the project root. |
 | No `--config` and **no** CLI adapters or `--description` flags | Automatically discovers `emery.toml` in the project root if it exists. |
-| No `--config`, **with** positional `<adapter>` or `--description` flags | Reads no `[[source]]` table: only the command-line sources are used. The `[target]` is still read from the project-root `emery.toml`. |
+| No `--config`, **with** positional `<source>` or `--description` flags | Runs no `[[source]]` table: only the command-line sources are used. The `[target]` is still read from the project-root `emery.toml`, and its `[[source]]` tables resolve any source given by name. |
 
 > [!IMPORTANT]
-> Passing adapters or `--description` on the command line disables discovery of the project's `[[source]]` tables. Add `--config` whenever you want command-line sources to combine with them.
+> Passing sources or `--description` on the command line stops the project's `[[source]]` tables from running, except a source you name. Add `--config` whenever you want command-line sources to combine with them.
 
-The target is resolved separately from the sources. [`emery specify`](cli/specify.md) takes the `[target]` table of the file it read, else of the project-root `emery.toml`, so a change file naming only `[[source]]` tables inherits the project's target without replaying the project's sources. A run that resolves no target is refused (`build-target-required`); there is no proposal without a target.
+The target is resolved separately from the sources. [`emery specify`](cli/specify.md) takes the `[target]` table of the file it read, else of the project-root `emery.toml`, so a change file naming only `[[source]]` tables inherits the project's target without replaying the project's sources. [`emery build`](cli/build.md) and [`emery show amendment`](cli/show.md) select the target the same way. A run that resolves no target is refused (`build-target-required`); there is no proposal without a target.
 
 ---
 
@@ -46,13 +46,33 @@ When you combine `--config` with command-line arguments, the configuration file 
 
 ### Source layering (`specify`)
 
-Every positional `<adapter>` and `--description <adapter>=<text>` flag on the command line creates a source entry whose `name` is the adapter's package name (for example, `typescript` for `emery:typescript@1.2.0`), with default authority rank and `scope = "delta"`:
+Every positional `<source>` and `--description <source>=<text>` flag on the command line creates a source entry. A `<source>` spelled as a source name (lowercase kebab-case, such as `intent` or `order-docs`) selects a configured source. Any other `<source>` must be an exact adapter reference: its `name` is the adapter's package name (for example, `typescript` for `emery:typescript@1.2.0`), with default authority rank and `scope = "delta"`.
+
+A source name must match exactly one `[[source]]` in the selected file (the project-root `emery.toml` when no `--config` is passed). No match is an `adapter-reference` error; multiple matches are a `bad_request`, even if one entry gets its name from its adapter. The matching entry supplies `name`, `adapter`, `digest`, `rank`, and `scope`. The command line supplies the input in place of its `path`, `description`, or `repository`.
+
+For example, with this project file, `emery specify -d intent="Retire CSV order export."` runs the `intent` source alone, through `emery:intent@1.0.0` at rank 1, and `docs` does not run:
+
+```toml
+[[source]]
+name = "intent"
+adapter = "emery:intent@1.0.0"
+rank = 1
+
+[[source]]
+name = "docs"
+adapter = "emery:documentation@1.2.0"
+path = "docs/"
+```
+
+Over `--config`, the command-line sources layer onto the file's:
 
 1. **Base list:** Emery loads the `[[source]]` entries from the configuration file in declaration order.
-2. **Replace matching name:** If a CLI source has the same `name` as an unreplaced `[[source]]` entry in the file, the CLI source **replaces that file entry completely** in place (dropping the file entry's `path`, `digest`, `rank`, `scope`, and `repository`).
+2. **Replace matching name:** If a CLI source has the same `name` as an unreplaced `[[source]]` entry in the file, the CLI source **replaces that file entry completely** in place. An adapter reference drops the file entry's `path`, `digest`, `rank`, `scope`, and `repository`; a source given by name keeps its `adapter`, `digest`, `rank`, and `scope`.
 3. **Append remaining:** Any CLI source whose `name` does not match an unreplaced file entry is appended to the end of the source list in CLI argument order.
 
 ### Target layering (`build`)
+
+A change file with no `[target]` table builds the project-root `emery.toml`'s target, as `specify` and `show amendment` do.
 
 1. **Positional `<adapter>` (`emery build <adapter> --config`):** Replaces `[target] adapter` and clears `[target] digest`, while preserving `[target] name` and `[target] repository` from the file.
 2. **`--repository <url|.>` (`emery build`):** Replaces `[target] repository`, while preserving `[target] name`, `[target] adapter`, and `[target] digest`.

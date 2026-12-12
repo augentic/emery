@@ -11,17 +11,19 @@ use crate::specify::{RepositorySource, SpecifyOutput};
 
 impl Render for SpecifyOutput {
     fn render(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.render_with_review(w, "emery show amendment")
+        self.render_with_commands(w, "emery build", "emery show amendment")
     }
 }
 
 impl SpecifyOutput {
-    /// Renders the run summary, naming `review` if there is a staged proposal.
+    /// Renders the summary with the supplied build and review commands if a proposal is staged.
     ///
     /// # Errors
     ///
     /// Returns [`fmt::Error`] if writing the summary fails.
-    pub fn render_with_review(&self, w: &mut dyn fmt::Write, review: &str) -> fmt::Result {
+    pub fn render_with_commands(
+        &self, w: &mut dyn fmt::Write, build: &str, review: &str,
+    ) -> fmt::Result {
         match &self.proposal {
             Some(id) => writeln!(w, "proposal {id} staged for target {}", self.target)?,
             None => writeln!(
@@ -39,7 +41,7 @@ impl SpecifyOutput {
         writeln!(w, "  {}", self.changes)?;
         repositories(&self.repositories, w)?;
         if self.proposal.is_some() {
-            writeln!(w, "  `{review}` reviews it")
+            writeln!(w, "  ready to build with `{build}`; review it with `{review}`")
         } else {
             writeln!(w, "  nothing is ready to build")
         }

@@ -24,8 +24,15 @@ From a project with sources and a `[target]` in `emery.toml`:
 # 1. Propose the target's spec.json and design.json from its sources
 emery specify --config
 
-# 2. Review the proposal
-emery show amendment
+# 2. Build and verify it, publishing the result to the local branch emery/<target>
+emery build
+```
+
+`emery show amendment` reviews the proposal before you build it, if you want to. Once the target holds a specification, a one-sentence change names a configured `intent` source with its text, and no other source runs:
+
+```bash
+emery specify -d intent="Retire CSV order export. Keep JSON export and its authorization."
+emery build
 ```
 
 The proposal is not committed. For a new target, `specify` first commits an empty specification and design to the repository Emery keeps for it. To replace the proposal, run `emery specify` with the new inputs and use the review command it prints. The [tutorial](docs/tutorials/quickstart.md) shows how to replace the greeting with a Markdown farewell and publish it. `emery show spec` reads the committed specification; it shows the farewell after `emery build` publishes it.
@@ -34,9 +41,9 @@ The proposal is not committed. For a new target, `specify` first commits an empt
 
 | Command | Purpose |
 | --- | --- |
-| `emery specify <adapter>...` | Proposes a target's next `spec.json` and `design.json` from its sources: requirements and decisions matched by record and ranked by authority, only what the sources support changed, both documents staged for the target. The target comes from the file read or the project's `emery.toml`; a new target omits `[target] repository`. |
+| `emery specify <source>...` | Proposes a target's next `spec.json` and `design.json` from its sources: requirements and decisions matched by record and ranked by authority, only what the sources support changed, both documents staged for the target. The target comes from the file read or the project's `emery.toml`; a source is an adapter reference or a configured `[[source]]` named; a new target omits `[target] repository`. |
 | `emery build [<adapter>]` | Builds the staged proposal in a working copy cut at its base and verifies a clean copy of the candidate commit. On a pass, it publishes that commit to the local result branch if the branch still stands as proposed. The checkout does not move and nothing is pushed. |
-| `emery show <spec\|design\|plan\|amendment>` | Renders what is current for the target, or the proposal staged for it (`amendment`), as Markdown or JSON (`--format json`). |
+| `emery show <spec\|design\|amendment>` | Renders what is current for the target, or the proposal staged for it (`amendment`), as Markdown or JSON (`--format json`). |
 | `emery roadmap` | Publishes the work breakdown of the proposal staged for the target as GitHub issues on the board its `[roadmap]` table names, drafting or refining it from feedback. |
 | `emery completions <shell>` | Prints shell auto-completion scripts for `bash`, `elvish`, `fish`, `powershell`, or `zsh`. |
 

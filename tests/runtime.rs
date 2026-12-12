@@ -600,7 +600,8 @@ async fn specify_stored() {
         run.stdout,
         format!(
             "proposal {proposal} staged for target target\n  base {} ({BRANCH} not created \
-             yet)\n  1 change: add REQ-001\n  `emery show amendment` reviews it\n",
+             yet)\n  1 change: add REQ-001\n  ready to build with `emery build`; review it \
+             with `emery show amendment`\n",
             &first[..8]
         )
     );

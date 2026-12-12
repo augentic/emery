@@ -440,6 +440,14 @@ pub struct SourceConfig {
 }
 
 impl SourceConfig {
+    /// Returns whether `value` is spelled as a source [`name`](Self::name).
+    ///
+    /// A name is lowercase kebab-case, which no [`AdapterRef`] is.
+    #[must_use]
+    pub fn is_name(value: &str) -> bool {
+        is_kebab(value)
+    }
+
     // The one place an operator root meets the guest preopen.
     fn into_bound(self) -> Result<Bound, Error> {
         let Self {
@@ -451,7 +459,7 @@ impl SourceConfig {
             rank,
             scope,
         } = self;
-        if !is_kebab(&name) {
+        if !Self::is_name(&name) {
             return Err(bad_request!("source `{name}` is not a kebab-case name"));
         }
         if let Some(repository) = &mut repository {

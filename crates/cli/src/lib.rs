@@ -148,8 +148,12 @@ impl Render for ProposalReport {
         let path = path.to_string_lossy();
         let separator = if path.starts_with('-') { "=" } else { " " };
         let quoted = shlex::try_quote(&path).map_err(|_nul| fmt::Error)?;
-        self.output
-            .render_with_review(out, &format!("emery show amendment --config{separator}{quoted}"))
+        let config = format!("--config{separator}{quoted}");
+        self.output.render_with_commands(
+            out,
+            &format!("emery build {config}"),
+            &format!("emery show amendment {config}"),
+        )
     }
 }
 
@@ -183,14 +187,20 @@ const COMPLETIONS_DESC: &str = "Generate shell completions.\n\n\
     `emery completions zsh > ~/.zsh/_emery`";
 
 const SPECIFY_DESC: &str = "Propose the next spec.json and design.json for a target from source adapters.\n\n\
-    Name one or more adapters, use `--description <adapter>=<text>` for inline input, \
+    Name one or more sources, use `--description <source>=<text>` for inline input, \
     or use `--config [<path>]` (default: `emery.toml`) for the `[[source]]` tables of a \
-    file. With no sources, Emery looks for `emery.toml` in the project root. Command-line \
-    sources layer over the file: one named as a `[[source]]` is — by its adapter's package \
-    name — takes that entry's place whole; any other is appended.\n\n\
+    file. With no sources, Emery looks for `emery.toml` in the project root. A \
+    command-line source is an adapter reference, or the `name` of a `[[source]]` the file \
+    sets, taking that entry's adapter, `digest`, `rank`, and `scope` with the command \
+    line's input: `emery specify -d intent=\"Retire CSV export.\"` sends the text to the \
+    configured `intent` source alone. Command-line sources layer over the file: one named \
+    as a `[[source]]` is — by its name, an adapter's being its package name — takes that \
+    entry's place whole; any other is appended. A name no `[[source]]` sets is refused \
+    (`adapter-reference`).\n\n\
     The target is the `[target]` table of the file read, else of the project-root \
-    `emery.toml`; the project's own `[[source]]` tables are read only when the run names no \
-    sources or names that file. A run with no target is refused (`build-target-required`). \
+    `emery.toml`; the project's own `[[source]]` tables run only when the run names no \
+    sources or names that file, and otherwise only resolve the names it gives. A run with \
+    no target is refused (`build-target-required`). \
     What is current is resolved before any adapter loads: the tip of the result branch \
     `emery/<target>` where it exists, else the commit the repository stands at. It is the \
     target's grammar 11 pair. A new target's repository, the one Emery keeps when no \
@@ -221,7 +231,8 @@ const SPECIFY_DESC: &str = "Propose the next spec.json and design.json for a tar
 
 const BUILD_DESC: &str = "Build the proposal staged for a target through a target adapter, and verify it.\n\n\
     Name the adapter, or use `--config [<path>]` (default: `emery.toml`) to read its \
-    `[target]` table. With no adapter, Emery looks for `emery.toml` in the project root. \
+    `[target]` table; a change file with none inherits the project's, as for `emery specify` \
+    and `emery show amendment`. With no adapter, Emery looks for `emery.toml` in the project root. \
     A command-line adapter layers over the config, taking the place of its `adapter` \
     under its `name` and dropping its `digest`; `--repository` takes the place of its \
     `repository`.\n\n\
@@ -262,7 +273,7 @@ const SHOW_DESC: &str = "Print an artifact of a target's current revision, or th
     The target is the `[target]` table of `--config [<path>]` (default: `emery.toml`). \
     What is current is read from its result branch `emery/<name>`, or, before the branch \
     exists, from the commit the repository stands at. `spec` and `design` read a grammar 11 \
-    pair there or a grammar 10 revision; `plan` reads a grammar 10 revision alone. \
+    pair there or a grammar 10 revision. \
     `amendment` prints the proposal `emery specify` staged for the target, inheriting the \
     project's target when the named file has none. If that target has no proposal, the \
     command returns `nothing-staged`. Text output contains only the artifact body.";
@@ -354,11 +365,13 @@ struct CompletionsArgs {
     long_about = SPECIFY_DESC
 )]
 struct SpecifyArgs {
-    /// Workspace-backed source adapters, each an exact package reference
-    /// `namespace:name@version`. Each source is named for its adapter's
-    /// package name; over `--config`, it replaces the `[[source]]` of that name.
-    adapters: Vec<String>,
-    /// Bind an inline source as `<adapter>=<text>`; repeatable.
+    /// Workspace-backed sources, each an exact adapter reference
+    /// `namespace:name@version` or the name of a configured `[[source]]`.
+    /// An adapter's source is named for its package name; over `--config`, a
+    /// source replaces the `[[source]]` of that name.
+    #[arg(value_name = "SOURCE")]
+    sources: Vec<String>,
+    /// Bind an inline source as `<adapter|source>=<text>`; repeatable.
     #[arg(long = "description", short = 'd')]
     descriptions: Vec<String>,
     /// Operator-owned config; the omitted value selects emery.toml.
@@ -371,7 +384,7 @@ impl TryFrom<SpecifyArgs> for SpecifyInput {
 
     fn try_from(args: SpecifyArgs) -> Result<Self, Error> {
         let (sources, target) = config::SourceCarriers {
-            adapters: args.adapters,
+            positional: args.sources,
             descriptions: args.descriptions,
             config: args.config,
         }
@@ -436,7 +449,6 @@ fn artifacts() -> impl TypedValueParser<Value = Artifact> {
         let help = match artifact {
             Artifact::Spec => "The behavioural specification artifact.",
             Artifact::Design => "The rebuild design artifact.",
-            Artifact::Plan => "The grammar 10 build plan artifact.",
             Artifact::Amendment => "Review the proposal staged for the selected target.",
         };
         PossibleValue::new(artifact.as_ref()).help(help)
@@ -481,7 +493,7 @@ impl Invoked {
                 "resolve the conflict and re-run, or name a different digest or adapter version"
             }
             "specify-source-required" => {
-                "pass one or more adapters to `emery specify`, or add `emery.toml`"
+                "pass one or more sources to `emery specify`, or add `emery.toml`"
             }
             "build-target-required" => self.target_hint(),
             "spec-not-generated" => Self::not_generated_hint(error.description()),
@@ -538,9 +550,7 @@ impl Invoked {
             "spec-rewritten" => {
                 "the build may not write `spec/`; correct the target adapter or its prompt and re-run `emery build`"
             }
-            "adapter-reference" => {
-                "an adapter is an exact package reference, `namespace:name@version`"
-            }
+            "adapter-reference" => self.adapter_reference_hint(),
             "refused" => {
                 "verify `digest` in `emery.toml`, or update the adapter in `~/.emery/adapters/`"
             }
@@ -611,6 +621,17 @@ impl Invoked {
             "review the proposal with `emery show amendment` using its target configuration"
         } else {
             "select a target with a committed specification to read"
+        }
+    }
+
+    const fn adapter_reference_hint(self) -> &'static str {
+        match self {
+            Self::Specify => {
+                "an adapter is an exact package reference, `namespace:name@version`; a command-line source may instead be the `name` of a configured `[[source]]`"
+            }
+            Self::Build | Self::Show | Self::Roadmap | Self::Completions => {
+                "an adapter is an exact package reference, `namespace:name@version`"
+            }
         }
     }
 

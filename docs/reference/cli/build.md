@@ -83,7 +83,7 @@ This is the CLI command invoked by the [`/emery:build`](../../../plugins/emery/s
 
 ## The `[target]` table
 
-`emery build` reads `[target]` (`name`, `adapter`, `digest`, `repository`) from `emery.toml`. Passing a positional `<adapter>` alongside `--config` overrides `adapter` (and drops `digest`), and passing `--repository` overrides `repository`.
+`emery build` reads `[target]` (`name`, `adapter`, `digest`, `repository`) from `emery.toml`. A change file passed with `--config` that has no `[target]` builds the project-root `emery.toml`'s target, the one `emery specify --config <file>` staged for, so the build command `specify` prints selects the same proposal. Passing a positional `<adapter>` alongside `--config` overrides `adapter` (and drops `digest`), and passing `--repository` overrides `repository`.
 
 For full `[target]` field definitions and layering rules, see [Configuration (`emery.toml`)](../config.md#the-target-table).
 

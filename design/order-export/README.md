@@ -31,4 +31,4 @@ cargo test --locked --test journey -- --nocapture
 
 The [driver](../../tests/journey.rs) seeds a disposable Git repository from `current/` and serves its handler on loopback. It runs the real Emery command guest under `omnia_test::host` with local scripted adapters and model answers: no operator repository, remote registry or model credentials. `proposed/` is read only by the assertions.
 
-The command exits nonzero at the first unmet expectation. Later steps have **not been reached**; a red run is not a pass. See [the journey notes](../../tests/journey/README.md) for the phases. The default nextest profile excludes only this test binary until [#425](https://github.com/augentic/emery/issues/425) makes it a required check.
+The command exits nonzero at the first unmet expectation. Later steps have **not been reached**; a red run is not a pass. See [the journey notes](../../tests/journey/README.md) for the phases. The journey runs in `make test` and the required `ci / Test` check.

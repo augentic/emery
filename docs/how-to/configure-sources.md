@@ -46,11 +46,16 @@ adapter = "emery:intent@0.39.0"
 description = "All order mutations must require an Idempotency-Key header. Store idempotency records in Redis."
 ```
 
-Or directly on the command line:
+Or directly on the command line, naming the configured `intent` source so it keeps its pinned adapter and rank, and no other source runs:
 
 ```bash
-emery specify --config \
-  --description "emery:intent@0.39.0=All order mutations must require an Idempotency-Key header."
+emery specify -d intent="All order mutations must require an Idempotency-Key header."
+```
+
+A source named on the command line is lowercase kebab-case; Emery looks it up among the `[[source]]` entries of the project's `emery.toml` (or the `--config` file) and refuses a name none of them sets (`adapter-reference`). An exact adapter reference works too, with the adapter's default rank and no `digest`:
+
+```bash
+emery specify -d "emery:intent@0.39.0=All order mutations must require an Idempotency-Key header."
 ```
 
 > [!NOTE]
@@ -90,18 +95,21 @@ When you name sources on the command line, Emery still discovers the project's `
 # Read only this source, for the target in emery.toml:
 emery specify emery:typescript@0.39.0
 
+# Read only the configured `intent` source, with this text:
+emery specify -d intent="Add rate limiting."
+
 # Layer the CLI source over the sources in emery.toml, keeping the file's target:
-emery specify --config --description "emery:intent@0.39.0=Add rate limiting."
+emery specify --config -d intent="Add rate limiting."
 ```
 
 When `--config` is present alongside CLI sources:
 
-- Each CLI source gets the adapter's package name as its `name` (for example, `intent` for `emery:intent@0.39.0`).
+- A CLI source given by name keeps that `[[source]]` entry's `name`, `adapter`, `digest`, `rank`, and `scope`; one given as an adapter reference gets the adapter's package name as its `name` (for example, `intent` for `emery:intent@0.39.0`).
 - If `emery.toml` already has an unreplaced `[[source]]` with that `name`, the CLI source **replaces** that entry in place.
 - Otherwise, the CLI source is **appended** after the file's `[[source]]` entries.
 
 > [!CAUTION]
-> Because a positional `<adapter>` and `--description <adapter>=<text>` for the same adapter both bind the same default source name, passing both on the CLI for the same adapter fails with duplicate source names. Define named `[[source]]` entries in `emery.toml` when using the same adapter twice.
+> Because a positional `<source>` and `--description <source>=<text>` for the same adapter both bind the same default source name, passing both on the CLI for the same adapter fails with duplicate source names. Define named `[[source]]` entries in `emery.toml` when using the same adapter twice.
 
 ---
 
