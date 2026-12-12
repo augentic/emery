@@ -8,7 +8,7 @@ A Rust workspace producing the `emery` binary:
 - `emery roadmap` publishes the work breakdown of the proposal staged for the target as GitHub issues on the Projects v2 board its `[roadmap]` table names: one call drafts the breakdown, refines it from `--feedback`, or resumes the saved one with no model turn, after the destination is confirmed (`--confirm-destination`). It never builds, approves a specification, or moves a branch.
 - `emery completions <shell>` generates shell completions.
 
-`plugins/emery/` is the Cursor plugin wrapping `specify` and `build` as skills. First-party adapters live in [`augentic/emery-adapters`](https://github.com/augentic/emery-adapters). The v1 implementation is archived at tag `v1`.
+`plugins/emery/` is the agent plugin wrapping `specify` and `build` as skills. First-party adapters live in [`augentic/emery-adapters`](https://github.com/augentic/emery-adapters). The v1 implementation is archived at tag `v1`.
 
 ## Git
 
@@ -31,7 +31,7 @@ Use [`/draft`](.agents/skills/draft/SKILL.md) and the [Emery glossary](https://g
 - **engine** — this product: the engine guest and the crates behind it.
 - **host interface** — what the engine guest or an adapter guest reaches through `omnia_sdk` on the host: `keyvalue`, `blobstore`, `vcs`, `plugins`, and `model` for turns. The engine's own working-copy reads and writes go through `emery_engine::files` beneath a lend with no symbolic link.
 - **contract** — a typed agreement: WIT, CLI grammar, JSON envelope.
-- **plugin** — the adapter noun in omnia's loader vocabulary. Not the Cursor plugin under `plugins/emery/`.
+- **plugin** — the adapter noun in omnia's loader vocabulary. Not the agent plugin under `plugins/emery/`.
 - **pair** — a target's grammar 11 specification: `spec.json` (requirements, `REQ-NNN`) and `design.json` (decisions, `ADR-NNN`) under `spec/`.
 - **proposal** — the pair `specify` stages for one target in the engine's storage (`staged.<target>`), both documents whole, bound to the base commit and result branch it read. A run claims the target's slot before extraction under the target's next run number (`staged-run.<target>`), and finishes only by a conditional write over its own claim, so only the latest run to claim the target can stage, and a run that fails, stops, finds nothing to change, or is overtaken by a later one leaves nothing ready; `show amendment` reviews it and `build` builds it. Its change list (`pair/change.rs`: each record added, changed, or retired, by ID) is derived against the pair at its base commit, never stored, and an empty list stages nothing.
 - **assignment** — what a build and its verification are held to (`emery_adapter::target::Assignment`): the proposal's change list as operations, the old record beside each change and retirement, the `keep` records a target's first build keeps standing (each kept requirement judged too), and the proposed pair whole as reference.
@@ -58,7 +58,7 @@ When authoritative inputs are incomplete, preserve the gap as `[unknown]` rather
 | `tests/` | Root scenario suites over `tests/support/`'s `Provider` façade (`omnia_test::host::Deployment`, scripted adapters, `ScriptedModel`, `VcsScript`), `runtime.rs` under the real runtime, the opt-in RFC 0001 `journey.rs`, and fixtures under `tests/{build,runtime}/` |
 | `wit/` | The WIT package |
 | `docs/` | The Diataxis documentation book (mdBook, deployed to emery.augentic.io): `glossary.md`, `tutorials/`, `how-to/`, `explanation/`, and `reference/` with `reference/config.md`, one page per verb under `reference/cli/`, and `cli-output-shapes.md` for the JSON envelopes and recovery codes. `release.md` is the release runbook |
-| `plugins/emery/` | The Cursor plugin: `skills/{specify,build}/SKILL.md` and `rules/emery.mdc`, which `tests/plugin.rs` holds to the clap surface. Its `plugin.json` version takes a minor bump for a new skill and a patch bump when only skill wording changes |
+| `plugins/emery/` | The agent plugin, an [Agent Plugins](https://agent-plugins.org) 1.0.0 package: the root `plugin.json` and `skills/{specify,build}/SKILL.md` in the [Agent Skills](https://agentskills.io) format, each self-contained, which `tests/plugin.rs` holds to both formats and to the clap surface. Its `plugin.json` version takes a minor bump for a new skill and a patch bump when only skill wording changes |
 
 Dependency direction, leaf to root: `prose`, `adapter`, `lexicon` → `sdk`; `prose`, `adapter`, `lexicon` → `engine` → `cli` → root. Never `engine → cli`; nothing in production depends on `sdk`.
 
@@ -131,4 +131,4 @@ make sweep # drop target/ artifacts untouched for a week
 
 Run the opt-in [RFC 0001 acceptance journey](design/order-export/README.md) with `cargo test --locked --test journey -- --nocapture`. It fails at the first unmet expectation; #425 makes it a required check.
 
-If `make ci` cannot run, say exactly why and which checks ran instead. `mdbook build docs` builds the CLI reference and checks its links. The live journey over the mock adapters is in [`docs/tutorials/`](docs/tutorials/) (indexed in [examples/README.md](examples/README.md)); update it when a verb's output changes. Preview the skills with `cursor-agent --plugin-dir plugins/emery` over a `cargo install --path . --locked` binary.
+If `make ci` cannot run, say exactly why and which checks ran instead. `mdbook build docs` builds the CLI reference and checks its links. The live journey over the mock adapters is in [`docs/tutorials/`](docs/tutorials/) (indexed in [examples/README.md](examples/README.md)); update it when a verb's output changes. Preview the skills by loading `plugins/emery` in an agent that reads Agent Plugins (`cursor-agent --plugin-dir plugins/emery`, `claude --plugin-dir plugins/emery`) over a `cargo install --path . --locked` binary.

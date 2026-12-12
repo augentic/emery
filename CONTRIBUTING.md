@@ -17,16 +17,16 @@ Unless you are fixing a small, well-defined bug, please open a GitHub issue to d
 This repository contains two main surfaces:
 
 - **Rust workspace** (`src/`, `crates/`, `examples/`, `tests/`): The `emery` CLI and runtime binary, the engine guest, the adapter contract and SDK crates, and the mock adapters.
-- **Documentation and Cursor plugin** (`docs/`, `plugins/emery/`): The mdBook documentation suite (tutorials, how-to guides, explanation, and reference) and the `/emery:*` Cursor skill wrappers.
+- **Documentation and agent plugin** (`docs/`, `plugins/emery/`): The mdBook documentation suite (tutorials, how-to guides, explanation, and reference) and the `/emery:*` skill wrappers, packaged as an [Agent Plugins](https://agent-plugins.org) plugin.
 
 First-party source and target adapters live in the sibling [`augentic/emery-adapters`](https://github.com/augentic/emery-adapters) repository.
 
 To preview `/emery:*` skill changes against a local build of the CLI:
 
 1. Install the local binary: `cargo install --path . --locked`
-2. Launch Cursor with the local plugin directory: `cursor-agent --plugin-dir plugins/emery`
+2. Launch an agent that loads Agent Plugins with the local plugin directory, for example `cursor-agent --plugin-dir plugins/emery` or `claude --plugin-dir plugins/emery`
 
-When you modify files under `plugins/emery/`, bump the version in `plugins/emery/.cursor-plugin/plugin.json` (`version`) in the same pull request.
+When you modify files under `plugins/emery/`, bump the version in `plugins/emery/plugin.json` (`version`) in the same pull request.
 
 ## Code style
 
@@ -36,7 +36,7 @@ When you modify files under `plugins/emery/`, bump the version in `plugins/emery
 - Run host and WebAssembly (`wasm32-wasip3`) clippy passes: `make lint`
 - Verify the implementation before handing it off: `make ci`
 
-### Documentation and Cursor skills
+### Documentation and agent skills
 
 - Verify that the documentation book builds cleanly with no broken links: `mdbook build docs`
 - Keep `/emery:*` skills thin: check `emery --version`, elicit missing arguments, invoke one `emery` command, and relay the output without adding orchestration logic in the skill prompt.

@@ -96,7 +96,7 @@ Correct the named sources or their ranks. For a large file, supply the identical
 
 The proposed pair is compared with the base by record ID: each requirement or decision only the proposal holds is an `add`, each both hold differently a `change`, and each only the base holds a `retire`. A record both hold equal is no change, and neither is reordering records. The summary names every operation by ID. A run with no operations stages nothing and says nothing is ready to build; the target's earlier proposal stays cleared.
 
-This is the CLI command invoked by the [`/emery:specify`](../../../plugins/emery/skills/specify/SKILL.md) Cursor skill.
+This is the CLI command invoked by the [`/emery:specify`](../../../plugins/emery/skills/specify/SKILL.md) agent skill.
 
 ---
 
