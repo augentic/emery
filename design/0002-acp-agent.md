@@ -1,8 +1,8 @@
 # RFC 0002: Make Emery a coding agent for Omnia apps
 
-**Status: proposal, not the released CLI.** Emery becomes an [Agent Client Protocol](https://agentclientprotocol.com) (ACP) coding agent. An editor starts `emery acp` and hosts it in a thread of its own, as it hosts any other agent. It is **an agent for one job**: changing an Omnia app and its specification together, by [RFC 0001](0001-amendment-first-builds.md)'s rules. It is not a general-purpose coding agent. It gains no chat loop, no tool set and no context management. The command line stays: the agent and the CLI are two transports over one engine.
+**Status: proposal. Nothing here is built.** [Where it stands](#where-it-stands) records what has changed beneath it and what comes next. Emery becomes an [Agent Client Protocol](https://agentclientprotocol.com) (ACP) coding agent. An editor starts `emery acp` and hosts it in a thread of its own, as it hosts any other agent. It is **an agent for one job**: changing an Omnia app and its specification together, by [RFC 0001](0001-amendment-first-builds.md)'s rules. It is not a general-purpose coding agent. It gains no chat loop, no tool set and no context management. The command line stays: the agent and the CLI are two transports over one engine.
 
-The dedicated agent assumes RFC 0001's two commands ([#425](https://github.com/augentic/emery/issues/425)). Zed is its first client. [Using Emery from Delta](#using-emery-from-delta) need not depend on that agent: the choice is who receives the operator's turn first.
+The dedicated agent assumes RFC 0001's two commands ([#425](https://github.com/augentic/emery/issues/425)), which are now on `main`. Zed is its first client. [Using Emery from Delta](#using-emery-from-delta) need not depend on that agent: the choice is who receives the operator's turn first.
 
 ## What kind of agent
 
@@ -103,7 +103,7 @@ RFC 0001 cut `apply` and any stored approval: `specify` proposes, `build` implem
 
 - **No second contract.** The agent reads the engine's typed outputs and errors. It does not parse the CLI's envelopes.
 - **No change to what a run can reach.** The mount, the grants, the adapter store, the storage and the model backend are the ones `src/main.rs` compiles in today. Model credentials come from the environment the editor passes, never from a project file. A missing key is reported on the first intent.
-- **No Omnia change expected.** `export!` accepts a plain async entry beside the buffered router, the host passes stdin through and writes stdout as it arrives, and WASI 0.3 exposes both as streams. This is from reading Omnia 0.38.1, not from running it.
+- **No Omnia change expected.** `export!` accepts a plain async entry beside the buffered router, the host passes stdin through and writes stdout as it arrives, and WASI 0.3 exposes both as streams. This is from reading Omnia 0.38.1, not from running it. Emery now builds on Omnia 0.39, and the reading has not been repeated there.
 
 Three limits follow from running in the guest:
 
@@ -139,13 +139,33 @@ One thing stays invisible: what the model worker does inside an implement or ver
 - **The ACP registry, proxy chains and protocol version 2.** The registry is curated and requires an authentication method. Proxy chains are unstable. Version 2 is in preview; Zed tries it behind a flag and falls back to version 1.
 - **Another model backend.** Emery keeps the Cursor backend. Driving other agents as the worker, over ACP, is separate work in Omnia.
 
-The planned skills ([#431](https://github.com/augentic/emery/issues/431)) are unaffected. They serve the editor's own agent; this is an agent of Emery's own.
+The agent plugin's `specify` and `build` skills (`plugins/emery/`) and the Augentic skill pack ([#431](https://github.com/augentic/emery/issues/431)) are unaffected. They serve the editor's own agent; this is an agent of Emery's own.
 
 ## Rollout and evidence
 
-The dedicated ACP agent lands after [#425](https://github.com/augentic/emery/issues/425). Its checks are independent of the Delta CLI plugin experiment above.
+The dedicated ACP agent lands after [#425](https://github.com/augentic/emery/issues/425), which has landed. Its checks are independent of the Delta CLI plugin experiment above.
 
 1. **Can the guest hold the conversation?** Build the smallest `emery acp`: it answers `initialize` and `session/new`, runs `/show spec`, and ends a slow turn `cancelled` when the cancel arrives mid-run. If reading stdin beside a running operation does not work in the guest, stop: the verb then needs a host-side hook in Omnia, and this section is rewritten.
 2. **Does the engine report its stages?** Add the stage records and have the CLI log them. Its output and exit codes do not change.
 3. **Does the thread run the order-export journey?** Drive `emery acp` over stdio with a scripted client against the [order-export fixture](order-export/README.md). The proposal summary matches the CLI's. **Not now** builds nothing and leaves the proposal staged. **Build** produces the same verified result as `emery build`. `/build` after **Not now** builds it. A second intent replaces the first. A cancel during the build leaves the result ref where it was.
 4. **Does a real editor agree?** Run the experimental [ACP test kit](https://github.com/agentclientprotocol/acp-tck), then the same journey by hand in Zed with its ACP log open.
+
+## Where it stands
+
+Checked at `main` `12eac987`. None of the four checks above has been run. There is no `acp` verb, no stage record in the engine, no `emery-delta` companion, no MCP server and no router.
+
+### What has changed beneath it
+
+- **The two commands exist.** `specify` and `build` are on `main`, unreleased. A passing build sets the target's local result branch, `emery/<target>`, to the verified commit. That branch is the "result ref" a thread reports.
+- **One Delta route exists in its skill form.** The agent plugin's `specify` and `build` skills tell an editor's own agent how to run the local CLI. That is the second row of [Using Emery from Delta](#using-emery-from-delta), by skill, not by MCP.
+- **A third operation has one engine entry.** `emery roadmap` ([RFC 0003](0003-github-roadmap.md)) shipped on the CLI because Omnia 0.39 stays in command mode. Its engine operation, `roadmap::review`, is the one another client would call. The thread's commands above do not reach it.
+- **Omnia moved to 0.39.** The claim that the guest can serve the loop was read at 0.38.1.
+- **The Delta limits are dated.** They were read at Delta 0.31.2 and have not been rechecked.
+- **The protocol version is settled.** It is version 1, as this RFC has it, and RFC 0004's editor experiment uses the same.
+
+### Next actions
+
+- Read Omnia 0.39 for the plain async entry and the stdin and stdout streams, then run the first check. It is still the one that can stop this design.
+- Add the stage records to the engine. The CLI logging them needs no agent, and [RFC 0004](0004-reviewed-omnia-changes.md)'s clients need the same progress.
+- Decide whether the thread reaches roadmap review, and under which command.
+- Settle the two [decisions needed](#decisions-needed) once a thread runs. Neither has been decided.

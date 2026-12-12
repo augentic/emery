@@ -1,6 +1,6 @@
 # RFC 0001: Change the code and its specification together
 
-**Status: proposal, not the released CLI.** At any target commit, two companion documents describe the code beside them: **`spec/spec.json` for behaviour** and **`spec/design.json` for technical commitments and their architecture decision records (ADRs)**. To amend the target, `specify` proposes the next version of both documents; it does not replace either current file. A successful `build` makes the new code, tests and both documents current together.
+**Status: implemented on `main`, not yet released.** [Where it stands](#where-it-stands) records what has been shown and what remains. At any target commit, two companion documents describe the code beside them: **`spec/spec.json` for behaviour** and **`spec/design.json` for technical commitments and their architecture decision records (ADRs)**. To amend the target, `specify` proposes the next version of both documents; it does not replace either current file. A successful `build` makes the new code, tests and both documents current together.
 
 ## The operator's two commands
 
@@ -18,6 +18,8 @@ Discover the **target** from the project even when the operator supplies inline 
 Each configured target has **one stable local result ref** (for example `emery/orders`), not a ref per proposal. `specify`, `show spec`, `show design` and `build` resolve it the same way. Once established, its tip is current. A checkout at that tip or behind it needs no action. If the checkout has commits the result lacks, name both refs and commits and refuse a modifying run. Neither command switches the checkout, merges into the operator's branch or pushes.
 
 **Adopting work committed outside Emery.** If the checkout is ahead, the operator can select its tip for adoption. If the histories have diverged, the operator first integrates them on their own branch and selects the resulting commit. In either case, review any changes to the document pair against the last result, then verify the code against the accepted obligations in a clean copy of that exact commit, without repairing it. Ancestry alone is not evidence. Only after verification passes may the operator fast-forward the local result ref to that commit, conditional on the ref still naming the inspected result. If verification fails or the ref has moved, do not adopt. After adoption, run `specify` again; a proposal pinned to the old base is stale.
+
+Emery runs none of the adoption itself. It refuses a checkout that is ahead (`checkout-ahead`) or has diverged (`checkout-diverged`), names both commits, and hints the review, the verification and the conditional `git update-ref`. It has no run that only verifies a commit, so the operator verifies by hand. A command that runs this verification, `emery adopt <commit>`, is decided and not built.
 
 ```mermaid
 flowchart TD
@@ -109,3 +111,34 @@ The single-writer experiment makes no claim about two CLI processes. Keep these 
 - [Staging races (#454)](https://github.com/augentic/emery/issues/454): with [the filesystem fix](https://github.com/augentic/omnia-backends/issues/266), two processes cannot revive a superseded proposal, retarget a pinned build or clear a newer proposal.
 - [Publication (#424)](https://github.com/augentic/emery/issues/424): use the conditional bookmark move in [Omnia](https://github.com/augentic/omnia/issues/621) and its [Git backend](https://github.com/augentic/omnia-backends/issues/267). If it is unsupported or the expected ref changed, do not publish. Even with one writer there is no unconditional fallback.
 - [Full journey and release gate (#425)](https://github.com/augentic/emery/issues/425): publish the verified first amendment, propose the inline rename from that result, fail verification once, then retry. Prove the second result descends from the first, without duplicate publication or checkout moves. This is the end-to-end gate, not a prerequisite for learning from a private candidate.
+
+## Where it stands
+
+Checked at `main` `12eac987`. Everything this RFC specifies, up to and including publication, is built as the unreleased 0.39.0. The latest release, 0.37.0, predates it. The [order-export journey](../tests/journey/README.md) runs in the required `ci / Test` check.
+
+### What has been shown
+
+| Claim | Evidence | Limit |
+| --- | --- | --- |
+| The reviewed amendment determines the verified code. | The journey: both amendments, a candidate with CSV left live refused for that reason alone, a failed verification that leaves the result branch unchanged, a retry that publishes once, and a completed rerun that dispatches nothing. | Scripted adapters and model answers. |
+| A real target adapter builds and verifies the first amendment. | [One live round](https://github.com/augentic/emery-adapters/blob/main/evals/cards/order-export.md) through `node`, with real Git and HTTP. The correct build was published. Four wrong builds were refused: CSV left live, both routes off, a wrong count, and a permission regression. | One run of each, under one model. |
+| Review, build and verify read the same source data. | The [postcode experiment](../tests/runtime/zones/README.md). | The committed-bytes gap named under the second experiment. |
+| A superseded `specify` cannot stage, and only the verified commit is published. | The conditional slot write (`proposal-superseded`) and the conditional branch move, each tested against a writer that got there first. | Staging and publication only. Other overlap is not safe, as below. |
+
+### What has not been shown
+
+- **First-party source adapters do not yet produce the fixture's amendment.** The live round staged four changes, not three. "Keep JSON export and its authorization" reworded `REQ-002` and `REQ-003`, so the permission rule did not stand verbatim. The design note became a new requirement, so `ADR-001` and `design.json` stood unchanged. The scripted journey meets neither fault: its evidence holds no keep claim, and scripts the note as a decision.
+- **`specify` was refused under another model.** Two runs with `CURSOR_MODEL=auto` ended `proposal-unresolved`: the draft held scenarios that neither source evidences. The live round pins `composer-2.5`.
+- **The second amendment, the failed verification and the retry have never run through a real adapter.**
+- **Overlapping runs in one project are not safe.** Reads of what is current, of a target's history, and of each repository source check out at paths every run shares, so one run can remove another's checkout. Run one Emery command per project at a time.
+- **Inline text can fail where a file succeeds.** With the example source adapter under Cursor, an inline description failed and the same sentence in a file staged. The cause is not known.
+- **Adapter isolation is narrower than [step 1 of a build](#build-and-failure-semantics) asks.** Under Omnia 0.39 every adapter holds the writable project mount, `.emery/storage` and `.git` included. An adapter is trusted as the package and digest the project names.
+
+### Next actions
+
+- Make `specify` over the first-party source adapters stage the fixture's three changes. A passage that only says a behaviour stays leaves its record byte for byte, and a note fixing a wire format changes `ADR-001`.
+- Run both amendments through a first-party target adapter with real Git and HTTP: publication, a failed verification, a retry, and a completed rerun. Run each build more than once, so the result does not rest on one model run.
+- Make overlapping runs in one project safe, and find why inline text fails.
+- Add `emery adopt <commit>`. Emery verifies a commit made outside it, read-only in a clean copy, and moves the result branch only on a pass. This is decided.
+- Add one repair attempt inside a build. After a failed verification, a second build starts from the failed candidate's files in a fresh tree at the base, given the failed checks. This is decided, and lands before 0.39.0 because it changes the target adapter contract.
+- Release 0.39.0 with first-party adapters built against its contract, then drop "not yet released" from the status line.
