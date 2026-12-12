@@ -114,7 +114,7 @@ The single-writer experiment makes no claim about two CLI processes. Keep these 
 
 ## Where it stands
 
-Checked at `main` `12eac987`. Everything this RFC specifies, up to and including publication, is built as the unreleased 0.39.0. The latest release, 0.37.0, predates it. The [order-export journey](../tests/journey/README.md) runs in the required `ci / Test` check.
+Checked at `main` `12eac987`. The implementation and publication path are built in the unreleased 0.39.0; adapter isolation still falls short of what this RFC asks for. The latest release, 0.37.0, predates it. The [order-export journey](../tests/journey/README.md) runs in the required `ci / Test` check.
 
 ### What has been shown
 

@@ -160,7 +160,7 @@ Eligibility follows from `specify` claiming the target's slot, which leaves no e
 
 ### Publish new issues (#471)
 
-`roadmap::publish` publishes a saved breakdown revision to the lineage's authorized destination. Each item that stands as work becomes one new issue on the project. Every `emery roadmap` call ends in it. Updating an issue that already exists is [Update surviving issues (#473)](#update-surviving-issues-473).
+`roadmap::publish` publishes a saved breakdown revision to the lineage's authorized destination. Each item that stands as work becomes one new issue on the project. `emery roadmap` calls it only after destination authorization and a breakdown revision are ready; a refinement question returns before that call. Updating an issue that already exists is [Update surviving issues (#473)](#update-surviving-issues-473).
 
 - **What it takes.** The target, the revision the operator saw and the destination. That revision must be the lineage's head, drafted for the proposal staged now (`proposal-stale` otherwise). The destination must stand authorized (`destination-unconfirmed`). Publishing takes no model turn.
 - **What an issue says.** The title is the item's. The body holds the outcome, **Done when**, and **Emery references**, which list each record the item adds, changes, withdraws or preserves. It ends with a versioned hidden marker, `<!-- emery-roadmap v1 lineage <word> item <word> -->`. Each word is a digest over the project's node ID, the target and the lineage, and the item's word adds its ID. GitHub search finds an issue by those words. The engine accepts a match only when it is in the pinned repository and its body holds the exact marker. Flagged items are reported and never published. The issue type is not set.
