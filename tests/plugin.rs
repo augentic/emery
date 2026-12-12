@@ -96,6 +96,9 @@ fn every_skill() {
     for entry in skills {
         let entry = entry.expect("skill entry");
         let dir = entry.file_name().to_string_lossy().into_owned();
+        if dir.starts_with('.') || !entry.path().is_dir() {
+            continue;
+        }
         let path = entry.path().join("SKILL.md");
         let doc = fs::read_to_string(&path)
             .unwrap_or_else(|err| panic!("skill directory `{dir}` holds no SKILL.md: {err}"));
