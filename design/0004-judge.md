@@ -1,54 +1,42 @@
-# RFC 0004: Emery judges the commit; the calling agent does the rest
+# RFC 0004: Build and amend Omnia services with a small language model
 
-**An idea on the whiteboard, not a plan or a record.** What is decided lives in issues, and the roadmap in the Goals #520 (build Omnia applications from reviewed GitHub issues) and #527 (let any agent build while Emery judges the commit). Each untested claim below names the issue that tests it.
+**An idea on the whiteboard, not a delivery plan.** Decisions and the roadmap belong in issues.
 
-## The idea
+Every client engagement targets Omnia. Nearly all involve HTTP services; about half involve messaging. Can we deliver changes to those services using less energy than our usual workflow, without sacrificing behaviour or spending more time repairing them? For clients who require data sovereignty, can we do the whole job on premises?
 
-Emery does two things an agent cannot be trusted to do for itself. It keeps the specification as the record, and it decides from checks on one exact commit whether that commit meets its obligations. Everything else belongs to the agent that calls it: the conversation, the issue, the pull request, and perhaps the build.
+The hypothesis is that **the Omnia target adapter can make the implementation task small before a model sees it**. Rust supplies what the reviewed contract determines. A small language model implements the client-specific rule that remains. The client gets ordinary Omnia code, the specification and design beside it, and examples the next engineer can run without the original agent session.
 
-For an Omnia application Emery manages, a maintainer keeps the workflow they already see in Delta: `/define → /code → /merge`. Delta's agent runs Emery through a thin skill over its CLI. The skill presents choices and results. It never decides what Emery may build or certify.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="0004-judge-dark.svg">
+  <img src="0004-judge.svg" alt="Proposed workflow: the CLI or an ACP editor calls the same engine. The Omnia adapter builds the approved proposal, using a small model only for remaining logic. Checks on the exact candidate decide the handoff.">
+</picture>
 
-An issue describes a change and can close when it ships. A specification describes what callers can rely on afterwards, including promises the next change must keep. Neither replaces the other.
+## From client intent to a candidate
 
-![A maintainer's decisions pass through a thin Delta skill into Emery. Emery checks the approved amendment before the adapter builds it, judges the commit and hands it to the PR workflow for a separate merge decision.](0004-judge.svg)
+1. **Agree on the behaviour.** A skill helps the engineer ask what changes, what must still hold, and which example would tell the difference. Source adapters supply evidence; `emery specify` proposes the requirements and design decisions. An ambiguity goes back to the client or engineer, not to a model to settle.
+2. **Approve one proposal.** Review the amendment with `emery show amendment`. Today [`emery build`](../docs/reference/cli/build.md) builds what is staged. Approval should name the target, proposal ID and base commit. If B replaces A while the maintainer reviews A, or the base moves, Emery must refuse that approval before loading the target adapter ([#522](https://github.com/augentic/emery/issues/522)). That rule belongs in Rust, not in a skill.
+3. **Build through the adapter.** The [Omnia adapter](https://github.com/augentic/emery-adapters/blob/8ca2d86196be4df31005b1345215762a373da987/adapters/omnia/src/lib.rs#L60-L72) already lays out Rust code before its model turn. Use macros and templates for route or topic registration, handler signatures and test scaffolding. Give the model the remaining business rule, the relevant SDK signatures and the agreed examples. If nothing remains, skip the model turn. If bounded repairs fail, hand the work to an engineer.
+4. **Judge the commit, not the author.** Emery commits the code and proposed pair together, verifies a clean copy and advances only the local result branch on a pass. Today it [decides from checks the adapter reports](../docs/explanation/builds.md#who-decides-the-verdict). In the pilot, run the agreed examples against that commit independently of whoever wrote the patch. The builder cannot rewrite the expected results, including for behaviour that must not change ([#526](https://github.com/augentic/emery/issues/526)). Return check results even on failure ([#523](https://github.com/augentic/emery/issues/523)). A missing, skipped or failed required check gives no verified handoff. A maintainer decides whether to submit or merge; a different PR head needs fresh evidence ([#513](https://github.com/augentic/emery/issues/513)).
 
-## Who owns what
+## Two ways to call one engine
 
-| Who | What they own |
-| --- | --- |
-| Maintainer | Every decision: which proposal to build, whether to submit, whether to merge. |
-| Calling agent and its skill | Explaining tradeoffs, asking for a decision about one named proposal, and relaying results. It holds no rule of its own. |
-| Emery | Proposing the change, checking the approved proposal is still the one staged, assigning the work, and deciding the verdict from evidence for the exact commit. These hold even if a caller omits a check. |
-| Target adapter | Implementing the assignment and reporting each check. It sets no bar and waives nothing. |
-| GitHub and the repository's `/merge` | Issues, the board, pull requests, CI and review. |
+The **CLI** must be sufficient: an engineer can run the proposed workflow from a terminal without a coding-agent session or credential. A host agent using a skill, a script or CI can call the same commands. The proposal lives in project storage and the result in Git. Issue tracking and PRs stay in the team's existing workflow.
 
-## One approval, one handoff
-
-- **Approval names a proposal.** In `/code` the agent shows one plan: the target, the proposal and its base, what changes and what must still hold. The maintainer approves that plan, and the agent passes the proposal's ID with the build. If another proposal is staged, or the base moved, Emery refuses before any adapter loads (#522). It never builds B on A's approval.
-- **Evidence travels as data.** A client shows the checks Emery reports, never a model's summary of them. A failed verification must so carry its checks as data, as a passing build does (#523).
-- **The handoff is a commit and its verdict.** A passing build leaves the verified commit on the target's local result branch. `/merge` submits that commit and does not ask another agent to recreate the change. A pull-request head that differs from the verified commit is verified again (#513). Approving a build does not authorize submission, and `/merge` does not authorize the final merge.
-
-## Open questions
-
-| Question | What settles it |
-| --- | --- |
-| Does Emery run from a Delta agent's terminal? Its model worker starts inside Delta's sandbox, and its staged proposal sits in `.emery/`, which Git ignores. | #521 |
-| Can the calling agent build while Emery judges? The commit would descend from the proposal's base, leave `spec/` alone and pass the secret gate. Emery would write the pair and verify read-only. If such builds pass as often as the adapter's, Emery needs no build worker on that path. | #528, under #527 |
-| Should every build re-check the requirements it leaves untouched? Today only a target's first build does. | #526 |
-| Who writes the issue: an Emery operation built on `emery roadmap`, or the draft skill working from the proposal Emery prints? Either way a tracker is a destination, never a source. | #529 |
-| Can a pull-request head be judged in CI with no model? The checks that judged each requirement would have to be kept and re-run. | Waits for #526. No issue yet. |
-| Is a smaller build model good enough at the same bar? | #432. Whether its training waits for #528 is a decision on #527. |
-
-Not pursued: an editor thread over the Agent Client Protocol. If the calling agent holds the conversation and may build, Emery has no long turn of its own to show.
+For direct review, try Emery as the **agent** in the [Agent Client Protocol (ACP)](https://agentclientprotocol.com), with the editor as its client. This interface does not exist today. Once an amendment works via the CLI, try it in one editor the team uses: inspect it, approve or decline, and see which checks ran on which commit. Replace A with B while approval is open; expect the same refusal as at the CLI. Close the session and inspect the proposal or result from the terminal. Keep ACP if it helps review without another model relaying commands or the editor duplicating an engine rule. The builder does not depend on it.
 
 ## Pilot
 
-#520 runs the [order-export scenario](order-export/README.md) on an Omnia app Emery manages, through the skill. A maintainer starts at one issue and finds evidence on the pull-request head for three claims:
+Build **and then amend** two services on hardware the team would actually use. Agree on the examples before either builder starts. First try the HTTP workflow from a clean terminal with a pinned model the team already uses. That run tests the recipe, not the small model. Then compare the team's usual engineer and host agent, using their normal Omnia templates, against the adapter with a pinned, already-trained small model. Use the same base, reviewed proposal and independent checks for both.
 
-| Claim | Evidence the reviewer should see |
-| --- | --- |
-| CSV export is retired. | A caller who previously could export CSV can no longer do so on the old route. |
-| JSON export reports the count. | An authorized caller gets the orders and an integer `orderCount` matching the returned list, including zero for an empty list. |
-| Export permission still holds. | A denied caller receives no orders. |
+| Work | First build | Amendment and evidence |
+| --- | --- | --- |
+| HTTP service | Build the [order-export example](order-export/README.md) on Omnia: authorized callers can export CSV or JSON. The existing fixture is Node. | Retire CSV and add an integer `orderCount` to JSON. An authorized caller can no longer export CSV. Counts match both two returned orders and an empty list; a denied caller still receives no orders. A candidate that leaves CSV working must fail. |
+| Message consumer | Record each placed order once, even when the same event is delivered twice. | Publish an acceptance message when an order is first recorded. Deliver the same event twice through the host; observe one stored order and one outbound message naming it. A registered consumer that produces no message must fail. |
 
-Two refusals must hold as well. Replacing proposal A with B before A is approved builds nothing. A build that leaves CSV working gives no verified handoff. Neither may depend on the skill remembering a check.
+**Environmental cost comes first.** Report attempts, acceptances and watt-hours per accepted change. Meter specification, build and verification, counting failed attempts, repairs and fallbacks. Name the hardware, model and what the meter covered. If the usual host's inference energy is `[unknown]`, report that gap rather than claim a saving from tokens or price. Record engineer time and distinguish a human repair from a small-model success. Account for disclosed pretraining costs separately. Consider fine-tuning only if a recurring failure warrants it and the energy saved at actual delivery volume could repay data generation and training.
+
+**Test sovereignty end to end.** The shipped binary uses Cursor; the [`genai` development build](../docs/reference/deployment-profiles.md#local-model-development-binary-emery-dev---features-genai) can use a local endpoint. With dependencies available locally and external access blocked, specify, build and verify without client material, prompts or traces leaving the premises. No cloud fallback. A local build after remote specification does not pass.
+
+Repeat on a second engagement with another engineer before expanding. If the specialist cannot save energy at the same behavioural standard and a workable review cost, keep the Rust scaffolds and examples rather than build a more general agent.
+
+Track the terminal workflow in [the reviewed-change goal](https://github.com/augentic/emery/issues/520) and the energy and on-prem trials in [the small-model goal](https://github.com/augentic/emery/issues/432). The separate [host-builder experiment](https://github.com/augentic/emery/issues/528) is a comparison, not a prerequisite for either.
