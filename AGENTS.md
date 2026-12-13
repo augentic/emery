@@ -18,7 +18,7 @@ This authorization does not include pushing directly to `main` or a release bran
 
 ## Issues
 
-Use [`/draft`](.agents/skills/draft/SKILL.md) and the [Emery glossary](https://github.com/augentic/emery/blob/main/docs/glossary.md). Name any shared conflict files the change touches in Scope: `wit/emery.wit`, `Cargo.lock` and `RELEASES.md`.
+Use [`/define`](.agents/skills/define/SKILL.md) and the [Emery glossary](https://github.com/augentic/emery/blob/main/docs/glossary.md). Name any shared conflict files the change touches in Scope: `wit/emery.wit`, `Cargo.lock` and `RELEASES.md`.
 
 - Plan breaking, cross-repository, security and multi-area changes with the maintainer, whether labelled or not. No label is required to request a local plan.
 - Follow the [Augentic security policy](https://github.com/augentic/.github/blob/main/SECURITY.md). Report suspected vulnerabilities privately; do not put advisory details in an issue.

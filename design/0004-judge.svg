@@ -1095,10 +1095,10 @@ opened. The complete license is preserved in
         <text x="54" y="74" class="t-muted" font-size="10" font-weight="600">01 / Front end · presents choices and results</text>
 
         <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-1" x="40" y="176" width="994" height="104" rx="10" class="c-lane" stroke-width="1"/>
-        <text x="54" y="198" class="t-muted" font-size="10" font-weight="600">02 / /draft · shared Emery operations</text>
+        <text x="54" y="198" class="t-muted" font-size="10" font-weight="600">02 / /define · shared Emery operations</text>
 
         <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-2" x="40" y="300" width="994" height="104" rx="10" class="c-lane" stroke-width="1"/>
-        <text x="54" y="322" class="t-muted" font-size="10" font-weight="600">03 / /implement · approval to build</text>
+        <text x="54" y="322" class="t-muted" font-size="10" font-weight="600">03 / /code · approval to build</text>
 
         <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-3" x="40" y="424" width="994" height="104" rx="10" class="c-lane" stroke-width="1"/>
         <text x="54" y="446" class="t-muted" font-size="10" font-weight="600">04 / Build and verification</text>
@@ -1140,8 +1140,8 @@ opened. The complete license is preserved in
           <text x="120" y="138.1" class="t-muted" font-size="6.9" text-anchor="middle">Call Emery through its CLI</text>
         </g>
 
-        <g id="node-specify" data-node-id="specify" data-node-label="Emery: specify" tabindex="0" role="button" aria-label="Focus Emery: specify, Propose behaviour and design, /draft · shared Emery operations" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Propose behaviour and design" data-node-context="/draft · shared Emery operations">
-          <title>Emery: specify · Propose behaviour and design · /draft · shared Emery operations</title>
+        <g id="node-specify" data-node-id="specify" data-node-label="Emery: specify" tabindex="0" role="button" aria-label="Focus Emery: specify, Propose behaviour and design, /define · shared Emery operations" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Propose behaviour and design" data-node-context="/define · shared Emery operations">
+          <title>Emery: specify · Propose behaviour and design · /define · shared Emery operations</title>
           <rect x="48" y="217" width="144" height="52" rx="8" class="c-mask"/>
           <rect x="48" y="217" width="144" height="52" rx="8" class="c-backend" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-2;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(54 223) scale(0.6875)">
@@ -1151,8 +1151,8 @@ opened. The complete license is preserved in
           <text x="120" y="255" class="t-muted" font-size="8" text-anchor="middle">Propose behaviour and design</text>
         </g>
 
-        <g id="node-issue" data-node-id="issue" data-node-label="Write the GitHub issue" tabindex="0" role="button" aria-label="Focus Write the GitHub issue, One issue for one amendment, /draft · shared Emery operations" aria-pressed="false" data-node-kind="database" data-node-sublabel="One issue for one amendment" data-node-context="/draft · shared Emery operations">
-          <title>Write the GitHub issue · One issue for one amendment · /draft · shared Emery operations</title>
+        <g id="node-issue" data-node-id="issue" data-node-label="Write the GitHub issue" tabindex="0" role="button" aria-label="Focus Write the GitHub issue, One issue for one amendment, /define · shared Emery operations" aria-pressed="false" data-node-kind="database" data-node-sublabel="One issue for one amendment" data-node-context="/define · shared Emery operations">
+          <title>Write the GitHub issue · One issue for one amendment · /define · shared Emery operations</title>
           <rect x="224" y="217" width="144" height="52" rx="8" class="c-mask"/>
           <rect x="224" y="217" width="144" height="52" rx="8" class="c-database" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-3;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(230 223) scale(0.6875)">
@@ -1163,8 +1163,8 @@ opened. The complete license is preserved in
           <text x="296" y="262.5" class="t-muted" font-size="7.5" text-anchor="middle">One issue for one amendment</text>
         </g>
 
-        <g id="node-plan" data-node-id="plan" data-node-label="Maintainer approves" tabindex="0" role="button" aria-label="Focus Maintainer approves, This plan, proposal and base, /implement · approval to build" aria-pressed="false" data-node-kind="external" data-node-sublabel="This plan, proposal and base" data-node-context="/implement · approval to build">
-          <title>Maintainer approves · This plan, proposal and base · /implement · approval to build</title>
+        <g id="node-plan" data-node-id="plan" data-node-label="Maintainer approves" tabindex="0" role="button" aria-label="Focus Maintainer approves, This plan, proposal and base, /code · approval to build" aria-pressed="false" data-node-kind="external" data-node-sublabel="This plan, proposal and base" data-node-context="/code · approval to build">
+          <title>Maintainer approves · This plan, proposal and base · /code · approval to build</title>
           <rect x="234" y="341" width="124" height="52" rx="8" class="c-mask"/>
           <rect x="234" y="341" width="124" height="52" rx="8" class="c-external" data-animate="node" style="--step: 3; --flow-node-name: archify-relay-node-4;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="person" class="semantic-sigil s-external" transform="translate(240 347) scale(0.6875)">
@@ -1174,8 +1174,8 @@ opened. The complete license is preserved in
           <text x="296" y="385.6" class="t-muted" font-size="6.9" text-anchor="middle">This plan, proposal and base</text>
         </g>
 
-        <g id="node-pin" data-node-id="pin" data-node-label="Emery checks eligibility" tabindex="0" role="button" aria-label="Focus Emery checks eligibility, Still the approved proposal?, /implement · approval to build" aria-pressed="false" data-node-kind="security" data-node-sublabel="Still the approved proposal?" data-node-context="/implement · approval to build">
-          <title>Emery checks eligibility · Still the approved proposal? · /implement · approval to build</title>
+        <g id="node-pin" data-node-id="pin" data-node-label="Emery checks eligibility" tabindex="0" role="button" aria-label="Focus Emery checks eligibility, Still the approved proposal?, /code · approval to build" aria-pressed="false" data-node-kind="security" data-node-sublabel="Still the approved proposal?" data-node-context="/code · approval to build">
+          <title>Emery checks eligibility · Still the approved proposal? · /code · approval to build</title>
           <rect x="414.4" y="341" width="160" height="52" rx="8" class="c-mask"/>
           <rect x="414.4" y="341" width="160" height="52" rx="8" class="c-security" data-animate="node" style="--step: 4; --flow-node-name: archify-relay-node-5;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="decision" class="semantic-sigil s-security" transform="translate(420.4 347) scale(0.6875)">
@@ -1185,8 +1185,8 @@ opened. The complete license is preserved in
           <text x="494.4" y="387.4" class="t-muted" font-size="8" text-anchor="middle">Still the approved proposal?</text>
         </g>
 
-        <g id="node-stale" data-node-id="stale" data-node-label="Return for review" tabindex="0" role="button" aria-label="Focus Return for review, No adapter runs, /implement · approval to build" aria-pressed="false" data-node-kind="external" data-node-sublabel="No adapter runs" data-node-context="/implement · approval to build">
-          <title>Return for review · No adapter runs · /implement · approval to build</title>
+        <g id="node-stale" data-node-id="stale" data-node-label="Return for review" tabindex="0" role="button" aria-label="Focus Return for review, No adapter runs, /code · approval to build" aria-pressed="false" data-node-kind="external" data-node-sublabel="No adapter runs" data-node-context="/code · approval to build">
+          <title>Return for review · No adapter runs · /code · approval to build</title>
           <rect x="626" y="341" width="112" height="52" rx="8" class="c-mask"/>
           <rect x="626" y="341" width="112" height="52" rx="8" class="c-external" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-7;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-external" transform="translate(632 347) scale(0.6875)">

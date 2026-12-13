@@ -6,7 +6,7 @@
 
 Emery does two things an agent cannot be trusted to do for itself. It keeps the specification as the record, and it decides from checks on one exact commit whether that commit meets its obligations. Everything else belongs to the agent that calls it: the conversation, the issue, the pull request, and perhaps the build.
 
-For an Omnia application Emery manages, a maintainer keeps the workflow they already see in Delta: `/draft → /implement → /merge`. Delta's agent runs Emery through a thin skill over its CLI. The skill presents choices and results. It never decides what Emery may build or certify.
+For an Omnia application Emery manages, a maintainer keeps the workflow they already see in Delta: `/define → /code → /merge`. Delta's agent runs Emery through a thin skill over its CLI. The skill presents choices and results. It never decides what Emery may build or certify.
 
 An issue describes a change and can close when it ships. A specification describes what callers can rely on afterwards, including promises the next change must keep. Neither replaces the other.
 
@@ -24,7 +24,7 @@ An issue describes a change and can close when it ships. A specification describ
 
 ## One approval, one handoff
 
-- **Approval names a proposal.** In `/implement` the agent shows one plan: the target, the proposal and its base, what changes and what must still hold. The maintainer approves that plan, and the agent passes the proposal's ID with the build. If another proposal is staged, or the base moved, Emery refuses before any adapter loads (#522). It never builds B on A's approval.
+- **Approval names a proposal.** In `/code` the agent shows one plan: the target, the proposal and its base, what changes and what must still hold. The maintainer approves that plan, and the agent passes the proposal's ID with the build. If another proposal is staged, or the base moved, Emery refuses before any adapter loads (#522). It never builds B on A's approval.
 - **Evidence travels as data.** A client shows the checks Emery reports, never a model's summary of them. A failed verification must so carry its checks as data, as a passing build does (#523).
 - **The handoff is a commit and its verdict.** A passing build leaves the verified commit on the target's local result branch. `/merge` submits that commit and does not ask another agent to recreate the change. A pull-request head that differs from the verified commit is verified again (#513). Approving a build does not authorize submission, and `/merge` does not authorize the final merge.
 
