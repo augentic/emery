@@ -26,3 +26,18 @@ A1 and A2 assert #421's change list. Two builds run before A3's publication:
 Each candidate and its outcomes are printed. C1 starts from A3's published result; C6 must recognise C3's result without another dispatch or branch move.
 
 The journey runs in `make test` and the required `ci / Test` check. Repeating both amendments with the real first-party adapter is augentic/emery-adapters#253.
+
+## The review on GitHub
+
+`tests/roadmap_journey.rs` stages the same proposal through A1–A2 (`proposal.rs`, which both journeys share) and reviews it with `emery roadmap` on a real, disposable GitHub board. It never builds, since a published proposal cannot be reviewed. It writes to GitHub, so it is `#[ignore]`d and also needs its opt-in variables; [the how-to](../../docs/how-to/review-on-github.md#prove-the-review-on-a-disposable-board) names them and the command. The model's breakdown answers are under `roadmap/`.
+
+| Step | What must be observable |
+| --- | --- |
+| R1: challenge | `destination-unconfirmed`, naming the repository as private, with no GitHub write. |
+| R2: publish | Confirmed and drafted: two issues created and put on the board, each card standing. |
+| R3: combine | The JSON issue keeps its URL and now withdraws `REQ-001` and preserves `REQ-003`. The CSV issue is reported, and GitHub shows it unchanged. One update. |
+| R4: refine | With the CSV card archived on GitHub, the JSON issue is updated once and the card is neither read nor added again. |
+| R5: repeat | A bare call resumes and writes nothing; both issues read as before. |
+| R6: conflict | With the JSON title edited on GitHub, feedback stops with `issue-conflict`, writes nothing, and neither overwrites nor imports the edit. |
+
+Every step leaves the checkout, the refs, the staged proposal and the build worktrees as they were.

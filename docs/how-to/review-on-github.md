@@ -17,6 +17,7 @@ This guide shows how to publish the work a staged proposal implies as GitHub iss
 - [4. Resume a run that stopped](#4-resume-a-run-that-stopped)
 - [5. After a new proposal](#5-after-a-new-proposal)
 - [Settle what Emery will not do for you](#settle-what-emery-will-not-do-for-you)
+- [Prove the review on a disposable board](#prove-the-review-on-a-disposable-board)
 - [See also](#see-also)
 
 ---
@@ -122,6 +123,36 @@ emery roadmap --carry 9e41…
 - Emery never overwrites an edit made on GitHub. If you changed a managed title or body, or removed a card, the next update to that issue stops with `issue-conflict` before any write: restore it as Emery last applied it, or refine so the item is flagged.
 - Publish from one workspace. Emery's publishing state lives in that workspace's `.emery/storage`; elsewhere a first publication finds the issues' markers and stops with `projection-missing`. Never delete that state to retry.
 - Status, comments, and other board fields are yours. Emery reads them only to detect conflicts.
+
+---
+
+## Prove the review on a disposable board
+
+To check `emery roadmap` against GitHub itself, run the live order-export journey from an Emery checkout. It drives the same review as the steps above on a board made for the purpose. `make test` never runs it, because it writes to GitHub.
+
+You need:
+
+- The Rust toolchain with the `wasm32-wasip3` target, and Git on `PATH`.
+- A private issue repository and a Projects v2 board in one organization, made for this check. The journey refuses a public repository, and never writes to the `augentic` organization's projects 2 and 3 or its `emery` and `omnia` repositories.
+- A token that can write the repository's issues and the board's items, such as a classic token with the `repo` and `project` scopes. Put it in a file outside the Emery checkout.
+
+Set every variable, then run the journey:
+
+| Variable | Value |
+| --- | --- |
+| `ROADMAP_JOURNEY_ORG` | The organization that owns the repository and the board. |
+| `ROADMAP_JOURNEY_REPO` | The repository's name, without the organization. |
+| `ROADMAP_JOURNEY_PROJECT` | The board's number, from its URL. |
+| `ROADMAP_JOURNEY_TOKEN_FILE` | The path of the token file. |
+| `ROADMAP_JOURNEY_WRITE` | `<org>/<repo>#<project>`, naming the same destination, to allow the writes. |
+
+```bash
+cargo test --locked --test roadmap_journey -- --ignored --nocapture
+```
+
+The journey stages the order-export proposal, then confirms the destination, publishes two issues, combines them, archives the CSV issue's card, refines again, repeats with no writes, and retitles the surviving issue to see Emery stop with `issue-conflict`. It prints each step's issue links and the GitHub writes Emery sent, and fails at the first unmet expectation. The model's answers are scripted, so the run needs no model credentials.
+
+Cleanup is yours. Each run leaves two open issues, one with an archived card. Close or delete them and remove their cards when you are done. Each run publishes under a new lineage, so issues an earlier run left never affect the next.
 
 ---
 

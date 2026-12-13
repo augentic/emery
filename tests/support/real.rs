@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use omnia::Connect as _;
+use omnia::{Connect as _, Provides};
 use omnia_git::{Client, ConnectOptions};
 use omnia_test::host::{Backends, Deployment, Run, Scratch, ScriptedModel, scratch};
 use omnia_wasi_blobstore::WasiBlobStore;
@@ -123,7 +123,14 @@ pub async fn emery(deployment: Deployment, backends: &Bundle, model: &ScriptedMo
         .expect("the deployment assembles and the command runs")
 }
 
-pub fn link(deployment: &mut omnia::Deployment<Bundle>) -> anyhow::Result<()> {
+pub fn link<B>(deployment: &mut omnia::Deployment<B>) -> anyhow::Result<()>
+where
+    B: Provides<WasiModel>
+        + Provides<WasiKeyValue>
+        + Provides<WasiBlobStore>
+        + Provides<WasiOtel>
+        + Provides<WasiVcs>,
+{
     deployment.host::<WasiModel>()?;
     deployment.host::<WasiKeyValue>()?;
     deployment.host::<WasiBlobStore>()?;

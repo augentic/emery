@@ -69,11 +69,8 @@ async fn publish(scenario: &Value) -> Value {
     if !repository.name.eq_ignore_ascii_case(&format!("{owner}/{repo}"))
         || !project.organization.eq_ignore_ascii_case(org)
         || project.number != number
-        || (scenario["private_only"] == true
-            && (repository.visibility != Visibility::Private
-                || project.visibility != Visibility::Private))
     {
-        return json!({"phase": "destination", "failure": "unexpected identity or visibility"});
+        return json!({"phase": "destination", "failure": "unexpected identity"});
     }
     if scenario["reads"] == true {
         return reads(&repository.name, &project.id).await;

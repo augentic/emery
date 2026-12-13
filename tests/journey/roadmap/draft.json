@@ -1,0 +1,28 @@
+{
+  "items": [
+    {
+      "title": "Remove CSV export",
+      "outcome": "Operators can no longer download their visible orders as CSV.",
+      "done_when": [
+        "A request for the CSV export returns no orders"
+      ],
+      "records": [
+        "REQ-001"
+      ]
+    },
+    {
+      "title": "Report the visible-order count in JSON",
+      "outcome": "The JSON export reports how many visible orders it includes.",
+      "done_when": [
+        "Two visible orders export with a count of 2",
+        "No visible orders export with a count of 0",
+        "An operator without export permission is denied without any orders"
+      ],
+      "records": [
+        "REQ-002",
+        "ADR-001",
+        "REQ-003"
+      ]
+    }
+  ]
+}

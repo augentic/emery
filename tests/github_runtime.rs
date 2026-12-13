@@ -1,7 +1,6 @@
 //! Exercises the production runtime's GitHub host over scripted and live transports.
 
 use std::collections::VecDeque;
-use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
@@ -26,7 +25,7 @@ mod production;
 #[expect(dead_code, reason = "this suite only needs real Git's backend from the shared harness")]
 mod real;
 
-use production::github::{Github, Transport, WasiGithub};
+use production::github::{Github, Https, Transport, WasiGithub};
 use test_programs::{ADAPTER_GITHUB, ADAPTER_GITHUB_ENVIRONMENT, RUNTIME_GITHUB};
 
 const TOKEN: &str = "emery-probe-sentinel";
@@ -241,7 +240,7 @@ fn value(run: &Run) -> Value {
 async fn scripted(exchanges: impl IntoIterator<Item = Exchange>) -> Value {
     let script = Script::new(exchanges);
     let github = Github::new(script.clone(), Some(TOKEN)).unwrap();
-    let result = probe(github, "disposable", "sandbox", "disposable", 1, false).await;
+    let result = probe(github).await;
     script.assert_exhausted();
     result
 }
@@ -266,10 +265,10 @@ async fn scripted_update(exchanges: impl IntoIterator<Item = Exchange>) -> Value
     result
 }
 
-async fn probe(
-    github: Github, owner: &str, repo: &str, org: &str, number: u32, private: bool,
-) -> Value {
-    let scenario = json!({"owner": owner, "repo": repo, "org": org, "number": number, "private_only": private});
+// The probe's create and membership on the scripted destination.
+async fn probe(github: Github) -> Value {
+    let scenario =
+        json!({"owner": "disposable", "repo": "sandbox", "org": "disposable", "number": 1});
     probe_with(github, scenario).await
 }
 
@@ -381,19 +380,10 @@ async fn rate_limit() {
 }
 
 #[tokio::test]
-async fn live_probe_refuses_public_repository() {
-    let script = Script::new([resolve()]);
-    let github = Github::new(script.clone(), Some(TOKEN)).unwrap();
-    let result = probe(github, "disposable", "sandbox", "disposable", 1, true).await;
-    assert_eq!(result["phase"], "destination");
-    script.assert_exhausted();
-}
-
-#[tokio::test]
 async fn github_operation_without_credential() {
     let script = Script::new([]);
     let github = Github::new(script.clone(), None).unwrap();
-    let result = probe(github, "disposable", "sandbox", "disposable", 1, false).await;
+    let result = probe(github).await;
     assert_eq!(result, json!({"phase": "resolve", "failure": "missing-credential"}));
     script.assert_exhausted();
 }
@@ -434,7 +424,7 @@ async fn adapter_and_model_boundaries_with_environment() {
     // the host's own credential reaches GitHub
     let script = Script::new([resolve(), create(200), membership(false)]);
     let github = Github::from_env(script.clone());
-    let result = probe(github, "disposable", "sandbox", "disposable", 1, false).await;
+    let result = probe(github).await;
     assert_eq!(result["phase"], "done");
     script.assert_exhausted();
 
@@ -475,7 +465,7 @@ fn blank_github_token() {
 async fn blank_github_token_with_environment() {
     let script = Script::new([]);
     let github = Github::from_env(script.clone());
-    let result = probe(github, "disposable", "sandbox", "disposable", 1, false).await;
+    let result = probe(github).await;
     assert_eq!(result, json!({"phase": "resolve", "failure": "missing-credential"}));
     script.assert_exhausted();
 }
@@ -505,7 +495,7 @@ async fn malformed_github_token_with_environment() {
     assert_eq!(run.status, ExitStatus::SUCCESS, "{}\n{}", run.stderr, run.logs);
 
     let github = Github::from_env(script.clone());
-    let result = probe(github, "disposable", "sandbox", "disposable", 1, false).await;
+    let result = probe(github).await;
     assert_eq!(result, json!({"phase": "resolve", "failure": "unauthenticated"}));
     script.assert_exhausted();
     model.assert_exhausted();
@@ -515,7 +505,7 @@ async fn malformed_github_token_with_environment() {
 async fn existing_command_without_github_credential() {
     let project = scratch();
     let store = scratch();
-    let github = Github::https(None).unwrap();
+    let github = Github::new(Https::default(), None).unwrap();
     let model = ScriptedModel::default();
     let run = run(
         deployment(&project, &store, false).args(["completions", "bash"]),
@@ -526,41 +516,4 @@ async fn existing_command_without_github_credential() {
     model.assert_exhausted();
     assert_eq!(run.status, ExitStatus::SUCCESS, "{}\n{}", run.stderr, run.logs);
     assert!(run.stdout.contains("complete"));
-}
-
-#[tokio::test]
-#[ignore = "creates a real issue in an explicitly authorized disposable GitHub repository"]
-async fn live_disposable_project() {
-    let required = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
-    let org = required("GITHUB_PROBE_ORG");
-    let repo = required("GITHUB_PROBE_REPO");
-    let number: u32 = required("GITHUB_PROBE_PROJECT").parse().expect("numeric project number");
-    let expect = required("GITHUB_PROBE_EXPECT");
-    assert!(matches!(expect.as_str(), "create" | "membership" | "done"));
-    assert!(
-        !org.eq_ignore_ascii_case("augentic")
-            || (!matches!(number, 2 | 3)
-                && !matches!(repo.to_ascii_lowercase().as_str(), "emery" | "omnia"))
-    );
-
-    let file = std::fs::canonicalize(required("GITHUB_PROBE_TOKEN_FILE"))
-        .expect("resolve credential file");
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize().unwrap();
-    assert!(!file.starts_with(workspace), "keep the token file outside the Emery checkout");
-    let github =
-        Github::https(Some(&std::fs::read_to_string(file).expect("read credential file"))).unwrap();
-    let result = probe(github, &org, &repo, &org, number, true).await;
-    record_live_evidence(&result);
-    assert_eq!(result["phase"], expect);
-    if expect != "done" {
-        assert_eq!(result["failure"], "denied");
-    }
-}
-
-#[expect(
-    clippy::print_stderr,
-    reason = "the opt-in probe records sanitized evidence under --nocapture"
-)]
-fn record_live_evidence(result: &Value) {
-    eprintln!("{result:#}");
 }

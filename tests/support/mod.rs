@@ -12,6 +12,9 @@ pub mod storage;
 pub mod store;
 pub mod vcs;
 
+mod envelope;
+
+pub use envelope::envelope_bytes;
 use omnia_sdk::command::Response;
 pub use provider::{Provider, cli};
 use serde_json::Value;
@@ -20,21 +23,6 @@ pub async fn cli_ok(provider: &Provider, argv: &[&str]) -> Response {
     let resp = cli(provider, argv).await;
     assert_eq!(resp.exit, 0, "{}", String::from_utf8_lossy(&resp.stderr));
     resp
-}
-
-// Guest tracing lines precede the fatal JSON envelope on stderr.
-pub fn envelope_bytes(stderr: &[u8]) -> &[u8] {
-    let text = std::str::from_utf8(stderr).expect("utf-8 stderr");
-    for marker in ["\n{\n  \"error\"", "\n{\"error\"", "{\n  \"error\""] {
-        if let Some(idx) = text.rfind(marker) {
-            let start = idx + usize::from(marker.starts_with('\n'));
-            return &stderr[start..];
-        }
-    }
-    let Some(start) = text.rfind('{') else {
-        return stderr;
-    };
-    &stderr[start..]
 }
 
 pub async fn fail(provider: &Provider, argv: &[&str], exit: u8, code: &str) -> Value {
