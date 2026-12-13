@@ -10,8 +10,8 @@
   },
   "lanes": [
     {"id": "clients", "label": "Front end · presents choices and results"},
-    {"id": "draft", "label": "/draft · shared Emery operations"},
-    {"id": "approval", "label": "/implement · approval to build"},
+    {"id": "draft", "label": "/define · shared Emery operations"},
+    {"id": "approval", "label": "/code · approval to build"},
     {"id": "build", "label": "Build and verification"},
     {"id": "publish", "label": "/merge · existing PR workflow"}
   ],
