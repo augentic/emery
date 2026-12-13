@@ -6,10 +6,8 @@ use omnia_test::host::scratch;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
-use crate::git::Repo;
-
-const FIRST_SPEC: &[u8] = include_bytes!("../../design/order-export/proposed/spec.json");
-const FIRST_DESIGN: &str = include_str!("../../design/order-export/proposed/design.json");
+use crate::git::{Refs, Repo};
+use crate::proposal::{FIRST_DESIGN, FIRST_SPEC, json};
 
 fn node(at: &Path, args: &[&str]) -> Vec<u8> {
     let output =
@@ -21,14 +19,6 @@ fn node(at: &Path, args: &[&str]) -> Vec<u8> {
         String::from_utf8_lossy(&output.stderr)
     );
     output.stdout
-}
-
-pub fn json(bytes: &[u8]) -> Value {
-    serde_json::from_slice(bytes).expect("valid JSON")
-}
-
-fn by_id<'a>(records: &'a Value, id: &str) -> Option<&'a Value> {
-    records.as_array().expect("document records").iter().find(|record| record["id"] == id)
 }
 
 // Compare the untouched record as written, not re-serialised with sorted keys.
@@ -44,80 +34,70 @@ fn permission(spec: &[u8]) -> &str {
 }
 
 impl Repo {
-    // The review lists exactly what the first proposal changes in the seed,
-    // each record whole as each side holds it, and carries the complete
-    // proposed pair. The fixture's proposed pair is the oracle, never input.
-    pub fn review(&self, output: &str) {
-        let doc = &json(output.as_bytes())["document"];
-        assert_eq!(doc["base"]["commit"], self.seed, "review of the seed commit");
-        let seed_spec = json(&self.file(&self.seed, "spec/spec.json"));
-        let seed_design = json(&self.file(&self.seed, "spec/design.json"));
-        let (spec, design) = (json(FIRST_SPEC), json(FIRST_DESIGN.as_bytes()));
-        let record = |document: &Value, key: &str, id: &str| {
-            by_id(&document[key], id).cloned().unwrap_or_else(|| panic!("no {id} in {document}"))
-        };
-
-        let changes = doc["changes"].as_array().expect("the change list");
-        let listed: Vec<(&str, &str)> = changes
-            .iter()
-            .map(|change| {
-                (change["operation"].as_str().unwrap_or(""), change["id"].as_str().unwrap_or(""))
-            })
-            .collect();
-        assert_eq!(
-            listed,
-            [("retire", "REQ-001"), ("change", "REQ-002"), ("change", "ADR-001")],
-            "three operations, REQ-003 among none: {doc}"
+    // The candidate commit a build's output names after the word
+    // `candidate`, resolved whole in the target repository.
+    pub fn candidate(&self, output: &str) -> String {
+        let words: Vec<&str> = output.split_whitespace().collect();
+        let named = words.windows(2).find(|pair| pair[0] == "candidate").map_or_else(
+            || panic!("the output names no candidate: {output}"),
+            |pair| pair[1].trim_matches(['`', ',', '.']),
         );
+        self.run(&["rev-parse", "--verify", &format!("{named}^{{commit}}")])
+    }
 
-        // the retired route and its successful download, which the proposal no longer states
-        let csv = &changes[0];
-        assert_eq!(csv["old"], record(&seed_spec, "requirements", "REQ-001"));
-        assert!(csv.get("new").is_none(), "{csv}");
-        assert_eq!(
-            csv["old"]["trigger"],
-            json!({"http": {"method": "GET", "path": "/orders/export/csv"}})
-        );
-        assert_eq!(csv["old"]["scenarios"][0]["then"], "they receive their visible orders as CSV");
-
-        // the JSON behaviour before and after, its count for two orders and for none
-        let export = &changes[1];
-        assert_eq!(export["old"], record(&seed_spec, "requirements", "REQ-002"));
-        assert_eq!(export["new"], record(&spec, "requirements", "REQ-002"));
-        let outcomes: Vec<&Value> = export["new"]["scenarios"]
-            .as_array()
-            .expect("scenarios")
-            .iter()
-            .map(|s| &s["then"])
-            .collect();
-        for count in ["reports a count of 2", "reports a count of 0"] {
-            assert!(
-                outcomes.iter().any(|then| then.as_str().is_some_and(|t| t.contains(count))),
-                "{outcomes:?}"
-            );
-        }
-
-        // the response decision, its integer count named
-        let response = &changes[2];
-        assert_eq!(response["old"], record(&seed_design, "decisions", "ADR-001"));
-        assert_eq!(response["new"], record(&design, "decisions", "ADR-001"));
+    // The checkout is the target (`.`). Validate the printed operands,
+    // never execute a command supplied by the guest.
+    pub fn receipt(&self, stdout: &str, name: &str, base: &str, tip: &str) {
+        let branch = name.strip_prefix("refs/heads/").expect("a local result branch");
         assert!(
-            response["new"]["decision"]
-                .as_str()
-                .is_some_and(|text| text.contains("integer orderCount")),
-            "{response}"
+            stdout
+                .split_whitespace()
+                .map(|w| w.trim_matches('`'))
+                .any(|w| w == branch || w == name),
+            "missing the published ref {name}: {stdout}"
         );
+        for line in stdout.lines() {
+            let words: Vec<_> = line
+                .split_whitespace()
+                .map(|w| w.trim_matches('`'))
+                .skip_while(|w| *w != "git")
+                .collect();
+            if let ["git", "diff", from, to] | ["git", "-C", "." | "./", "diff", from, to] =
+                words.as_slice()
+                && self.names_commit(from, base)
+                && self.names_commit(to, tip)
+            {
+                return;
+            }
+        }
+        panic!("missing a git diff of {base} to {tip} in the target repository: {stdout}");
+    }
 
+    pub fn published(
+        &self, before: &Refs, base: &str, established: Option<&str>,
+    ) -> (String, String) {
+        let mut after = self.refs();
+        let names: Vec<_> =
+            after.keys().filter(|name| before.get(*name) != after.get(*name)).cloned().collect();
+        let [name] = names.as_slice() else { panic!("expected one published ref, got {names:?}") };
+        let history = after.remove(name).expect("changed ref");
+        let mut rest = before.clone();
+        let old = rest.remove(name);
+        assert_eq!(after, rest, "no other ref created, updated or deleted");
+        assert_eq!(old.as_ref().map(|_| name.as_str()), established, "same result ref");
+        let result = &history[0];
+        assert_eq!(history[1], *result, "publication recorded in Git");
         assert_eq!(
-            record(&doc["spec"], "requirements", "REQ-003"),
-            record(&seed_spec, "requirements", "REQ-003"),
-            "the permission rule stands in the proposed pair, unchanged"
+            &history[2..],
+            old.as_ref().map_or(&[][..], |entries| &entries[1..]),
+            "published once"
         );
-        assert_eq!(doc["spec"], spec, "the complete proposed specification");
         assert_eq!(
-            doc["design"], design,
-            "the complete proposed design: ADR-001 revised, nothing added"
+            self.run(&["show", "-s", "--format=%P", result]),
+            base,
+            "one child of the verified base"
         );
+        (name.clone(), result.clone())
     }
 
     // What the probe observes of the handler `commit` holds, served alone:

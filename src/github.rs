@@ -259,15 +259,6 @@ impl Github {
         }
     }
 
-    /// Constructs a client using only the fixed GitHub.com API endpoint.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a supplied token is invalid.
-    pub fn https(token: Option<&str>) -> Result<Self> {
-        Self::new(Https::default(), token)
-    }
-
     async fn resolve(
         &self, owner: &str, repo: &str, org: &str, number: u32,
     ) -> ResultValue<Destination> {
@@ -411,8 +402,11 @@ impl Github {
     }
 }
 
+/// The [`Transport`] the runtime sends GitHub requests through, to the fixed GitHub.com API endpoint.
+///
+/// It follows no redirect or proxy, never retries, and gives up on a request after 30 seconds.
 #[derive(Default)]
-struct Https(OnceLock<reqwest::Result<reqwest::Client>>);
+pub struct Https(OnceLock<reqwest::Result<reqwest::Client>>);
 
 impl Transport for Https {
     fn send(
