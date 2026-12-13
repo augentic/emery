@@ -337,8 +337,8 @@ impl Review {
         let github = Github::new(transport.clone(), Some(&destination.token)).expect("a token");
         let journey = Journey::new().await;
         journey.first_proposal().await;
-        let seconds = SystemTime::now().duration_since(UNIX_EPOCH).expect("a clock").as_secs();
-        let lineage = format!("journey-{seconds}");
+        let millis = SystemTime::now().duration_since(UNIX_EPOCH).expect("a clock").as_millis();
+        let lineage = format!("journey-{millis}");
         journey.repo.project.write(CONFIG, destination.config(&lineage));
         evidence(
             "destination",
