@@ -21,7 +21,8 @@ Claims that share a byte-equal `id` are pre-merged into one group and the reques
 
 A request against a current specification lists, after the claims, a `## Standing requirements` section: every requirement the specification holds, indexed on from the claims, with its id, its `REQ-NNN` record, and its statement. The claims are a change against that specification, and your grouping decides which requirement each claim lands on:
 
-- A claim that **restates, revises, or narrows** a standing requirement joins that requirement's group — the same behaviour with a new value, a new condition, a new outcome, or a tighter scope. It shares the standing requirement's class when it says the same thing and takes a class of its own when it does not. The engine keeps the requirement's id and records what changed.
+- A claim that **restates, revises, or narrows** a standing requirement joins that requirement's group — the same behaviour with a new value, a new condition, a new outcome, or a tighter scope. It shares the standing requirement's class when it says the same thing and takes a class of its own when it does not. The engine keeps the requirement's id and records what changed; a claim in the standing requirement's class changes nothing, and the requirement keeps its statement word for word.
+- A claim that **only says a standing requirement stays** — "the JSON export is kept", "its authorization is unchanged" — and states nothing about what it does says the same thing as that requirement. It joins the requirement's group in the requirement's class. A claim that keeps the behaviour and adds a condition, a value, or an outcome to it revises it, so it takes a class of its own. When in doubt whether a claim changes what a standing requirement states, give it a class of its own: the operator then reviews a change, where a claim wrongly classed with the requirement is dropped unseen.
 - A claim that states a behaviour **no standing requirement covers** is a group of its own. The engine adds a requirement under a new id. A behaviour that happens to share a noun, an actor, or a route with a standing requirement but asks for something the standing requirement does not decide — a second step after it, a rule about another thing — is new, not a revision.
 - A standing requirement **no claim touches** is a group of its own, and stands unchanged.
 - **Two standing requirements never share a group.** The specification already holds them apart, and an answer that merges them is refused. Pick the one the claim revises; a claim that seems to revise two is two claims' work, so leave it with the one it revises most directly.
@@ -37,25 +38,28 @@ The test is the one a reviewer applies reading the amended specification: does t
 2  brief  login.lockout       Five failed sign-ins in a row lock the account for an hour.
 3  brief  session.timeout     Sessions expire after fifteen minutes without activity.
 4  brief  export.csv (retire) Downloading the order book as a spreadsheet is withdrawn.
+5  brief  history.orders      The order history is kept.
 
-5  session.timeout     Sessions expire after 30 minutes of inactivity.
-6  login.flow          Users sign in with a magic link.
-7  orders.export       A signed-in user downloads the order book as a spreadsheet.
+6  session.timeout     Sessions expire after 30 minutes of inactivity.
+7  login.flow          Users sign in with a magic link.
+8  orders.export       A signed-in user downloads the order book as a spreadsheet.
+9  orders.history      A signed-in user sees their past orders.
 ```
 
 ```json
 {
   "groups": [
-    { "claims": [0, 3, 5], "classes": [[0, 3], [5]] },
+    { "claims": [0, 3, 6], "classes": [[0, 3], [6]] },
     { "claims": [1], "classes": [[1]] },
     { "claims": [2], "classes": [[2]] },
-    { "claims": [6], "classes": [[6]] },
-    { "claims": [4, 7], "classes": [[4], [7]] }
+    { "claims": [7], "classes": [[7]] },
+    { "claims": [4, 8], "classes": [[4], [8]] },
+    { "claims": [5, 9], "classes": [[5, 9]] }
   ]
 }
 ```
 
-Claims 0 and 3 revise the standing timeout — the same behaviour with a new value — so they join its group; they agree with each other and disagree with the standing statement, so they are one class and it is another. Claim 1 is about the session's inactivity clock, the thing the timeout measures, but it adds a rule the timeout does not decide, so it is new. Claim 2 shares its stem with the standing `login.flow` and is about sign-in, but a lockout is a behaviour beside the sign-in flow, not a revision of it, so it is new too. The standing `login.flow` is untouched and stands alone. A claim reading "Users sign in with a passkey" would instead have joined claim 6's group, in a class of its own: it replaces the sentence the standing requirement states. Claim 4 withdraws the download the standing `orders.export` states, under another id, so it joins that group in a class of its own; the engine retires the requirement.
+Claims 0 and 3 revise the standing timeout — the same behaviour with a new value — so they join its group; they agree with each other and disagree with the standing statement, so they are one class and it is another. Claim 1 is about the session's inactivity clock, the thing the timeout measures, but it adds a rule the timeout does not decide, so it is new. Claim 2 shares its stem with the standing `login.flow` and is about sign-in, but a lockout is a behaviour beside the sign-in flow, not a revision of it, so it is new too. The standing `login.flow` is untouched and stands alone. A claim reading "Users sign in with a passkey" would instead have joined claim 7's group, in a class of its own: it replaces the sentence the standing requirement states. Claim 4 withdraws the download the standing `orders.export` states, under another id, so it joins that group in a class of its own; the engine retires the requirement. Claim 5 says only that the order history stays, and nothing about what it does, so it joins the standing `orders.history` in that requirement's class, under another id; the engine leaves the requirement word for word. A claim reading "The order history is kept for a year" would instead take a class of its own there: it adds a condition.
 
 ## Worked example
 

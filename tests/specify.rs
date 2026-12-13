@@ -691,8 +691,9 @@ async fn citations_follow_changes() {
 }
 
 // A behaviour source read whole retires what it falls silent on under the
-// stems its requirement claims cover; a prose source's scope retires
-// nothing, so a change restating what stands stages nothing at all.
+// stems its requirement claims cover, but not a requirement another source
+// says is kept; a prose source's scope retires nothing, so a change
+// restating what stands stages nothing at all.
 #[tokio::test]
 async fn whole_scope() {
     let config = |name: &str| {
@@ -718,6 +719,33 @@ async fn whole_scope() {
     assert_eq!(design, PAIR_DESIGN, "ADR-001's requirement stands");
     assert_eq!(citations(&provider, "REQ-001").await, ["code:orders.export-csv"]);
 
+    let grouping = r#"{"groups": [{"claims": [2], "classes": [[2]]},
+        {"claims": [0, 3], "classes": [[0, 3]]}, {"claims": [1, 4], "classes": [[1, 4]]}]}"#;
+    let mut provider = holding(&[grouping], PAIR_SPEC, PAIR_DESIGN);
+    provider.source.evidence.insert("code".to_owned(), Ok(evidence(vec![json_export.clone()])));
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![requirement(
+            "orders.export-json.authorization",
+            "The JSON order export's authorization is kept.",
+        )])),
+    );
+    let beside_intent = format!(
+        "{}\n[[source]]\nname = \"intent\"\nadapter = \"{}\"\n",
+        config("code"),
+        reference("intent")
+    );
+    let path = provider.write_project("whole.toml", beside_intent);
+    let resp = cli_ok(&provider, &["emery", "specify", "--config", &path]).await;
+    assert_changes(&resp.stdout, "1 change: retire REQ-001");
+    let (_, spec, _) = proposal(&provider).await;
+    assert_eq!(
+        parsed(&spec)["requirements"],
+        json!(parsed(PAIR_SPEC)["requirements"].as_array().expect("requirements")[1..]),
+        "the keep holds REQ-003 against the code's silence"
+    );
+    provider.model.assert_exhausted();
+
     let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
     staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![json_export])));
@@ -735,6 +763,130 @@ async fn whole_scope() {
     let review = ["emery", "show", "amendment", "--config", &path];
     let envelope = fail(&provider, &review, 2, "nothing-staged").await;
     assert_message(&envelope, "run 2 of `emery specify` found that its sources change nothing");
+    provider.model.assert_exhausted();
+}
+
+// A source that cannot see the specification states a keep in its own
+// words, under its own id. The grouping places the claim, and only one it
+// classes apart from the permission rule changes the rule's statement. A
+// criterion beside a keep redrafts the rule's scenarios alone, and is put to
+// the scenario turn whatever stem it covers the rule under.
+#[tokio::test]
+async fn keep_claim() {
+    const KEPT: &str = r#"{"groups": [{"claims": [0, 2], "classes": [[0], [2]]},
+        {"claims": [3], "classes": [[3]]}, {"claims": [1, 4], "classes": [[1, 4]]}]}"#;
+    const APART: &str = r#"{"groups": [{"claims": [0, 2], "classes": [[0], [2]]},
+        {"claims": [3], "classes": [[3]]}, {"claims": [1, 4], "classes": [[1], [4]]}]}"#;
+    const AUTHORIZATION: &str = "orders.export-json.authorization";
+    let scripted = |answers: &[&str], claim: Claim| {
+        let mut provider = holding(answers, PAIR_SPEC, PAIR_DESIGN);
+        provider.source.evidence.insert(
+            "intent".to_owned(),
+            Ok(evidence(vec![retire("orders.export-csv", "Retire CSV order export."), claim])),
+        );
+        provider
+    };
+    let base = parsed(PAIR_SPEC);
+
+    let kept = requirement(AUTHORIZATION, "The JSON order export's authorization is kept.");
+    let provider = scripted(&[KEPT], kept);
+    let resp = cli_ok(&provider, &argv(&over_pair(&["intent"]))).await;
+    assert_changes(&resp.stdout, "1 change: retire REQ-001");
+    let (_, spec, _) = proposal(&provider).await;
+    assert_eq!(parsed(&spec)["requirements"][1], base["requirements"][2], "REQ-003 stands");
+    provider.model.assert_exhausted();
+
+    let logged = "Only operators with export permission may download, and the download is logged.";
+    let draft = scenarios(&[AUTHORIZATION]);
+    let provider = scripted(&[APART, &draft], requirement(AUTHORIZATION, logged));
+    let resp = cli_ok(&provider, &argv(&over_pair(&["intent"]))).await;
+    assert_changes(&resp.stdout, "2 changes: retire REQ-001, change REQ-003");
+    let (_, spec, _) = proposal(&provider).await;
+    assert_eq!(parsed(&spec)["requirements"][1]["statement"], logged);
+    provider.model.assert_exhausted();
+
+    let redraft = r#"{"requirements": [{"subject": "orders.export-permission", "scenarios": [
+        {"given": ["an operator does not have export permission"],
+         "when": "the operator requests an order export",
+         "then": "the request is denied with a 403 response and no orders"}]}]}"#;
+    let denied = "A denied request is answered 403 with no orders.";
+    let kept = requirement("export.authorization", "The export's authorization is kept.");
+    let mut provider = scripted(&[KEPT, redraft], kept);
+    provider.source.evidence.insert(
+        "docs".to_owned(),
+        Ok(evidence(vec![criterion("export.authorization.denied", denied)])),
+    );
+    let resp = cli_ok(&provider, &argv(&over_pair(&["intent", "docs"]))).await;
+    assert_changes(&resp.stdout, "2 changes: retire REQ-001, change REQ-003");
+    let (_, spec, _) = proposal(&provider).await;
+    let changed = &parsed(&spec)["requirements"][1];
+    assert_eq!(changed["subject"], base["requirements"][2]["subject"]);
+    assert_eq!(changed["statement"], base["requirements"][2]["statement"]);
+    let brief = provider.model.seen()[1].messages.join("\n");
+    assert!(brief.contains(denied), "the scenario turn is put the criterion: {brief}");
+    provider.model.assert_exhausted();
+}
+
+// A requirement whose claims only say what it states takes a route from a
+// source whose own claim restates it, never from another source's
+// registration, even one under the requirement's own subject or its stem.
+#[tokio::test]
+async fn keep_claim_contract() {
+    let route = |id: &str, path: &str| claim(ClaimKind::Contract, id, ("route", path));
+    let base = parsed(PAIR_SPEC);
+
+    let kept = r#"{"groups": [{"claims": [0, 3], "classes": [[0], [3]]},
+        {"claims": [1, 4], "classes": [[1, 4]]}, {"claims": [2, 5], "classes": [[2, 5]]}]}"#;
+    let mut provider = holding(&[kept], PAIR_SPEC, PAIR_DESIGN);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![
+            retire("orders.export-csv", "Retire CSV order export."),
+            requirement("orders.export-json", "The JSON order export is kept."),
+            requirement(
+                "orders.export-json.authorization",
+                "The JSON order export's authorization is kept.",
+            ),
+        ])),
+    );
+    provider.source.evidence.insert(
+        "code".to_owned(),
+        Ok(evidence(vec![
+            route("orders.export-json", "GET /v2/orders/export/json"),
+            route("orders", "GET /orders"),
+        ])),
+    );
+    let resp = cli_ok(&provider, &argv(&over_pair(&["intent", "code"]))).await;
+    assert_changes(&resp.stdout, "1 change: retire REQ-001");
+    let (_, spec, _) = proposal(&provider).await;
+    assert_eq!(
+        parsed(&spec)["requirements"],
+        json!(base["requirements"].as_array().expect("requirements")[1..]),
+        "neither kept requirement takes a route the code registers"
+    );
+    provider.model.assert_exhausted();
+
+    let moved = r#"{"groups": [{"claims": [1], "classes": [[1]]},
+        {"claims": [0, 2], "classes": [[0, 2]]}, {"claims": [3], "classes": [[3]]}]}"#;
+    let draft = scenarios(&["orders.export-json"]);
+    let mut provider = holding(&[moved, &draft], PAIR_SPEC, PAIR_DESIGN);
+    provider.source.evidence.insert(
+        "code".to_owned(),
+        Ok(evidence(vec![
+            requirement("orders.json-download", "Operators download their visible orders as JSON."),
+            route("orders.json-download", "GET /v2/orders/export/json"),
+        ])),
+    );
+    let resp = cli_ok(&provider, &argv(&over_pair(&["code"]))).await;
+    assert_changes(&resp.stdout, "1 change: change REQ-002");
+    let (_, spec, _) = proposal(&provider).await;
+    let changed = &parsed(&spec)["requirements"][1];
+    assert_eq!(
+        changed["trigger"],
+        json!({"http": {"method": "GET", "path": "/v2/orders/export/json"}})
+    );
+    assert_eq!(changed["subject"], base["requirements"][1]["subject"]);
+    assert_eq!(changed["statement"], base["requirements"][1]["statement"]);
     provider.model.assert_exhausted();
 }
 

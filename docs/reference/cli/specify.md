@@ -77,6 +77,7 @@ The checkout is held to the branch too: a repository whose head holds commits th
 
 - A requirement or decision no claim touches is carried through byte for byte.
 - A matched requirement keeps its ID. If the source states the requirement with a new registration, its trigger can change. Scenarios the change does not supersede stay in place; a `criterion` alone can change scenarios without changing the statement or trigger.
+- A claim that says what a standing requirement already states, or only that the behaviour stays (`Keep JSON export`), leaves that requirement's subject and statement byte for byte. The requirement then takes a new registration only from a source whose own claim restates it, so a note that keeps a behaviour never carries a route onto it. A claim that binds data is read as a revision.
 - A claim that states no standing requirement is added under a new ID. New IDs are allocated per kind above the highest ID that kind held in `spec/` in the history reachable from the base, so a retired ID is never reused.
 - A `retire` claim withdraws the requirement it matches, or the decision its statement names (`Withdraw ADR-001, …`), which leaves the behaviour standing. A decision whose last requirement retires is retired with it.
 - Silence retires nothing, except under a behaviour source with `scope = "whole"`: an untouched requirement under a stem its requirement claims cover is retired (see [Retire requirements](../../how-to/retire-requirements.md)).

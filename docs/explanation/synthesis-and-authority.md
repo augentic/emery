@@ -71,6 +71,7 @@ Against an existing pair, Emery includes the target's current requirements under
 
 - Each standing requirement enters as one baseline contributor carrying its own `REQ-NNN`, so a claim is matched to a record by ID, never to the first requirement sharing a subject. A withdrawal that could match two standing records is refused with `proposal-unresolved`, naming their IDs.
 - A matched requirement keeps its `REQ-NNN` and its standing scenarios unless a source supports replacing them. A `criterion` alone can update its scenarios without changing its statement or trigger.
+- A claim the grouping turn places in a standing requirement's agreement class, because it says the same thing or only says the behaviour stays ("the export's authorization is kept"), leaves that requirement's subject and statement byte for byte, whatever the claim's own ID and wording. A claim that keeps the behaviour and adds a condition takes a class of its own and changes it. A claim that binds data is read as a revision, whatever its class.
 - A claim that matches no standing requirement is added under a new ID, above the highest that kind held anywhere in the target's history.
 - Two standing requirements are never merged into one group, and a `retire` claim that matches no standing record is refused with `retire-unmatched`.
 - A requirement no claim touches is carried through byte for byte.
@@ -148,7 +149,7 @@ A requirement's inbound **trigger**â€”how external callers reach the behaviourâ€
 - **HTTP routes (`Trigger::Http`):** Normalized to uppercase HTTP method and `{param}` path syntax (for example, `POST /orders/{id}/cancel`), stored in `spec.json` as `{"http": {"method", "path"}}`.
 - **Messages (`Trigger::Message`):** A single trimmed topic or event name subscribed by a handler (for example, `orders.placed`), stored in `spec.json` as `{"message": "orders.placed"}`.
 
-The source adapter's parser extracts these registrations into `contract` claims. When a source states a requirement, the engine looks for its registration by ID prefix first, then by overlapping file and line anchor. Without a new registration, a matched requirement keeps its standing trigger.
+The source adapter's parser extracts these registrations into `contract` claims. When a source states a requirement, the engine looks for its registration by ID prefix first, then by overlapping file and line anchor. Without a new registration, a matched requirement keeps its standing trigger. A requirement whose claims only say what it states takes a new registration only from a source whose own claim restates it, so a claim that keeps a behaviour never carries another source's registration onto it.
 
 ---
 

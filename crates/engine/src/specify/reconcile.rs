@@ -8,7 +8,10 @@
 //!   `criterion` of the run covers it, which redrafts its scenarios;
 //! - a group holding one standing requirement and claims of the run keeps
 //!   the requirement's id and is unchanged, changed, or retired by what the
-//!   claims say;
+//!   claims say. Claims in the requirement's own class leave its subject
+//!   and statement byte for byte. Beside them, a criterion redrafts only its
+//!   scenarios, and only a source whose own claim restates the requirement
+//!   moves its trigger by a registration;
 //! - a group of claims alone is added under the next free id;
 //! - a group whose claims could revise two standing requirements, or whose
 //!   top-ranked claims disagree, is unresolved, and a `retire` no standing
@@ -284,27 +287,39 @@ impl<'a> Placing<'a> {
             self.set.changes.push(kept(id, base));
             return Ok(());
         }
+
+        // compare what the claims state with what stands
+        let deferred = basis.defer_to(id);
+        let trigger = basis.trigger.take().or_else(|| base.trigger.clone());
         let same = basis.stated().as_ref() == Some(&base.statement)
             && basis.subject == base.subject
-            && (basis.trigger.is_none() || basis.trigger == base.trigger)
+            && trigger == base.trigger
             && !basis.covered();
-        if same {
-            self.set.changes.push(Change {
-                id,
-                class: Class::Kept,
-                base: Some(base),
-                sources,
-            });
-            return Ok(());
-        }
-        let trigger = basis.trigger.take().or_else(|| base.trigger.clone());
-        let amended = basis
-            .amended(id, trigger, &base.scenarios)
-            .ok_or_else(|| server_error!("requirement {id} has no claim to draft from"))?;
-        self.set.drafted.push(amended);
+
+        let class = if same {
+            for cited in &sources {
+                tracing::info!(
+                    source = %cited.source,
+                    claim = %cited.claim,
+                    requirement = %id,
+                    "kept as it stands: the claim says what the requirement states"
+                );
+            }
+            Class::Kept
+        } else {
+            let drafted = if deferred {
+                basis.redrafted(id, trigger, &base.scenarios)
+            } else {
+                basis
+                    .amended(id, trigger, &base.scenarios)
+                    .ok_or_else(|| server_error!("requirement {id} has no claim to draft from"))?
+            };
+            self.set.drafted.push(drafted);
+            Class::Changed
+        };
         self.set.changes.push(Change {
             id,
-            class: Class::Changed,
+            class,
             base: Some(base),
             sources,
         });

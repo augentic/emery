@@ -397,9 +397,12 @@ impl Display for GroupingBrief<'_> {
                  claim that restates, revises, or narrows the behaviour a standing requirement \
                  states joins its group, in the standing requirement's class when it says the \
                  same thing and in a class of its own when it changes a value, a condition, or \
-                 an outcome. A claim stating a behaviour no standing requirement covers is a \
-                 group of its own. A standing requirement no claim touches is a group of its own \
-                 too. Two standing requirements never share a group: an answer that merges them \
+                 an outcome. A claim that only says a standing requirement stays, and states \
+                 nothing about what it does, says the same thing: it takes that requirement's \
+                 class, which keeps the requirement word for word. A claim stating a behaviour \
+                 no standing requirement covers is a group of its own. A standing requirement \
+                 no claim touches is a group of its own too. Two standing requirements never \
+                 share a group: an answer that merges them \
                  is refused.\n\nA claim marked `(retire)` withdraws the behaviour its id names \
                  rather than stating one: it joins the group of the standing requirement that \
                  states the behaviour, in a class of its own, and is never a group of its own or \
@@ -658,6 +661,10 @@ pub struct Basis<'a> {
     pub criteria: Vec<Cited>,
     // What reaches the requirement, where a `contract` claim binds it.
     pub trigger: Option<Trigger>,
+    // What a registration binds where the claims only say what the standing
+    // requirement states: one from a source whose own claim restates it,
+    // through that claim's id or anchor.
+    standing_trigger: Option<Trigger>,
     // Agreement classes, with the winning class first.
     pub classes: Vec<Vec<Contributor<'a>>>,
     pub scenarios: &'a [Scenario],
@@ -690,7 +697,17 @@ impl<'a> Basis<'a> {
             .collect();
 
         let status = Self::settle(&classes, !criteria.is_empty());
-        let trigger = Self::trigger_of(&classes, contracts);
+        let members: Vec<&Contributor<'a>> = classes.iter().flatten().collect();
+        let trigger = Self::trigger_of(&members, &contracts.iter().collect::<Vec<_>>());
+        let restating: Vec<&Contributor<'a>> =
+            classes[0].iter().filter(|member| member.record.is_none()).collect();
+        let theirs: Vec<&Contract<'a>> = contracts
+            .iter()
+            .filter(|contract| {
+                restating.iter().any(|member| member.source == contract.cited.source)
+            })
+            .collect();
+        let standing_trigger = Self::trigger_of(&restating, &theirs);
 
         Ok(Self {
             id,
@@ -698,6 +715,7 @@ impl<'a> Basis<'a> {
             status,
             criteria,
             trigger,
+            standing_trigger,
             classes,
             scenarios: &[],
             bound: None,
@@ -749,6 +767,7 @@ impl<'a> Basis<'a> {
             status: Self::settle(&self.classes, self.covered()),
             criteria: self.criteria,
             trigger,
+            standing_trigger: None,
             classes: self.classes,
             scenarios,
             bound: self.bound,
@@ -786,12 +805,37 @@ impl<'a> Basis<'a> {
         self.classes.iter().flatten().any(|member| member.record.is_none())
     }
 
-    // The trigger a contract binds to the requirement: by id first, the
-    // contract whose id the member's leads with, the longest such id for
-    // the member highest in authority; else by anchor, the contract whose
-    // citation the member's meets, in the same order.
-    fn trigger_of(classes: &[Vec<Contributor<'a>>], contracts: &[Contract<'a>]) -> Option<Trigger> {
-        let mut members: Vec<&Contributor<'a>> = classes.iter().flatten().collect();
+    // Defers to the standing requirement `id` where the winning class holds
+    // it and the claims bind no data, and returns whether it did.
+    //
+    // Claims in a requirement's class say what it states, or only that it
+    // stays. They are left out, so the basis states the requirement as it
+    // stands: its statement, its subject, and only a trigger registered by a
+    // source whose own claim restates it. Call it once `bind` has settled
+    // the data.
+    pub fn defer_to(&mut self, id: ReqId) -> bool {
+        let defers = self.status != Status::Conflict
+            && self.bound.is_none()
+            && self.classes[0].iter().any(|member| member.record == Some(id));
+        if !defers {
+            return false;
+        }
+        for class in &mut self.classes {
+            class.retain(|member| member.record == Some(id));
+        }
+        self.classes.retain(|class| !class.is_empty());
+        self.subject = self.classes[0][0].id;
+        self.status = Self::settle(&self.classes, self.covered());
+        self.trigger = self.standing_trigger.take();
+        true
+    }
+
+    // The trigger a contract binds to the requirement `members` state: by
+    // id first, the contract whose id the member's leads with, the longest
+    // such id for the member highest in authority; else by anchor, the
+    // contract whose citation the member's meets, in the same order.
+    fn trigger_of(members: &[&Contributor<'a>], contracts: &[&Contract<'a>]) -> Option<Trigger> {
+        let mut members = members.to_vec();
         members.sort_by_key(|member| member.order());
         let by_id = members.iter().find_map(|member| {
             contracts

@@ -72,8 +72,10 @@ use crate::{Rank, preopen_path, vcs};
 ///
 /// - a requirement or decision no claim touches is carried through byte for
 ///   byte;
-/// - a matched requirement keeps its id, its statement, trigger, and
-///   subject taken from the claims and its scenarios drafted anew;
+/// - a requirement whose claims say what it states keeps its subject and
+///   statement byte for byte;
+/// - any other matched requirement keeps its id, its statement, trigger,
+///   and subject taken from the claims and its scenarios drafted anew;
 /// - a claim matching none is added under an id above every id the target's
 ///   history ever held;
 /// - a `retire` withdraws the requirement it matches, or the decision its
