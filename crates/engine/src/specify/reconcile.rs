@@ -289,6 +289,16 @@ impl<'a> Placing<'a> {
         }
 
         // compare what the claims state with what stands
+        let (restating, outranked): (Vec<Cited>, Vec<Cited>) = {
+            let mut restating = Vec::new();
+            let mut outranked = Vec::new();
+            for (position, class) in basis.classes.iter().enumerate() {
+                let claims = class.iter().filter(|member| member.record.is_none());
+                let into = if position == 0 { &mut restating } else { &mut outranked };
+                into.extend(claims.map(Cited::from));
+            }
+            (restating, outranked)
+        };
         let deferred = basis.defer_to(id);
         let trigger = basis.trigger.take().or_else(|| base.trigger.clone());
         let same = basis.stated().as_ref() == Some(&base.statement)
@@ -297,12 +307,20 @@ impl<'a> Placing<'a> {
             && !basis.covered();
 
         let class = if same {
-            for cited in &sources {
+            for cited in &restating {
                 tracing::info!(
                     source = %cited.source,
                     claim = %cited.claim,
                     requirement = %id,
                     "kept as it stands: the claim says what the requirement states"
+                );
+            }
+            for cited in &outranked {
+                tracing::info!(
+                    source = %cited.source,
+                    claim = %cited.claim,
+                    requirement = %id,
+                    "outranked: a higher-ranked claim keeps the requirement as it stands"
                 );
             }
             Class::Kept
