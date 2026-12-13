@@ -198,19 +198,23 @@ impl Display for SpecBrief<'_> {
 // The claims one chunk is drafted from: every claim whose id leads with one
 // of the chunk's stems — its requirements, the criteria and examples under
 // them — and every unidentified claim anchored in a file one of those
-// requirement claims is anchored in, the detail beside them.
+// requirement claims is anchored in, the detail beside them. A criterion
+// that covers a requirement is in scope under its own stem, since the claim
+// it reached the requirement through may have been left out of the basis.
 struct Scope<'a> {
     stems: BTreeSet<&'a str>,
     files: BTreeSet<&'a str>,
 }
 
 impl<'a> Scope<'a> {
-    fn of(extracts: &'a [Extract], bases: &[&Basis<'a>]) -> Self {
+    fn of(extracts: &'a [Extract], bases: &[&'a Basis<'a>]) -> Self {
         let stems: BTreeSet<&str> = bases
             .iter()
+            .copied()
             .flat_map(|basis| {
                 std::iter::once(basis.stem())
                     .chain(basis.classes.iter().flatten().map(Contributor::stem))
+                    .chain(basis.criteria.iter().map(|criterion| revision::stem(&criterion.claim)))
             })
             .collect();
         let files = extracts

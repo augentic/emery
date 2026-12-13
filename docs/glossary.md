@@ -60,7 +60,7 @@ A target Emery starts and keeps: `repository` is omitted from `[target]`, and it
 
 ### Baseline
 
-The target's current documents as [`emery specify`](reference/cli/specify.md) reads them against a change. Each standing requirement joins the grouping under the reserved source name `baseline`, carrying its own `REQ-NNN`, and ranks below every source of the run whatever their ranks, so a claim always revises what it matches. A claim is matched to a record by its ID, never to the first requirement sharing a subject; a withdrawal that could match two records is refused (`proposal-unresolved`).
+The target's current documents as [`emery specify`](reference/cli/specify.md) reads them against a change. Each standing requirement joins the grouping under the reserved source name `baseline`, carrying its own `REQ-NNN`, and ranks below every source of the run whatever their ranks, so a claim that states something else always revises what it matches, and a claim that says the same thing leaves it as it stands. A claim is matched to a record by its ID, never to the first requirement sharing a subject; a withdrawal that could match two records is refused (`proposal-unresolved`).
 
 ---
 

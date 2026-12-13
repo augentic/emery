@@ -318,6 +318,36 @@ async fn binding_record_prose() {
     }
 }
 
+// A claim that binds data states more than the standing requirement the
+// grouping classes it with, so the record is drafted from the claim and
+// carries its data.
+#[tokio::test]
+async fn binding_in_standing_class() {
+    let followed = "Export permission follows the published table.";
+    let grouping = r#"{"groups": [{"claims": [1], "classes": [[1]]}, {"claims": [2], "classes": [[2]]},
+        {"claims": [0, 3], "classes": [[0, 3]]}]}"#;
+    let draft = scenarios(&["orders.export-table"]);
+    let mut provider = holding(&[grouping, &draft], PAIR_SPEC, PAIR_DESIGN);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![
+            requirement("orders.export-table", followed)
+                .at("note.md#L1")
+                .with_backing(Backing::Payload(ZONE_A.to_owned()))
+                .with_extra(Claim::BINDING, true),
+        ])),
+    );
+    let described = describing("intent", ZONE_A);
+    let argv = ["emery", "specify", "--description", &described, "--config", PROJECT_CONFIG];
+    let resp = cli_ok(&provider, &argv).await;
+    assert_changes(&resp.stdout, "1 change: change REQ-003");
+    let spec = parsed(&proposal(&provider).await.1);
+    let statement = spec["requirements"][2]["statement"].as_str().expect("a statement");
+    assert!(statement.starts_with(followed), "{statement}");
+    assert_eq!(bound_data(statement), Some(ZONE_A));
+    provider.model.assert_exhausted();
+}
+
 // The statement a scenario may not restate is the requirement's own, not
 // the statement with its bound data appended.
 #[tokio::test]
