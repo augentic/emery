@@ -38,7 +38,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::Pinned;
 use super::breakdown::{Breakdown, Effect, Item};
-use super::destination::{Authorized, CreateFailure};
+use super::destination::{CreateFailure, ResolvedDestination};
 use super::projection::{Binding, Content, Journal, Phase};
 use super::saved::{Head, Stored};
 use super::trace::{Action, Trace, Tracer};
@@ -66,8 +66,9 @@ const RECONCILE: &str = "Emery never overwrites an edit made on GitHub or restor
 /// The outcome of a publication: each item's issue and card, where they stand.
 ///
 /// Serialises as the `revision` published, the `project` board's address,
-/// the issue `repository`, one entry per item that stands as work in
-/// `items`, the `flagged` items left unpublished, and the `uncovered`
+/// the issue `repository`, `public-issues` when that repository is public
+/// whatever the board's visibility, one entry per item that stands as work
+/// in `items`, the `flagged` items left unpublished, and the `uncovered`
 /// changes no item names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -75,6 +76,7 @@ pub struct Published {
     revision: String,
     project: String,
     repository: String,
+    public_issues: bool,
     items: Vec<Publication>,
     flagged: Vec<ItemId>,
     uncovered: Summary,
@@ -97,6 +99,12 @@ impl Published {
     #[must_use]
     pub fn repository(&self) -> &str {
         &self.repository
+    }
+
+    /// Returns whether anyone can read the issues, since their repository is public.
+    #[must_use]
+    pub const fn public_issues(&self) -> bool {
+        self.public_issues
     }
 
     /// Returns each item's publication, in the breakdown's order.
@@ -304,7 +312,7 @@ impl Display for Drift {
 // destination it writes to; and the state it saves as it goes.
 pub struct Publisher {
     tracer: Tracer,
-    authorized: Authorized,
+    destination: ResolvedDestination,
     journal: Journal,
 }
 
@@ -313,13 +321,13 @@ impl Publisher {
     //
     // As `Journal::open` and `Tracer::new`.
     pub async fn open(
-        pinned: Pinned, revision: Stored, authorized: Authorized,
+        pinned: Pinned, revision: Stored, destination: ResolvedDestination,
     ) -> Result<Self, Error> {
-        let journal = Journal::open(&authorized, &revision.id).await?;
+        let journal = Journal::open(&destination, &revision.id).await?;
         let tracer = Tracer::new(pinned, revision, journal.applied()).await?;
         Ok(Self {
             tracer,
-            authorized,
+            destination,
             journal,
         })
     }
@@ -382,10 +390,10 @@ impl Publisher {
     // Requires no issue of the repository to carry a marker of the lineage
     // already, since this workspace holds no state for it.
     async fn require_unclaimed(&self) -> Result<(), Error> {
-        let (target, lineage) = (self.authorized.target(), self.authorized.lineage());
-        let word = Marker::lineage_word(&self.authorized.project().id, target, lineage);
+        let (target, lineage) = (self.destination.target(), self.destination.lineage());
+        let word = Marker::lineage_word(&self.destination.project().id, target, lineage);
         let prefix = Marker::lineage_prefix(&word);
-        let matches = self.authorized.find_issues(&word).await?;
+        let matches = self.destination.find_issues(&word).await?;
         let claimed: Vec<&str> = matches
             .issues
             .iter()
@@ -450,7 +458,7 @@ impl Publisher {
     // Which content `observed`, `binding`'s issue, stands on, or why it
     // stands on neither.
     fn matched(&self, binding: &Binding, observed: &Observed) -> Result<Matched, Drift> {
-        Self::require_in_place(observed, self.authorized.repository())?;
+        Self::require_in_place(observed, self.destination.repository())?;
         let (title, body) = (observed.title.as_str(), observed.body.as_str());
         if binding.content.reads(title, body) {
             return Ok(Matched::Applied);
@@ -482,7 +490,7 @@ impl Publisher {
     // The issue `issue` as it stands now, or `None` once GitHub no longer
     // finds it.
     async fn observe(&self, issue: &Issue) -> Result<Option<Observed>, Error> {
-        match self.authorized.read_issue(&issue.id).await {
+        match self.destination.read_issue(&issue.id).await {
             Ok(observed) => Ok(Some(observed)),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
@@ -555,7 +563,7 @@ impl Publisher {
         // the checks and the read, then the intent, then the write
         self.recheck().await?;
         let prepared = self
-            .authorized
+            .destination
             .prepare_update(issue.id.clone(), desired.title.clone(), desired.body.clone())
             .await?;
         let observed = self.observe(&issue).await?;
@@ -592,7 +600,7 @@ impl Publisher {
     // the lineage's head.
     async fn recheck(&self) -> Result<(), Error> {
         self.tracer.pin().recheck().await?;
-        let (target, lineage) = (self.authorized.target(), self.authorized.lineage());
+        let (target, lineage) = (self.destination.target(), self.destination.lineage());
         Head::read(target, lineage).await?.require(self.revision())?;
         Ok(())
     }
@@ -600,7 +608,7 @@ impl Publisher {
     // What `item`'s issue says under the revision, with the proposal and
     // the records it is rendered from.
     fn content(&self, item: &Item) -> Result<Content, Error> {
-        let (target, lineage) = (self.authorized.target(), self.authorized.lineage());
+        let (target, lineage) = (self.destination.target(), self.destination.lineage());
         let records = item
             .records()
             .iter()
@@ -618,7 +626,7 @@ impl Publisher {
         Ok(Content {
             proposal: self.tracer.pin().proposal().to_owned(),
             title: item.title().to_owned(),
-            body: render(item, &self.authorized.project().id, target, lineage),
+            body: render(item, &self.destination.project().id, target, lineage),
             records,
         })
     }
@@ -635,7 +643,7 @@ impl Publisher {
         // a check that fails before the intent is saved leaves nothing pending
         let content = &binding.content;
         let prepared =
-            self.authorized.prepare_issue(content.title.clone(), content.body.clone()).await?;
+            self.destination.prepare_issue(content.title.clone(), content.body.clone()).await?;
         self.journal.bind(binding.clone()).await?;
 
         match prepared.send().await {
@@ -660,7 +668,7 @@ impl Publisher {
     async fn recover(&mut self, item: ItemId) -> Result<(), Error> {
         let marker = self.marker(item);
         let line = marker.line();
-        let matches = self.authorized.find_issues(&marker.item_word).await.map_err(|error| {
+        let matches = self.destination.find_issues(&marker.item_word).await.map_err(|error| {
             self.uncertain(item, &format!("searching for it failed: {}", error.description()))
         })?;
         let mut exact: Vec<Issue> = matches
@@ -701,7 +709,7 @@ impl Publisher {
     // Puts the issue of `item`, just created, on the project.
     async fn add(&mut self, item: ItemId) -> Result<(), Error> {
         let issue = self.issue(item)?;
-        let project_item = self.authorized.ensure_membership(&issue.id).await?;
+        let project_item = self.destination.ensure_membership(&issue.id).await?;
         self.mark_published(item, project_item).await
     }
 
@@ -709,7 +717,7 @@ impl Publisher {
     // already; an archived card stops.
     async fn resume_add(&mut self, item: ItemId) -> Result<(), Error> {
         let issue = self.issue(item)?;
-        match self.authorized.project_item(&issue.id).await? {
+        match self.destination.project_item(&issue.id).await? {
             None => self.add(item).await,
             Some(card) if card.archived => Err(self.uncertain(
                 item,
@@ -733,12 +741,12 @@ impl Publisher {
     // Whether `found` is an issue of the pinned repository whose body holds
     // `marker`.
     fn holds_marker(&self, found: &Found, marker: &str) -> bool {
-        found.repository_id == self.authorized.repository().id && found.body.contains(marker)
+        found.repository_id == self.destination.repository().id && found.body.contains(marker)
     }
 
     fn marker(&self, item: ItemId) -> Marker {
-        let authorized = &self.authorized;
-        Marker::new(&authorized.project().id, authorized.target(), authorized.lineage(), item)
+        let destination = &self.destination;
+        Marker::new(&destination.project().id, destination.target(), destination.lineage(), item)
     }
 
     fn binding(&self, item: ItemId) -> Result<Binding, Error> {
@@ -755,7 +763,7 @@ impl Publisher {
     // The refusal of a first publication: the lineage may already be
     // published, for the reason `why`.
     fn projection_missing(&self, why: &str) -> Error {
-        let (target, lineage) = (self.authorized.target(), self.authorized.lineage());
+        let (target, lineage) = (self.destination.target(), self.destination.lineage());
         Error::conflict(
             MISSING,
             format!(
@@ -774,7 +782,7 @@ impl Publisher {
                  Emery never creates it again without knowing. Check the repository, closed \
                  issues included, and publish the same revision again once the issue can be \
                  found",
-                self.authorized.repository().name
+                self.destination.repository().name
             ),
         )
     }
@@ -794,8 +802,8 @@ impl Publisher {
     }
 
     fn report(&self) -> Published {
-        let (target, lineage) = (self.authorized.target(), self.authorized.lineage());
-        let project = &self.authorized.project().id;
+        let (target, lineage) = (self.destination.target(), self.destination.lineage());
+        let project = &self.destination.project().id;
         let (flagged, standing): (Vec<&Item>, Vec<&Item>) =
             self.breakdown().items().iter().partition(|item| item.is_flagged());
         let items = standing
@@ -827,8 +835,9 @@ impl Publisher {
             .collect();
         Published {
             revision: self.revision().to_owned(),
-            project: self.authorized.project().url.clone(),
-            repository: self.authorized.repository().name.clone(),
+            project: self.destination.project().url.clone(),
+            repository: self.destination.repository().name.clone(),
+            public_issues: self.destination.public_issues(),
             items,
             flagged: flagged.into_iter().map(Item::id).collect(),
             uncovered: self.breakdown().coverage().uncovered().clone(),

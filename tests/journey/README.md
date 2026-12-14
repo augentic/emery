@@ -33,8 +33,7 @@ The journey runs in `make test` and the required `ci / Test` check. Repeating bo
 
 | Step | What must be observable |
 | --- | --- |
-| R1: challenge | `destination-unconfirmed`, naming the repository as private, with no GitHub write. |
-| R2: publish | Confirmed and drafted: two issues created and put on the board, each card standing. |
+| R2: publish | The repository reads as private before the call. The first call drafts and publishes: two issues created and put on the board, each card standing, and `public-issues` is `false`. |
 | R3: combine | The JSON issue keeps its URL and now withdraws `REQ-001` and preserves `REQ-003`. The CSV issue is reported, and GitHub shows it unchanged. One update. |
 | R4: refine | With the CSV card archived on GitHub, the JSON issue is updated once and the card is neither read nor added again. |
 | R5: repeat | A bare call resumes and writes nothing; both issues read as before. |

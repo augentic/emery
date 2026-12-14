@@ -286,13 +286,9 @@ const ROADMAP_DESC: &str = "Publish the work breakdown of the proposal staged fo
     `organization` owning a Projects v2 board, the board's `project` number, the issue \
     `repository` (`owner/name`), and the `lineage` naming this breakdown. A change file \
     lacking either table inherits the project's. GitHub is reached with the token in \
-    `GITHUB_TOKEN`, which the runtime reads and no guest sees.\n\n\
-    Before anything else, the destination must stand confirmed. The first call, or one \
-    after the repository, the board, or either's visibility changed, is refused \
-    (`destination-unconfirmed`), naming both, whether the issues are public, and a \
-    confirmation; re-run with `--confirm-destination <confirmation>` to authorize it. \
-    Confirming is about where Emery writes and who can see it, not the breakdown's content, \
-    and later calls do not ask again.\n\n\
+    `GITHUB_TOKEN`, which the runtime reads and no guest sees. The first call publishes: \
+    Emery asks for no confirmation of the destination. Issues in a public repository are \
+    public whatever the board's visibility.\n\n\
     With no breakdown saved for the lineage, the call drafts one. With `--feedback`, it \
     refines the saved breakdown, keeping each surviving item's issue; a question in place \
     of a revision is printed and nothing is published. With neither, it publishes the \
@@ -302,8 +298,8 @@ const ROADMAP_DESC: &str = "Publish the work breakdown of the proposal staged fo
     body updated in place; Emery never overwrites an edit made on GitHub \
     (`issue-conflict`), and never closes, archives, or deletes an issue. An issue carried \
     across a replacement candidate waits for `--carry <confirmation>`. The output names \
-    the board, each item's issue and progress, flagged items, changes no item covers, and \
-    the issues the revision affects.\n\n\
+    the board, each item's issue and progress, flagged items, changes no item covers, \
+    and the issues the revision affects, and says when the issues are public.\n\n\
     Run one writer per target: `emery roadmap` and `emery specify` for the same target \
     must not overlap. Nothing here builds, approves a specification, or moves a branch.";
 
@@ -325,9 +321,6 @@ struct RoadmapArgs {
     /// Refine the saved breakdown with this feedback, in plain words.
     #[arg(long, value_name = "TEXT")]
     feedback: Option<String>,
-    /// Authorize the destination with the confirmation a `destination-unconfirmed` refusal names.
-    #[arg(long, value_name = "CONFIRMATION")]
-    confirm_destination: Option<String>,
     /// Confirm carrying an issue across a replacement candidate, with the confirmation the refusal names; repeatable.
     #[arg(long, value_name = "CONFIRMATION")]
     carry: Vec<String>,
@@ -345,7 +338,6 @@ impl TryFrom<RoadmapArgs> for Request {
             target,
             destination,
             feedback: args.feedback,
-            destination_confirmation: args.confirm_destination,
             carries: args.carry,
         })
     }
@@ -577,9 +569,6 @@ impl Invoked {
     fn roadmap_hint(error: &Error) -> Option<&'static str> {
         let description = error.description();
         let hint = match error.code() {
-            "destination-unconfirmed" => {
-                "check the repository, the board, and their visibility in the message; if Emery may write there, re-run `emery roadmap --confirm-destination <confirmation>`"
-            }
             "proposal-stale" if description.contains(STALE_BREAKDOWN) => {
                 "re-run `emery roadmap --feedback <text>` to carry the breakdown to the staged proposal"
             }
