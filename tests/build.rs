@@ -853,6 +853,36 @@ async fn repair_retried() {
     assert_eq!(provider.vcs.branch(".", BRANCH).as_deref(), Some(REPAIRED));
 }
 
+// A repair that ends on another error says why the candidate it repaired
+// did not pass, since that candidate's copy is gone.
+#[tokio::test]
+async fn repair_refused() {
+    let (provider, _) = order_export().await;
+    committing(&provider, TREE);
+    provider.target.verdict(Ok(Verdict {
+        checks: vec![check("REQ-002", Some(2), Status::Failed, "expected count 2, got undefined")],
+    }));
+    provider.target.reports();
+    provider.target.fails(bad_request!("the layout cannot hold the repair"));
+
+    let envelope =
+        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "bad_request").await;
+
+    assert_text(&envelope, "message", "the layout cannot hold the repair");
+    assert_text(
+        &envelope,
+        "message",
+        &format!(
+            "the repair of candidate `{CANDIDATE}` in repository `.`\n\nthe verification of \
+             candidate `{CANDIDATE}` did not pass:\n- `REQ-002` scenario 2: `count` failed: \
+             expected count 2, got undefined"
+        ),
+    );
+    assert_eq!(provider.target.calls().len(), 2, "a build and its refused repair");
+    assert_eq!(provider.target.verifies().len(), 1, "the repair is not verified");
+    assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
+}
+
 // A repair whose verdict does not pass either is `verify-failed`, naming
 // each failed or skipped check and each record no check judged of the last
 // verdict, the last candidate and the one it repaired; that candidate's copy

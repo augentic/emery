@@ -386,13 +386,21 @@ struct Built {
 impl Run<'_> {
     // Builds, commits and verifies the proposal, and once more after a
     // verdict that does not pass, starting from what the failed candidate
-    // carried. An error after the first candidate names it.
+    // carried. An error after the first candidate names it. An error in the
+    // repair also says why the repaired candidate's verdict did not pass,
+    // since that candidate's copy is gone.
     async fn attempts(&self) -> Result<Passed, Error> {
         let at = self.repo.path();
         let mut repair: Option<Repair> = None;
         loop {
             let repaired = repair.as_ref().map(|repair| repair.candidate.as_str());
-            let named = |error, candidate: Option<&str>| naming(error, &at, candidate, repaired);
+            let named = |error, candidate: Option<&str>| {
+                let error = naming(error, &at, candidate, repaired);
+                match &repair {
+                    Some(repair) => self.unmet_before(&error, repair),
+                    None => error,
+                }
+            };
             let Built {
                 tree,
                 scaffolded,
@@ -432,7 +440,7 @@ impl Run<'_> {
                         unmet.join("\n")
                     ),
                 );
-                return Err(named(left(&copy, refusal), Some(commit.as_str())));
+                return Err(naming(left(&copy, refusal), &at, Some(commit.as_str()), repaired));
             }
             tracing::warn!(
                 candidate = %commit,
@@ -442,7 +450,7 @@ impl Run<'_> {
 
             // what the failed candidate carried, read from its verification
             // copy before the copy goes
-            let carried = Carried::take(copy.path(), &pending, scaffolded)
+            let carried = Carried::take(copy.path(), &pending, scaffolded, &written)
                 .map_err(|error| named(left(&copy, error), Some(commit.as_str())))?;
             remove_copy(copy).await.map_err(|error| named(error, Some(commit.as_str())))?;
             repair = Some(Repair {
@@ -451,6 +459,23 @@ impl Run<'_> {
                 failures,
             });
         }
+    }
+
+    // `error`, from the repair of `repair`'s candidate, ending with why that
+    // candidate's verdict did not pass.
+    fn unmet_before(&self, error: &Error, repair: &Repair) -> Error {
+        let unmet: Vec<String> = repair
+            .failures
+            .iter()
+            .map(|failure| format!("- {}", failure.describe(self.assignment)))
+            .collect();
+        crate::describe(error, |description| {
+            format!(
+                "{description}\n\nthe verification of candidate `{}` did not pass:\n{}",
+                repair.candidate,
+                unmet.join("\n")
+            )
+        })
     }
 
     // A build that fails upstream or runs out of time is put again in a
@@ -732,8 +757,9 @@ impl Run<'_> {
 }
 
 // What a failed candidate carried over its base, which its repair starts
-// from: what the initialisation scaffolded, and each path the build left
-// pending with what the candidate carries there, `None` for a deletion.
+// from: what the initialisation scaffolded, as the candidate carries it, and
+// each path the build left pending with what the candidate carries there,
+// `None` for a deletion.
 struct Carried {
     scaffolded: Snapshot,
     paths: Vec<(String, Option<Blob>)>,
@@ -744,8 +770,27 @@ impl Carried {
     // left `pending`. The build's own tree is no source: the repository's
     // attributes can make a checkout differ from what the build wrote. The
     // copy holds a checkout of the candidate at every such path, since a
-    // verification that changed one had its verdict refused.
-    fn take(at: &str, pending: &[Change], scaffolded: Snapshot) -> Result<Self, Error> {
+    // verification that changed one had its verdict refused. A scaffolded
+    // path the build left as it was, outside `written`, is read from the copy
+    // too, so the repair's `written` compares checkout with checkout.
+    fn take(
+        at: &str, pending: &[Change], scaffolded: Snapshot, written: &[String],
+    ) -> Result<Self, Error> {
+        let mut baseline = BTreeMap::new();
+        for (path, held) in scaffolded.0 {
+            let held = if written.contains(&path) {
+                held
+            } else {
+                let change = Change {
+                    path: path.clone(),
+                    kind: held.kind,
+                };
+                Held::read(at, &change)?
+            };
+            baseline.insert(path, held);
+        }
+        let scaffolded = Snapshot(baseline);
+
         let mut paths = Vec::with_capacity(pending.len());
         for change in pending {
             let blob = if change.kind == ChangeKind::Deleted {

@@ -1303,6 +1303,43 @@ async fn build_bootstrap() {
     assert_eq!(roots.git.reflog(&repo), reflog);
 }
 
+// A new target's repair reports as written only what the builds changed. The
+// first build writes an attribute that converts Markdown at checkout, so the
+// scaffolded `build/README.md` the candidate carries checks out with other
+// bytes than the initialisation wrote; it is still no file the builds wrote.
+#[tokio::test]
+async fn repair_scaffolded() {
+    const WRITE: &str = r##"{"files": [
+        {"path": ".gitattributes", "content": "*.md text eol=crlf\n"},
+        {"path": "build/index.md", "content": "# Index\n\n- REQ-001\n"},
+        {"path": "build/REQ-001.md", "content": "# REQ-001\n\nWHEN `/greeting` is requested THEN the response is `hello`\n"}]}"##;
+    const FAILED: &str = r#"{"checks": [{"name": "greeting answers", "obligation": "REQ-001",
+        "scenario": 1, "command": "grep -q hello build/REQ-001.md", "status": "failed",
+        "output": "no greeting"}]}"#;
+    const REPAIRED: &str = r#"{"covered": ["REQ-001"], "written": []}"#;
+
+    let (roots, backends, _) = staged().await;
+    let model = ScriptedModel::answering([REPORT_GREETING, FAILED, REPAIRED, VERDICT_GREETING])
+        .calling(0, [("write_files", WRITE)]);
+    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+
+    assert_ok(&run);
+    model.assert_exhausted();
+    let receipt: Value = serde_json::from_str(&run.stdout).expect("one JSON receipt");
+    assert_eq!(
+        receipt["initialised"],
+        serde_json::json!([".gitignore", "build/README.md"]),
+        "{receipt}"
+    );
+    assert_eq!(
+        receipt["written"],
+        serde_json::json!([".gitattributes", "build/REQ-001.md", "build/index.md"]),
+        "the scaffold the builds left as it was is not written: {receipt}"
+    );
+    let candidate = receipt["candidate"].as_str().expect("the candidate");
+    assert!(roots.git.subject(&roots.repo(), candidate).starts_with("Build proposal "));
+}
+
 // An ignore rule a build writes over the pair cannot leave it out of a new
 // target's candidate: the first commit tracks both documents, and Git
 // commits a change to a tracked file whatever is ignored.
