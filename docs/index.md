@@ -4,10 +4,20 @@ Emery is a specification synthesis and build engine for software teams. This boo
 
 ## Contents
 
+- [Why Emery](#why-emery)
 - [How Emery works](#how-emery-works)
 - [Quickstart](#quickstart)
 - [Navigating this documentation](#navigating-this-documentation)
 - [Historical archive (v1)](#historical-archive-v1)
+
+## Why Emery
+
+A general-purpose coding agent can inspect a repository, summarise its behaviour, and write application code on its own, as an agent with a shell can scan a target for vulnerabilities. Left undirected, it samples files, fills its context with what it reads, drifts between sessions, and grades its own work.
+
+Like [ARTEX](https://github.com/BaaRai/ARTEX) in security testing, Emery puts code around the language model on both sides of delivery, so that each model turn is small and what it answers is checked:
+
+- **Analysis (`emery specify`).** A [source adapter](glossary.md#source-adapter-and-target-adapter) surveys the source and cuts it into [seams](glossary.md#seam) before any claim is extracted. Each seam limits what one turn may read, which requirement stems it may emit, and which lines its claims may cite. A [trigger](glossary.md#trigger) is read from the code that registers it, never asked of the model. Claims are reconciled by record and authority rank into a [pair](glossary.md#pair), and a conflict at the top rank stages nothing.
+- **Builds (`emery build`).** A [target adapter](glossary.md#source-adapter-and-target-adapter) receives the proposal as a typed [assignment](glossary.md#assignment): each record added, changed, retired, or kept. It can lay a skeleton in code before the model turn. Emery commits the result as a candidate, has a clean copy of that commit checked without changing it, and decides the [verdict](glossary.md#verdict) itself: every obligation needs a check that passed. Only that commit reaches the [result branch](glossary.md#result-branch). [Who decides the verdict](explanation/builds.md#who-decides-the-verdict) says what those checks do and do not show.
 
 ## How Emery works
 
