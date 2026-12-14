@@ -35,8 +35,8 @@ use omnia_sdk::{Error, bad_gateway, bad_request};
 use self::generated::emery::adapter::target as wit;
 use crate::source::types;
 use crate::target::{
-    Assignment, Check, Decision, Item, Operation, Outcome, Report, Requirement, Scenario, Status,
-    TargetMetadata, Task, Verdict,
+    Assignment, Check, Decision, Failure, Item, Operation, Outcome, Report, Requirement, Scenario,
+    Status, TargetMetadata, Task, Verdict,
 };
 use crate::{Route, Trigger};
 
@@ -293,6 +293,29 @@ impl From<wit::Check> for Check {
     }
 }
 
+impl From<Failure> for wit::Failure {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Check(check) => Self::Check(check.into()),
+            Failure::Unjudged { obligation, scenario } => {
+                Self::Unjudged(wit::Unjudged { obligation, scenario })
+            }
+        }
+    }
+}
+
+impl From<wit::Failure> for Failure {
+    fn from(failure: wit::Failure) -> Self {
+        match failure {
+            wit::Failure::Check(check) => Self::Check(check.into()),
+            wit::Failure::Unjudged(unjudged) => Self::Unjudged {
+                obligation: unjudged.obligation,
+                scenario: unjudged.scenario,
+            },
+        }
+    }
+}
+
 impl From<Status> for wit::Status {
     fn from(status: Status) -> Self {
         match status {
@@ -335,7 +358,10 @@ impl From<Task> for wit::Task {
     fn from(task: Task) -> Self {
         match task {
             Task::Init => Self::Init,
-            Task::Build(assignment) => Self::Build(assignment.into()),
+            Task::Build { assignment, failures } => Self::Build(wit::Build {
+                assignment: assignment.into(),
+                failures: failures.into_iter().map(Into::into).collect(),
+            }),
             Task::Verify(assignment) => Self::Verify(assignment.into()),
         }
     }
@@ -345,7 +371,10 @@ impl From<wit::Task> for Task {
     fn from(task: wit::Task) -> Self {
         match task {
             wit::Task::Init => Self::Init,
-            wit::Task::Build(assignment) => Self::Build(assignment.into()),
+            wit::Task::Build(build) => Self::Build {
+                assignment: build.assignment.into(),
+                failures: build.failures.into_iter().map(Into::into).collect(),
+            },
             wit::Task::Verify(assignment) => Self::Verify(assignment.into()),
         }
     }

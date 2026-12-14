@@ -3,6 +3,7 @@
 #![cfg(target_arch = "wasm32")]
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::Path;
 
 use emery_adapter::target::{Outcome, Task};
@@ -52,6 +53,26 @@ fn write(workspace: &str, files: &BTreeMap<String, String>) -> Vec<String> {
         .collect()
 }
 
+// Each file and link beneath `dir`, relative to `root` and sorted; a
+// worktree's `.git` is version control's, not the tree's.
+fn held(root: &Path, dir: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else { return files };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_name() == ".git" {
+            continue;
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => files.extend(held(root, &path)),
+            Ok(_) => files.push(path.strip_prefix(root).unwrap_or(&path).display().to_string()),
+            Err(_) => {}
+        }
+    }
+    files.sort();
+    files
+}
+
 fn dispatch(
     id: &str, workspace: &str, task: export::Task,
 ) -> Result<export::Outcome, export::Error> {
@@ -65,11 +86,13 @@ fn dispatch(
             });
             0
         }
-        Task::Build(assignment) => {
+        Task::Build { assignment, failures } => {
             append_call(&ScriptCall::TargetBuild {
                 id: id.to_owned(),
                 workspace: workspace.to_owned(),
                 assignment: Box::new(assignment.clone()),
+                failures: failures.clone(),
+                held: held(Path::new(workspace), Path::new(workspace)),
             });
             claim_build_attempt()
         }

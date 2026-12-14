@@ -12,7 +12,7 @@ mod proposal;
 mod real;
 
 use emery_adapter::source::SourceInput;
-use emery_adapter::target::{Check, Status};
+use emery_adapter::target::{Check, Failure, Status};
 use omnia_test::host::{Run, ScriptedModel};
 use serde_json::json;
 use test_programs::script::ScriptCall::{TargetBuild, TargetInit, TargetVerify};
@@ -50,28 +50,51 @@ impl Journey {
 
     // A build writing `handler` and `tests`. A sound build is verified by the
     // scripted target's own passing checks; `failure` is the one failed
-    // check a broken build's verification reports.
+    // check a broken build's verification reports, its repair writing the
+    // same files and failing the same check.
     async fn build(
         &self, step: &str, handler: String, tests: String, failure: Option<Check>,
     ) -> Run {
-        let broken = failure.is_some();
+        let broken = failure.clone();
         let mut script = CombinedScript::default();
         script.target.writes =
             [("exports.mjs".to_owned(), handler), ("exports.test.mjs".to_owned(), tests)].into();
         if let Some(check) = failure {
-            script.target.verdicts.push(VerdictScript::FailCheck(check));
+            script.target.verdicts = vec![VerdictScript::FailCheck(check); 2];
         }
         self.stage(&script);
-        let run = self.invoke(step, &["build"], &ScriptedModel::default(), i32::from(broken)).await;
+        let code = i32::from(broken.is_some());
+        let run = self.invoke(step, &["build"], &ScriptedModel::default(), code).await;
         let calls = self.calls();
-        assert!(
-            matches!(
-                calls.as_slice(),
-                [TargetBuild { .. }, TargetVerify { .. }]
-                    | [TargetInit { .. }, TargetBuild { .. }, TargetVerify { .. }]
+        let tasks = match calls.as_slice() {
+            [TargetInit { .. }, after @ ..] => after,
+            all => all,
+        };
+        match (&broken, tasks) {
+            (None, [TargetBuild { failures, .. }, TargetVerify { .. }]) => {
+                assert!(failures.is_empty(), "{step}: a first build is handed no failures");
+            }
+            (
+                Some(check),
+                [
+                    TargetBuild { failures: first, .. },
+                    TargetVerify { .. },
+                    TargetBuild { failures: repair, .. },
+                    TargetVerify { .. },
+                ],
+            ) => {
+                assert!(first.is_empty(), "{step}: a first build is handed no failures");
+                assert_eq!(
+                    repair.as_slice(),
+                    [Failure::Check(check.clone())],
+                    "{step}: the repair is handed the failed check"
+                );
+            }
+            _ => panic!(
+                "{step}: expected optional init, then one build and one verification, a failed \
+                 one built and verified once more; got {calls:?}"
             ),
-            "{step}: expected optional init, one build, then one verification; got {calls:?}"
-        );
+        }
         run
     }
 }

@@ -318,6 +318,34 @@ interface target {
     checks: list<check>,
   }
 
+  /// A record the assignment needs judged, or one scenario of a
+  /// requirement, that no check of a verdict judged.
+  record unjudged {
+    /// The id of the record, `REQ-NNN` or `ADR-NNN`.
+    obligation: string,
+    /// The 1-based scenario, absent for the record as a whole.
+    scenario: option<u32>,
+  }
+
+  /// One reason a verdict did not pass its assignment.
+  variant failure {
+    /// A check that failed or was skipped, as the verification answered
+    /// it.
+    check(check),
+    unjudged(unjudged),
+  }
+
+  /// A build of an assignment.
+  record build {
+    assignment: assignment,
+    /// Why the previous attempt's verdict did not pass: empty on a first
+    /// build. A run repairs one verdict that did not pass: the repair's
+    /// tree is a fresh one at the base holding what the failed build
+    /// wrote, and these are the failed and skipped checks of that verdict
+    /// and each record no check judged.
+    failures: list<failure>,
+  }
+
   /// What the engine asks a target adapter to do in the lent tree.
   variant task {
     /// Scaffold the layout's initial files the tree lacks; a held file
@@ -325,8 +353,8 @@ interface target {
     /// turn expected.
     init,
     /// Implement the assignment in the tree: code and tests, never
-    /// `spec/`.
-    build(assignment),
+    /// `spec/`, repairing the failures a repair is given.
+    build(build),
     /// Run the checks the assignment needs over a clean copy of the
     /// candidate commit the engine made of the build, without changing
     /// it, and answer one result per check.

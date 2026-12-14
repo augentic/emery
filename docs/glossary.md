@@ -107,7 +107,7 @@ Sandboxed WebAssembly (Wasm) components compiled against the `emery:adapter` WIT
 - **Source adapter:** Implements the `source-adapter` world (`metadata` + `extract`). It reads files from your project directory (read-only) or an inline `--description` string and emits an `Evidence` document of typed claims (`requirement`, `criterion`, `retire`, `decision`, `contract`, `type`, `call`, `excerpt`). Prose sources may include ADRs (Architecture Decision Records), Markdown runbooks, or short intent notes.
 - **Target adapter:** Implements the `target-adapter` world (`metadata` + `run`). It declares worker sandbox grants, and executes three task kinds against a Git working tree:
   - `init`: Scaffolds missing project layout files deterministically without calling the language model, before a new target's first build.
-  - `build(assignment)`: Implements an [assignment](#assignment) in the tree, never under `spec/`.
+  - `build`: Implements an [assignment](#assignment) in the tree, never under `spec/`. A repair after a failed [verdict](#verdict) runs in a fresh tree at the base holding what the failed build wrote, and is handed the verdict's failures. A run builds at most twice.
   - `verify(assignment)`: Runs the checks the assignment needs over a clean copy of the candidate commit Emery made of the build and the proposed pair, without changing it, and returns a [verdict](#verdict).
 
 Adapters are loaded from `~/.emery/adapters/` under a strict W^X (Write XOR Execute) boundary: the project directory is writable by the engine and build workers, while the adapter store is read-only and unreachable by guests. See [Adapters](reference/adapters.md).

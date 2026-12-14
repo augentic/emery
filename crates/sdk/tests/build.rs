@@ -8,7 +8,9 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use emery_sdk::target::{Assignment, Grant, Guarded, Marker, Report, Scaffold, metadata};
+use emery_sdk::target::{
+    Assignment, Check, Failure, Grant, Guarded, Marker, Report, Scaffold, Status, metadata,
+};
 use omnia_sdk::ErrorKind;
 use omnia_test::host::{Lent, Scratch, ScriptedModel, scratch};
 use omnia_test::{Seen, SeenFormat, SeenWorker};
@@ -153,6 +155,7 @@ async fn request_shape() {
         "nothing scaffolded puts no section between the pair and the rules: {user}"
     );
     assert!(!user.contains("## Kept records"), "a build after the first keeps nothing: {user}");
+    assert!(!user.contains("## Failed verification"), "a first build repairs nothing: {user}");
     assert!(
         user.contains(
             "Write through this call's two tools alone: `write_files` writes one or more files \
@@ -190,6 +193,47 @@ async fn request_shape() {
     assert!(
         user.ends_with(
             "The report is never taken as a verdict: a separate verification judges the tree."
+        ),
+        "{user}"
+    );
+    model.assert_exhausted();
+}
+
+// A repair's brief lists why the previous candidate's verdict did not pass,
+// as the engine reads each failure, after the proposed pair and before the
+// report rules.
+#[tokio::test]
+async fn repair_brief() {
+    let project = scratch();
+    seed(project.path(), ["src/orders.rs", "Cargo.toml"]);
+    let model = ScriptedModel::answering([VALID]);
+    let failures = [
+        Failure::Check(Check {
+            name: "lists orders".to_owned(),
+            obligation: "REQ-002".to_owned(),
+            scenario: Some(1),
+            command: "cargo test".to_owned(),
+            status: Status::Failed,
+            output: "expected 2 orders, got 0".to_owned(),
+        }),
+        Failure::Unjudged {
+            obligation: "REQ-001".to_owned(),
+            scenario: Some(1),
+        },
+    ];
+    let scenario = BuildScenario::new(assignment()).with_failures(failures);
+
+    build(&project, &scenario, model.clone()).await.report();
+
+    let user = &model.seen()[0].messages[0];
+    assert!(
+        user.contains(
+            "It holds no decision.\n\n## Failed verification\n\nThe previous build of this \
+             assignment was committed and verified, and its verdict did not pass. The tree holds \
+             what that build wrote, on the same base. Repair it so each of these passes, and \
+             keep what already works:\n\n- `REQ-002` scenario 1: `lists orders` failed: \
+             expected 2 orders, got 0\n- `REQ-001` scenario 1 has no check\n\nImplement every \
+             operation above"
         ),
         "{user}"
     );

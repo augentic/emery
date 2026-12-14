@@ -5,7 +5,7 @@ use std::fmt::{self, Display, Formatter};
 use serde::{Deserialize, Serialize};
 
 use crate::Trigger;
-use crate::target::{Report, Verdict};
+use crate::target::{Failure, Report, Verdict};
 
 /// What the engine asks a target adapter to do in the lent tree.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,7 +17,17 @@ pub enum Task {
     /// expected.
     Init,
     /// Implement the assignment in the tree: code and tests, never `spec/`.
-    Build(Assignment),
+    ///
+    /// A first build gets no `failures`. A run repairs one verdict that did
+    /// not pass: the repair's tree is a fresh one at the base holding what
+    /// the failed build wrote, and `failures` holds why that verdict did not
+    /// pass ([`Verdict::failures`]).
+    Build {
+        /// The assignment to build.
+        assignment: Assignment,
+        /// Why the previous attempt's verdict did not pass; empty on a first build.
+        failures: Vec<Failure>,
+    },
     /// Run the checks the assignment needs over a clean copy of the candidate
     /// commit the engine made of the build, without changing it, and answer
     /// one result per check.
@@ -28,7 +38,12 @@ impl Display for Task {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Init => f.write_str("init"),
-            Self::Build(assignment) => write!(f, "the build of proposal `{}`", assignment.proposal),
+            Self::Build { assignment, failures } if failures.is_empty() => {
+                write!(f, "the build of proposal `{}`", assignment.proposal)
+            }
+            Self::Build { assignment, .. } => {
+                write!(f, "the repair of proposal `{}`", assignment.proposal)
+            }
             Self::Verify(assignment) => {
                 write!(f, "the verification of proposal `{}`", assignment.proposal)
             }
@@ -60,7 +75,7 @@ impl Outcome {
         matches!(
             (self, task),
             (Self::Initialised, Task::Init)
-                | (Self::Built(_), Task::Build(_))
+                | (Self::Built(_), Task::Build { .. })
                 | (Self::Verified(_), Task::Verify(_))
         )
     }

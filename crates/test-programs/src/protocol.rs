@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use emery_adapter::source::{Claim, SourceInput};
-use emery_adapter::target::{Assignment, Report, Verdict};
+use emery_adapter::target::{Assignment, Failure, Report, Verdict};
 use emery_sdk::survey::code::Runs;
 use emery_sdk::survey::{Inventory, Survey};
 use emery_sdk::target::{Grant, Scaffold};
@@ -436,6 +436,9 @@ pub struct BuildScenario {
     /// Omits `build.md` from embedded prose.
     #[serde(default)]
     pub omit_build_prompt: bool,
+    /// The previous attempt's failures, set on a repair.
+    #[serde(default)]
+    pub failures: Vec<Failure>,
 }
 
 impl BuildScenario {
@@ -449,7 +452,15 @@ impl BuildScenario {
             scaffold: None,
             check: BuildCheck::None,
             omit_build_prompt: false,
+            failures: Vec::new(),
         }
+    }
+
+    /// Hands the build the previous attempt's `failures`, as a repair.
+    #[must_use]
+    pub fn with_failures(mut self, failures: impl Into<Vec<Failure>>) -> Self {
+        self.failures = failures.into();
+        self
     }
 
     /// Attaches worker `grants` to the scenario.

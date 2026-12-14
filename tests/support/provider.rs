@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use emery_adapter::source::{Backing, Claim, ClaimKind, Evidence, SourceInput};
-use emery_adapter::target::{Assignment, Report, Verdict};
+use emery_adapter::target::{Assignment, Failure, Report, Verdict};
 use emery_engine::vcs::{REVISION, SPECIFICATION};
 use futures::FutureExt as _;
 use futures::executor::block_on;
@@ -132,6 +132,9 @@ impl SourceScript {
     }
 }
 
+// What one build was handed: the failures, and each file its tree held.
+pub type Handed = (Vec<Failure>, Vec<String>);
+
 #[derive(Clone, Debug, Default)]
 pub struct TargetScript {
     // The build's answer; `None` reports every obligation covered.
@@ -140,10 +143,11 @@ pub struct TargetScript {
     pub writes: BTreeMap<String, String>,
     // Files a verification writes whole beneath the tree it judges, by path.
     pub verify_writes: BTreeMap<String, String>,
-    pub failures: Arc<Mutex<VecDeque<Error>>>,
+    pub failures: Arc<Mutex<VecDeque<Option<Error>>>>,
     pub verdicts: Arc<Mutex<VecDeque<Result<Verdict, Error>>>>,
     pub inits: Arc<Mutex<Vec<String>>>,
     pub calls: Arc<Mutex<Vec<(String, Assignment, String)>>>,
+    pub handed: Arc<Mutex<Vec<Handed>>>,
     pub verifies: Arc<Mutex<Vec<(Assignment, String)>>>,
 }
 
@@ -157,6 +161,12 @@ impl TargetScript {
         self.calls.lock().expect("calls").clone()
     }
 
+    // Each build dispatched: the failures it was handed, and each file its
+    // tree held when it was dispatched.
+    pub fn handed(&self) -> Vec<Handed> {
+        self.handed.lock().expect("handed").clone()
+    }
+
     // Each verification dispatched: the assignment and the tree.
     pub fn verifies(&self) -> Vec<(Assignment, String)> {
         self.verifies.lock().expect("verifies").clone()
@@ -167,7 +177,13 @@ impl TargetScript {
     }
 
     pub fn fails(&self, error: Error) {
-        self.failures.lock().expect("failures").push_back(error);
+        self.failures.lock().expect("failures").push_back(Some(error));
+    }
+
+    // Lets the next build attempt report, so a failure queued after it
+    // fails a later attempt.
+    pub fn reports(&self) {
+        self.failures.lock().expect("failures").push_back(None);
     }
 }
 
@@ -415,7 +431,7 @@ impl Provider {
                 .lock()
                 .expect("failures")
                 .iter()
-                .map(ScriptError::from)
+                .map(|failure| failure.as_ref().map(ScriptError::from))
                 .collect(),
             verdicts: self
                 .target
@@ -475,8 +491,11 @@ impl Provider {
                     id,
                     workspace,
                     assignment,
+                    failures,
+                    held,
                 } => {
                     self.target.calls.lock().expect("calls").push((id, *assignment, workspace));
+                    self.target.handed.lock().expect("handed").push((failures, held));
                 }
                 ScriptCall::TargetVerify {
                     workspace,

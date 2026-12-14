@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use emery_adapter::source::{Backing, Claim, ClaimKind, Evidence, SourceInput};
-use emery_adapter::target::{Assignment, Check, Outcome, Report, Status, Task, Verdict};
+use emery_adapter::target::{Assignment, Check, Failure, Outcome, Report, Status, Task, Verdict};
 use omnia_sdk::{Error, ErrorKind};
 use serde::{Deserialize, Serialize};
 
@@ -149,9 +149,10 @@ pub struct TargetScriptState {
     /// The build's outcome; `None` reports every obligation covered.
     #[serde(default)]
     pub report: Option<ReportScript>,
-    /// Failures queued for the build, one consumed per attempt before its report.
+    /// Failures queued for the build, one consumed per attempt before its
+    /// report; `None` lets that attempt report.
     #[serde(default)]
-    pub failures: Vec<ScriptError>,
+    pub failures: Vec<Option<ScriptError>>,
     /// Verify outcomes, one consumed per attempt; past the end, a verdict
     /// passing every check the assignment needs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -251,6 +252,12 @@ pub enum ScriptCall {
         workspace: String,
         /// The assignment the engine put.
         assignment: Box<Assignment>,
+        /// The previous attempt's failures the engine handed a repair.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failures: Vec<Failure>,
+        /// Each file the tree held when the build was dispatched, sorted, `.git` aside.
+        #[serde(default)]
+        held: Vec<String>,
     },
     /// A target `run` dispatch for verification.
     TargetVerify {
@@ -302,8 +309,8 @@ impl TargetScriptState {
     pub fn run_at(&self, task: &Task, attempt: usize) -> Result<Outcome, Error> {
         match task {
             Task::Init => Ok(Outcome::Initialised),
-            Task::Build(assignment) => {
-                if let Some(err) = self.failures.get(attempt) {
+            Task::Build { assignment, .. } => {
+                if let Some(Some(err)) = self.failures.get(attempt) {
                     return Err(err.clone().into());
                 }
                 let outcome = self.report.clone().unwrap_or_else(|| {

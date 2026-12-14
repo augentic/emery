@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use emery_adapter::{make_dirs, standing, write_whole};
+use emery_adapter::{NoFollow, Standing, make_dirs, standing, write_whole};
 use omnia_sdk::{Error, server_error};
 
 /// One entry of a directory a build lists.
@@ -64,11 +64,18 @@ pub(crate) fn read_optional(at: &str, path: &str) -> Result<Option<Vec<u8>>, Err
     Ok(read_entry(at, path)?.map(|(_, bytes)| bytes))
 }
 
-// What a commit would carry at `path` beneath `at`: whether a file or a link
-// stands there, and its bytes, a link's being the target it names; `None`
-// where nothing does. Anything else standing there is refused, as `read`
+// What a commit carries at one path: a file's bytes, or the target a link
+// names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Blob {
+    File(Vec<u8>),
+    Link(PathBuf),
+}
+
+// What a commit would carry at `path` beneath `at`; `None` where nothing
+// stands. Anything but a file or a link standing there is refused, as `read`
 // refuses it.
-pub(crate) fn read_entry(at: &str, path: &str) -> Result<Option<(EntryKind, Vec<u8>)>, Error> {
+pub(crate) fn blob(at: &str, path: &str) -> Result<Option<Blob>, Error> {
     let full = Path::new(at).join(path);
     let failure = |error| server_error!("reading `{path}` under `{at}`: {error}");
     let kind = match fs::symlink_metadata(&full) {
@@ -76,8 +83,33 @@ pub(crate) fn read_entry(at: &str, path: &str) -> Result<Option<(EntryKind, Vec<
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(failure(error)),
     };
-    let entry = if kind.is_symlink() { EntryKind::Link } else { EntryKind::File };
-    carried(&full, kind).map(|bytes| Some((entry, bytes))).map_err(failure)
+    let blob = if kind.is_symlink() {
+        fs::read_link(&full).map(Blob::Link)
+    } else if kind.is_file() {
+        fs::read(&full).map(Blob::File)
+    } else {
+        Err(io::Error::other("neither a file nor a symbolic link stands there"))
+    };
+    blob.map(Some).map_err(failure)
+}
+
+// What a commit would carry at `path` beneath `at`, as `blob` reads it:
+// whether a file or a link stands there, and its bytes, a link's being the
+// target it names.
+pub(crate) fn read_entry(at: &str, path: &str) -> Result<Option<(EntryKind, Vec<u8>)>, Error> {
+    Ok(blob(at, path)?.map(|blob| match blob {
+        Blob::File(bytes) => (EntryKind::File, bytes),
+        Blob::Link(target) => (EntryKind::Link, target.into_os_string().into_encoded_bytes()),
+    }))
+}
+
+// Makes `path` beneath `at` carry `blob`, or nothing for `None`, following
+// no link on the way. A link standing at the path is replaced, never
+// followed. A file truncated in place keeps its mode. A removal also removes
+// each directory it leaves empty, so a file can take the place of one.
+pub(crate) fn replace(at: &str, path: &str, blob: Option<&Blob>) -> Result<(), Error> {
+    replaced(Path::new(at), path, blob)
+        .map_err(|error| server_error!("replacing `{path}` under `{at}`: {error}"))
 }
 
 /// Lists what the directory at `path` beneath `at` holds.
@@ -137,6 +169,52 @@ pub(crate) fn remove_tree(at: &str) -> Result<(), Error> {
         }
     }
     fs::remove_dir_all(at).map_err(failure)
+}
+
+fn replaced(root: &Path, path: &str, blob: Option<&Blob>) -> io::Result<()> {
+    let full = root.join(path);
+    let found = match standing(root, path) {
+        Ok(found) => found,
+        Err(NoFollow::Symlink) => {
+            fs::remove_file(&full)?;
+            Standing::Absent
+        }
+        Err(refusal) => return Err(io::Error::other(refusal)),
+    };
+    match blob {
+        Some(Blob::File(bytes)) => write_whole(root, path, found, bytes),
+        Some(Blob::Link(target)) => {
+            if found == Standing::File {
+                fs::remove_file(&full)?;
+            }
+            if let Some((dirs, _)) = path.rsplit_once('/') {
+                make_dirs(root, dirs)?;
+            }
+            symlink(target, &full)
+        }
+        None => {
+            if found == Standing::File {
+                fs::remove_file(&full)?;
+            }
+            let mut dir = full.parent();
+            while let Some(at) = dir.filter(|at| *at != root) {
+                if fs::remove_dir(at).is_err() {
+                    break;
+                }
+                dir = at.parent();
+            }
+            Ok(())
+        }
+    }
+}
+
+#[expect(
+    deprecated,
+    reason = "`soft_link` is the one stable way to make a link on `wasm32-wasip3`, where \
+              `std::os::wasi::fs::symlink_path` is unstable"
+)]
+fn symlink(target: &Path, link: &Path) -> io::Result<()> {
+    fs::soft_link(target, link)
 }
 
 fn written(root: &Path, path: &str, bytes: &[u8]) -> io::Result<()> {

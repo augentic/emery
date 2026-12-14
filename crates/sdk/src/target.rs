@@ -6,7 +6,8 @@
 //!
 //! - [`Task::Init`] scaffolds the layout's initial files without a model turn.
 //! - [`Task::Build`] runs [`build`] to implement one [`Assignment`] and return
-//!   a validated [`Report`].
+//!   a validated [`Report`]. A repair build also carries the [`Failure`]s of
+//!   the verdict before it.
 //! - [`Task::Verify`] runs [`verify`] to check a clean copy of the candidate
 //!   commit the engine made of the build, without changing it, and return a
 //!   validated [`Verdict`].
@@ -95,8 +96,8 @@ use std::path::Path;
 #[doc(inline)]
 pub use emery_adapter::target::export;
 pub use emery_adapter::target::{
-    Action, Assignment, Check, Decision, Item, Operation, Outcome, Report, Requirement, Scenario,
-    Status, TargetMetadata, Verdict,
+    Action, Assignment, Check, Decision, Failure, Item, Operation, Outcome, Report, Requirement,
+    Scenario, Status, TargetMetadata, Verdict,
 };
 use emery_prose::Doc;
 use omnia_sdk::model::{Question, WorkerGrant};
@@ -109,8 +110,9 @@ use crate::{BUILD, VERIFY, prompt, reference, unique};
 /// Host dispatch to a loaded target adapter through [`emery_adapter::target`].
 ///
 /// [`Task`](capability::Task) is the task the engine passes to
-/// [`run`](capability::run), `init`, `build(assignment)`, or
-/// `verify(assignment)`, each answered by the [`Outcome`] of its kind.
+/// [`run`](capability::run), `init`, `build` of an assignment and the
+/// previous attempt's failures, or `verify(assignment)`, each answered by
+/// the [`Outcome`] of its kind.
 pub mod capability {
     pub use emery_adapter::target::{Task, metadata, run};
 }
@@ -325,6 +327,11 @@ pub struct BuildContext {
     /// the context with `None`; an adapter that scaffolds a skeleton sets it
     /// through [`with_scaffold`](Self::with_scaffold).
     pub scaffold: Option<Scaffold>,
+    /// Why the previous attempt's verdict did not pass, empty on a first build.
+    ///
+    /// On a repair the workspace holds what the failed build wrote, and
+    /// [`build`] lists these in its brief.
+    pub failures: Vec<Failure>,
 }
 
 impl BuildContext {
@@ -339,7 +346,15 @@ impl BuildContext {
             workspace: workspace.into(),
             grants: Vec::new(),
             scaffold: None,
+            failures: Vec::new(),
         }
+    }
+
+    /// Returns the context with [`failures`](Self::failures) set.
+    #[must_use]
+    pub fn with_failures(mut self, failures: impl Into<Vec<Failure>>) -> Self {
+        self.failures = failures.into();
+        self
     }
 
     /// Returns the context with [`grants`](Self::grants) set.
@@ -569,8 +584,9 @@ pub fn metadata() -> TargetMetadata {
 ///
 /// `docs` must contain `build.md`, which becomes the system prompt. The brief
 /// carries the assignment's operations, each with the record as the base
-/// held it, the records to keep, the proposed pair as reference, and any
-/// [`Scaffold`] set on `ctx`. The workspace is lent with the [`Grant::union`]
+/// held it, the records to keep, the proposed pair as reference, any
+/// [`Scaffold`] set on `ctx`, and on a repair each of `ctx`'s
+/// [`failures`](BuildContext::failures). The workspace is lent with the [`Grant::union`]
 /// of `ctx`'s [`grants`](BuildContext::grants).
 ///
 /// The turn serves `docs` through `list_docs` and `read_doc`, and modifies the
@@ -635,12 +651,14 @@ pub async fn build(
         adapter_id: &ctx.adapter_id,
         assignment,
         scaffold: ctx.scaffold.as_ref(),
+        failures: &ctx.failures,
     };
 
     tracing::info!(
         proposal = %assignment.proposal,
         operations = assignment.operations.len(),
         keep = assignment.keep.len(),
+        failures = ctx.failures.len(),
         scaffold = ctx.scaffold.is_some(),
         scaffolded = scaffolded.len(),
         "building"
@@ -779,10 +797,12 @@ pub async fn call<A: TargetAdapter>(
             |outcome| matches!(outcome, Outcome::Initialised),
             Task::Init(InitContext::new(id, workspace)),
         ),
-        emery_adapter::target::Task::Build(assignment) => (
+        emery_adapter::target::Task::Build { assignment, failures } => (
             |outcome| matches!(outcome, Outcome::Built(_)),
             Task::Build(
-                BuildContext::new(id, workspace, assignment).with_grants(A::metadata().grants),
+                BuildContext::new(id, workspace, assignment)
+                    .with_grants(A::metadata().grants)
+                    .with_failures(failures),
             ),
         ),
         emery_adapter::target::Task::Verify(assignment) => (
@@ -845,6 +865,7 @@ struct Brief<'a> {
     adapter_id: &'a str,
     assignment: &'a Assignment,
     scaffold: Option<&'a Scaffold>,
+    failures: &'a [Failure],
 }
 
 impl Display for Brief<'_> {
@@ -864,6 +885,20 @@ impl Display for Brief<'_> {
             base = assignment::base(assignment),
         )?;
         write!(f, "{}\n\n", assignment::work(assignment))?;
+
+        // on a repair, why the previous candidate's verdict did not pass
+        if !self.failures.is_empty() {
+            f.write_str(
+                "## Failed verification\n\nThe previous build of this assignment was committed \
+                 and verified, and its verdict did not pass. The tree holds what that build \
+                 wrote, on the same base. Repair it so each of these passes, and keep what \
+                 already works:\n\n",
+            )?;
+            for failure in self.failures {
+                writeln!(f, "- {}", failure.describe(assignment))?;
+            }
+            f.write_str("\n")?;
+        }
 
         // what the adapter scaffolded before the turn, where it scaffolded
         // anything, and what it quotes for the turn

@@ -6,13 +6,16 @@
 //! Between the two, the engine writes the proposed pair beside what the
 //! build left and commits both as the candidate, without moving a target branch.
 //! The verification runs in a clean working copy of that commit, and the
-//! engine derives the verdict from its check results. A passing candidate
-//! becomes the result only while the proposal's branch precondition holds.
+//! engine derives the verdict from its check results. A verdict that does
+//! not pass is repaired once: a second build in a fresh tree at the base,
+//! holding what the first wrote and handed its failures, then a second
+//! candidate and verification. A passing candidate becomes the result only
+//! while the proposal's branch precondition holds.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use emery_adapter::target::{
-    self as target_adapter, Assignment, Check, Outcome, Report, Task, Verdict,
+    self as target_adapter, Assignment, Check, Failure, Outcome, Report, Task, Verdict,
 };
 use emery_adapter::{BadPath, SPECIFICATION, beneath};
 use omnia_sdk::vcs::{Change, ChangeKind};
@@ -21,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::adapter::{self, AdapterRef, Loaded};
-use crate::files::{self, EntryKind};
+use crate::files::{self, Blob, EntryKind};
 use crate::pair::{Changes, Companion, Pair, Summary, bound};
 use crate::store::{Eligible, Standing};
 use crate::vcs::{BuildRepo, WorkingCopy};
@@ -57,15 +60,25 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 /// ignored file is no part of what a commit carries. The verdict passes
 /// only when no check failed or was skipped and every record the assignment
 /// needs judged has a check
-/// ([`Verdict::unmet`](emery_adapter::target::Verdict::unmet)). A failed
-/// verdict ends the run: a later run builds a fresh candidate from the base.
+/// ([`Verdict::unmet`](emery_adapter::target::Verdict::unmet)).
+///
+/// A verdict that does not pass is repaired once. The failed candidate's
+/// copy goes, and a second build runs in a fresh tree at the base holding
+/// every path the first build changed, as the candidate carried it, and is
+/// handed the verdict's
+/// [`failures`](emery_adapter::target::Verdict::failures). What the repair
+/// left is held to the same gates and committed as a second candidate, a
+/// child of the base, and verified as the first was. A new target is not
+/// initialised again. Only a verdict that does not pass is repaired.
 ///
 /// A build or a verification that fails upstream or runs out of the
-/// backend's time is put once more: a build from the base, a verification
-/// from the same candidate. A pass publishes that commit to the result branch
-/// only while it stands as it did when drafted. The checkout never moves.
-/// Building a proposal already published reports its result without loading
-/// an adapter. A post-commit error names the candidate and its repository.
+/// backend's time is put once more within its attempt: a build from the
+/// base, a verification from the same candidate. A pass publishes that
+/// commit to the result branch only while it stands as it did when drafted.
+/// The checkout never moves. Building a proposal already published reports
+/// its result without loading an adapter. A post-commit error names the
+/// candidate and its repository, and an error in the repair names the
+/// candidate it repairs.
 ///
 /// # Errors
 ///
@@ -104,9 +117,9 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///     holding [`STAGED_LEAK`]; or when such a path carries one; each
 ///     listed with what it carries;
 ///   - with code `verify-failed`, when the copy lacks the exact proposed pair,
-///     the verification changed the tree it
-///     judged, naming each path, or its verdict does not pass, naming each
-///     check that failed or was skipped and each record no check judged;
+///     the verification changed the tree it judged, naming each path, or the
+///     repair's verdict does not pass either, naming each check of it that
+///     failed or was skipped and each record no check judged;
 ///   - the initialisation, when the adapter refuses the tree;
 ///   - a build or a verification the adapter refuses.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when the adapter answers a task with
@@ -190,7 +203,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     );
 
     // the build, the candidate it leaves, then the verification of a clean
-    // copy of that commit
+    // copy of that commit, repaired once where its verdict does not pass
     let run = Run {
         adapter: &adapter,
         target: &input.name,
@@ -200,14 +213,13 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         pair: &proposal.pair,
         documents: &proposal.documents,
     };
-    let Built {
-        tree,
-        scaffolded,
-        report,
-    } = run.build().await?;
-    let (written, commit) = run.commit(&tree, &scaffolded).await.map_err(|e| left(&tree, e))?;
-    let verdict = run.publish(tree, &commit, &current.branch, proposal.binding.result()).await?;
+    let passed = run.attempts().await?;
+    let (commit, repaired) = (passed.commit, passed.repaired.as_deref());
+    run.publish(passed.copy, &commit, &current.branch, proposal.binding.result())
+        .await
+        .map_err(|error| naming(error, &repo.path(), Some(commit.as_str()), repaired))?;
 
+    let report = passed.report;
     let uncovered = report.uncovered(&assignment).into_iter().map(str::to_owned).collect();
     Ok(BuildOutput {
         proposal: proposal.id,
@@ -219,12 +231,12 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         outcome: BuildOutcome::Published(Publication {
             changes: summary,
             keep: assignment.keep,
-            initialised: scaffolded.paths(),
+            initialised: passed.scaffolded.paths(),
             covered: report.covered,
             uncovered,
-            written,
+            written: passed.written,
             candidate: commit,
-            checks: verdict.checks,
+            checks: passed.verdict.checks,
         }),
     })
 }
@@ -342,6 +354,27 @@ struct Run<'a> {
     documents: &'a [(Companion, Vec<u8>); 2],
 }
 
+// What the attempt that passed left: its build's report and scaffold, the
+// paths it changed, its candidate, the copy that verified it and the
+// verdict, and the failed candidate it repaired, if any.
+struct Passed {
+    report: Report,
+    scaffolded: Snapshot,
+    written: Vec<String>,
+    commit: String,
+    copy: WorkingCopy,
+    verdict: Verdict,
+    repaired: Option<String>,
+}
+
+// The one repair a run makes: the failed candidate, what it carried over
+// the base, and why its verdict did not pass.
+struct Repair {
+    candidate: String,
+    carried: Carried,
+    failures: Vec<Failure>,
+}
+
 // What a build left: its tree, a working copy no other run claims, what
 // the initialisation scaffolded there, and the adapter's report.
 struct Built {
@@ -351,15 +384,88 @@ struct Built {
 }
 
 impl Run<'_> {
+    // Builds, commits and verifies the proposal, and once more after a
+    // verdict that does not pass, starting from what the failed candidate
+    // carried. An error after the first candidate names it.
+    async fn attempts(&self) -> Result<Passed, Error> {
+        let at = self.repo.path();
+        let mut repair: Option<Repair> = None;
+        loop {
+            let repaired = repair.as_ref().map(|repair| repair.candidate.as_str());
+            let named = |error, candidate: Option<&str>| naming(error, &at, candidate, repaired);
+            let Built {
+                tree,
+                scaffolded,
+                report,
+            } = self.build(repair.as_ref()).await.map_err(|error| named(error, None))?;
+            let (pending, written, commit) = self
+                .commit(&tree, &scaffolded, repair.is_some())
+                .await
+                .map_err(|error| named(left(&tree, error), None))?;
+            let (copy, verdict) = self
+                .judge(tree, &commit)
+                .await
+                .map_err(|error| named(error, Some(commit.as_str())))?;
+            let failures = verdict.failures(self.assignment);
+            if failures.is_empty() {
+                tracing::info!(candidate = %commit, checks = verdict.checks.len(), "verified");
+                return Ok(Passed {
+                    report,
+                    scaffolded,
+                    written,
+                    commit,
+                    copy,
+                    verdict,
+                    repaired: repaired.map(str::to_owned),
+                });
+            }
+            let unmet: Vec<String> = failures
+                .iter()
+                .map(|failure| format!("- {}", failure.describe(self.assignment)))
+                .collect();
+            if repair.is_some() {
+                let refusal = Error::bad_request(
+                    "verify-failed",
+                    format!(
+                        "the verification of proposal `{}` did not pass:\n{}",
+                        self.assignment.proposal,
+                        unmet.join("\n")
+                    ),
+                );
+                return Err(named(left(&copy, refusal), Some(commit.as_str())));
+            }
+            tracing::warn!(
+                candidate = %commit,
+                unmet = %unmet.join("; "),
+                "the verdict did not pass; building once more from the base"
+            );
+
+            // what the failed candidate carried, read from its verification
+            // copy before the copy goes
+            let carried = Carried::take(copy.path(), &pending, scaffolded)
+                .map_err(|error| named(left(&copy, error), Some(commit.as_str())))?;
+            remove_copy(copy).await.map_err(|error| named(error, Some(commit.as_str())))?;
+            repair = Some(Repair {
+                candidate: commit,
+                carried,
+                failures,
+            });
+        }
+    }
+
     // A build that fails upstream or runs out of time is put again in a
     // fresh tree, since the first may have written part of it; the first is
-    // removed. Any other failure leaves the tree, named.
-    async fn build(&self) -> Result<Built, Error> {
-        let task = Task::Build(self.assignment.clone());
+    // removed, and a repair's fresh tree is given what it carries again. Any
+    // other failure leaves the tree, named.
+    async fn build(&self, repair: Option<&Repair>) -> Result<Built, Error> {
+        let task = Task::Build {
+            assignment: self.assignment.clone(),
+            failures: repair.map_or_default(|repair| repair.failures.clone()),
+        };
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let (tree, scaffolded) = self.cut().await?;
+            let (tree, scaffolded) = self.cut(repair.map(|repair| &repair.carried)).await?;
             match target_adapter::run(self.adapter, tree.path(), &task).await {
                 Ok(outcome) => {
                     return match self.built(&tree, &task, outcome).await {
@@ -406,36 +512,37 @@ impl Run<'_> {
     }
 
     // The candidate stands in the target's repository, so the build's tree
-    // goes before a clean copy of the commit is cut for the verification.
-    async fn publish(
-        &self, tree: WorkingCopy, commit: &str, branch: &str, expected: Option<&str>,
-    ) -> Result<Verdict, Error> {
+    // goes before a clean copy of the commit is cut for the verification:
+    // the copy, and its verdict, passing or not.
+    async fn judge(
+        &self, tree: WorkingCopy, commit: &str,
+    ) -> Result<(WorkingCopy, Verdict), Error> {
         tracing::info!(candidate = %commit, "committed");
-        let repo = self.repo.path();
-        let publication = async {
-            remove_copy(tree).await?;
-            let (copy, verdict) = self.verify(&repo, commit).await?;
-            copy.publish(branch, commit, expected).await.map_err(|error| left(&copy, error))?;
-            remove_copy(copy).await.map_err(|error| {
-                crate::describe(&error, |description| {
-                    format!("published `{commit}` to `{branch}`, but cleanup failed: {description}")
-                })
-            })?;
-            Ok(verdict)
-        };
-        publication.await.map_err(|error| {
+        remove_copy(tree).await?;
+        self.verify(&self.repo.path(), commit).await
+    }
+
+    // Publishes the candidate the verification in `copy` passed, then
+    // removes the copy.
+    async fn publish(
+        &self, copy: WorkingCopy, commit: &str, branch: &str, expected: Option<&str>,
+    ) -> Result<(), Error> {
+        copy.publish(branch, commit, expected).await.map_err(|error| left(&copy, error))?;
+        remove_copy(copy).await.map_err(|error| {
             crate::describe(&error, |description| {
-                format!("{description}\n\ncandidate `{commit}` in repository `{repo}`")
+                format!("published `{commit}` to `{branch}`, but cleanup failed: {description}")
             })
         })
     }
 
     // What the build left, held to the seal gates, then committed beside the
     // proposed pair, which the secret gate holds too since source text
-    // reaches it: the paths the build changed, and the commit.
+    // reaches it: what the build left pending, the paths it changed, and the
+    // commit. A repair's commit says it is the second attempt, so it never
+    // shares an id with the candidate it repairs.
     async fn commit(
-        &self, tree: &WorkingCopy, scaffolded: &Snapshot,
-    ) -> Result<(Vec<String>, String), Error> {
+        &self, tree: &WorkingCopy, scaffolded: &Snapshot, repairing: bool,
+    ) -> Result<(Vec<Change>, Vec<String>, String), Error> {
         let at = tree.path();
         let pending = tree.pending().await?;
         gated(at, "the build", &pending)?;
@@ -458,11 +565,12 @@ impl Run<'_> {
             return Err(secrets::refusal("the proposal", &leaks));
         }
         let proposal = &self.assignment.proposal;
-        let message = format!("Build proposal {proposal}\n\nEmery-Proposal: {proposal}");
+        let trailer = if repairing { "\nEmery-Attempt: 2" } else { "" };
+        let message = format!("Build proposal {proposal}\n\nEmery-Proposal: {proposal}{trailer}");
         let commit = vcs::commit(at, &message).await?.ok_or_else(|| {
             server_error!("the candidate of proposal `{proposal}` sealed nothing")
         })?;
-        Ok((written, commit))
+        Ok((pending, written, commit))
     }
 
     async fn verified(&self, at: &str, task: &Task, outcome: Outcome) -> Result<Verdict, Error> {
@@ -496,17 +604,6 @@ impl Run<'_> {
                 ),
             ));
         }
-        let unmet = verdict.unmet(self.assignment);
-        if !unmet.is_empty() {
-            return Err(Error::bad_request(
-                "verify-failed",
-                format!(
-                    "the verification of proposal `{proposal}` did not pass:\n{}",
-                    unmet.join("\n")
-                ),
-            ));
-        }
-        tracing::info!(checks = verdict.checks.len(), "verified");
         Ok(verdict)
     }
 
@@ -573,14 +670,17 @@ impl Run<'_> {
     }
 
     // A tree claimed for the build: a working copy at the base, which the
-    // adapter initialises first for a new target.
-    async fn cut(&self) -> Result<(WorkingCopy, Snapshot), Error> {
+    // adapter initialises first for a new target. A repair's tree is given
+    // what the failed candidate carried instead, its scaffold among it.
+    async fn cut(&self, carried: Option<&Carried>) -> Result<(WorkingCopy, Snapshot), Error> {
         let base = &self.assignment.base;
         let tree = WorkingCopy::claim(&self.repo.path(), self.target, base).await?;
-        if !self.initialise {
-            return Ok((tree, Snapshot::default()));
-        }
-        match self.initialised(&tree).await {
+        let scaffolded = match carried {
+            Some(carried) => carried.replay(tree.path()).map(|()| carried.scaffolded.clone()),
+            None if self.initialise => self.initialised(&tree).await,
+            None => return Ok((tree, Snapshot::default())),
+        };
+        match scaffolded {
             Ok(scaffolded) => Ok((tree, scaffolded)),
             Err(error) => Err(left(&tree, error)),
         }
@@ -631,8 +731,57 @@ impl Run<'_> {
     }
 }
 
+// What a failed candidate carried over its base, which its repair starts
+// from: what the initialisation scaffolded, and each path the build left
+// pending with what the candidate carries there, `None` for a deletion.
+struct Carried {
+    scaffolded: Snapshot,
+    paths: Vec<(String, Option<Blob>)>,
+}
+
+impl Carried {
+    // Read from the failed candidate's verification copy, the paths its build
+    // left `pending`. The build's own tree is no source: the repository's
+    // attributes can make a checkout differ from what the build wrote. The
+    // copy holds a checkout of the candidate at every such path, since a
+    // verification that changed one had its verdict refused.
+    fn take(at: &str, pending: &[Change], scaffolded: Snapshot) -> Result<Self, Error> {
+        let mut paths = Vec::with_capacity(pending.len());
+        for change in pending {
+            let blob = if change.kind == ChangeKind::Deleted {
+                None
+            } else {
+                let blob = files::blob(at, &change.path)?;
+                Some(blob.ok_or_else(|| {
+                    server_error!("the candidate copy at `{at}` holds nothing at `{}`", change.path)
+                })?)
+            };
+            paths.push((change.path.clone(), blob));
+        }
+        Ok(Self { scaffolded, paths })
+    }
+
+    // Deletions go first, so a file can take a path a directory held.
+    fn replay(&self, at: &str) -> Result<(), Error> {
+        for (path, _) in self.paths.iter().filter(|(_, blob)| blob.is_none()) {
+            files::replace(at, path, None)?;
+        }
+        for (path, blob) in &self.paths {
+            if blob.is_some() {
+                files::replace(at, path, blob.as_ref())?;
+            }
+        }
+        tracing::info!(
+            tree = at,
+            replayed = self.paths.len(),
+            "replayed what the failed build left"
+        );
+        Ok(())
+    }
+}
+
 // What a tree held at each path pending at one moment, by path.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Snapshot(BTreeMap<String, Held>);
 
 // How one pending path stood: how it differs from the head, and what stood
@@ -757,6 +906,22 @@ fn gated(at: &str, wrote: &str, pending: &[Change]) -> Result<(), Error> {
         return Err(secrets::refusal(wrote, &leaks));
     }
     Ok(())
+}
+
+// `error`, naming the candidate it came after in repository `repo`, and the
+// failed candidate the run was repairing; as it was where it names neither.
+fn naming(error: Error, repo: &str, candidate: Option<&str>, repaired: Option<&str>) -> Error {
+    let named = match (candidate, repaired) {
+        (Some(candidate), None) => format!("candidate `{candidate}` in repository `{repo}`"),
+        (Some(candidate), Some(repaired)) => format!(
+            "candidate `{candidate}` in repository `{repo}`, which repaired candidate `{repaired}`"
+        ),
+        (None, Some(repaired)) => {
+            format!("the repair of candidate `{repaired}` in repository `{repo}`")
+        }
+        (None, None) => return error,
+    };
+    crate::describe(&error, |description| format!("{description}\n\n{named}"))
 }
 
 // `error`, naming the tree it leaves for inspection.
