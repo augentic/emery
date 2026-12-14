@@ -14,10 +14,9 @@
 //!   feedback, keeping the id of every item that survives, including
 //!   across a new proposal of the target.
 //! - [`load`] reads a saved revision back without another model turn.
-//! - [`destination`] resolves the GitHub issue repository and project a
-//!   lineage names and answers whether the operator confirmed them, and
-//!   [`authorize`] stores that confirmation. Only an [`Authorized`]
-//!   destination writes to GitHub, rechecking it before each write.
+//! - [`Destination::resolve`] resolves the GitHub issue repository and
+//!   project a lineage names. Only the [`ResolvedDestination`] it returns
+//!   writes to GitHub, rechecking it before each write.
 //! - [`publish`] creates an issue for each new item of a saved revision and
 //!   puts it on the destination's project, and updates the title and body
 //!   of each surviving issue that still stands as Emery last applied it,
@@ -50,9 +49,7 @@ use self::breakdown::Breakdown;
 #[cfg(test)]
 pub(crate) use self::breakdown::BreakdownBrief;
 pub use self::breakdown::Coverage;
-pub use self::destination::{
-    Authorized, Challenge, DESTINATION_KEY, Destination, Reason, Standing, authorize, destination,
-};
+pub use self::destination::{Destination, ResolvedDestination};
 pub use self::projection::{LINEAGE_MOVED, PROJECTION_KEY};
 use self::publish::Publisher;
 pub use self::publish::{Progress, Publication, Published};
@@ -345,7 +342,7 @@ pub async fn refine(
     Ok(Refined::Saved(Box::new(head.install(breakdown).await?.into())))
 }
 
-/// Publishes the breakdown revision `revision` of `target`'s roadmap lineage to the authorized `destination`, creating new issues and updating surviving ones.
+/// Publishes the breakdown revision `revision` of `target`'s roadmap lineage to `destination`, creating new issues and updating surviving ones.
 ///
 /// The lineage is the one `destination` names. Each item that stands as
 /// work has one issue in the destination's repository, put on its project.
@@ -397,14 +394,13 @@ pub async fn refine(
 ///
 /// # Errors
 ///
-/// - Returns every error class [`pin`] and [`destination`] raise, those
-///   [`Pin::recheck`] raises when the proposal was cleared, replaced, or its
-///   target moved, and those [`Authorized::create_issue`] raises.
+/// - Returns every error class [`pin`] and [`Destination::resolve`] raise,
+///   those [`Pin::recheck`] raises when the proposal was cleared, replaced,
+///   or its target moved, and those [`ResolvedDestination::create_issue`]
+///   raises.
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`]:
 ///   - with code `proposal-stale`, when `revision` was drafted for another
 ///     proposal or target standing than the one staged;
-///   - with code `destination-unconfirmed`, when the destination stands
-///     unconfirmed;
 ///   - when the lineage is not kebab-case or `revision` is not a revision
 ///     id.
 /// - Returns [`omnia_sdk::ErrorKind::NotFound`] when no breakdown is saved
@@ -439,8 +435,8 @@ pub async fn publish(
     let stored = head.require(revision)?.clone();
     stored.drafted_for(&pinned)?;
 
-    let authorized = self::destination(&name, destination).await?.authorized()?;
-    Publisher::open(pinned, stored, authorized).await?.run().await
+    let resolved = destination.resolve(&name).await?;
+    Publisher::open(pinned, stored, resolved).await?.run().await
 }
 
 /// Reports which issues published for `target`'s roadmap `lineage` the breakdown revision `revision` affects, and why.
@@ -533,8 +529,6 @@ pub struct Request {
     pub destination: Destination,
     /// The operator's feedback to refine the lineage's saved breakdown with.
     pub feedback: Option<String>,
-    /// The operator's confirmation of the destination, as [`Challenge::confirmation`] gives it.
-    pub destination_confirmation: Option<String>,
     /// The operator's confirmations of carries across replacement candidates, as [`Finding::Replacement`] gives them.
     pub carries: Vec<String>,
 }
@@ -544,10 +538,10 @@ pub struct Request {
 /// One call, in order:
 ///
 /// 1. The proposal staged for the target is pinned as [`pin`] pins it.
-/// 2. The destination must be the one the lineage published to, if it
-///    published, and stand authorized, or be authorized by the request's
-///    `destination_confirmation`, as [`authorize`] does. Until then nothing
-///    else happens: no model turn, no storage write, and no GitHub write.
+/// 2. The destination is resolved, as [`Destination::resolve`] does, and
+///    must be the one the lineage published to, if it published. Until then
+///    nothing else happens: no model turn, no storage write, and no GitHub
+///    write.
 /// 3. The breakdown is chosen:
 ///    - with no breakdown saved for the lineage, one is drafted, as
 ///      [`draft`] does;
@@ -559,19 +553,15 @@ pub struct Request {
 /// 5. The revision is traced, as [`trace`] does, and published, as
 ///    [`publish`] does.
 ///
-/// Confirming the destination authorizes where Emery writes and who can
-/// see it, never the breakdown's content. Nothing here builds, approves a
-/// specification, or moves a branch. One writer per target is assumed: a
-/// concurrent `review` or `specify` of the same target is not made safe.
+/// Nothing here builds, approves a specification, or moves a branch. One
+/// writer per target is assumed: a concurrent `review` or `specify` of the
+/// same target is not made safe.
 ///
 /// # Errors
 ///
-/// - Returns every error class [`pin`], [`destination`], [`authorize`],
+/// - Returns every error class [`pin`], [`Destination::resolve`],
 ///   [`draft`], [`refine`], [`confirm`], [`trace`], and [`publish`] raise.
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`]:
-///   - with code `destination-unconfirmed`, when the destination stands
-///     unconfirmed and the request gives no confirmation, naming the
-///     confirmation that would authorize it as it stands now;
 ///   - with code `proposal-stale`, when the request gives no feedback and
 ///     the saved breakdown was drafted for another proposal or target
 ///     standing than the one staged, carrying [`STALE_BREAKDOWN`];
@@ -579,13 +569,12 @@ pub struct Request {
 ///     [`NOTHING_TO_REFINE`].
 /// - Returns [`omnia_sdk::ErrorKind::Conflict`] carrying [`LINEAGE_MOVED`]
 ///   when the lineage published to another project or issue repository
-///   than the destination names, before anything is authorized.
+///   than the destination names, before any model turn or write.
 pub async fn review(request: Request) -> Result<Reviewed, Error> {
     let Request {
         target,
         destination,
         feedback,
-        destination_confirmation,
         carries,
     } = request;
     let lineage = destination.lineage.as_str();
@@ -596,12 +585,7 @@ pub async fn review(request: Request) -> Result<Reviewed, Error> {
 
     // the destination, kept where the lineage published, before any model
     // turn or write
-    let standing = self::destination(&name, &destination).await?;
-    standing.require_kept().await?;
-    match &destination_confirmation {
-        Some(confirmation) => authorize(&name, &destination, confirmation).await?,
-        None => standing.authorized()?,
-    };
+    destination.resolve(&name).await?.require_kept().await?;
 
     // the breakdown: drafted, refined, or resumed as saved
     let head = Head::read(&name, lineage).await?;

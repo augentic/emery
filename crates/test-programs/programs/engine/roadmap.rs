@@ -2,7 +2,7 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use emery_engine::roadmap::{self, Authorized, Destination, Pin};
+use emery_engine::roadmap::{self, Destination, Pin};
 use emery_engine::vcs::TargetRef;
 use omnia_sdk::Error;
 use omnia_sdk::command::Response;
@@ -13,12 +13,11 @@ omnia_sdk::command::export!(run);
 
 // One operation: pin the proposal staged for `target`, recheck `pin`,
 // draft and save a breakdown under `lineage`, refine its `revision` from
-// `feedback`, or load a saved `revision`; or, for a `destination`, answer
-// its standing, authorize it with a `confirmation`, create an issue
-// through it, add issue `issue` to its project, or publish the saved
-// `revision` of its lineage to it; or trace the saved `revision` against
-// what its lineage published, or confirm a carry across a replacement with
-// a `confirmation`.
+// `feedback`, or load a saved `revision`; or, for a `destination`, resolve
+// it, create an issue through it, add issue `issue` to its project, or
+// publish the saved `revision` of its lineage to it; or trace the saved
+// `revision` against what its lineage published, or confirm a carry across
+// a replacement with a `confirmation`.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "op")]
 enum Scenario {
@@ -28,7 +27,6 @@ enum Scenario {
     Refine { target: TargetRef, lineage: String, revision: String, feedback: String },
     Load { target: String, lineage: String, revision: String },
     Destination { target: String, destination: Destination },
-    Authorize { target: String, destination: Destination, confirmation: String },
     Create { target: String, destination: Destination, title: String, body: String },
     Add { target: String, destination: Destination, issue: String },
     Publish { target: TargetRef, revision: String, destination: Destination },
@@ -86,28 +84,21 @@ async fn run() -> Response {
             revision,
         } => roadmap::load(&target, &lineage, &revision).await.map(|saved| json_line(&saved)),
         Scenario::Destination { target, destination } => {
-            roadmap::destination(&target, &destination).await.map(|standing| json_line(&standing))
+            destination.resolve(&target).await.map(|resolved| json_line(&resolved))
         }
-        Scenario::Authorize {
-            target,
-            destination,
-            confirmation,
-        } => roadmap::authorize(&target, &destination, &confirmation)
-            .await
-            .map(|authorized| json_line(&authorized)),
         Scenario::Create {
             target,
             destination,
             title,
             body,
-        } => async { authorized(&target, &destination).await?.create_issue(&title, &body).await }
+        } => async { destination.resolve(&target).await?.create_issue(&title, &body).await }
             .await
             .map(|issue| json_line(&issue)),
         Scenario::Add {
             target,
             destination,
             issue,
-        } => async { authorized(&target, &destination).await?.ensure_membership(&issue).await }
+        } => async { destination.resolve(&target).await?.ensure_membership(&issue).await }
             .await
             .map(|item| json_line(&Added { item })),
         Scenario::Publish {
@@ -135,10 +126,6 @@ async fn run() -> Response {
         Ok(line) => Response::success(line),
         Err(error) => Response::failure(json_line(&Refusal::from(&error)), error.exit_code()),
     }
-}
-
-async fn authorized(target: &str, destination: &Destination) -> Result<Authorized, Error> {
-    roadmap::destination(target, destination).await?.authorized()
 }
 
 fn json_line(value: &impl Serialize) -> String {

@@ -107,6 +107,9 @@ impl Render for Review {
         )?;
         writeln!(w, "  board {}", published.project())?;
         writeln!(w, "  issues in {}", published.repository())?;
+        if published.public_issues() {
+            writeln!(w, "  the issues are public: anyone can read them")?;
+        }
         for item in published.items() {
             writeln!(w, "  {item}")?;
         }

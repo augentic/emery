@@ -11,11 +11,10 @@ This guide shows how to publish the work a staged proposal implies as GitHub iss
 ## Contents
 
 - [Before you start](#before-you-start)
-- [1. Name the destination](#1-name-the-destination)
-- [2. Confirm the destination](#2-confirm-the-destination)
-- [3. Refine the breakdown](#3-refine-the-breakdown)
-- [4. Resume a run that stopped](#4-resume-a-run-that-stopped)
-- [5. After a new proposal](#5-after-a-new-proposal)
+- [1. Name the destination and publish](#1-name-the-destination-and-publish)
+- [2. Refine the breakdown](#2-refine-the-breakdown)
+- [3. Resume a run that stopped](#3-resume-a-run-that-stopped)
+- [4. After a new proposal](#4-after-a-new-proposal)
 - [Settle what Emery will not do for you](#settle-what-emery-will-not-do-for-you)
 - [Prove the review on a disposable board](#prove-the-review-on-a-disposable-board)
 - [See also](#see-also)
@@ -30,7 +29,7 @@ This guide shows how to publish the work a staged proposal implies as GitHub iss
 
 ---
 
-## 1. Name the destination
+## 1. Name the destination and publish
 
 Add a `[roadmap]` table beside the project's `[target]` in `emery.toml`:
 
@@ -49,31 +48,17 @@ lineage = "orders"               # names this breakdown; keep it stable
 
 Every key is required. Emery never infers them from a remote or a target's name. See [the `[roadmap]` table](../reference/config.md#the-roadmap-table).
 
----
-
-## 2. Confirm the destination
+Then publish:
 
 ```bash
 emery roadmap
 ```
 
-The first call is refused with `destination-unconfirmed` and writes nothing. Its message names the repository and the board, the visibility of each, whether the issues are public, and a confirmation:
-
-```text
-error[destination-unconfirmed]: the GitHub destination of target `orders-service`, lineage `orders`, is not authorized: no confirmation is saved for it. Confirm repository `acme/orders-roadmap` (private) and project `acme` #7 (private) before Emery writes to them, with confirmation `5b0c…`
-```
-
-If that is where Emery may write, pass the confirmation:
-
-```bash
-emery roadmap --confirm-destination 5b0c…
-```
-
-Emery drafts a breakdown, creates one issue per work item, puts each on the board, and prints the board, each issue's link, and any change of the proposal no item covers. There is no preview to approve first: the issues are the review surface.
+The first call publishes: Emery asks for no confirmation of the destination, so check the `[roadmap]` table before you run it. Emery drafts a breakdown, creates one issue per work item, puts each on the board, and prints the board, each issue's link, and any change of the proposal no item covers. There is no preview to approve first: the issues are the review surface. When the repository is public, the output says so after the repository: `the issues are public: anyone can read them`.
 
 ---
 
-## 3. Refine the breakdown
+## 2. Refine the breakdown
 
 Look at the issues on the board, then say what to change:
 
@@ -81,7 +66,7 @@ Look at the issues on the board, then say what to change:
 emery roadmap --feedback "Combine the export issues; keep the permission rule a condition of the combined item."
 ```
 
-Emery revises the breakdown and updates the issues of the items that survive in place, at the same URLs. It does not ask to confirm the destination again. An item that no longer stands alone is flagged and its issue left as it is, listed under `affected issues:` for you to reconcile.
+Emery revises the breakdown and updates the issues of the items that survive in place, at the same URLs. An item that no longer stands alone is flagged and its issue left as it is, listed under `affected issues:` for you to reconcile.
 
 If the feedback would change what a requirement or decision obliges, Emery asks a question instead and publishes nothing. Take that change through `emery specify`, then refine again.
 
@@ -89,7 +74,7 @@ Stop refining when the board looks right. There is no review-complete step, and 
 
 ---
 
-## 4. Resume a run that stopped
+## 3. Resume a run that stopped
 
 A call that stops partway, for example on a GitHub outage, fails with an envelope naming how far each item got:
 
@@ -101,7 +86,7 @@ Run the command again with no flags. It publishes the saved breakdown with no mo
 
 ---
 
-## 5. After a new proposal
+## 4. After a new proposal
 
 Once `emery specify` stages a new proposal, the saved breakdown was drafted for the earlier one, and a bare `emery roadmap` is refused with `proposal-stale`. Carry it over with feedback:
 
@@ -133,7 +118,7 @@ To check `emery roadmap` against GitHub itself, run the live order-export journe
 You need:
 
 - The Rust toolchain with the `wasm32-wasip3` target, and Git on `PATH`.
-- A private issue repository and a Projects v2 board in one organization, made for this check. The journey refuses a public repository, and never writes to the `augentic` organization's projects 2 and 3 or its `emery` and `omnia` repositories.
+- A private issue repository and a Projects v2 board in one organization, made for this check. The journey reads the repository's visibility before its first write and refuses a public one, and never writes to the `augentic` organization's projects 2 and 3 or its `emery` and `omnia` repositories.
 - A token that can write the repository's issues and the board's items, such as a classic token with the `repo` and `project` scopes. Put it in a file outside the Emery checkout.
 
 Set every variable, then run the journey:
@@ -150,7 +135,7 @@ Set every variable, then run the journey:
 cargo test --locked --test roadmap_journey -- --ignored --nocapture
 ```
 
-The journey stages the order-export proposal, then confirms the destination, publishes two issues, combines them, archives the CSV issue's card, refines again, repeats with no writes, and retitles the surviving issue to see Emery stop with `issue-conflict`. It prints each step's issue links and the GitHub writes Emery sent, and fails at the first unmet expectation. The model's answers are scripted, so the run needs no model credentials.
+The journey stages the order-export proposal, checks the repository is private, then publishes two issues, combines them, archives the CSV issue's card, refines again, repeats with no writes, and retitles the surviving issue to see Emery stop with `issue-conflict`. It prints each step's issue links and the GitHub writes Emery sent, and fails at the first unmet expectation. The model's answers are scripted, so the run needs no model credentials.
 
 Cleanup is yours. Each run leaves two open issues, one with an archived card. Close or delete them and remove their cards when you are done. Each run publishes under a new lineage, so issues an earlier run left never affect the next.
 

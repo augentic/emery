@@ -87,7 +87,6 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `spec-rewritten` | `1` | `build` | What the build or the initialisation wrote touches root-level `spec/`. |
 | `spec-not-generated` | `2` | `show` | The target's repository is absent or has no commit, as before `emery specify` first runs for a new target. The message names a proposal staged for it. |
 | `nothing-staged` | `2` | `show amendment`, `build`, `roadmap` | No proposal is staged for the target. Where a run of `specify` claimed the target last, the message names it: one that has not finished or stopped early, or one whose sources change nothing. |
-| `destination-unconfirmed` | `1` | `roadmap` | The GitHub destination of the target's lineage is not confirmed, changed since it was (its repository, board, or either one's visibility), or `--confirm-destination` named another confirmation. The message names both, whether the issues are public, and the confirmation of the destination as it stands now. Nothing else ran. |
 | `issue-conflict` | `5` | `roadmap` | An issue Emery would update no longer stands as it last applied it (title, body, repository, or card), or an issue is carried across a replacement candidate the operator has not confirmed; the message names each issue and, for a candidate, its confirmation. Nothing was written to GitHub. |
 | `publish-uncertain` | `5` | `roadmap` | An issue whose create may have landed is carried by no issue, by several, or cannot be searched for, or its card on the board is archived. The message names how far each item got. |
 | `projection-missing` | `5` | `roadmap` | This workspace holds no publishing state for the lineage, yet issues of the repository carry its markers, or more match than one search reads. Nothing was written. |
@@ -339,6 +338,7 @@ A published breakdown (`"outcome": "published"`):
     "revision": "3f9a0c51…",
     "project": "https://github.com/orgs/acme/projects/7",
     "repository": "acme/orders-roadmap",
+    "public-issues": false,
     "items": [
       {
         "id": "ITEM-002",
@@ -364,6 +364,7 @@ A published breakdown (`"outcome": "published"`):
 | `published.revision` | `string` | `published` | The breakdown revision published. |
 | `published.project` | `string` | `published` | The board's URL. |
 | `published.repository` | `string` | `published` | The issue repository, `owner/name`. |
+| `published.public-issues` | `boolean` | `published` | `true` when the issue repository is public, so anyone can read the issues, whatever the board's visibility. |
 | `published.items` | `object[]` | `published` | One per item that stands as work, in the breakdown's order: `id`, `title`, `progress` (`published`, `pending-create`, `pending-membership`, `pending-update`, or `unattempted`), and `issue` (`id`, `url`) and `project-item` where known. |
 | `published.flagged` | `string[]` | `published` | The flagged items, whose issues are left as they are. |
 | `published.uncovered` | `{ operation, id }[]` | `published` | Changes of the proposal no item names. |

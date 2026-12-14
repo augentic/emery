@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::breakdown::RecordStamp;
-use super::destination::Authorized;
+use super::destination::ResolvedDestination;
 use crate::github::Issue;
 use crate::revision::ItemId;
 
@@ -244,7 +244,7 @@ pub async fn require_destination(
 }
 
 impl Journal {
-    // Opens the publishing state of `authorized`'s lineage to publish
+    // Opens the publishing state of `destination`'s lineage to publish
     // breakdown revision `revision`: the state stored, or a new one.
     //
     // # Errors
@@ -253,9 +253,9 @@ impl Journal {
     //   repository.
     // - A server error when storage fails, or the state is stored under
     //   another version, does not decode, or names another lineage.
-    pub async fn open(authorized: &Authorized, revision: &str) -> Result<Self, Error> {
-        let (target, lineage) = (authorized.target(), authorized.lineage());
-        let (project, repository) = (&authorized.project().id, &authorized.repository().id);
+    pub async fn open(destination: &ResolvedDestination, revision: &str) -> Result<Self, Error> {
+        let (target, lineage) = (destination.target(), destination.lineage());
+        let (project, repository) = (&destination.project().id, &destination.repository().id);
         let key = key(target, lineage);
         let Some((state, stored_at)) = State::read(&key, target, lineage).await? else {
             let state = State {

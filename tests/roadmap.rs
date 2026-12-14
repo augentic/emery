@@ -8,8 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use emery_engine::roadmap::{
-    CARRY_KEY, CONTAINER, DESTINATION_KEY, Destination, HEAD_KEY, LINEAGE_MOVED, PROJECTION_KEY,
-    Pin,
+    CARRY_KEY, CONTAINER, Destination, HEAD_KEY, LINEAGE_MOVED, PROJECTION_KEY, Pin,
 };
 use emery_engine::vcs::{PROJECT, REVISION, TargetRef};
 use omnia_sdk::bad_gateway;
@@ -63,7 +62,6 @@ enum Scenario {
     Refine { target: TargetRef, lineage: String, revision: String, feedback: String },
     Load { target: String, lineage: String, revision: String },
     Destination { target: String, destination: Destination },
-    Authorize { target: String, destination: Destination, confirmation: String },
     Create { target: String, destination: Destination, title: String, body: String },
     Add { target: String, destination: Destination, issue: String },
     Publish { target: TargetRef, revision: String, destination: Destination },
@@ -1063,11 +1061,7 @@ fn named() -> Destination {
     }
 }
 
-fn destination_key() -> String {
-    format!("{DESTINATION_KEY}.{TARGET}.{LINEAGE}")
-}
-
-fn standing_of() -> Scenario {
+fn destination_of() -> Scenario {
     Scenario::Destination {
         target: TARGET.to_owned(),
         destination: named(),
@@ -1091,14 +1085,6 @@ fn add_of() -> Scenario {
     }
 }
 
-fn authorize_of(confirmation: &str) -> Scenario {
-    Scenario::Authorize {
-        target: TARGET.to_owned(),
-        destination: named(),
-        confirmation: confirmation.to_owned(),
-    }
-}
-
 // Runs one destination operation over exactly `exchanges`, holding it to
 // write no storage, working copy, or `spec/`, and to send the operations
 // `sent` and no others.
@@ -1107,10 +1093,12 @@ async fn gated(
     sent: &[&str],
 ) -> Response {
     let before = provider.github.sent().len();
+    let stored = provider.storage.snapshot().await;
     provider.github.expect(exchanges);
     let resp = drive(provider, scenario).await;
     provider.github.assert_exhausted();
     assert_eq!(provider.github.sent()[before..], *sent, "the GitHub requests sent");
+    assert_eq!(provider.storage.snapshot().await, stored, "no storage write");
     assert!(provider.files.writes().is_empty(), "no `spec/` write");
     assert!(provider.files.worktree_writes().is_empty(), "no working-copy write");
     resp
@@ -1121,33 +1109,15 @@ fn ok_json(resp: &Response) -> Value {
     serde_json::from_slice(&resp.stdout).expect("one JSON answer")
 }
 
-// The lineage's standing for the destination as `resolved` describes it.
-async fn standing(provider: &Provider, resolved: &Resolved) -> Value {
-    let resp = gated(provider, standing_of(), [Exchange::resolve(resolved)], &["Resolve"]).await;
+// The destination as GitHub resolves it from `resolved`.
+async fn resolved_destination(provider: &Provider, resolved: &Resolved) -> Value {
+    let resp = gated(provider, destination_of(), [Exchange::resolve(resolved)], &["Resolve"]).await;
     ok_json(&resp)
 }
 
-// Confirms the destination as `resolved` describes it, holding the
-// authorization to write the lineage's destination key alone.
-async fn authorized(provider: &Provider, resolved: &Resolved) -> Value {
-    let challenge = standing(provider, resolved).await["challenge"].clone();
-    let confirmation = challenge["confirmation"].as_str().expect("a confirmation");
-
-    let before = provider.storage.snapshot().await;
-    provider.github.expect([Exchange::resolve(resolved)]);
-    let resp = run(provider, authorize_of(confirmation)).await;
-    provider.github.assert_exhausted();
-    let after = provider.storage.snapshot().await;
-    assert_eq!(changed(&before.state, &after.state), [destination_key()], "only the authorization");
-    assert_eq!(changed(&before.objects, &after.objects), Vec::<String>::new());
-    let authorized = ok_json(&resp);
-    assert_eq!(authorized["challenge"], challenge, "the challenge confirmed");
-    authorized
-}
-
 // A write through the destination, refused with `code` before any write
-// request: only the resolves of the standing check and of the gate's
-// recheck, as `resolves` lists them, are sent.
+// request: only the resolves of the destination and of the gate's recheck,
+// as `resolves` lists them, are sent.
 async fn write_refused(
     provider: &Provider, scenario: Scenario, resolves: &[Resolved], exit: u8, code: &str,
 ) -> Refusal {
@@ -1164,55 +1134,23 @@ fn private_repository() -> Resolved {
     }
 }
 
-// A private board over a public issue repository: the challenge shows
-// both visibilities and flags the public issues, and nothing is written.
+// The destination resolves with both visibilities and flags the issues of
+// a public repository behind a private board; each write rechecks it
+// before going through, and nothing is stored.
 #[tokio::test]
-async fn public_issues() {
-    let provider = Provider::idle();
-
-    let answer = standing(&provider, &Resolved::default()).await;
-
-    assert_eq!(answer["standing"], "unconfirmed");
-    assert_eq!(answer["reason"], json!({ "reason": "absent" }));
-    let challenge = &answer["challenge"];
-    assert_eq!(challenge["target"], TARGET);
-    assert_eq!(challenge["requested"]["lineage"], LINEAGE);
-    assert_eq!(challenge["repository"]["name"], REPOSITORY);
-    assert_eq!(challenge["repository"]["visibility"], "public");
-    assert_eq!(challenge["project"]["visibility"], "private");
-    assert_eq!(challenge["public-issues"], true);
-    assert_eq!(challenge["confirmation"].as_str().map(str::len), Some(64));
-
-    let private = standing(&provider, &private_repository()).await;
-    assert_eq!(private["challenge"]["public-issues"], false);
-    assert_ne!(private["challenge"]["confirmation"], challenge["confirmation"]);
-}
-
-// With no authorization saved, neither write is attempted.
-#[tokio::test]
-async fn unauthorized() {
-    let provider = Provider::idle();
-    let resolved = [Resolved::default()];
-
-    let refusal =
-        write_refused(&provider, create_of(TITLE, BODY), &resolved, 1, "destination-unconfirmed")
-            .await;
-    refusal.assert_mentions("no confirmation is saved");
-    refusal.assert_mentions("its issues are public");
-    write_refused(&provider, add_of(), &resolved, 1, "destination-unconfirmed").await;
-}
-
-// An authorized destination stays eligible with no renewed confirmation,
-// and each write rechecks it before going through.
-#[tokio::test]
-async fn authorized_destination() {
+async fn resolved_destinations() {
     let provider = Provider::idle();
     let resolved = Resolved::default();
-    let confirmed = authorized(&provider, &resolved).await;
 
-    let answer = standing(&provider, &resolved).await;
-    assert_eq!(answer["standing"], "authorized");
-    assert_eq!(answer["challenge"], confirmed["challenge"]);
+    let answer = resolved_destination(&provider, &resolved).await;
+    assert_eq!(answer["target"], TARGET);
+    assert_eq!(answer["requested"]["lineage"], LINEAGE);
+    assert_eq!(answer["repository"]["name"], REPOSITORY);
+    assert_eq!(answer["repository"]["visibility"], "public");
+    assert_eq!(answer["project"]["visibility"], "private");
+    assert_eq!(answer["public-issues"], true);
+    let private = resolved_destination(&provider, &private_repository()).await;
+    assert_eq!(private["public-issues"], false);
 
     let issue = gated(
         &provider,
@@ -1233,35 +1171,12 @@ async fn authorized_destination() {
     assert_eq!(ok_json(&added), json!({ "item": ITEM_ID }));
 }
 
-// A confirmation of the destination as it stood before is refused, and so
-// is one no challenge gave; nothing is stored.
-#[tokio::test]
-async fn stale_confirmation() {
-    let provider = Provider::idle();
-    let earlier = standing(&provider, &private_repository()).await;
-    let stale = earlier["challenge"]["confirmation"].as_str().expect("a confirmation").to_owned();
-
-    for confirmation in [stale.as_str(), UNSAVED] {
-        let resp = gated(
-            &provider,
-            authorize_of(confirmation),
-            [Exchange::resolve(&Resolved::default())],
-            &["Resolve"],
-        )
-        .await;
-        let refusal = parse_refusal(&resp, 1, "destination-unconfirmed");
-        refusal.assert_mentions("does not match the destination");
-    }
-    assert!(!provider.storage.snapshot().await.state.contains_key(&destination_key()));
-}
-
 // A destination whose visibility cannot be verified, from an answer that
 // lacks it or a read that fails, is refused before any write.
 #[tokio::test]
 async fn unverified_visibility() {
     let provider = Provider::idle();
     let resolved = Resolved::default();
-    authorized(&provider, &resolved).await;
 
     let mut unstated = Exchange::resolve(&resolved);
     unstated.response["data"]["repository"]
@@ -1283,78 +1198,37 @@ async fn unverified_visibility() {
     }
 }
 
-// A changed node id or visibility of either destination stands
-// unconfirmed, naming what changed, and no write is attempted.
+// A repository or project that resolves to another node between the
+// destination's resolve and a write's recheck stops the write, naming the
+// new node.
 #[tokio::test]
 async fn changed_destination() {
     let provider = Provider::idle();
-    authorized(&provider, &Resolved::default()).await;
-
-    // a public repository turned private no longer has public issues
     let cases = [
         (
-            vec!["repository.id"],
+            create_of(TITLE, BODY),
+            "R_2",
             Resolved {
                 repository_id: "R_2".to_owned(),
                 ..Resolved::default()
             },
         ),
         (
-            vec!["project.id"],
+            add_of(),
+            "PVT_2",
             Resolved {
                 project_id: "PVT_2".to_owned(),
                 ..Resolved::default()
             },
         ),
-        (vec!["public-issues", "repository.visibility"], private_repository()),
-        (
-            vec!["project.visibility"],
-            Resolved {
-                project_public: true,
-                ..Resolved::default()
-            },
-        ),
     ];
-    for (fields, changed) in cases {
-        let field = fields[fields.len() - 1];
-        let answer = standing(&provider, &changed).await;
-        assert_eq!(answer["standing"], "unconfirmed", "{field}");
-        assert_eq!(answer["reason"]["reason"], "changed", "{field}");
-        let mut reported: Vec<&str> = answer["reason"]["fields"]
-            .as_array()
-            .expect("the changed fields")
-            .iter()
-            .filter_map(Value::as_str)
-            .collect();
-        reported.sort_unstable();
-        assert_eq!(reported, fields);
-
-        let refusal = write_refused(
-            &provider,
-            create_of(TITLE, BODY),
-            std::slice::from_ref(&changed),
-            1,
-            "destination-unconfirmed",
-        )
-        .await;
-        refusal.assert_mentions(field);
-        write_refused(&provider, add_of(), &[changed], 1, "destination-unconfirmed").await;
+    for (scenario, node, moved) in cases {
+        let refusal =
+            write_refused(&provider, scenario, &[Resolved::default(), moved], 5, "conflict").await;
+        refusal.assert_mentions("changed during the run");
+        refusal.assert_mentions(&format!("to `{node}`"));
+        refusal.assert_mentions("nothing was sent");
     }
-
-    // a change between the standing check and the write stops the write
-    let moved = Resolved {
-        repository_id: "R_2".to_owned(),
-        ..Resolved::default()
-    };
-    let refusal = write_refused(
-        &provider,
-        create_of(TITLE, BODY),
-        &[Resolved::default(), moved],
-        1,
-        "destination-unconfirmed",
-    )
-    .await;
-    refusal.assert_mentions("repository.id");
 }
 
 // A credential in the outgoing title or body is refused before the write
@@ -1362,7 +1236,6 @@ async fn changed_destination() {
 #[tokio::test]
 async fn secret_in_issue() {
     let provider = Provider::idle();
-    authorized(&provider, &Resolved::default()).await;
     let token = format!("ghp_{}", "a1".repeat(18));
 
     for (field, scenario) in [
@@ -1494,19 +1367,27 @@ fn json_title() -> String {
 // Creating and adding an item's issue: each write behind its destination
 // recheck.
 fn creates(title: &str, body: &str, number: u32) -> [Exchange; 4] {
-    let resolved = Resolved::default();
+    creates_in(&Resolved::default(), title, body, number)
+}
+
+// As `creates`, where the destination resolves from `resolved`.
+fn creates_in(resolved: &Resolved, title: &str, body: &str, number: u32) -> [Exchange; 4] {
     [
-        Exchange::resolve(&resolved),
+        Exchange::resolve(resolved),
         Exchange::create_numbered(title, body, number),
-        Exchange::resolve(&resolved),
+        Exchange::resolve(resolved),
         Exchange::membership_numbered(number),
     ]
 }
 
-// The opening of a publication: the destination's standing, then, for a
+// The opening of a publication: the destination's resolve, then, for a
 // lineage with no state, the search for its markers.
 fn opening(first: bool) -> Vec<Exchange> {
-    let mut exchanges = vec![Exchange::resolve(&Resolved::default())];
+    opening_in(&Resolved::default(), first)
+}
+
+fn opening_in(resolved: &Resolved, first: bool) -> Vec<Exchange> {
+    let mut exchanges = vec![Exchange::resolve(resolved)];
     if first {
         exchanges.push(Exchange::find(&lineage_word(), &[], false));
     }
@@ -1516,18 +1397,20 @@ fn opening(first: bool) -> Vec<Exchange> {
 // A publication creating and adding both order-export issues, after
 // `opening(first)`.
 fn publishes_both(first: bool) -> Vec<Exchange> {
-    let mut exchanges = opening(first);
-    exchanges.extend(creates(&csv_title(), &csv_body(), CSV_ISSUE));
-    exchanges.extend(creates(&json_title(), &json_body(), JSON_ISSUE));
+    publishes_both_in(&Resolved::default(), first)
+}
+
+fn publishes_both_in(resolved: &Resolved, first: bool) -> Vec<Exchange> {
+    let mut exchanges = opening_in(resolved, first);
+    exchanges.extend(creates_in(resolved, &csv_title(), &csv_body(), CSV_ISSUE));
+    exchanges.extend(creates_in(resolved, &json_title(), &json_body(), JSON_ISSUE));
     exchanges
 }
 
-// A provider whose lineage head is the order-export breakdown, with the
-// destination authorized; returns the head's revision.
+// A provider whose lineage head is the order-export breakdown; returns the
+// head's revision.
 async fn publishable() -> (Provider, String) {
-    let (provider, revision) = drafted_answering(Vec::<String>::new()).await;
-    authorized(&provider, &Resolved::default()).await;
-    (provider, revision)
+    drafted_answering(Vec::<String>::new()).await
 }
 
 // Runs one publication over exactly `exchanges`, holding it to take no
@@ -1597,7 +1480,7 @@ fn creates_sent(provider: &Provider) -> usize {
 // A first publication searches the repository for the lineage's markers,
 // then creates each item's issue once and puts it on the project, saving
 // each step. Publishing the same revision again writes nothing and asks
-// GitHub only for the destination's standing.
+// GitHub only to resolve the destination.
 #[tokio::test]
 async fn publish_new() {
     let (provider, revision) = publishable().await;
@@ -1870,7 +1753,6 @@ async fn publish_superseded() {
 #[tokio::test]
 async fn publish_stale() {
     let (provider, first) = drafted_answering([breakdown_answer()]).await;
-    authorized(&provider, &Resolved::default()).await;
     let exchanges = publishes_both(true);
     ok_json(&publishing(&provider, &first, exchanges).await);
 
@@ -1890,7 +1772,6 @@ async fn publish_stale() {
 async fn publish_flagged() {
     let (provider, first) = drafted_answering([merge_answer()]).await;
     let revision = refined(&provider, &first, COMBINE).await.revision;
-    authorized(&provider, &Resolved::default()).await;
     let combined = combined_item("ITEM-002");
     let mut exchanges = opening(true);
     exchanges.extend(creates(title_of(&combined), &combined_body(&combined), JSON_ISSUE));
@@ -1920,7 +1801,6 @@ async fn published_both<T: Into<String>>(
     answers: impl IntoIterator<Item = T>,
 ) -> (Provider, String) {
     let (provider, revision) = Box::pin(drafted_answering(answers)).await;
-    authorized(&provider, &Resolved::default()).await;
     ok_json(&Box::pin(publishing(&provider, &revision, publishes_both(true))).await);
     (provider, revision)
 }
@@ -2099,7 +1979,6 @@ async fn update_conflict() {
 #[tokio::test]
 async fn publish_stranded() {
     let (provider, first) = drafted_answering([merge_answer()]).await;
-    authorized(&provider, &Resolved::default()).await;
     let mut lost = opening(true);
     lost.extend([
         Exchange::resolve(&Resolved::default()),
@@ -2350,7 +2229,6 @@ async fn published_audit<T: Into<String>>(
         holding_answering(std::iter::once(first).chain(answers.into_iter().map(Into::into)));
     stage(&provider.storage, TARGET, HEAD, None, &audited_spec(AUDITED), PROPOSED_DESIGN).await;
     let revision = drafted(&provider, project_target()).await.revision;
-    authorized(&provider, &Resolved::default()).await;
 
     let mut exchanges = opening(true);
     let csv = body(&traced_csv(), "ITEM-001", &["Withdraws `REQ-001`", "Preserves `REQ-003`"]);
@@ -2895,42 +2773,28 @@ fn reviewed(resp: &Response) -> Value {
     reviewed
 }
 
-// The operator's whole loop through the shipped command: the first call is
-// refused until the destination is confirmed, with no write, model turn,
-// or storage change; confirming drafts and publishes; feedback refines and
-// updates the same issue with no new confirmation; and a bare call resumes
-// with no model turn, writing nothing on a clean repeat.
+// The operator's whole loop through the shipped command: the first bare
+// call drafts and publishes, with no confirmation asked; feedback refines
+// and updates the same issue; and a bare call resumes with no model turn,
+// writing nothing on a clean repeat.
 #[tokio::test]
 async fn roadmap_review() {
     let provider = holding_answering([breakdown_answer(), merge_answer()]);
     stage_order_export(&provider).await;
     let resolved = Resolved::default();
 
-    // the destination challenge, before anything else
-    let before = provider.storage.snapshot().await;
-    let resp = roadmap(&provider, &[], [Exchange::resolve(&resolved)]).await;
-    let envelope = roadmap_refused(&resp, 1, "destination-unconfirmed");
-    assert_eq!(provider.storage.snapshot().await, before, "the challenge writes nothing");
-    assert!(provider.model.seen().is_empty(), "the challenge takes no model turn");
-    assert!(message(&envelope).contains("its issues are public"), "{envelope}");
-    assert!(
-        envelope["hint"].as_str().is_some_and(|hint| hint.contains("--confirm-destination")),
-        "{envelope}"
-    );
-    let digest = confirmation_after(message(&envelope), "with confirmation `").to_owned();
-
-    // confirmed: drafted and published
-    let mut exchanges = vec![Exchange::resolve(&resolved), Exchange::resolve(&resolved)];
+    // first call: drafted and published
+    let mut exchanges = vec![Exchange::resolve(&resolved)];
     exchanges.extend(publishes_both(true));
-    let first = reviewed(&roadmap(&provider, &["--confirm-destination", &digest], exchanges).await);
+    let first = reviewed(&roadmap(&provider, &[], exchanges).await);
     assert_eq!(first["breakdown"], "drafted");
     let published = &first["published"];
     assert_eq!(published["project"], "https://github.com/orgs/disposable/projects/1");
+    assert_eq!(published["public-issues"], true);
     assert_eq!(progress(published), ["ITEM-001 published", "ITEM-002 published"]);
     assert_eq!(published["items"][1]["issue"]["url"], issue_url(JSON_ISSUE));
-    assert!(provider.storage.state(&destination_key()).await.is_some(), "the confirmation stands");
 
-    // refined: the JSON issue keeps its URL, and nothing asks to confirm again
+    // refined: the JSON issue keeps its URL
     let combined = combined_item("ITEM-002");
     let (json, joined) =
         ((json_title(), json_body()), (title_of(&combined), combined_body(&combined)));
@@ -2962,6 +2826,36 @@ async fn roadmap_review() {
     assert_eq!(resumed["published"], refined["published"]);
     assert_eq!(provider.storage.snapshot().await, before, "a clean repeat writes nothing");
     assert_eq!((sent(&provider, "Create"), sent(&provider, "Update")), (2, 1));
+}
+
+// The first call publishes to a public repository behind a private board,
+// and says once, after the repository, that its issues are public; a
+// private repository's are not reported public.
+#[tokio::test]
+async fn public_destination() {
+    let provider = holding_answering([breakdown_answer()]);
+    stage_order_export(&provider).await;
+    let mut exchanges = vec![Exchange::resolve(&Resolved::default())];
+    exchanges.extend(publishes_both(true));
+
+    let resp = roadmap_as(&provider, "text", &[], exchanges).await;
+
+    assert_eq!(resp.exit, 0, "{}", String::from_utf8_lossy(&resp.stderr));
+    let text = String::from_utf8(resp.stdout).expect("utf-8 text");
+    assert!(
+        text.contains(
+            "  issues in disposable/sandbox\n  the issues are public: anyone can read them\n"
+        ),
+        "{text}"
+    );
+
+    let provider = holding_answering([breakdown_answer()]);
+    stage_order_export(&provider).await;
+    let private = private_repository();
+    let mut exchanges = vec![Exchange::resolve(&private)];
+    exchanges.extend(publishes_both_in(&private, true));
+    let first = reviewed(&roadmap(&provider, &[], exchanges).await);
+    assert_eq!(first["published"]["public-issues"], false);
 }
 
 // The text output names the board, each item's issue, the flagged item,
@@ -3148,7 +3042,7 @@ async fn roadmap_carry() {
 
 // A lineage that published is never moved to another destination: once its
 // repository resolves to another node, the call is refused before anything
-// is authorized, drafted, or written, pointing at a new lineage.
+// is drafted or written, pointing at a new lineage.
 #[tokio::test]
 async fn roadmap_moved() {
     let (provider, _) = published_both(Vec::<String>::new()).await;
@@ -3158,7 +3052,7 @@ async fn roadmap_moved() {
     };
     let before = provider.storage.snapshot().await;
 
-    for flags in [&["--feedback", COMBINE][..], &["--confirm-destination", UNSAVED][..]] {
+    for flags in [&["--feedback", COMBINE][..], &[][..]] {
         let resp = roadmap(&provider, flags, [Exchange::resolve(&moved)]).await;
 
         let envelope = roadmap_refused(&resp, 5, "conflict");
@@ -3186,7 +3080,6 @@ async fn roadmap_unconfigured() {
     assert!(message(&envelope).contains("`[roadmap]`"), "{envelope}");
     assert!(envelope["hint"].as_str().is_some_and(|hint| hint.contains("`[roadmap]`")));
 
-    authorized(&provider, &Resolved::default()).await;
     let resp =
         roadmap(&provider, &["--feedback", COMBINE], [Exchange::resolve(&Resolved::default())])
             .await;

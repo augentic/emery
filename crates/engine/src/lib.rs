@@ -7,8 +7,8 @@
 //! the proposal staged for a target through a target adapter, and verifies
 //! the tree the build leaves without changing it. [`roadmap`] pins a
 //! target's staged proposal for roadmap review, rechecks that pin, and
-//! drafts and saves a typed work breakdown of it, and holds its GitHub
-//! destination to the operator's confirmation.
+//! drafts and saves a typed work breakdown of it, and publishes it to the
+//! GitHub destination its lineage names.
 //!
 //! Command-line parsing and presentation are handled outside this crate.
 

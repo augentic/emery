@@ -263,6 +263,27 @@ impl Board {
         found.resource
     }
 
+    // The issue repository's visibility as GitHub names it, such as `PRIVATE`.
+    async fn visibility(&self) -> String {
+        #[derive(Deserialize)]
+        struct Found {
+            repository: Visibility,
+        }
+        #[derive(Deserialize)]
+        struct Visibility {
+            visibility: String,
+        }
+        let found: Found = self
+            .graphql(
+                "query($owner: String!, $name: String!) {
+                    repository(owner: $owner, name: $name) { visibility }
+                }",
+                json!({ "owner": self.destination.org, "name": self.destination.repo }),
+            )
+            .await;
+        found.repository.visibility
+    }
+
     async fn archive(&self, card: &Card) {
         let _: IgnoredAny = self
             .graphql(
@@ -400,29 +421,15 @@ impl Review {
         }
     }
 
-    // R1: the destination challenge writes nothing and names the repository as private.
-    // Returns the confirmation it asks for.
-    async fn challenge(&self) -> String {
-        let challenge = self.roadmap("R1 challenge", &[], &ScriptedModel::default(), 1).await;
-        let message = challenge.refused("destination-unconfirmed");
-        evidence("R1 challenge", &message);
-        assert_eq!(challenge.writes, Vec::<String>::new(), "the challenge writes nothing");
-        let private = format!("repository `{}` (private)", self.destination().repository());
-        assert!(message.contains(&private), "the journey writes only to a private repository");
-        let Some((confirmation, _)) =
-            message.split_once("with confirmation `").and_then(|(_, rest)| rest.split_once('`'))
-        else {
-            panic!("no confirmation in {message}");
-        };
-        confirmation.to_owned()
-    }
-
-    // R2: confirmed and drafted, with both issues on the board.
-    async fn publish(&self, confirmation: &str) -> Published {
-        let flags = ["--confirm-destination", confirmation];
-        let first = self.roadmap("R2 publish", &flags, &breakdown("draft.json"), 0).await;
+    // R2: the first call drafts and publishes, with both issues on the board. Emery publishes to
+    // a public repository too, so the journey checks the repository is private before it runs.
+    async fn publish(&self) -> Published {
+        let visibility = self.board.visibility().await;
+        assert_eq!(visibility, "PRIVATE", "the journey writes only to a private repository");
+        let first = self.roadmap("R2 publish", &[], &breakdown("draft.json"), 0).await;
         let published = first.published();
         assert_eq!(published["breakdown"], "drafted");
+        assert_eq!(published["published"]["public-issues"], false);
         assert_eq!(first.writes, ["Create", "Membership", "Create", "Membership"]);
         let issues = Published {
             csv: issue_of(&published, "ITEM-001"),
@@ -564,8 +571,7 @@ async fn order_export_review() {
     let review = Review::new(Destination::from_env()).await;
     let before = review.footprint().await;
 
-    let confirmation = review.challenge().await;
-    let issues = review.publish(&confirmation).await;
+    let issues = review.publish().await;
     review.combine(&issues).await;
     review.refine_archived(&issues).await;
     review.repeat(&issues).await;
