@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark light">
   <meta name="generator" content="archify 3.3.5">
   <meta name="archify-reader-contract" content="declared-wide-v1">
-  <title>Proposed Omnia build · RFC 0004 Diagram</title>
+  <title>Code around each model turn · RFC 0004 Diagram</title>
   <script>
     // Resolve the theme before first paint so light-preference users don't
     // see a dark flash. The toolbar script below re-applies with UI state.
@@ -3414,7 +3414,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       body { background: #ffffff !important; padding: 0; }
       .container { max-width: none; }
       .toolbar, .diagram-nav, .focus-chip, .archify-toast, .no-print { display: none !important; }
-      
+
       .diagram-container, .card { box-shadow: none; border-color: #e2e8f0; }
       .diagram-container { --archify-nav-reserve: 0px !important; }
       html[data-preset="signal-flow"] .diagram-container,
@@ -4839,24 +4839,24 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       .route-journey-controls button { min-height: 2.75rem; }
       .route-probe-status { padding: 0.05rem 0.48rem 0.38rem; }
       .route-probe-node { max-width: 7.5rem; }
-      
-      
-      
-      
-      
-      
-      
-      
-      
-      
-      
+
+
+
+
+
+
+
+
+
+
+
       html[data-embed="true"][data-share-playback="true"] .diagram-container {
         padding-top: 4.25rem;
       }
       html[data-embed="true"][data-share-moment="true"] .diagram-container {
         padding-top: 4.25rem;
       }
-      
+
       .cards {
         grid-template-columns: 1fr;
         margin-top: 1rem;
@@ -4899,7 +4899,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         text-overflow: ellipsis;
         white-space: nowrap;
       }
-      
+
       html[data-present="true"]:not([data-embed="true"]) .diagram-container { padding: 0.5rem 0.5rem 3.75rem; }
       html[data-present="true"]:not([data-embed="true"]) .diagram-container[data-wide-diagram="true"] > svg {
         width: 720px;
@@ -5999,7 +5999,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       .semantic-lens,
       .diagram-guide,
       .overview-map-live { animation: none !important; }
-      
+
       .intent-trace-flow {
         animation: none !important;
         stroke-dasharray: none;
@@ -6209,20 +6209,21 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
            data-preset-badge-blueprint="BLUEPRINT / REV 01"
            data-preset-badge-editorial="EDITORIAL / FIELD NOTE">
         <div class="pulse-dot"></div>
-        <h1>Proposed Omnia build · RFC 0004</h1>
+        <h1>Code around each model turn · RFC 0004</h1>
       </div>
+      <p class="subtitle">Steps tagged proposed, and the purple dashed lines through Recorded examples, are not built.</p>
     </div>
 
-    <script id="archify-explanations-data" type="application/json">{"acp":"The editor hosts the session. Emery presents the amendment and the engine's results without another model turn. The build needs no editor.","worker":"The adapter supplies relevant SDK signatures and examples. If bounded repairs fail, an engineer takes over; the worker does not acquire broader tools.","checks":"Test through the service boundary with expectations the builder cannot rewrite. A missing, skipped or failed required check is not a pass."}</script>
+    <script id="archify-explanations-data" type="application/json">{"caller":"An engineer runs emery in a terminal, or a thin skill in Delta, Claude Code, Cursor or Codex runs the same commands and relays the result. Emery has no editor server and no chat loop.","unresolved":"A conflict at the top rank, or a scenario no source evidences, stops the run with proposal-unresolved for the client or engineer to settle.","survey":"The adapter's code parses the source and reads its manifest, bootstrap and every registration. The model names the surfaces among them; code derives each stem, trigger and reach.","extract":"One model turn per seam: the files its surfaces reach, the stems it may emit and the lines its claims may cite.","gate":"Cited lines must stand in the seam's files, stems and technology names are checked, and bound data is held to its digest. Claims are then matched to records by ID under authority rank.","proposal":"spec.json and design.json staged whole for one target, bound to the base commit and result branch the run read.","examples":"Proposed in #544: a requirement carries recorded examples, a request or a delivered message with what must come back. The build's model cannot write them.","pin":"A build already refuses a proposal whose base moved. Proposed in #522: the build also names the proposal it was approved for.","skeleton":"emery:omnia lays a crate per stem, handlers, route and topic registrations and one test per scenario, each file guarded with its markers, before the model turn.","fill":"The model fills marked blocks in guarded files. It also writes each test's assertion today, which is why its own tests are no receipt.","unmet":"A failed verdict ends the run. A rerun builds from the base, never on top of the failed candidate.","verify":"The engine decides the verdict from each check on a clean copy of the candidate commit. Today a model runs the toolchain and reports on tests the build wrote. Proposed in #541: the adapter replays the recorded examples with no model turn.","result":"A passing verdict advances the local branch emery/\u003ctarget\u003e to the candidate and nothing else. Emery never pushes."}</script>
 
 
     <script id="archify-i18n-data" type="application/json">{"locale":"en","messages":{"viewer.kind.frontend":"Frontend","viewer.kind.backend":"Backend","viewer.kind.database":"Database","viewer.kind.cloud":"Cloud","viewer.kind.security":"Security","viewer.kind.messagebus":"Message bus","viewer.kind.external":"External","viewer.kind.neutral":"Neutral","viewer.kind.node":"Node","viewer.kind.start":"Start","viewer.kind.active":"Active","viewer.kind.waiting":"Waiting","viewer.kind.decision":"Decision","viewer.kind.success":"Success","viewer.kind.failure":"Failure","viewer.toolbar.actions":"Diagram actions","viewer.diagnosis.button":"Code Analysis","viewer.diagnosis.title":"Architecture Diagnosis","viewer.diagnosis.local":"Built into Archify, runs locally","viewer.diagnosis.starMapTitle":"Radial star map","viewer.diagnosis.starMap":"Explore dependencies across files and functions in a radial star map.","viewer.diagnosis.modelTitle":"Rotatable 3D model","viewer.diagnosis.model":"Rotate a 3D model to see how modules connect.","viewer.diagnosis.countsTitle":"Issues per component","viewer.diagnosis.counts":"See issue counts on each component in this diagram, including the most crowded areas, dependency cycles, and dependencies the diagram doesn’t show.","viewer.diagnosis.findingsTitle":"Source and AI fixes","viewer.diagnosis.findings":"Open the source behind each finding and hand it to an AI as a fix task.","viewer.diagnosis.ask":"Ask your AI assistant:","viewer.diagnosis.prompt":"Use Archify to create an architecture diagram for this project and start Architecture Diagnosis.","viewer.diagnosis.copy":"Copy prompt","viewer.theme.toggle.title":"Toggle theme (T)","viewer.theme.toggle":"Toggle color theme","viewer.theme.dark":"Dark","viewer.theme.light":"Light","viewer.preset.choose.title":"Choose visual style (S cycles)","viewer.preset.choose":"Choose visual style","viewer.preset.style":"Style","viewer.preset.menu":"Visual style","viewer.preset.identity":"Visual identity","viewer.preset.cycles":"to cycle","viewer.preset.classic":"Classic","viewer.preset.classic.short":"Classic","viewer.preset.classic.hint":"Stable technical default","viewer.preset.flow":"Signal Flow","viewer.preset.flow.short":"Flow","viewer.preset.flow.hint":"Motion-forward presentation","viewer.preset.blueprint":"Blueprint","viewer.preset.blueprint.hint":"Engineering review","viewer.preset.editorial":"Editorial","viewer.preset.editorial.hint":"Publication and launch notes","viewer.preset.badge.signalFlow":"SIGNAL FLOW","viewer.preset.badge.blueprint":"BLUEPRINT / REV 01","viewer.preset.badge.editorial":"EDITORIAL / FIELD NOTE","viewer.preset.badge.editorialPlate":"ARCHIFY / PLATE 04","viewer.preset.current":"Visual style: {style}. Choose visual style","viewer.motion.live":"Live","viewer.motion.still":"Still","viewer.motion.pause":"Pause motion","viewer.motion.resume":"Resume motion","viewer.motion.reduced":"Motion paused by reduced-motion preference","viewer.motion.hidden":"Motion paused while this page is hidden","viewer.motion.yielding":"Pause motion; currently yielding to {owner}","viewer.motion.yielding.title":"Live preview enabled · yielding to {owner}","viewer.owner.route":"Route Probe","viewer.owner.lens":"Semantic Lens","viewer.owner.relationship":"Relationship Preview","viewer.owner.intent":"Intent Trace","viewer.owner.focus":"semantic focus","viewer.owner.legend":"legend preview","viewer.owner.reader":"reader interaction","viewer.present.enter":"Enter presentation stage","viewer.present.enter.title":"Presentation stage (F)","viewer.present.exit":"Exit presentation stage","viewer.present.exit.title":"Exit presentation stage (F or Escape)","viewer.present.present":"Present","viewer.present.exit.label":"Exit","viewer.export.button":"Export","viewer.export.button.title":"Export diagram (E)","viewer.export.diagram":"Export diagram","viewer.export.menu":"Export","viewer.export.subtitle":"Portable, clean outputs","viewer.export.share":"Share","viewer.export.shareCard":"Share Card","viewer.export.routeShareCard":"Route Share Card","viewer.export.reachShareCard":"Reach Share Card","viewer.export.copyDiagram":"Copy diagram","viewer.export.clipboardPng":"PNG to clipboard","viewer.export.raster":"Raster images","viewer.export.image":"Image","viewer.export.lossless":"Lossless image","viewer.export.compact":"Compact image","viewer.export.modern":"Modern image","viewer.export.vectorMotion":"Vector and motion","viewer.export.vectorMotion.heading":"Vector \u0026 motion","viewer.export.editable":"Editable vector","viewer.export.svg.auto":"SVG · Auto","viewer.export.svg.auto.hint":"Matches host theme","viewer.export.svg.light":"SVG · Light","viewer.export.svg.light.hint":"Always light","viewer.export.svg.dark":"SVG · Dark","viewer.export.svg.dark.hint":"Always dark","viewer.export.motion6s":"6s motion","viewer.export.unsupported":"Not supported by this browser","viewer.export.clipboardUnsupported":"Clipboard image write not supported by this browser","viewer.export.clipboardUnsupported.short":"Clipboard image write not supported in this browser.","viewer.export.motionUnavailable":"Motion capture unavailable in this browser","viewer.export.webmUnavailable":"WebM unavailable in this browser","viewer.export.failed":"Export failed: {message}","viewer.export.unknownVariant":"Unknown Share Card variant: {variant}","viewer.export.routeRequired":"Trace a route before exporting a Route Share Card","viewer.export.reachRequired":"Trace authored reach before exporting a Reach Share Card","viewer.export.unknown":"unknown","viewer.export.routeFailed":"Route Share Card export failed: {message}","viewer.export.reachFailed":"Reach Share Card export failed: {message}","viewer.export.copyFailed":"Copy failed: {message}","viewer.export.copiedPng":"Copied PNG to clipboard","viewer.export.downloadedRoute":"Downloaded Route Share Card","viewer.export.downloadedReach":"Downloaded Reach Share Card","viewer.export.downloadedWebm":"Downloaded WebM","viewer.export.recording":"Recording 6 seconds of motion…","viewer.export.card.routeSummary.one":"Path: {source} → {target} · {count} step","viewer.export.card.routeSummary.other":"Path: {source} → {target} · {count} steps","viewer.export.card.reachSummary":"Authored {direction} from {origin} · {nodes} · {links} · max {hops}","viewer.export.card.node.one":"{count} node","viewer.export.card.node.other":"{count} nodes","viewer.export.card.link.one":"{count} link","viewer.export.card.link.other":"{count} links","viewer.export.card.hop.one":"{count} hop","viewer.export.card.hop.other":"{count} hops","viewer.export.card.routeBadge":"ARCHIFY · ROUTE · {hops}","viewer.export.card.reachBadge":"ARCHIFY · {direction} REACH","viewer.export.direction.upstream":"Upstream","viewer.export.direction.downstream":"Downstream","viewer.export.error.canvasUnavailable":"Canvas unavailable for {label}","viewer.export.error.contextUnavailable":"2D canvas context unavailable for {label}","viewer.export.error.toBlobUnavailable":"canvas.toBlob unavailable for {label}","viewer.export.error.toBlobNull":"canvas.toBlob returned no data for {label}","viewer.export.error.variantsCombined":"Share Card variants cannot be combined","viewer.export.error.viewerState":"Share Card export could not remove temporary viewer state","viewer.export.error.routeState":"Route Card export could not preserve the resolved route safely","viewer.export.error.reachState":"Reach Card export could not preserve authored reach safely","viewer.export.error.webmRequirements":"WebM motion export requires a trace animation and browser MediaRecorder support","viewer.export.error.mediaRecorder":"MediaRecorder failed","viewer.export.error.emptyWebm":"MediaRecorder produced an empty WebM","viewer.export.error.webmBackground":"SVG background could not be loaded for WebM export","viewer.guide.title":"Explore this system","viewer.focus.selectedNodes":"{count} selected nodes","viewer.guide.eyebrow":"Diagram guide","viewer.guide.close":"Close diagram guide","viewer.guide.inspecting":"Inspecting compiled semantics","viewer.guide.actions":"Diagram exploration actions","viewer.guide.find":"Find any node","viewer.guide.find.hint":"Search labels, responsibilities, kinds, and stable IDs.","viewer.guide.route":"Trace a route","viewer.guide.route.aria":"Trace a directed route","viewer.guide.route.hint":"Ask how two semantic nodes connect in authored direction.","viewer.guide.map":"See the whole system","viewer.guide.map.hint":"Open Semantic Radar with a live viewport and stable nodes.","viewer.guide.lens":"Compare semantic kinds","viewer.guide.lens.hint":"Count roles, reveal their traffic, and compare direct authored links.","viewer.guide.present":"Enter Presentation Stage","viewer.guide.present.hint":"Give the live diagram the viewport without changing export.","viewer.guide.shortcuts":"Additional keyboard shortcuts","viewer.guide.shortcut.export":"Export","viewer.guide.shortcut.theme":"Theme","viewer.guide.shortcut.style":"Style","viewer.guide.shortcut.reset":"Reset","viewer.guide.shortcut.zoomIn":"Zoom in","viewer.guide.shortcut.zoomOut":"Zoom out","viewer.guide.shortcut.close":"Close","viewer.guide.credit":"Find Archify useful? A star on GitHub helps","viewer.guide.star":"Star","viewer.feedback.label":"Feedback and support","viewer.feedback.tagline":"Turn anything you want to understand, plan, or share into an interactive visual.","viewer.feedback.trigger":"Feedback","viewer.feedback.issue":"Open an issue","viewer.feedback.issueHint":"Bug report or suggestion","viewer.feedback.email":"Send email","viewer.feedback.copyEmail":"Copy email address","viewer.feedback.starPrompt":"If Archify helped you","viewer.feedback.star":"Star","viewer.feedback.starLabel":"Star Archify on GitHub","viewer.feedback.starTitle":"Support Archify on GitHub","viewer.feedback.starBody":"Every star helps us keep building and sharing it openly.","viewer.guide.facts":"{nodes} · {relationships}","viewer.guide.fact.node.one":"{count} semantic node","viewer.guide.fact.node.other":"{count} semantic nodes","viewer.guide.fact.relationship.one":"{count} relationship","viewer.guide.fact.relationship.other":"{count} relationships","viewer.guide.open":"Open diagram guide","viewer.finder.title":"Find a node","viewer.finder.close":"Close node finder","viewer.finder.placeholder":"Search labels or IDs","viewer.finder.search":"Search diagram nodes","viewer.finder.results":"Diagram nodes","viewer.finder.empty":"No matching nodes","viewer.finder.result.focus":"Focus {label}","viewer.finder.result.routeStart":"Choose {label} as route start","viewer.finder.result.routeTarget":"Choose {label} as route destination, {links}","viewer.finder.status.empty":"No matching nodes","viewer.finder.status.count.one":"{count} matching node","viewer.finder.status.count.other":"{count} matching nodes","viewer.finder.noun.nodes":"nodes","viewer.finder.link.one":"{count} link","viewer.finder.link.other":"{count} links","viewer.finder.result.focus.one":"Focus {label}, {count} related connection","viewer.finder.result.focus.other":"Focus {label}, {count} related connections","viewer.finder.status.filtered":"{visible} of {available} {noun}","viewer.finder.status.all":"{available} {noun}","viewer.passport.eyebrow":"Semantic passport","viewer.passport.metadata":"Node metadata","viewer.passport.evidence":"Verified source evidence","viewer.passport.verified":"Verified source","viewer.passport.verificationScope":"Verified against local Git at the pinned revision. Remote access has not been checked.","viewer.passport.payload":"Payload","viewer.passport.payload.role.request":"Request","viewer.passport.payload.role.response":"Response","viewer.passport.payload.role.flow":"Flow","viewer.passport.payload.diff":"{added} added · {removed} removed · {modified} changed · {unchanged} unchanged","viewer.passport.payload.unchanged":"{count} unchanged fields","viewer.passport.payload.sample":"Sample payload (read-only)","viewer.passport.payload.after":"Payload after this change (read-only)","viewer.passport.payload.before":"Payload before this change (read-only)","viewer.passport.payload.field.added":"Added {path}: {after}","viewer.passport.payload.field.removed":"Removed {path}: {before}","viewer.passport.payload.field.modified":"Changed {path}: {before} → {after}","viewer.passport.payload.field.unchanged":"{path}: {after}","viewer.passport.reach":"Authored reach","viewer.passport.reach.trace":"Trace authored reachability","viewer.passport.upstream":"Upstream","viewer.passport.downstream":"Downstream","viewer.passport.upstream.trace":"Trace upstream authored reachability","viewer.passport.downstream.trace":"Trace downstream authored reachability","viewer.passport.close":"Close semantic passport","viewer.passport.move":"Move semantic passport. Drag, use arrow keys, or press Home to reset.","viewer.passport.copy":"Copy link","viewer.passport.copy.focus":"Copy link to focused node","viewer.passport.relations":"Relations","viewer.passport.relations.show":"Show connected relationships","viewer.passport.relations.hide":"Hide connected relationships","viewer.passport.relations.list":"Connected relationships","viewer.passport.copyRelation":"Copy relation","viewer.passport.copyNode":"Copy node","viewer.passport.copyPinned":"Copy link to pinned relationship","viewer.passport.copySource":"Copy link to source node","viewer.passport.copy.focused.success":"Focused node link copied","viewer.passport.copy.pinned.success":"Pinned relationship link copied","viewer.passport.copy.focused.failed":"Could not copy focused node link","viewer.passport.copy.pinned.failed":"Could not copy pinned relationship link","viewer.passport.relationship.none":"No connected relationships","viewer.passport.relationship.count.one":"{count} relation","viewer.passport.relationship.count.other":"{count} relations","viewer.passport.relationship.show.one":"Show {count} connected relationship","viewer.passport.relationship.show.other":"Show {count} connected relationships","viewer.passport.relationship.summary":"{out} outgoing · {in} incoming{loops}","viewer.passport.relationship.loops":" · {count} loop","viewer.passport.relationship.explorer":"Direct relationship explorer","viewer.passport.relationship.help":"Use arrow keys to explore relationships. Press Enter or Space to pin details; Escape clears.","viewer.passport.relationship.loopsBack":"loops back","viewer.passport.relationship.connectsTo":"connects to","viewer.passport.relationship.connectsFrom":"connects from","viewer.passport.relationship.pinned":"Pinned relationship · {from} → {to} · {label}","viewer.passport.relationship.inspect":"Inspect relationship {index} of {total}: {from} to {to}, {label}. Press Enter for details.","viewer.passport.relationship.group.out":"Outgoing","viewer.passport.relationship.group.in":"Incoming","viewer.passport.relationship.group.loop":"Self loops","viewer.passport.relationship.row":"{group}: {relationship}, {neighbor}","viewer.passport.relationship.direction.out":"OUT →","viewer.passport.relationship.direction.in":"← IN","viewer.passport.relationship.direction.loop":"LOOP","viewer.passport.sourceCount.one":"{count} verified source reference","viewer.passport.sourceCount.other":"{count} verified source references","viewer.passport.repository.open":"Open verified repository revision {revision}","viewer.passport.source.open":"Open verified source {path} at revision {revision}","viewer.passport.source.openLink":"Open ↗","viewer.passport.reach.upstream.one":"Trace {count} upstream authored node","viewer.passport.reach.upstream.other":"Trace {count} upstream authored nodes","viewer.passport.reach.downstream.one":"Trace {count} downstream authored node","viewer.passport.reach.downstream.other":"Trace {count} downstream authored nodes","viewer.passport.reach.noUpstream":"No upstream authored nodes","viewer.passport.reach.noDownstream":"No downstream authored nodes","viewer.passport.reach.status":"{direction} · {nodes} nodes · {links} links · max {hops} hops","viewer.route.eyebrow":"Path","viewer.route.start":"Click where the path starts","viewer.route.start.find":"Find start","viewer.route.start.find.aria":"Find a route start","viewer.route.copy":"Copy link","viewer.route.copy.aria":"Copy link to traced route","viewer.route.clear":"Clear","viewer.route.clear.aria":"Clear route probe","viewer.route.traced":"Path","viewer.route.pickTwo":"Click two nodes on the diagram","viewer.route.pickOne":"Click a node on the diagram","viewer.route.controls":"Route journey controls","viewer.route.previous":"Previous route position","viewer.route.play":"Play route journey","viewer.route.pause":"Pause route journey","viewer.route.replay":"Replay route journey","viewer.route.next":"Next route position","viewer.route.journey":"Journey","viewer.route.pause.label":"Pause","viewer.route.replay.label":"Replay","viewer.route.overview":"Overview","viewer.route.overview.aria":"Show complete route overview","viewer.route.instructions":"Click a start, then an end. Paths follow the arrows.","viewer.route.destination":"Where does the path from {label} end?","viewer.route.destination.find":"Find target","viewer.route.destination.find.aria":"Find a reachable route destination","viewer.route.differentDestination":"Choose a different destination","viewer.route.distinct":"Pick two different nodes.","viewer.route.unreachable":"Cannot reach {label} from here","viewer.route.unreachable.detail":"{target} cannot be reached from {source} along the arrows. Pick a highlighted node.","viewer.route.start.instructions":"Next, pick the end. Only nodes you can reach will light up.","viewer.route.copy.success":"Traced route link copied","viewer.route.copy.failed":"Could not copy traced route link","viewer.route.position":"Route position {index} of {total}: {label}","viewer.route.step":"Step {index} of {total} · {phase} · {label}","viewer.route.motionRequired":"Automatic journey requires Live motion","viewer.route.trigger.clear":"Clear traced route","viewer.route.overview.status":"{nodes} · {hops} · shortest path","viewer.route.overview.node.one":"{count} node","viewer.route.overview.node.other":"{count} nodes","viewer.route.overview.hop.one":"{count} step","viewer.route.overview.hop.other":"{count} steps","viewer.route.phase.playing":"Playing","viewer.route.phase.complete":"Complete","viewer.route.phase.inspecting":"Inspecting","viewer.route.destination.count.one":"{count} reachable node is highlighted. Click it.","viewer.route.destination.count.other":"{count} reachable nodes are highlighted. Click one.","viewer.route.noOutgoing":"No arrows lead out of this node. Clear it and pick another start.","viewer.route.result.title":"{source} to {target}","viewer.route.finder.source.title":"Choose route start","viewer.route.finder.source.placeholder":"Search route sources","viewer.route.finder.source.empty":"No matching route sources","viewer.route.finder.source.results":"Nodes that can start a route","viewer.route.finder.source.noun":"route sources","viewer.route.finder.source.badge":"start","viewer.route.finder.target.title":"Destination from {label}","viewer.route.finder.target.placeholder":"Search reachable destinations","viewer.route.finder.target.empty":"No matching reachable destinations","viewer.route.finder.target.results":"Reachable route destinations","viewer.route.finder.target.noun":"reachable destinations","viewer.route.hop.one":"{count} hop","viewer.route.hop.other":"{count} hops","viewer.lens.eyebrow":"Semantic lens","viewer.lens.title":"Compare system roles","viewer.lens.close":"Close semantic lens","viewer.lens.instruction":"Choose up to two semantic kinds. One reveals its real traffic; two compare only direct authored relationships.","viewer.lens.kinds":"Semantic kinds","viewer.lens.choose":"Choose a kind to inspect its nodes and touching relationships.","viewer.lens.copy":"Copy link to semantic lens","viewer.lens.clear":"Clear semantic lens","viewer.lens.open":"Open semantic lens","viewer.lens.openActive":"Open active semantic lens","viewer.lens.legend":"Semantic legend","viewer.lens.legend.inspect.one":"Inspect {label}, {count} node","viewer.lens.legend.inspect.other":"Inspect {label}, {count} nodes","viewer.lens.kind.count.one":"{label}, {count} node","viewer.lens.kind.count.other":"{label}, {count} nodes","viewer.lens.compare.one":"{first} → {second}: {forward} · {second} → {first}: {reverse} · {count} direct relationship","viewer.lens.compare.other":"{first} → {second}: {forward} · {second} → {first}: {reverse} · {count} direct relationships","viewer.lens.single":"{nodes} · {relationships} · connected peers remain visible","viewer.lens.node.one":"{count} {label} node","viewer.lens.node.other":"{count} {label} nodes","viewer.lens.relationship.one":"{count} touching relationship","viewer.lens.relationship.other":"{count} touching relationships","viewer.radar.title":"Semantic radar","viewer.radar.building":"Building overview","viewer.radar.openFull":"Open full semantic radar","viewer.radar.open":"Open radar","viewer.radar.close":"Close semantic radar","viewer.radar.surface":"Diagram overview. Click a node to focus it, or use arrow keys to pan.","viewer.radar.click":"Click node","viewer.radar.drag":"Drag to pan","viewer.radar.space":"Semantic radar needs more MAP space.","viewer.radar.nodes":"Semantic diagram radar nodes","viewer.radar.focus":"Focus {label} from Semantic Radar","viewer.radar.status":"{count} nodes · {viewport}","viewer.radar.fullMap":"{count} nodes · full map","viewer.radar.compacted":"Radar compacted to avoid covering the Semantic Passport or MAP controls.","viewer.radar.cancelWaiting":"Cancel semantic radar waiting for more MAP space","viewer.radar.needsSpace":"Semantic radar needs more visible MAP space","viewer.radar.viewport.full":"full map","viewer.radar.viewport.width":"{percent}% width","viewer.radar.viewport.scale":"{percent}% viewport","viewer.nav.controls":"Diagram view controls","viewer.nav.route":"Trace a directed route","viewer.nav.route.title":"Trace route (R)","viewer.nav.route.short":"ROUTE","viewer.nav.radar":"Open semantic radar","viewer.nav.radar.title":"Semantic radar (M)","viewer.nav.radar.short":"MAP","viewer.nav.lens":"Open semantic lens","viewer.nav.lens.title":"Semantic lens (L)","viewer.nav.lens.short":"LENS","viewer.nav.find":"Find a node","viewer.nav.find.title":"Find a node (/)","viewer.outline.title":"Node index","viewer.rail.show":"Notes \u0026 index","viewer.rail.controls":"Side panel","viewer.rail.collapse":"Collapse side panel","viewer.rail.bottom":"Move panel below the diagram","viewer.rail.right":"Move panel beside the diagram","viewer.nav.guide":"Open diagram guide","viewer.nav.guide.title":"Diagram guide (?)","viewer.nav.zoomOut":"Zoom out","viewer.nav.zoomOut.title":"Zoom out (-)","viewer.nav.reset":"Reset diagram view","viewer.nav.reset.title":"Reset view (0)","viewer.nav.read":"READ","viewer.nav.zoomIn":"Zoom in","viewer.nav.zoomIn.title":"Zoom in (+)","viewer.nav.camera":"{hint}. Reset diagram view","viewer.nav.camera.title":"{semantic}{hint} · reset view (0)","viewer.nav.camera.semantic":"Semantic camera active · ","viewer.nav.level.map":"MAP","viewer.nav.level.read":"READ","viewer.nav.level.full":"FULL","viewer.nav.level.auto":"AUTO","viewer.nav.detail.map":"Zoom in to reveal relationship labels and node context","viewer.nav.detail.read":"Zoom in again to reveal tags and annotations","viewer.nav.detail.full":"Full diagram detail","viewer.intent.summary":"{label}. {out} outgoing, {in} incoming{loops}. {total} connections. Press Enter for details.","viewer.intent.loops":", {count} self loop","viewer.common.copied":"Copied","viewer.common.copyFailed":"Copy failed","viewer.common.copyLink":"Copy link","viewer.common.clear":"Clear","viewer.common.close":"Close","viewer.passport.explain":"Explain","viewer.passport.explain.show":"Show the explanation for this node","viewer.passport.explanation":"Explanation","viewer.passport.explanation.back":"{label} explanation. Activate to return to the passport","viewer.passport.explanation.backLink":"Back to passport","viewer.passport.drilldowns":"Child diagrams","viewer.passport.drilldowns.list":"Open a child diagram","viewer.passport.drilldowns.hint":"Ctrl+click or double-click opens the first entry","viewer.passport.drilldowns.open":"Open {label}","viewer.passport.back":"Back to parent","viewer.passport.back.aria":"Return to the parent diagram","viewer.nav.back":"Back","viewer.nav.back.title":"Return to the parent diagram"}}</script>
     <!-- Main Diagram -->
     <div class="diagram-container" data-detail-level="read"
          data-preset-badge-editorial-plate="ARCHIFY / PLATE 04">
-      <svg viewBox="0 0 1043 854" data-reader-fit="width-first" data-layout-contract="readable-v2" role="img" lang="en" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-node-ui="">
-        <title id="archify-diagram-title">Proposed Omnia build · RFC 0004</title>
-        <desc id="archify-diagram-description">A workflow diagram generated by Archify.</desc>
+      <svg viewBox="0 0 967 858" data-reader-fit="width-first" data-layout-contract="readable-v2" role="img" lang="en" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-node-ui="">
+        <title id="archify-diagram-title">Code around each model turn · RFC 0004</title>
+        <desc id="archify-diagram-description">Steps tagged proposed, and the purple dashed lines through Recorded examples, are not built.</desc>
         <!-- Definitions -->
         <defs>
           <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
@@ -6267,20 +6268,20 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <rect width="100%" height="100%" fill="url(#grid)" />
 
         <!-- Swimlanes -->
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-0" x="40" y="52" width="987" height="104" rx="10" class="c-lane" stroke-width="1"/>
-        <text x="54" y="74" class="t-muted" font-size="10" font-weight="600">01 / Two ways to call the same engine</text>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-0" x="40" y="52" width="850" height="104" rx="10" class="c-lane" stroke-width="1"/>
+        <text x="54" y="74" class="t-muted" font-size="10" font-weight="600">01 / Any caller: a terminal, CI or a host agent&#39;s thin skill</text>
 
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-1" x="40" y="176" width="987" height="104" rx="10" class="c-lane" stroke-width="1"/>
-        <text x="54" y="198" class="t-muted" font-size="10" font-weight="600">02 / Review the amendment</text>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-1" x="40" y="176" width="850" height="106" rx="10" class="c-lane" stroke-width="1"/>
+        <text x="54" y="198" class="t-muted" font-size="10" font-weight="600">02 / Analysis adapter · emery specify</text>
 
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-2" x="40" y="300" width="987" height="104" rx="10" class="c-lane" stroke-width="1"/>
-        <text x="54" y="322" class="t-muted" font-size="10" font-weight="600">03 / Build through the Omnia target adapter</text>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-2" x="40" y="302" width="850" height="106" rx="10" class="c-lane" stroke-width="1"/>
+        <text x="54" y="324" class="t-muted" font-size="10" font-weight="600">03 / Approval of one proposal</text>
 
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-3" x="40" y="424" width="987" height="182" rx="10" class="c-lane" stroke-width="1"/>
-        <text x="54" y="446" class="t-muted" font-size="10" font-weight="600">04 / Judge the exact candidate</text>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-3" x="40" y="428" width="850" height="104" rx="10" class="c-lane" stroke-width="1"/>
+        <text x="54" y="450" class="t-muted" font-size="10" font-weight="600">04 / House-stack target adapter · emery build</text>
 
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-4" x="40" y="626" width="987" height="104" rx="10" class="c-lane" stroke-width="1"/>
-        <text x="54" y="648" class="t-muted" font-size="10" font-weight="600">05 / Hand off locally; submit and merge separately</text>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-4" x="40" y="552" width="850" height="182" rx="10" class="c-lane" stroke-width="1"/>
+        <text x="54" y="574" class="t-muted" font-size="10" font-weight="600">05 / Verification and the local result branch</text>
 
         <!-- Phase headers -->
 
@@ -6289,212 +6290,284 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 
         <!-- Edge paths -->
-        <path data-edge-from="acp" data-edge-to="proposal" data-edge-key="0" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="366,119;328,119" d="M 366 119 L 328 119" class="a-default" data-animate="edge" style="--step:10" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="approval" data-edge-to="eligible" data-edge-key="1" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="314,243;346,243" d="M 314 243 L 346 243" class="a-default" data-animate="edge" style="--step:2" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="checks" data-edge-to="result" data-edge-label="passed" data-edge-key="2" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="659.6,602;659.6,667" d="M 659.6 602 L 659.6 667" class="a-default" data-animate="edge" style="--step:7" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="checks" data-edge-to="unmet" data-edge-label="unmet" data-edge-key="3" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="635.6,550;635.6,530;492,530" d="M 635.6 550 L 635.6 538 Q 635.6 530 627.6 530 L 492 530" class="a-security" data-animate="edge" style="--step:12" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
-        <path data-edge-from="cli" data-edge-to="proposal" data-edge-key="4" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="144,119;176,119" d="M 144 119 L 176 119" class="a-default" data-animate="edge" style="--step:0" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="commit" data-edge-to="checks" data-edge-key="5" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="659.6,510;659.6,550" d="M 659.6 510 L 659.6 550" class="a-default" data-animate="edge" style="--step:6" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="eligible" data-edge-to="scaffold" data-edge-label="eligible" data-edge-key="6" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="426,269;426,341" d="M 426 269 L 426 341" class="a-default" data-animate="edge" style="--step:3" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="eligible" data-edge-to="stale" data-edge-label="stale" data-edge-key="7" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="506,243;603.6,243" d="M 506 243 L 603.6 243" class="a-security" data-animate="edge" style="--step:12" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
-        <path data-edge-from="proposal" data-edge-to="approval" data-edge-key="8" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="252,145;252,217" d="M 252 145 L 252 217" class="a-default" data-animate="edge" style="--step:1" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="result" data-edge-to="pr" data-edge-label="submit" data-edge-key="9" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="721.6,693;768.4000000000001,693" d="M 721.6 693 L 768.4000000000001 693" class="a-default" data-animate="edge" style="--step:8" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="scaffold" data-edge-to="commit" data-edge-label="no rule left" data-edge-key="10" data-composition-routing="workflow-v2-auto" data-edge-role="branch" data-composition-points="426,393;426,484;583.6,484" d="M 426 393 L 426 476 Q 426 484 434 484 L 583.6 484" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="scaffold" data-edge-to="worker" data-edge-label="rule remains" data-edge-key="11" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="512,367;587.6,367" d="M 512 367 L 587.6 367" class="a-default" data-animate="edge" style="--step:4" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="worker" data-edge-to="commit" data-edge-key="12" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="659.6,393;659.6,458" d="M 659.6 393 L 659.6 458" class="a-default" data-animate="edge" style="--step:5" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="approve" data-edge-to="pin" data-edge-label="ID" data-edge-key="0" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="578.8,370;616.8,370" d="M 578.8 370 L 616.8 370" class="a-default" data-animate="edge" style="--step:5" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="caller" data-edge-to="survey" data-edge-label="sources" data-edge-key="1" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="104,145;104,166;32,166;32,244;48,244" d="M 104 145 L 104 158 Q 104 166 96 166 L 40 166 Q 32 166 32 174 L 32 236 Q 32 244 40 244 L 48 244" class="a-default" data-animate="edge" style="--step:0" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="examples" data-edge-to="verify" data-edge-label="replayed, no model" data-edge-key="2" data-edge-role="branch" data-composition-points="877.5999999999999,244;902,244;902,612;881.5999999999999,612" d="M 877.5999999999999 244 L 894 244 Q 902 244 902 252 L 902 604 Q 902 612 894 612 L 881.5999999999999 612" class="a-dashed" data-animate="edge" style="--step:12" stroke-width="1.4" marker-end="url(#arrowhead-dashed)"/>
+        <path data-edge-from="extract" data-edge-to="gate" data-edge-label="claims" data-edge-key="3" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="302,244;348.8,244" d="M 302 244 L 348.8 244" class="a-default" data-animate="edge" style="--step:2" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="fill" data-edge-to="verify" data-edge-label="candidate commit" data-edge-key="4" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="821.5999999999999,521;821.5999999999999,586" d="M 821.5999999999999 521 L 821.5999999999999 586" class="a-default" data-animate="edge" style="--step:8" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="gate" data-edge-to="proposal" data-edge-label="held" data-edge-key="5" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="440.8,244;478.79999999999995,244" d="M 440.8 244 L 478.79999999999995 244" class="a-default" data-animate="edge" style="--step:3" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="gate" data-edge-to="unresolved" data-edge-label="conflict" data-edge-key="6" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="394.8,218;394.8,119;474.79999999999995,119" d="M 394.8 218 L 394.8 127 Q 394.8 119 402.8 119 L 474.79999999999995 119" class="a-security" data-animate="edge" style="--step:12" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
+        <path data-edge-from="pin" data-edge-to="skeleton" data-edge-label="eligible" data-edge-key="7" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="662.8,404;662.8,469" d="M 662.8 404 L 662.8 469" class="a-default" data-animate="edge" style="--step:6" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="pin" data-edge-to="stale" data-edge-label="stale" data-edge-key="8" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="708.8,370;769.5999999999999,370" d="M 708.8 370 L 769.5999999999999 370" class="a-security" data-animate="edge" style="--step:12" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
+        <path data-edge-from="proposal" data-edge-to="approve" data-edge-key="9" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="526.8,270;526.8,344" d="M 526.8 270 L 526.8 344" class="a-default" data-animate="edge" style="--step:4" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="proposal" data-edge-to="examples" data-edge-label="carries" data-edge-key="10" data-composition-routing="workflow-v2-auto" data-edge-role="branch" data-composition-points="574.8,244;765.5999999999999,244" d="M 574.8 244 L 765.5999999999999 244" class="a-dashed" data-animate="edge" style="--step:12" stroke-width="1.4" marker-end="url(#arrowhead-dashed)"/>
+        <path data-edge-from="skeleton" data-edge-to="fill" data-edge-label="blocks" data-edge-key="11" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="714.8,495;761.5999999999999,495" d="M 714.8 495 L 761.5999999999999 495" class="a-default" data-animate="edge" style="--step:7" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="survey" data-edge-to="extract" data-edge-label="seam" data-edge-key="12" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="160,244;198,244" d="M 160 244 L 198 244" class="a-default" data-animate="edge" style="--step:1" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="verify" data-edge-to="result" data-edge-label="passed" data-edge-key="13" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="821.5999999999999,638;821.5999999999999,678" d="M 821.5999999999999 638 L 821.5999999999999 678" class="a-emphasis" data-animate="edge" style="--step:9" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        <path data-edge-from="verify" data-edge-to="unmet" data-edge-label="unmet" data-edge-key="14" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="761.5999999999999,612;708.8,612" d="M 761.5999999999999 612 L 708.8 612" class="a-security" data-animate="edge" style="--step:12" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
 
         <!-- Nodes -->
-        <g id="node-cli" data-node-id="cli" data-node-label="CLI" tabindex="0" role="button" aria-label="Focus CLI, Terminal, skill or CI, Two ways to call the same engine" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="Terminal, skill or CI" data-node-context="Two ways to call the same engine">
-          <title>CLI · Terminal, skill or CI · Two ways to call the same engine</title>
-          <rect x="48" y="93" width="96" height="52" rx="8" class="c-mask"/>
-          <rect x="48" y="93" width="96" height="52" rx="8" class="c-frontend" data-animate="node" style="--step:0" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(54 99) scale(0.6875)">
+        <g id="node-caller" data-node-id="caller" data-node-label="emery CLI" tabindex="0" role="button" aria-label="Focus emery CLI, Same commands, JSON out, Any caller: a terminal, CI or a host agent&#39;s thin skill" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="Same commands, JSON out" data-node-context="Any caller: a terminal, CI or a host agent&#39;s thin skill">
+          <title>emery CLI · Same commands, JSON out · Any caller: a terminal, CI or a host agent&#39;s thin skill</title>
+          <rect x="56" y="93" width="96" height="52" rx="8" class="c-mask"/>
+          <rect x="56" y="93" width="96" height="52" rx="8" class="c-frontend" data-animate="node" style="--step:0" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(62 99) scale(0.6875)">
             <rect x="2" y="3" width="12" height="10" rx="2"/>
             <path d="M2 6.5h12"/>
             <circle cx="4.1" cy="4.8" r=".7" class="sigil-fill"/>
             <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="96" y="114" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">CLI</text>
-          <text data-detail="context" x="96" y="131" class="t-muted" font-size="6.9" text-anchor="middle">Terminal, skill or CI</text>
+          <text data-node-label="" data-detail-anchor="" x="104.7" y="114" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">emery CLI</text>
+          <text data-detail="context" x="104" y="131" class="t-muted" font-size="6.3" text-anchor="middle">Same commands, JSON out</text>
         </g>
 
-        <g id="node-proposal" data-node-id="proposal" data-node-label="Emery stages a proposal" tabindex="0" role="button" aria-label="Focus Emery stages a proposal, Requirements and decisions, Two ways to call the same engine" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Requirements and decisions" data-node-context="Two ways to call the same engine">
-          <title>Emery stages a proposal · Requirements and decisions · Two ways to call the same engine</title>
-          <rect x="176" y="93" width="152" height="52" rx="8" class="c-mask"/>
-          <rect x="176" y="93" width="152" height="52" rx="8" class="c-backend" data-animate="node" style="--step:1" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(182 99) scale(0.6875)">
-            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="252" y="124.5" class="t-primary" font-size="10.4" font-weight="600" text-anchor="middle">Emery stages a proposal</text>
-          <text data-detail="context" x="252" y="139.3" class="t-muted" font-size="8" text-anchor="middle">Requirements and decisions</text>
-        </g>
-
-        <g id="node-acp" data-node-id="acp" data-node-label="Proposed ACP agent" tabindex="0" role="button" aria-label="Focus Proposed ACP agent, Engineer in an editor, Two ways to call the same engine" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="Engineer in an editor" data-node-context="Two ways to call the same engine">
-          <title>Proposed ACP agent · Engineer in an editor · Two ways to call the same engine</title>
-          <rect x="366" y="93" width="120" height="52" rx="8" class="c-mask"/>
-          <rect x="366" y="93" width="120" height="52" rx="8" class="c-frontend" data-animate="node" style="--step:12" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(372 99) scale(0.6875)">
-            <rect x="2" y="3" width="12" height="10" rx="2"/>
-            <path d="M2 6.5h12"/>
-            <circle cx="4.1" cy="4.8" r=".7" class="sigil-fill"/>
-            <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="426" y="124.4" class="t-primary" font-size="10.3" font-weight="600" text-anchor="middle">Proposed ACP agent</text>
-          <text data-detail="context" x="426" y="139.1" class="t-muted" font-size="8" text-anchor="middle">Engineer in an editor</text>
-        </g>
-
-        <g id="node-approval" data-node-id="approval" data-node-label="Maintainer approves" tabindex="0" role="button" aria-label="Focus Maintainer approves, One proposal ID and base, Review the amendment" aria-pressed="false" data-node-kind="external" data-node-sublabel="One proposal ID and base" data-node-context="Review the amendment">
-          <title>Maintainer approves · One proposal ID and base · Review the amendment</title>
-          <rect x="190" y="217" width="124" height="52" rx="8" class="c-mask"/>
-          <rect x="190" y="217" width="124" height="52" rx="8" class="c-external" data-animate="node" style="--step:2" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="person" class="semantic-sigil s-external" transform="translate(196 223) scale(0.6875)">
-            <circle cx="8" cy="4.5" r="2.5"/><path d="M3 14v-2a5 5 0 0 1 10 0v2"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="252" y="248.2" class="t-primary" font-size="10.1" font-weight="600" text-anchor="middle">Maintainer approves</text>
-          <text data-detail="context" x="252" y="262.9" class="t-muted" font-size="8" text-anchor="middle">One proposal ID and base</text>
-        </g>
-
-        <g id="node-eligible" data-node-id="eligible" data-node-label="Emery checks eligibility" tabindex="0" role="button" aria-label="Focus Emery checks eligibility, Still that proposal and base?, Review the amendment" aria-pressed="false" data-node-kind="security" data-node-sublabel="Still that proposal and base?" data-node-context="Review the amendment">
-          <title>Emery checks eligibility · Still that proposal and base? · Review the amendment</title>
-          <rect x="346" y="217" width="160" height="52" rx="8" class="c-mask"/>
-          <rect x="346" y="217" width="160" height="52" rx="8" class="c-security" data-animate="node" style="--step:3" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="decision" class="semantic-sigil s-security" transform="translate(352 223) scale(0.6875)">
-            <path d="M8 2.2 13.8 8 8 13.8 2.2 8Z"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="426" y="248.6" class="t-primary" font-size="10.5" font-weight="600" text-anchor="middle">Emery checks eligibility</text>
-          <text data-detail="context" x="426" y="263.4" class="t-muted" font-size="8" text-anchor="middle">Still that proposal and base?</text>
-        </g>
-
-        <g id="node-stale" data-node-id="stale" data-node-label="Return for review" tabindex="0" role="button" aria-label="Focus Return for review, No adapter runs, Review the amendment" aria-pressed="false" data-node-kind="external" data-node-sublabel="No adapter runs" data-node-context="Review the amendment">
-          <title>Return for review · No adapter runs · Review the amendment</title>
-          <rect x="603.6" y="217" width="112" height="52" rx="8" class="c-mask"/>
-          <rect x="603.6" y="217" width="112" height="52" rx="8" class="c-external" data-animate="node" style="--step:12" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-external" transform="translate(609.6 223) scale(0.6875)">
+        <g id="node-unresolved" data-node-id="unresolved" data-node-label="Return conflicts" tabindex="0" role="button" aria-label="Focus Return conflicts, Nothing staged, Any caller: a terminal, CI or a host agent&#39;s thin skill" aria-pressed="false" data-node-kind="external" data-node-sublabel="Nothing staged" data-node-context="Any caller: a terminal, CI or a host agent&#39;s thin skill">
+          <title>Return conflicts · Nothing staged · Any caller: a terminal, CI or a host agent&#39;s thin skill</title>
+          <rect x="474.79999999999995" y="93" width="104" height="52" rx="8" class="c-mask"/>
+          <rect x="474.79999999999995" y="93" width="104" height="52" rx="8" class="c-external" data-animate="node" style="--step:12" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-external" transform="translate(480.79999999999995 99) scale(0.6875)">
             <circle cx="8" cy="8" r="5.3"/>
             <rect x="6.1" y="6.1" width="3.8" height="3.8" rx=".5" class="sigil-fill"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="659.6" y="248.2" class="t-primary" font-size="10.1" font-weight="600" text-anchor="middle">Return for review</text>
-          <text data-detail="context" x="659.6" y="262.9" class="t-muted" font-size="8" text-anchor="middle">No adapter runs</text>
+          <text data-node-label="" data-detail-anchor="" x="526.8" y="124" class="t-primary" font-size="10" font-weight="600" text-anchor="middle">Return conflicts</text>
+          <text data-detail="context" x="526.8" y="138.6" class="t-muted" font-size="8" text-anchor="middle">Nothing staged</text>
         </g>
 
-        <g id="node-scaffold" data-node-id="scaffold" data-node-label="Rust supplies the scaffold" tabindex="0" role="button" aria-label="Focus Rust supplies the scaffold, Routes, topics and test setup, Build through the Omnia target adapter" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Routes, topics and test setup" data-node-context="Build through the Omnia target adapter">
-          <title>Rust supplies the scaffold · Routes, topics and test setup · Build through the Omnia target adapter</title>
-          <rect x="340" y="341" width="172" height="52" rx="8" class="c-mask"/>
-          <rect x="340" y="341" width="172" height="52" rx="8" class="c-backend" data-animate="node" style="--step:4" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(346 347) scale(0.6875)">
+        <g id="node-survey" data-node-id="survey" data-node-label="Survey the source" tabindex="0" role="button" aria-label="Focus Survey the source, Registrations, triggers, Analysis adapter · emery specify" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Registrations, triggers" data-node-context="Analysis adapter · emery specify">
+          <title>Survey the source · Registrations, triggers · Analysis adapter · emery specify</title>
+          <rect x="48" y="218" width="112" height="52" rx="8" class="c-mask"/>
+          <rect x="48" y="218" width="112" height="52" rx="8" class="c-backend" data-animate="node" style="--step:1" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(54 224) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="426" y="372.6" class="t-primary" font-size="10.5" font-weight="600" text-anchor="middle">Rust supplies the scaffold</text>
-          <text data-detail="context" x="426" y="387.4" class="t-muted" font-size="8" text-anchor="middle">Routes, topics and test setup</text>
+          <text data-node-label="" data-detail-anchor="" x="104" y="249.2" class="t-primary" font-size="10.1" font-weight="600" text-anchor="middle">Survey the source</text>
+          <text data-detail="context" x="104" y="263.3" class="t-muted" font-size="7.5" text-anchor="middle">Registrations, triggers</text>
         </g>
 
-        <g id="node-worker" data-node-id="worker" data-node-label="Small model" tabindex="0" role="button" aria-label="Focus Small model, Implement the remaining rule, Build through the Omnia target adapter" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Implement the remaining rule" data-node-context="Build through the Omnia target adapter">
-          <title>Small model · Implement the remaining rule · Build through the Omnia target adapter</title>
-          <rect x="587.6" y="341" width="144" height="52" rx="8" class="c-mask"/>
-          <rect x="587.6" y="341" width="144" height="52" rx="8" class="c-backend" data-animate="node" style="--step:5" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(593.6 347) scale(0.6875)">
-            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="659.6" y="362" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Small model</text>
-          <text data-detail="context" x="659.6" y="379" class="t-muted" font-size="8" text-anchor="middle">Implement the remaining rule</text>
+        <g id="node-extract" data-node-id="extract" data-node-label="Extract one seam" tabindex="0" role="button" aria-label="Focus Extract one seam, Claims cite its lines, Analysis adapter · emery specify" aria-pressed="false" data-node-kind="cloud" data-node-sublabel="Claims cite its lines" data-node-context="Analysis adapter · emery specify">
+          <title>Extract one seam · Claims cite its lines · Analysis adapter · emery specify</title>
+          <rect x="198" y="218" width="104" height="52" rx="8" class="c-mask"/>
+          <rect x="198" y="218" width="104" height="52" rx="8" class="c-cloud" data-animate="node" style="--step:2" stroke-width="1.5"/>
+
+          <text data-node-label="" data-detail-anchor="" x="250" y="249" class="t-primary" font-size="10" font-weight="600" text-anchor="middle">Extract one seam</text>
+          <text data-detail="context" x="250" y="263.2" class="t-muted" font-size="7.6" text-anchor="middle">Claims cite its lines</text>
         </g>
 
-        <g id="node-unmet" data-node-id="unmet" data-node-label="Return check results" tabindex="0" role="button" aria-label="Focus Return check results, No verified handoff, Judge the exact candidate" aria-pressed="false" data-node-kind="external" data-node-sublabel="No verified handoff" data-node-context="Judge the exact candidate">
-          <title>Return check results · No verified handoff · Judge the exact candidate</title>
-          <rect x="360" y="504" width="132" height="52" rx="8" class="c-mask"/>
-          <rect x="360" y="504" width="132" height="52" rx="8" class="c-external" data-animate="node" style="--step:12" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-external" transform="translate(366 510) scale(0.6875)">
-            <circle cx="8" cy="8" r="5.3"/>
-            <rect x="6.1" y="6.1" width="3.8" height="3.8" rx=".5" class="sigil-fill"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="426" y="535.4" class="t-primary" font-size="10.3" font-weight="600" text-anchor="middle">Return check results</text>
-          <text data-detail="context" x="426" y="550.1" class="t-muted" font-size="8" text-anchor="middle">No verified handoff</text>
-        </g>
-
-        <g id="node-checks" data-node-id="checks" data-node-label="Emery judges checks" tabindex="0" role="button" aria-label="Focus Emery judges checks, Agreed examples on clean copy, Judge the exact candidate" aria-pressed="false" data-node-kind="security" data-node-sublabel="Agreed examples on clean copy" data-node-context="Judge the exact candidate">
-          <title>Emery judges checks · Agreed examples on clean copy · Judge the exact candidate</title>
-          <rect x="595.6" y="550" width="128" height="52" rx="8" class="c-mask"/>
-          <rect x="595.6" y="550" width="128" height="52" rx="8" class="c-security" data-animate="node" style="--step:7" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(601.6 556) scale(0.6875)">
+        <g id="node-gate" data-node-id="gate" data-node-label="Claim gate" tabindex="0" role="button" aria-label="Focus Claim gate, Lines, stems, digests, Analysis adapter · emery specify" aria-pressed="false" data-node-kind="security" data-node-sublabel="Lines, stems, digests" data-node-context="Analysis adapter · emery specify">
+          <title>Claim gate · Lines, stems, digests · Analysis adapter · emery specify</title>
+          <rect x="348.8" y="218" width="92" height="52" rx="8" class="c-mask"/>
+          <rect x="348.8" y="218" width="92" height="52" rx="8" class="c-security" data-animate="node" style="--step:3" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(354.8 224) scale(0.6875)">
             <path d="M8 2.2 13 4v3.5c0 3.1-1.8 5.4-5 6.5-3.2-1.1-5-3.4-5-6.5V4Z"/>
             <path d="m5.8 8 1.5 1.5 3-3"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="659.6" y="581.6" class="t-primary" font-size="10.5" font-weight="600" text-anchor="middle">Emery judges checks</text>
-          <text data-detail="context" x="659.6" y="595" class="t-muted" font-size="6.8" text-anchor="middle">Agreed examples on clean copy</text>
+          <text data-node-label="" data-detail-anchor="" x="400.8" y="239" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Claim gate</text>
+          <text data-detail="context" x="394.8" y="256" class="t-muted" font-size="6.6" text-anchor="middle">Lines, stems, digests</text>
         </g>
 
-        <g id="node-commit" data-node-id="commit" data-node-label="Emery commits candidate" tabindex="0" role="button" aria-label="Focus Emery commits candidate, Code and proposed pair, Judge the exact candidate" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Code and proposed pair" data-node-context="Judge the exact candidate">
-          <title>Emery commits candidate · Code and proposed pair · Judge the exact candidate</title>
-          <rect x="583.6" y="458" width="152" height="52" rx="8" class="c-mask"/>
-          <rect x="583.6" y="458" width="152" height="52" rx="8" class="c-backend" data-animate="node" style="--step:6" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(589.6 464) scale(0.6875)">
-            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="659.6" y="489.5" class="t-primary" font-size="10.4" font-weight="600" text-anchor="middle">Emery commits candidate</text>
-          <text data-detail="context" x="659.6" y="504.3" class="t-muted" font-size="8" text-anchor="middle">Code and proposed pair</text>
-        </g>
-
-        <g id="node-result" data-node-id="result" data-node-label="Local result branch" tabindex="0" role="button" aria-label="Focus Local result branch, Verified commit and checks, Hand off locally; submit and merge separately" aria-pressed="false" data-node-kind="database" data-node-sublabel="Verified commit and checks" data-node-context="Hand off locally; submit and merge separately">
-          <title>Local result branch · Verified commit and checks · Hand off locally; submit and merge separately</title>
-          <rect x="597.6" y="667" width="124" height="52" rx="8" class="c-mask"/>
-          <rect x="597.6" y="667" width="124" height="52" rx="8" class="c-database" data-animate="node" style="--step:8" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(603.6 673) scale(0.6875)">
+        <g id="node-proposal" data-node-id="proposal" data-node-label="Staged proposal" tabindex="0" role="button" aria-label="Focus Staged proposal, Pair by ID and rank, Analysis adapter · emery specify" aria-pressed="false" data-node-kind="database" data-node-sublabel="Pair by ID and rank" data-node-context="Analysis adapter · emery specify">
+          <title>Staged proposal · Pair by ID and rank · Analysis adapter · emery specify</title>
+          <rect x="478.79999999999995" y="218" width="96" height="52" rx="8" class="c-mask"/>
+          <rect x="478.79999999999995" y="218" width="96" height="52" rx="8" class="c-database" data-animate="node" style="--step:4" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(484.79999999999995 224) scale(0.6875)">
             <ellipse cx="8" cy="4" rx="5" ry="2"/>
             <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="659.6" y="698.2" class="t-primary" font-size="10.1" font-weight="600" text-anchor="middle">Local result branch</text>
-          <text data-detail="context" x="659.6" y="712.2" class="t-muted" font-size="7.4" text-anchor="middle">Verified commit and checks</text>
+          <text data-node-label="" data-detail-anchor="" x="526.8" y="248.7" class="t-primary" font-size="9.7" font-weight="600" text-anchor="middle">Staged proposal</text>
+          <text data-detail="context" x="526.8" y="262.9" class="t-muted" font-size="7.7" text-anchor="middle">Pair by ID and rank</text>
         </g>
 
-        <g id="node-pr" data-node-id="pr" data-node-label="Maintainer&#39;s PR workflow" tabindex="0" role="button" aria-label="Focus Maintainer&#39;s PR workflow, Recheck any different head, Hand off locally; submit and merge separately" aria-pressed="false" data-node-kind="external" data-node-sublabel="Recheck any different head" data-node-context="Hand off locally; submit and merge separately">
-          <title>Maintainer&#39;s PR workflow · Recheck any different head · Hand off locally; submit and merge separately</title>
-          <rect x="768.4000000000001" y="667" width="160" height="52" rx="8" class="c-mask"/>
-          <rect x="768.4000000000001" y="667" width="160" height="52" rx="8" class="c-external" data-animate="node" style="--step:9" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="person" class="semantic-sigil s-external" transform="translate(774.4000000000001 673) scale(0.6875)">
+        <g id="node-examples" data-node-id="examples" data-node-label="Recorded examples" tabindex="0" role="button" aria-label="Focus Recorded examples, Builder cannot write, Analysis adapter · emery specify" aria-pressed="false" data-node-kind="database" data-node-sublabel="Builder cannot write" data-node-tag="proposed #544" data-node-context="Analysis adapter · emery specify">
+          <title>Recorded examples · Builder cannot write · Analysis adapter · emery specify · proposed #544</title>
+          <rect x="765.5999999999999" y="210" width="112" height="68" rx="8" class="c-mask"/>
+          <rect x="765.5999999999999" y="210" width="112" height="68" rx="8" class="c-database" data-animate="node" style="--step:12" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(771.5999999999999 216) scale(0.6875)">
+            <ellipse cx="8" cy="4" rx="5" ry="2"/>
+            <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="821.5999999999999" y="241.2" class="t-primary" font-size="10.1" font-weight="600" text-anchor="middle">Recorded examples</text>
+          <text data-detail="context" x="821.5999999999999" y="255.9" class="t-muted" font-size="8" text-anchor="middle">Builder cannot write</text>
+        <text data-detail="fine" x="821.5999999999999" y="268.7" class="t-database" font-size="7" text-anchor="middle">proposed #544</text>
+        </g>
+
+        <g id="node-approve" data-node-id="approve" data-node-label="Approve proposal" tabindex="0" role="button" aria-label="Focus Approve proposal, Reads show amendment, Approval of one proposal" aria-pressed="false" data-node-kind="external" data-node-sublabel="Reads show amendment" data-node-context="Approval of one proposal">
+          <title>Approve proposal · Reads show amendment · Approval of one proposal</title>
+          <rect x="474.79999999999995" y="344" width="104" height="52" rx="8" class="c-mask"/>
+          <rect x="474.79999999999995" y="344" width="104" height="52" rx="8" class="c-external" data-animate="node" style="--step:5" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="person" class="semantic-sigil s-external" transform="translate(480.79999999999995 350) scale(0.6875)">
             <circle cx="8" cy="4.5" r="2.5"/><path d="M3 14v-2a5 5 0 0 1 10 0v2"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="848.4000000000001" y="698.6" class="t-primary" font-size="10.5" font-weight="600" text-anchor="middle">Maintainer&#39;s PR workflow</text>
-          <text data-detail="context" x="848.4000000000001" y="713.4" class="t-muted" font-size="8" text-anchor="middle">Recheck any different head</text>
+          <text data-node-label="" data-detail-anchor="" x="526.8" y="375" class="t-primary" font-size="10" font-weight="600" text-anchor="middle">Approve proposal</text>
+          <text data-detail="context" x="526.8" y="389.6" class="t-muted" font-size="8" text-anchor="middle">Reads show amendment</text>
+        </g>
+
+        <g id="node-pin" data-node-id="pin" data-node-label="Check the pin" tabindex="0" role="button" aria-label="Focus Check the pin, Same ID and base?, Approval of one proposal" aria-pressed="false" data-node-kind="security" data-node-sublabel="Same ID and base?" data-node-tag="proposed #522" data-node-context="Approval of one proposal">
+          <title>Check the pin · Same ID and base? · Approval of one proposal · proposed #522</title>
+          <rect x="616.8" y="336" width="92" height="68" rx="8" class="c-mask"/>
+          <rect x="616.8" y="336" width="92" height="68" rx="8" class="c-security" data-animate="node" style="--step:6" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="decision" class="semantic-sigil s-security" transform="translate(622.8 342) scale(0.6875)">
+            <path d="M8 2.2 13.8 8 8 13.8 2.2 8Z"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="662.8" y="367.9" class="t-primary" font-size="10.7" font-weight="600" text-anchor="middle">Check the pin</text>
+          <text data-detail="context" x="662.8" y="382.8" class="t-muted" font-size="8" text-anchor="middle">Same ID and base?</text>
+        <text data-detail="fine" x="662.8" y="395.6" class="t-security" font-size="7" text-anchor="middle">proposed #522</text>
+        </g>
+
+        <g id="node-stale" data-node-id="stale" data-node-label="Refuse the build" tabindex="0" role="button" aria-label="Focus Refuse the build, No adapter loads, Approval of one proposal" aria-pressed="false" data-node-kind="external" data-node-sublabel="No adapter loads" data-node-context="Approval of one proposal">
+          <title>Refuse the build · No adapter loads · Approval of one proposal</title>
+          <rect x="769.5999999999999" y="344" width="104" height="52" rx="8" class="c-mask"/>
+          <rect x="769.5999999999999" y="344" width="104" height="52" rx="8" class="c-external" data-animate="node" style="--step:12" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-external" transform="translate(775.5999999999999 350) scale(0.6875)">
+            <circle cx="8" cy="8" r="5.3"/>
+            <rect x="6.1" y="6.1" width="3.8" height="3.8" rx=".5" class="sigil-fill"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="821.5999999999999" y="375" class="t-primary" font-size="10" font-weight="600" text-anchor="middle">Refuse the build</text>
+          <text data-detail="context" x="821.5999999999999" y="389.6" class="t-muted" font-size="8" text-anchor="middle">No adapter loads</text>
+        </g>
+
+        <g id="node-skeleton" data-node-id="skeleton" data-node-label="Lay the skeleton" tabindex="0" role="button" aria-label="Focus Lay the skeleton, Handlers, one test each, House-stack target adapter · emery build" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Handlers, one test each" data-node-context="House-stack target adapter · emery build">
+          <title>Lay the skeleton · Handlers, one test each · House-stack target adapter · emery build</title>
+          <rect x="610.8" y="469" width="104" height="52" rx="8" class="c-mask"/>
+          <rect x="610.8" y="469" width="104" height="52" rx="8" class="c-backend" data-animate="node" style="--step:7" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(616.8 475) scale(0.6875)">
+            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="662.8" y="500" class="t-primary" font-size="10" font-weight="600" text-anchor="middle">Lay the skeleton</text>
+          <text data-detail="context" x="662.8" y="513.3" class="t-muted" font-size="6.9" text-anchor="middle">Handlers, one test each</text>
+        </g>
+
+        <g id="node-fill" data-node-id="fill" data-node-label="Fill marked blocks" tabindex="0" role="button" aria-label="Focus Fill marked blocks, Local small model, House-stack target adapter · emery build" aria-pressed="false" data-node-kind="cloud" data-node-sublabel="Local small model" data-node-context="House-stack target adapter · emery build">
+          <title>Fill marked blocks · Local small model · House-stack target adapter · emery build</title>
+          <rect x="761.5999999999999" y="469" width="120" height="52" rx="8" class="c-mask"/>
+          <rect x="761.5999999999999" y="469" width="120" height="52" rx="8" class="c-cloud" data-animate="node" style="--step:8" stroke-width="1.5"/>
+
+          <text data-node-label="" data-detail-anchor="" x="821.5999999999999" y="500.4" class="t-primary" font-size="10.3" font-weight="600" text-anchor="middle">Fill marked blocks</text>
+          <text data-detail="context" x="821.5999999999999" y="515.1" class="t-muted" font-size="8" text-anchor="middle">Local small model</text>
+        </g>
+
+        <g id="node-unmet" data-node-id="unmet" data-node-label="Verdict unmet" tabindex="0" role="button" aria-label="Focus Verdict unmet, Branch does not move, Verification and the local result branch" aria-pressed="false" data-node-kind="external" data-node-sublabel="Branch does not move" data-node-context="Verification and the local result branch">
+          <title>Verdict unmet · Branch does not move · Verification and the local result branch</title>
+          <rect x="616.8" y="586" width="92" height="52" rx="8" class="c-mask"/>
+          <rect x="616.8" y="586" width="92" height="52" rx="8" class="c-external" data-animate="node" style="--step:12" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-external" transform="translate(622.8 592) scale(0.6875)">
+            <circle cx="8" cy="8" r="5.3"/>
+            <rect x="6.1" y="6.1" width="3.8" height="3.8" rx=".5" class="sigil-fill"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="662.8" y="617.9" class="t-primary" font-size="10.7" font-weight="600" text-anchor="middle">Verdict unmet</text>
+          <text data-detail="context" x="662.8" y="631.6" class="t-muted" font-size="7" text-anchor="middle">Branch does not move</text>
+        </g>
+
+        <g id="node-result" data-node-id="result" data-node-label="Result branch" tabindex="0" role="button" aria-label="Focus Result branch, Moves only on a pass, Verification and the local result branch" aria-pressed="false" data-node-kind="database" data-node-sublabel="Moves only on a pass" data-node-context="Verification and the local result branch">
+          <title>Result branch · Moves only on a pass · Verification and the local result branch</title>
+          <rect x="775.5999999999999" y="678" width="92" height="52" rx="8" class="c-mask"/>
+          <rect x="775.5999999999999" y="678" width="92" height="52" rx="8" class="c-database" data-animate="node" style="--step:10" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(781.5999999999999 684) scale(0.6875)">
+            <ellipse cx="8" cy="4" rx="5" ry="2"/>
+            <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="821.5999999999999" y="709.9" class="t-primary" font-size="10.7" font-weight="600" text-anchor="middle">Result branch</text>
+          <text data-detail="context" x="821.5999999999999" y="723.6" class="t-muted" font-size="7" text-anchor="middle">Moves only on a pass</text>
+        </g>
+
+        <g id="node-verify" data-node-id="verify" data-node-label="Judge a clean copy" tabindex="0" role="button" aria-label="Focus Judge a clean copy, Today a model reports, Verification and the local result branch" aria-pressed="false" data-node-kind="security" data-node-sublabel="Today a model reports" data-node-context="Verification and the local result branch">
+          <title>Judge a clean copy · Today a model reports · Verification and the local result branch</title>
+          <rect x="761.5999999999999" y="586" width="120" height="52" rx="8" class="c-mask"/>
+          <rect x="761.5999999999999" y="586" width="120" height="52" rx="8" class="c-security" data-animate="node" style="--step:9" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(767.5999999999999 592) scale(0.6875)">
+            <path d="M8 2.2 13 4v3.5c0 3.1-1.8 5.4-5 6.5-3.2-1.1-5-3.4-5-6.5V4Z"/>
+            <path d="m5.8 8 1.5 1.5 3-3"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="821.5999999999999" y="617.4" class="t-primary" font-size="10.3" font-weight="600" text-anchor="middle">Judge a clean copy</text>
+          <text data-detail="context" x="821.5999999999999" y="632.1" class="t-muted" font-size="8" text-anchor="middle">Today a model reports</text>
         </g>
 
         <!-- Edge labels -->
+        <g data-detail="context" data-edge-from="approve" data-edge-to="pin" data-edge-label="ID" data-edge-key="0">
+          <rect x="582.8" y="350" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="597.8" y="360" class="t-muted" font-size="8" text-anchor="middle">ID</text>
+        </g>
+        <g data-detail="context" data-edge-from="caller" data-edge-to="survey" data-edge-label="sources" data-edge-key="1">
+          <rect x="46.2" y="146" width="43.6" height="14" rx="3" class="c-mask"/>
+          <text x="68" y="156" class="t-muted" font-size="8" text-anchor="middle">sources</text>
+        </g>
+        <g data-detail="context" data-edge-from="examples" data-edge-to="verify" data-edge-label="replayed, no model" data-edge-key="2">
+          <rect x="853.8" y="408" width="96.39999999999999" height="14" rx="3" class="c-mask"/>
+          <text x="902" y="418" class="t-edge-dashed" font-size="8" text-anchor="middle">replayed, no model</text>
+        </g>
+        <g data-detail="context" data-edge-from="extract" data-edge-to="gate" data-edge-label="claims" data-edge-key="3">
+          <rect x="306" y="224" width="38.8" height="14" rx="3" class="c-mask"/>
+          <text x="325.4" y="234" class="t-muted" font-size="8" text-anchor="middle">claims</text>
+        </g>
+        <g data-detail="context" data-edge-from="fill" data-edge-to="verify" data-edge-label="candidate commit" data-edge-key="4">
+          <rect x="778.1999999999999" y="543.5" width="86.8" height="14" rx="3" class="c-mask"/>
+          <text x="821.5999999999999" y="553.5" class="t-muted" font-size="8" text-anchor="middle">candidate commit</text>
+        </g>
+        <g data-detail="context" data-edge-from="gate" data-edge-to="proposal" data-edge-label="held" data-edge-key="5">
+          <rect x="444.79999999999995" y="224" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="459.79999999999995" y="234" class="t-muted" font-size="8" text-anchor="middle">held</text>
+        </g>
+        <g data-detail="context" data-edge-from="gate" data-edge-to="unresolved" data-edge-label="conflict" data-edge-key="6">
+          <rect x="410.59999999999997" y="99" width="48.4" height="14" rx="3" class="c-mask"/>
+          <text x="434.79999999999995" y="109" class="t-edge-security" font-size="8" text-anchor="middle">conflict</text>
+        </g>
+        <g data-detail="context" data-edge-from="pin" data-edge-to="skeleton" data-edge-label="eligible" data-edge-key="7">
+          <rect x="638.5999999999999" y="426.5" width="48.4" height="14" rx="3" class="c-mask"/>
+          <text x="662.8" y="436.5" class="t-muted" font-size="8" text-anchor="middle">eligible</text>
+        </g>
+        <g data-detail="context" data-edge-from="pin" data-edge-to="stale" data-edge-label="stale" data-edge-key="8">
+          <rect x="722.1999999999999" y="350" width="34" height="14" rx="3" class="c-mask"/>
+          <text x="739.1999999999999" y="360" class="t-edge-security" font-size="8" text-anchor="middle">stale</text>
+        </g>
 
-
-        <g data-detail="context" data-edge-from="checks" data-edge-to="result" data-edge-label="passed" data-edge-key="2">
-          <rect x="640.2" y="624.5" width="38.8" height="14" rx="3" class="c-mask"/>
-          <text x="659.6" y="634.5" class="t-muted" font-size="8" text-anchor="middle">passed</text>
+        <g data-detail="context" data-edge-from="proposal" data-edge-to="examples" data-edge-label="carries" data-edge-key="10">
+          <rect x="648.4" y="224" width="43.6" height="14" rx="3" class="c-mask"/>
+          <text x="670.1999999999999" y="234" class="t-edge-dashed" font-size="8" text-anchor="middle">carries</text>
         </g>
-        <g data-detail="context" data-edge-from="checks" data-edge-to="unmet" data-edge-label="unmet" data-edge-key="3">
-          <rect x="546.8" y="510" width="34" height="14" rx="3" class="c-mask"/>
-          <text x="563.8" y="520" class="t-edge-security" font-size="8" text-anchor="middle">unmet</text>
+        <g data-detail="context" data-edge-from="skeleton" data-edge-to="fill" data-edge-label="blocks" data-edge-key="11">
+          <rect x="718.8" y="475" width="38.8" height="14" rx="3" class="c-mask"/>
+          <text x="738.1999999999999" y="485" class="t-muted" font-size="8" text-anchor="middle">blocks</text>
         </g>
-
-
-        <g data-detail="context" data-edge-from="eligible" data-edge-to="scaffold" data-edge-label="eligible" data-edge-key="6">
-          <rect x="401.8" y="295" width="48.4" height="14" rx="3" class="c-mask"/>
-          <text x="426" y="305" class="t-muted" font-size="8" text-anchor="middle">eligible</text>
+        <g data-detail="context" data-edge-from="survey" data-edge-to="extract" data-edge-label="seam" data-edge-key="12">
+          <rect x="164" y="224" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="179" y="234" class="t-muted" font-size="8" text-anchor="middle">seam</text>
         </g>
-        <g data-detail="context" data-edge-from="eligible" data-edge-to="stale" data-edge-label="stale" data-edge-key="7">
-          <rect x="537.8" y="223" width="34" height="14" rx="3" class="c-mask"/>
-          <text x="554.8" y="233" class="t-edge-security" font-size="8" text-anchor="middle">stale</text>
+        <g data-detail="context" data-edge-from="verify" data-edge-to="result" data-edge-label="passed" data-edge-key="13">
+          <rect x="802.1999999999999" y="648" width="38.8" height="14" rx="3" class="c-mask"/>
+          <text x="821.5999999999999" y="658" class="t-edge-emphasis" font-size="8" text-anchor="middle">passed</text>
         </g>
-
-        <g data-detail="context" data-edge-from="result" data-edge-to="pr" data-edge-label="submit" data-edge-key="9">
-          <rect x="725.6" y="673" width="38.8" height="14" rx="3" class="c-mask"/>
-          <text x="745" y="683" class="t-muted" font-size="8" text-anchor="middle">submit</text>
+        <g data-detail="context" data-edge-from="verify" data-edge-to="unmet" data-edge-label="unmet" data-edge-key="14">
+          <rect x="718.1999999999999" y="592" width="34" height="14" rx="3" class="c-mask"/>
+          <text x="735.1999999999999" y="602" class="t-edge-security" font-size="8" text-anchor="middle">unmet</text>
         </g>
-        <g data-detail="context" data-edge-from="scaffold" data-edge-to="commit" data-edge-label="no rule left" data-edge-key="10">
-          <rect x="471" y="464" width="67.6" height="14" rx="3" class="c-mask"/>
-          <text x="504.8" y="474" class="t-muted" font-size="8" text-anchor="middle">no rule left</text>
-        </g>
-        <g data-detail="context" data-edge-from="scaffold" data-edge-to="worker" data-edge-label="rule remains" data-edge-key="11">
-          <rect x="516" y="347" width="67.6" height="14" rx="3" class="c-mask"/>
-          <text x="549.8" y="357" class="t-muted" font-size="8" text-anchor="middle">rule remains</text>
-        </g>
-
 
         <!-- Legend -->
-
+        <g data-legend="" data-legend-bridge="">
+          <text x="20" y="758" class="t-primary" font-size="12" font-weight="650">Legend</text>
+          <g data-legend-semantic-kind="frontend" data-legend-kind="frontend" data-legend-label="Caller" data-legend-x="20" data-legend-baseline="778" data-legend-width="71">
+            <rect x="20" y="770" width="14" height="9" rx="2" class="c-frontend" stroke-width="1"/>
+            <text x="42" y="778" class="t-muted" font-size="7.5" font-weight="500">Caller</text>
+          </g>
+          <g data-legend-semantic-kind="backend" data-legend-kind="backend" data-legend-label="Code before the turn" data-legend-x="98" data-legend-baseline="778" data-legend-width="136">
+            <rect x="98" y="770" width="14" height="9" rx="2" class="c-backend" stroke-width="1"/>
+            <text x="120" y="778" class="t-muted" font-size="7.5" font-weight="500">Code before the turn</text>
+          </g>
+          <g data-legend-semantic-kind="security" data-legend-kind="security" data-legend-label="Gate decided in code" data-legend-x="241" data-legend-baseline="778" data-legend-width="136">
+            <rect x="241" y="770" width="14" height="9" rx="2" class="c-security" stroke-width="1"/>
+            <text x="263" y="778" class="t-muted" font-size="7.5" font-weight="500">Gate decided in code</text>
+          </g>
+          <g data-legend-semantic-kind="database" data-legend-kind="database" data-legend-label="State outside the conversation" data-legend-x="384" data-legend-baseline="778" data-legend-width="183">
+            <rect x="384" y="770" width="14" height="9" rx="2" class="c-database" stroke-width="1"/>
+            <text x="406" y="778" class="t-muted" font-size="7.5" font-weight="500">State outside the conversation</text>
+          </g>
+          <g data-legend-semantic-kind="cloud" data-legend-kind="cloud" data-legend-label="Model turn" data-legend-x="574" data-legend-baseline="778" data-legend-width="90">
+            <rect x="574" y="770" width="14" height="9" rx="2" class="c-cloud" stroke-width="1"/>
+            <text x="596" y="778" class="t-muted" font-size="7.5" font-weight="500">Model turn</text>
+          </g>
+          <g data-legend-semantic-kind="external" data-legend-kind="external" data-legend-label="Person or stop" data-legend-x="671" data-legend-baseline="778" data-legend-width="109">
+            <rect x="671" y="770" width="14" height="9" rx="2" class="c-external" stroke-width="1"/>
+            <text x="693" y="778" class="t-muted" font-size="7.5" font-weight="500">Person or stop</text>
+          </g>
+        </g>
       </svg>
       <p class="intent-trace-status no-print" id="intent-trace-status" role="status" aria-live="polite" aria-atomic="true"></p>
       <div class="diagram-guide no-print" id="diagram-guide" hidden role="dialog" aria-modal="false" aria-labelledby="diagram-guide-title">
@@ -6697,22 +6770,22 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       <div class="card">
         <div class="card-header">
           <div class="card-dot cyan"></div>
-          <h3>What the pilot tests</h3>
+          <h3>Built on both axes</h3>
         </div>
         <ul>
-          <li>Build and amend both an HTTP service and a message consumer. Keep the behaviour checks independent of the builder.</li>
-          <li>Compare watt-hours per accepted change, including failed attempts and repairs, on hardware the team would use.</li>
+          <li>Code reads the source or lays the skeleton before each model turn, and the turn is held to one seam or to marked blocks.</li>
+          <li>The pair, the staged proposal and the candidate commit hold the state, outside any conversation.</li>
         </ul>
       </div>
 
       <div class="card">
         <div class="card-header">
           <div class="card-dot amber"></div>
-          <h3>What on premises means</h3>
+          <h3>The receipt a build still lacks</h3>
         </div>
         <ul>
-          <li>Specify, build and verify inside the client&#39;s boundary, with no cloud fallback. A local build alone does not qualify.</li>
-          <li>Close the editor: the proposal stays in project storage and the result in Git, not in the ACP session.</li>
+          <li>Analysis has one: the claim gate holds every claim to cited lines and digests.</li>
+          <li>A build&#39;s model writes the assertions its verification accepts. Proposed: recorded examples (#544) replayed with no model turn (#541).</li>
         </ul>
       </div>
     </div>

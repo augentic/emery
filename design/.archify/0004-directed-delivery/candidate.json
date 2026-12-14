@@ -1,0 +1,325 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Code around each model turn · RFC 0004",
+    "subtitle": "Steps tagged proposed, and the purple dashed lines through Recorded examples, are not built.",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "output": "design/.archify/0004-directed-delivery/0004-directed-delivery.html",
+    "legend": {
+      "mode": "auto",
+      "entries": {
+        "frontend": {
+          "label": "Caller"
+        },
+        "backend": {
+          "label": "Code before the turn"
+        },
+        "cloud": {
+          "label": "Model turn"
+        },
+        "security": {
+          "label": "Gate decided in code"
+        },
+        "database": {
+          "label": "State outside the conversation"
+        },
+        "external": {
+          "label": "Person or stop"
+        }
+      }
+    }
+  },
+  "lanes": [
+    {
+      "id": "intake",
+      "label": "Any caller: a terminal, CI or a host agent's thin skill"
+    },
+    {
+      "id": "specify",
+      "label": "Analysis adapter · emery specify"
+    },
+    {
+      "id": "review",
+      "label": "Approval of one proposal"
+    },
+    {
+      "id": "build",
+      "label": "House-stack target adapter · emery build"
+    },
+    {
+      "id": "proof",
+      "label": "Verification and the local result branch"
+    }
+  ],
+  "mainPath": [
+    "caller",
+    "survey",
+    "extract",
+    "gate",
+    "proposal",
+    "approve",
+    "pin",
+    "skeleton",
+    "fill",
+    "verify",
+    "result"
+  ],
+  "nodes": [
+    {
+      "id": "caller",
+      "lane": "intake",
+      "col": 0,
+      "type": "frontend",
+      "label": "emery CLI",
+      "sublabel": "Same commands, JSON out",
+      "explanation": "An engineer runs emery in a terminal, or a thin skill in Delta, Claude Code, Cursor or Codex runs the same commands and relays the result. Emery has no editor server and no chat loop."
+    },
+    {
+      "id": "unresolved",
+      "lane": "intake",
+      "col": 3,
+      "type": "external",
+      "icon": "stop",
+      "label": "Return conflicts",
+      "sublabel": "Nothing staged",
+      "explanation": "A conflict at the top rank, or a scenario no source evidences, stops the run with proposal-unresolved for the client or engineer to settle."
+    },
+    {
+      "id": "survey",
+      "lane": "specify",
+      "col": 0,
+      "type": "backend",
+      "label": "Survey the source",
+      "sublabel": "Registrations, triggers",
+      "explanation": "The adapter's code parses the source and reads its manifest, bootstrap and every registration. The model names the surfaces among them; code derives each stem, trigger and reach."
+    },
+    {
+      "id": "extract",
+      "lane": "specify",
+      "col": 1,
+      "type": "cloud",
+      "icon": "none",
+      "label": "Extract one seam",
+      "sublabel": "Claims cite its lines",
+      "explanation": "One model turn per seam: the files its surfaces reach, the stems it may emit and the lines its claims may cite."
+    },
+    {
+      "id": "gate",
+      "lane": "specify",
+      "col": 2,
+      "type": "security",
+      "label": "Claim gate",
+      "sublabel": "Lines, stems, digests",
+      "explanation": "Cited lines must stand in the seam's files, stems and technology names are checked, and bound data is held to its digest. Claims are then matched to records by ID under authority rank."
+    },
+    {
+      "id": "proposal",
+      "lane": "specify",
+      "col": 3,
+      "type": "database",
+      "label": "Staged proposal",
+      "sublabel": "Pair by ID and rank",
+      "explanation": "spec.json and design.json staged whole for one target, bound to the base commit and result branch the run read."
+    },
+    {
+      "id": "examples",
+      "lane": "specify",
+      "col": 5,
+      "type": "database",
+      "label": "Recorded examples",
+      "sublabel": "Builder cannot write",
+      "tag": "proposed #544",
+      "explanation": "Proposed in #544: a requirement carries recorded examples, a request or a delivered message with what must come back. The build's model cannot write them."
+    },
+    {
+      "id": "approve",
+      "lane": "review",
+      "col": 3,
+      "type": "external",
+      "icon": "person",
+      "label": "Approve proposal",
+      "sublabel": "Reads show amendment"
+    },
+    {
+      "id": "pin",
+      "lane": "review",
+      "col": 4,
+      "type": "security",
+      "icon": "decision",
+      "label": "Check the pin",
+      "sublabel": "Same ID and base?",
+      "tag": "proposed #522",
+      "explanation": "A build already refuses a proposal whose base moved. Proposed in #522: the build also names the proposal it was approved for."
+    },
+    {
+      "id": "stale",
+      "lane": "review",
+      "col": 5,
+      "type": "external",
+      "icon": "stop",
+      "label": "Refuse the build",
+      "sublabel": "No adapter loads"
+    },
+    {
+      "id": "skeleton",
+      "lane": "build",
+      "col": 4,
+      "type": "backend",
+      "label": "Lay the skeleton",
+      "sublabel": "Handlers, one test each",
+      "explanation": "emery:omnia lays a crate per stem, handlers, route and topic registrations and one test per scenario, each file guarded with its markers, before the model turn."
+    },
+    {
+      "id": "fill",
+      "lane": "build",
+      "col": 5,
+      "type": "cloud",
+      "icon": "none",
+      "label": "Fill marked blocks",
+      "sublabel": "Local small model",
+      "explanation": "The model fills marked blocks in guarded files. It also writes each test's assertion today, which is why its own tests are no receipt."
+    },
+    {
+      "id": "unmet",
+      "lane": "proof",
+      "col": 4,
+      "type": "external",
+      "icon": "stop",
+      "label": "Verdict unmet",
+      "sublabel": "Branch does not move",
+      "explanation": "A failed verdict ends the run. A rerun builds from the base, never on top of the failed candidate.",
+      "yOffset": -46
+    },
+    {
+      "id": "verify",
+      "lane": "proof",
+      "col": 5,
+      "type": "security",
+      "label": "Judge a clean copy",
+      "sublabel": "Today a model reports",
+      "explanation": "The engine decides the verdict from each check on a clean copy of the candidate commit. Today a model runs the toolchain and reports on tests the build wrote. Proposed in #541: the adapter replays the recorded examples with no model turn.",
+      "yOffset": -46
+    },
+    {
+      "id": "result",
+      "lane": "proof",
+      "col": 5,
+      "type": "database",
+      "label": "Result branch",
+      "sublabel": "Moves only on a pass",
+      "explanation": "A passing verdict advances the local branch emery/<target> to the candidate and nothing else. Emery never pushes.",
+      "yOffset": 46
+    }
+  ],
+  "edges": [
+    {
+      "from": "caller",
+      "to": "survey",
+      "label": "sources"
+    },
+    {
+      "from": "survey",
+      "to": "extract",
+      "label": "seam"
+    },
+    {
+      "from": "extract",
+      "to": "gate",
+      "label": "claims"
+    },
+    {
+      "from": "gate",
+      "to": "proposal",
+      "label": "held"
+    },
+    {
+      "from": "gate",
+      "to": "unresolved",
+      "label": "conflict",
+      "role": "error",
+      "variant": "security"
+    },
+    {
+      "from": "proposal",
+      "to": "approve"
+    },
+    {
+      "from": "approve",
+      "to": "pin",
+      "label": "ID"
+    },
+    {
+      "from": "pin",
+      "to": "stale",
+      "label": "stale",
+      "role": "error",
+      "variant": "security"
+    },
+    {
+      "from": "pin",
+      "to": "skeleton",
+      "label": "eligible"
+    },
+    {
+      "from": "skeleton",
+      "to": "fill",
+      "label": "blocks"
+    },
+    {
+      "from": "fill",
+      "to": "verify",
+      "label": "candidate commit"
+    },
+    {
+      "from": "verify",
+      "to": "unmet",
+      "label": "unmet",
+      "role": "error",
+      "variant": "security"
+    },
+    {
+      "from": "verify",
+      "to": "result",
+      "label": "passed",
+      "variant": "emphasis"
+    },
+    {
+      "from": "proposal",
+      "to": "examples",
+      "label": "carries",
+      "role": "branch",
+      "variant": "dashed"
+    },
+    {
+      "from": "examples",
+      "to": "verify",
+      "label": "replayed, no model",
+      "role": "branch",
+      "variant": "dashed",
+      "fromSide": "right",
+      "toSide": "right",
+      "route": "outside-right",
+      "labelSegment": 1
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Built on both axes",
+      "items": [
+        "Code reads the source or lays the skeleton before each model turn, and the turn is held to one seam or to marked blocks.",
+        "The pair, the staged proposal and the candidate commit hold the state, outside any conversation."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "The receipt a build still lacks",
+      "items": [
+        "Analysis has one: the claim gate holds every claim to cited lines and digests.",
+        "A build's model writes the assertions its verification accepts. Proposed: recorded examples (#544) replayed with no model turn (#541)."
+      ]
+    }
+  ]
+}

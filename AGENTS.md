@@ -1,5 +1,7 @@
 # Emery — Agent Instructions
 
+Emery is a deterministic direction harness for software analysis and delivery—analogous to [ARTEX](https://github.com/BaaRai/ARTEX) in security testing. A general-purpose coding agent can read repositories and write code on its own, at the cost of wide context, sampled coverage, session drift, and self-graded checks. Emery puts code around each model turn: a survey that reads the source before any claim is extracted, bounded extraction seams, a specification reconciled by record and authority rank, a skeleton a target adapter lays before a build, and a verdict the engine decides from each check on the exact candidate commit. The aim is for smaller models to do this work completely and repeatably with fewer resources.
+
 A Rust workspace producing the `emery` binary:
 
 - `emery specify <source>...` proposes a target's next grammar 11 pair (`spec.json` and `design.json`) from source adapters, each named by an exact reference or by the `name` of a configured `[[source]]` (`-d intent="…"` runs that source alone, with its adapter, `digest`, and `rank`): claims are matched to the current pair's requirements and decisions by record ID under authority rank, only what the sources support changes, and both documents are staged whole for that target. Every run resolves a target, from the file it read or the project's `emery.toml`; a new target is an Emery-managed repository (omit `[target] repository`) that `specify` starts, when it is absent or has no commit, with a first commit holding an empty pair.
