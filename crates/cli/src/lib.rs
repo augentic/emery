@@ -298,8 +298,8 @@ const ROADMAP_DESC: &str = "Publish the work breakdown of the proposal staged fo
     body updated in place; Emery never overwrites an edit made on GitHub \
     (`issue-conflict`), and never closes, archives, or deletes an issue. An issue carried \
     across a replacement candidate waits for `--carry <confirmation>`. The output names \
-    the board, whether the issues are public, each item's issue and progress, flagged \
-    items, changes no item covers, and the issues the revision affects.\n\n\
+    the board, each item's issue and progress, flagged items, changes no item covers, \
+    and the issues the revision affects, and says when the issues are public.\n\n\
     Run one writer per target: `emery roadmap` and `emery specify` for the same target \
     must not overlap. Nothing here builds, approves a specification, or moves a branch.";
 
