@@ -35,7 +35,7 @@ impl Guest for Adapter {
     ) -> Result<export::Outcome, export::Error> {
         Ok(match Task::from(task) {
             Task::Init => export::Outcome::Initialised,
-            Task::Build(assignment) => {
+            Task::Build { assignment, .. } => {
                 export::Outcome::Built(build(&workspace, &assignment)?.into())
             }
             Task::Verify(assignment) => {

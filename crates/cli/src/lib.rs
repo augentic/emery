@@ -259,7 +259,9 @@ const BUILD_DESC: &str = "Build the proposal staged for a target through a targe
     that copy without changing it, reporting one result per check. Emery refuses a \
     verification that changed a file the candidate tracks, and passes it only when no \
     check failed or was skipped and every record the change list needs judged has a \
-    check (`verify-failed`); a later run builds a fresh candidate. A build or a \
+    check. A failed verdict is repaired once: the adapter builds again in a fresh tree at the \
+    base holding what the failed build wrote, handed the failed checks, and Emery commits and \
+    verifies that candidate the same way; a second failure is `verify-failed`. A build or a \
     verification that fails upstream or runs out of the model's time is put once more in a fresh tree. \
     On a pass, Emery publishes that commit to the local result branch while it still stands \
     as proposed, without moving the checkout or pushing. Building an already-published proposal \

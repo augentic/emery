@@ -1303,6 +1303,43 @@ async fn build_bootstrap() {
     assert_eq!(roots.git.reflog(&repo), reflog);
 }
 
+// A new target's repair reports as written only what the builds changed. The
+// first build writes an attribute that converts Markdown at checkout, so the
+// scaffolded `build/README.md` the candidate carries checks out with other
+// bytes than the initialisation wrote; it is still no file the builds wrote.
+#[tokio::test]
+async fn repair_scaffolded() {
+    const WRITE: &str = r##"{"files": [
+        {"path": ".gitattributes", "content": "*.md text eol=crlf\n"},
+        {"path": "build/index.md", "content": "# Index\n\n- REQ-001\n"},
+        {"path": "build/REQ-001.md", "content": "# REQ-001\n\nWHEN `/greeting` is requested THEN the response is `hello`\n"}]}"##;
+    const FAILED: &str = r#"{"checks": [{"name": "greeting answers", "obligation": "REQ-001",
+        "scenario": 1, "command": "grep -q hello build/REQ-001.md", "status": "failed",
+        "output": "no greeting"}]}"#;
+    const REPAIRED: &str = r#"{"covered": ["REQ-001"], "written": []}"#;
+
+    let (roots, backends, _) = staged().await;
+    let model = ScriptedModel::answering([REPORT_GREETING, FAILED, REPAIRED, VERDICT_GREETING])
+        .calling(0, [("write_files", WRITE)]);
+    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+
+    assert_ok(&run);
+    model.assert_exhausted();
+    let receipt: Value = serde_json::from_str(&run.stdout).expect("one JSON receipt");
+    assert_eq!(
+        receipt["initialised"],
+        serde_json::json!([".gitignore", "build/README.md"]),
+        "{receipt}"
+    );
+    assert_eq!(
+        receipt["written"],
+        serde_json::json!([".gitattributes", "build/REQ-001.md", "build/index.md"]),
+        "the scaffold the builds left as it was is not written: {receipt}"
+    );
+    let candidate = receipt["candidate"].as_str().expect("the candidate");
+    assert!(roots.git.subject(&roots.repo(), candidate).starts_with("Build proposal "));
+}
+
 // An ignore rule a build writes over the pair cannot leave it out of a new
 // target's candidate: the first commit tracks both documents, and Git
 // commits a change to a tracked file whatever is ignored.
@@ -1416,6 +1453,104 @@ async fn build_over_pair() {
     assert!(!mount.join(TREE).exists(), "the working copy is removed");
     let listed = roots.git.run(&repo, &["worktree", "list", "--porcelain"]);
     assert_eq!(listed.matches("worktree ").count(), 1, "{listed}");
+}
+
+// A verdict that does not pass is repaired once under real Git. The first
+// build's shell writes the welcome, links to it, deletes a base file, and
+// writes a script with CRLF endings the repository's attributes convert; the
+// repair's tree, cut at the base, holds every change before its turn, the
+// script as a checkout of the candidate holds it, and its brief lists the
+// failed check. Both candidates are children of the
+// base, and only the repair is published: the first stays unreachable from
+// every ref.
+#[tokio::test]
+async fn build_repaired() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let (roots, backends, _) = paired().await;
+    let repo = roots.repo();
+    fs::write(repo.join("NOTES.md"), "notes the build retires\n").expect("writing the notes");
+    let base = roots.git.committed(&repo, "NOTES.md", "the notes");
+    let model = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
+    let run = roots.run(&["specify", SOURCE, "--config"], &backends, &model).await;
+    assert_ok(&run);
+    let before = roots.git.checkout(&repo);
+
+    let copy = roots.project.path().join(TREE);
+    let turn = AtomicUsize::new(0);
+    let held = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&held);
+    let model = ScriptedModel::default().then(move || match turn.fetch_add(1, Ordering::SeqCst) {
+        0 => {
+            fs::create_dir_all(copy.join("build")).expect("creating `build/`");
+            fs::write(copy.join("build/REQ-002.md"), "# REQ-002\n").expect("the welcome");
+            symlink("REQ-002.md", copy.join("build/latest.md")).expect("the link");
+            fs::remove_file(copy.join("NOTES.md")).expect("retiring the notes");
+            fs::write(copy.join(".gitattributes"), "*.sh text eol=lf\n").expect("the attributes");
+            fs::write(copy.join("build/run.sh"), "echo ok\r\n").expect("the script");
+            REPORT_BARE.to_owned()
+        }
+        1 => r#"{"checks": [
+            {"name": "welcome answers", "obligation": "REQ-002", "scenario": 1,
+             "command": "grep -q welcome build/REQ-002.md", "status": "failed",
+             "output": "no welcome"},
+            {"name": "greeting stands", "obligation": "REQ-001",
+             "command": "test -f spec/spec.json", "status": "passed", "output": ""}]}"#
+            .to_owned(),
+        2 => {
+            let link = fs::read_link(copy.join("build/latest.md")).ok();
+            let welcome = fs::read_to_string(copy.join("build/REQ-002.md")).ok();
+            let notes = copy.join("NOTES.md").exists();
+            let script = fs::read(copy.join("build/run.sh")).ok();
+            *seen.lock().expect("held") = Some((welcome, link, notes, script));
+            fs::write(copy.join("build/REQ-002.md"), "# REQ-002\n\nwelcome\n").expect("repair");
+            REPORT_BARE.to_owned()
+        }
+        _ => VERDICT_WELCOME.to_owned(),
+    });
+    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+
+    assert_ok(&run);
+    assert_eq!(model.seen().len(), 4, "a build and a verification, then each once more");
+    let (welcome, link, notes, script) = held.lock().expect("held").take().expect("the repair ran");
+    assert_eq!(welcome.as_deref(), Some("# REQ-002\n"), "the written file is carried");
+    assert_eq!(link, Some(PathBuf::from("REQ-002.md")), "the link is carried as a link");
+    assert!(!notes, "the deletion is carried");
+    assert_eq!(script.as_deref(), Some(&b"echo ok\n"[..]), "the script as the candidate holds it");
+    let brief = &model.seen()[2].messages[0];
+    assert!(brief.contains("## Failed verification"), "{brief}");
+    assert!(
+        brief.contains("- `REQ-002` scenario 1: `welcome answers` failed: no welcome"),
+        "{brief}"
+    );
+    assert!(!model.seen()[0].messages[0].contains("## Failed verification"));
+
+    let receipt: Value = serde_json::from_str(&run.stdout).expect("one JSON receipt");
+    let candidate = receipt["candidate"].as_str().expect("the candidate");
+    assert_eq!(receipt["result"], candidate, "{receipt}");
+    assert_eq!(roots.git.result(&repo), candidate, "the repair is published");
+    assert_eq!(roots.git.run(&repo, &["rev-parse", &format!("{candidate}^")]), base);
+    assert_eq!(
+        roots.git.run(&repo, &["show", &format!("{candidate}:build/REQ-002.md")]),
+        "# REQ-002\n\nwelcome"
+    );
+    let listed = roots.git.run(&repo, &["ls-tree", candidate, "build/latest.md", "NOTES.md"]);
+    assert!(listed.starts_with("120000 blob"), "the link is committed as one: {listed}");
+    assert!(!listed.contains("NOTES.md"), "{listed}");
+    let failed: Vec<String> = roots
+        .git
+        .run(&repo, &["fsck", "--unreachable", "--no-reflogs"])
+        .lines()
+        .filter_map(|line| line.strip_prefix("unreachable commit "))
+        .map(str::to_owned)
+        .collect();
+    let [first] = failed.as_slice() else { panic!("one unreachable candidate: {failed:?}") };
+    assert_ne!(first, candidate);
+    assert!(roots.git.subject(&repo, first).starts_with("Build proposal "));
+    assert_eq!(roots.git.run(&repo, &["rev-parse", &format!("{first}^")]), base);
+    assert_eq!(roots.git.checkout(&repo), before, "the checkout never moves");
+    assert!(!roots.project.path().join(TREE).exists(), "every tree is removed");
 }
 
 #[tokio::test]

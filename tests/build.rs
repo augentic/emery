@@ -6,7 +6,7 @@ mod support;
 
 use std::collections::BTreeMap;
 
-use emery_adapter::target::{Action, Assignment, Check, Item, Status, Verdict};
+use emery_adapter::target::{Action, Assignment, Check, Failure, Item, Status, Verdict};
 use emery_engine::vcs::REVISION;
 use omnia_sdk::{bad_gateway, bad_request};
 use omnia_wasi_vcs::{Change, ChangeKind};
@@ -36,6 +36,8 @@ const ELSEWHERE: &str = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d";
 const PUBLISHED: &str = "e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4";
 // The candidate commit a build makes of what it left and the proposed pair.
 const CANDIDATE: &str = "c4nd1da7e0123456789abcdef0123456789abcde";
+// The candidate a repair commits after `CANDIDATE` fails its verification.
+const REPAIRED: &str = "r3pa1r3d0123456789abcdef0123456789abcdef";
 
 // The order-export pair, and the amendment it is proposed into.
 const PAIR_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
@@ -650,7 +652,7 @@ async fn verification_copy_claim_fails_after_commit() {
 async fn first_build_kept_broken() {
     let (provider, id) = order_export().await;
     committing(&provider, TREE);
-    provider.target.verdict(Ok(Verdict {
+    let broken = Verdict {
         checks: vec![
             check("REQ-001", None, Status::Passed, "csv answers 404"),
             check("REQ-002", Some(1), Status::Passed, "ok"),
@@ -659,7 +661,10 @@ async fn first_build_kept_broken() {
             check("ADR-001", None, Status::Passed, "integer orderCount"),
             check("REQ-003", None, Status::Failed, "a denied operator received orders"),
         ],
-    }));
+    };
+    // the repair breaks the rule too
+    provider.target.verdict(Ok(broken.clone()));
+    provider.target.verdict(Ok(broken));
 
     let envelope =
         fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "verify-failed").await;
@@ -717,9 +722,171 @@ async fn verify_wrote() {
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
 }
 
-// A verdict that does not pass is `verify-failed`, naming each failed or
-// skipped check, each record no check judged, and the candidate judged; the
-// tree is left. A failed verdict ends the run: nothing is built again.
+// A verdict that does not pass is repaired once: a second build in a fresh
+// tree at the base, holding what the first wrote and handed the verdict's
+// failures, committed as a second candidate. Only that candidate is
+// verified again and published.
+#[tokio::test]
+async fn verify_repaired() {
+    let (mut provider, id) = order_export().await;
+    // a file of the base, laid in every tree cut at it
+    provider.files.holds(TREE, "src/old.mjs", "export const legacy = true;\n");
+    provider.files.purge(TREE);
+    provider.target.writes = files(&[("src/exports.mjs", "export const count = 2;\n")]);
+    let built =
+        [change("src/exports.mjs", ChangeKind::Added), change("src/old.mjs", ChangeKind::Deleted)];
+    pending(&provider, TREE, &built, &[]);
+    pending(&provider, TREE, &built, &[]);
+    committing(&provider, TREE);
+    provider.vcs.commits.script(TREE, Ok(Some(REPAIRED.to_owned())));
+    let failed = Verdict {
+        checks: vec![check("REQ-002", Some(2), Status::Failed, "expected count 2, got undefined")],
+    };
+    provider.target.verdict(Ok(failed.clone()));
+
+    let resp =
+        cli_ok(&provider, &["emery", "--format", "json", "build", "--config", PROJECT_CONFIG])
+            .await;
+
+    // two builds, the repair handed the first verdict's failures
+    let calls = provider.target.calls();
+    assert_eq!(calls.len(), 2, "a build and its repair");
+    assert_eq!(provider.target.verifies().len(), 2, "each candidate is verified");
+    let assignment = &calls[0].1;
+    let handed = provider.target.handed();
+    assert_eq!(handed[0].0, [] as [Failure; 0], "a first build is handed no failures");
+    let failures = failed.failures(assignment);
+    assert_eq!(failures[0], Failure::Check(failed.checks[0].clone()));
+    assert_eq!(handed[1].0, failures, "the repair is handed why the verdict did not pass");
+
+    // the repair's tree is cut at the base and holds what the first build left
+    let (first, repair) = (&handed[0].1, &handed[1].1);
+    assert!(first.contains(&"src/old.mjs".to_owned()), "{first:?}");
+    assert!(!first.contains(&"src/exports.mjs".to_owned()), "{first:?}");
+    assert!(repair.contains(&"src/exports.mjs".to_owned()), "the written file: {repair:?}");
+    assert!(!repair.contains(&"src/old.mjs".to_owned()), "the deleted file: {repair:?}");
+    provider.vcs.assert_subsequence(
+        &[
+            format!("add . {TREE} {HEAD}"),
+            format!("commit {TREE} Build proposal {id}"),
+            format!("remove {TREE}"),
+            format!("add . {TREE} {CANDIDATE}"),
+            format!("remove {TREE}"),
+            format!("add . {TREE} {HEAD}"),
+            format!("commit {TREE} Build proposal {id}"),
+            format!("remove {TREE}"),
+            format!("add . {TREE} {REPAIRED}"),
+            format!("label {TREE} {BRANCH} {REPAIRED} absent"),
+            format!("remove {TREE}"),
+        ],
+        "the failed candidate's tree and copy go before the repair's tree is cut at the base",
+    );
+    assert_eq!(
+        provider.vcs.messages(),
+        [
+            format!("Build proposal {id}\n\nEmery-Proposal: {id}"),
+            format!("Build proposal {id}\n\nEmery-Proposal: {id}\nEmery-Attempt: 2"),
+        ],
+    );
+
+    // only the repair is published
+    assert_eq!(calls_with(&provider, "label ").len(), 1, "one publication");
+    assert_eq!(provider.vcs.branch(".", BRANCH).as_deref(), Some(REPAIRED));
+    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
+    assert_eq!(envelope["candidate"], REPAIRED, "{envelope}");
+    assert_eq!(envelope["result"], REPAIRED, "{envelope}");
+    let checks = envelope["checks"].as_array().expect("the checks");
+    assert_eq!(checks.len(), assignment.judged().len(), "the repair's passing checks: {envelope}");
+    assert!(checks.iter().all(|check| check["status"] == "passed"), "{envelope}");
+    assert_eq!(envelope["written"], json!(["src/exports.mjs", "src/old.mjs"]), "{envelope}");
+}
+
+// An upstream failure in the repair's build is retried within the repair: a
+// fresh tree at the base is given what the failed candidate carried again,
+// and the build is handed the same failures. The retry is no second repair.
+#[tokio::test]
+async fn repair_retried() {
+    let (mut provider, id) = order_export().await;
+    provider.files.holds(TREE, "src/old.mjs", "export const legacy = true;\n");
+    provider.files.purge(TREE);
+    provider.target.writes = files(&[("src/exports.mjs", "export const count = 2;\n")]);
+    let built =
+        [change("src/exports.mjs", ChangeKind::Added), change("src/old.mjs", ChangeKind::Deleted)];
+    pending(&provider, TREE, &built, &[]);
+    pending(&provider, TREE, &built, &[]);
+    committing(&provider, TREE);
+    provider.vcs.commits.script(TREE, Ok(Some(REPAIRED.to_owned())));
+    let failed = Verdict {
+        checks: vec![check("REQ-002", Some(2), Status::Failed, "expected count 2, got undefined")],
+    };
+    provider.target.verdict(Ok(failed.clone()));
+    provider.target.reports();
+    provider.target.fails(bad_gateway!("the model's upstream refused"));
+
+    cli_ok(&provider, &["emery", "build", "--config", PROJECT_CONFIG]).await;
+
+    let handed = provider.target.handed();
+    assert_eq!(handed.len(), 3, "a build, then the repair and its retry");
+    assert_eq!(provider.target.verifies().len(), 2, "each candidate is verified");
+    let failures = failed.failures(&provider.target.calls()[0].1);
+    assert_eq!(failures[0], Failure::Check(failed.checks[0].clone()));
+    for (failed, held) in &handed[1..] {
+        assert_eq!(failed, &failures, "each repair attempt is handed the same failures");
+        assert!(held.contains(&"src/exports.mjs".to_owned()), "the written file: {held:?}");
+        assert!(!held.contains(&"src/old.mjs".to_owned()), "the deleted file: {held:?}");
+    }
+    provider.vcs.assert_subsequence(
+        &[
+            format!("commit {TREE} Build proposal {id}"),
+            format!("add . {TREE} {CANDIDATE}"),
+            format!("remove {TREE}"),
+            format!("add . {TREE} {HEAD}"),
+            format!("remove {TREE}"),
+            format!("add . {TREE} {HEAD}"),
+            format!("commit {TREE} Build proposal {id}"),
+            format!("add . {TREE} {REPAIRED}"),
+            format!("label {TREE} {BRANCH} {REPAIRED} absent"),
+        ],
+        "the repair's failed tree goes before a fresh one is cut at the base",
+    );
+    assert_eq!(calls_with(&provider, "commit ").len(), 2, "two candidates");
+    assert_eq!(provider.vcs.branch(".", BRANCH).as_deref(), Some(REPAIRED));
+}
+
+// A repair that ends on another error says why the candidate it repaired
+// did not pass, since that candidate's copy is gone.
+#[tokio::test]
+async fn repair_refused() {
+    let (provider, _) = order_export().await;
+    committing(&provider, TREE);
+    provider.target.verdict(Ok(Verdict {
+        checks: vec![check("REQ-002", Some(2), Status::Failed, "expected count 2, got undefined")],
+    }));
+    provider.target.reports();
+    provider.target.fails(bad_request!("the layout cannot hold the repair"));
+
+    let envelope =
+        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "bad_request").await;
+
+    assert_text(&envelope, "message", "the layout cannot hold the repair");
+    assert_text(
+        &envelope,
+        "message",
+        &format!(
+            "the repair of candidate `{CANDIDATE}` in repository `.`\n\nthe verification of \
+             candidate `{CANDIDATE}` did not pass:\n- `REQ-002` scenario 2: `count` failed: \
+             expected count 2, got undefined"
+        ),
+    );
+    assert_eq!(provider.target.calls().len(), 2, "a build and its refused repair");
+    assert_eq!(provider.target.verifies().len(), 1, "the repair is not verified");
+    assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
+}
+
+// A repair whose verdict does not pass either is `verify-failed`, naming
+// each failed or skipped check and each record no check judged of the last
+// verdict, the last candidate and the one it repaired; that candidate's copy
+// is left, and no branch moves. The first verdict's failures are not named.
 #[tokio::test]
 async fn verify_failed() {
     let provider = holding(PAIR_SPEC, PAIR_DESIGN);
@@ -728,6 +895,11 @@ async fn verify_failed() {
     let spec = [PROPOSED_SPEC, b"\n"].concat();
     let id = stage(&provider.storage, TARGET, HEAD, None, &spec, PROPOSED_DESIGN).await;
     committing(&provider, TREE);
+    provider.vcs.commits.script(TREE, Ok(Some(REPAIRED.to_owned())));
+    let first = check("REQ-001", None, Status::Failed, "the first candidate's own failure");
+    provider.target.verdict(Ok(Verdict {
+        checks: vec![first.clone()],
+    }));
     provider.target.verdict(Ok(Verdict {
         checks: vec![
             check("REQ-002", Some(2), Status::Failed, "expected count 2, got undefined"),
@@ -747,22 +919,36 @@ async fn verify_failed() {
         "- `REQ-002` scenario 3 has no check".to_owned(),
         "- `ADR-001` has no check".to_owned(),
         format!(
-            "the tree is left for inspection at `{TREE}`\n\ncandidate `{CANDIDATE}` in repository `.`"
+            "the tree is left for inspection at `{TREE}`\n\ncandidate `{REPAIRED}` in repository \
+             `.`, which repaired candidate `{CANDIDATE}`"
         ),
     ] {
         assert_text(&envelope, "message", &line);
     }
-    assert_eq!(provider.target.calls().len(), 1, "one build");
-    assert_eq!(provider.target.verifies().len(), 1, "one verification");
-    assert_eq!(calls_with(&provider, "commit ").len(), 1, "one candidate");
+    let message = envelope["message"].as_str().expect("the message");
+    assert!(!message.contains("the first candidate's own failure"), "{message}");
+    let handed = provider.target.handed();
+    assert!(handed[1].0.contains(&Failure::Check(first)), "the repair is handed the first verdict");
+    assert_eq!(provider.target.calls().len(), 2, "a build and its repair");
+    assert_eq!(provider.target.verifies().len(), 2, "two verifications");
+    assert_eq!(calls_with(&provider, "commit ").len(), 2, "two candidates");
     assert_eq!(provider.files.read_at(TREE, "spec/spec.json"), spec);
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
-    // the build's tree goes once committed; the candidate's copy stays
+    // each build's tree goes once committed, and the first candidate's copy
+    // before the repair; the repair's copy stays
     provider.vcs.assert_subsequence(
-        &[format!("remove {TREE}"), format!("add . {TREE} {CANDIDATE}")],
-        "the copy is cut after the build's tree is removed",
+        &[
+            format!("remove {TREE}"),
+            format!("add . {TREE} {CANDIDATE}"),
+            format!("remove {TREE}"),
+            format!("add . {TREE} {HEAD}"),
+            format!("remove {TREE}"),
+            format!("add . {TREE} {REPAIRED}"),
+        ],
+        "each copy is cut after its build's tree is removed",
     );
-    assert_eq!(calls_with(&provider, &format!("remove {TREE}")).len(), 1);
+    assert_eq!(calls_with(&provider, &format!("remove {TREE}")).len(), 3);
+    assert!(provider.vcs.calls().ends_with(&[format!("pending {TREE}")]), "the copy stays");
 }
 
 // A verdict whose check judges a record outside the assignment breaks the

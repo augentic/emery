@@ -3,7 +3,7 @@
 //! The engine guest invokes a target through [`metadata`] and [`run`],
 //! running a [`Task`] and validating the returned [`Outcome`] with
 //! [`Report::findings`] or [`Verdict::findings`], and judging a verdict with
-//! [`Verdict::unmet`].
+//! [`Verdict::unmet`]. A repair build is handed [`Verdict::failures`].
 //!
 //! On WebAssembly targets, `export` contains the guest interface implemented
 //! by an adapter.
@@ -24,7 +24,7 @@ pub use capability::{
 };
 use omnia_sdk::Error;
 pub use report::Report;
-pub use verdict::{Check, Status, Verdict};
+pub use verdict::{Check, Failure, Status, Verdict};
 
 #[cfg(target_arch = "wasm32")]
 use self::bindings as host;

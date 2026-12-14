@@ -11,6 +11,7 @@ This page explains how `emery build` turns the proposal [`emery specify`](../ref
   - [Where the build runs](#where-the-build-runs)
   - [The candidate](#the-candidate)
   - [Why the verification cannot change the tree](#why-the-verification-cannot-change-the-tree)
+  - [Repairing a failed verdict](#repairing-a-failed-verdict)
 - [Who decides the verdict](#who-decides-the-verdict)
 - [Publishing the verified commit](#publishing-the-verified-commit)
 - [See also](#see-also)
@@ -39,7 +40,7 @@ The first build of a target that already holds a pair has never been verified ag
 
 ## Build, commit, then verify the commit
 
-A build puts two tasks to the adapter: `build(assignment)`, then `verify(assignment)`. Between them Emery commits what the build left, with the proposed pair, as a private **candidate**, and the verification judges a clean copy of that exact commit.
+A build puts two tasks to the adapter: `build`, then `verify(assignment)`. Between them Emery commits what the build left, with the proposed pair, as a private **candidate**, and the verification judges a clean copy of that exact commit.
 
 ### Where the build runs
 
@@ -65,7 +66,7 @@ Each verification attempt gets a fresh working copy of the same commit. Before l
 
 If verification times out or fails upstream, Emery removes the attempt's copy before trying once more. Ignored caches and untracked test output from the first attempt do not reach the second. Neither attempt rebuilds or commits anything.
 
-A failed verdict ends the run. Running `emery build` again builds a fresh candidate from the same base, so every candidate is a child of the base and a verdict applies only to the commit it judged.
+A verdict that does not pass is repaired once in the same run, as [below](#repairing-a-failed-verdict). Every candidate is a child of the base, and a verdict applies only to the commit it judged.
 
 ### Why the verification cannot change the tree
 
@@ -81,7 +82,19 @@ A needed repair is the build's to make. A verification that finds one reports th
 Two gaps remain, both needing the model backend or the version-control capability:
 
 - A file edited and restored within the same verification turn is not detected. Closing it needs a read-only shell, recorded as hardening for publication.
-- A file's mode is not read: the engine runs as a WebAssembly guest, whose filesystem shows no permission bits. A mode change during the verification is caught, since Git reports it against the candidate. The mode a build gives a file is committed as Git sees it.
+- A file's mode is not read: the engine runs as a WebAssembly guest, whose filesystem shows no permission bits. A mode change during the verification is caught, since Git reports it against the candidate. The mode a build gives a file is committed as Git sees it, but a [repair](#repairing-a-failed-verdict) does not carry it: a file the failed build made executable is not executable in the repair's tree.
+
+### Repairing a failed verdict
+
+A verdict that does not pass sends the work back to the build, once. The verification cannot repair what it judges, so a repair is a new build and a new candidate:
+
+1. Emery reads every path the first build changed from the failed candidate's verification copy, then removes the copy. Its build's tree went once the candidate was committed. The copy is a checkout of the candidate, so each file's bytes are as the candidate holds them, not as the build wrote them.
+2. A fresh tree is claimed and cut at the base, as the first was. Emery writes those paths into it: each file's bytes, each link as a link, and each deletion as a deletion. Nothing under `spec/` is among them, nor any file Git ignores or the verification wrote. A new target is not initialised again; what its initialisation scaffolded is among those paths.
+3. The adapter builds again (`build`), handed the verdict's failures: each check that failed or was skipped, and each record, or scenario of one, no check judged. The SDK lists them in the build's brief.
+4. What the repair left passes the same gates, and is committed as a second candidate, again a child of the base. Its message carries `Emery-Attempt: 2`, so it is a distinct commit even when its files match the first.
+5. A clean copy of the second candidate is verified as the first was. A pass publishes it. Another failed verdict is `verify-failed`: the message lists that verdict's failures, names the second candidate and the one it repaired, and leaves the second copy for inspection. Any other error in the repair names the candidate it repaired and lists why that candidate's verdict did not pass, since its copy is gone.
+
+The failed candidate is never published and never built on, since publishing a commit over it would publish it too. Only a verdict that does not pass is repaired. A changed tree, a `spec/` write, a credential, or a copy missing the staged pair ends the run as before. A build or verification that fails upstream is still retried once within its attempt; that retry is not a repair. Running `emery build` again after a second failure builds from the base.
 
 ---
 

@@ -8,7 +8,10 @@
 //!   assignment's records, and a scenario that record holds.
 //! - [`Verdict::unmet`] decides it: a failed or skipped check, and a record
 //!   the assignment needs judged that no check judges, each keep it from
-//!   passing.
+//!   passing. [`Verdict::failures`] answers the same reasons typed, as a
+//!   repair build is handed them.
+
+use std::fmt::{self, Display};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -45,6 +48,56 @@ pub struct Check {
     pub status: Status,
     /// The tail of the command's output.
     pub output: String,
+}
+
+/// One reason a verdict does not pass its assignment.
+///
+/// [`Verdict::failures`] answers them, and a repair build is handed them on
+/// [`Task::Build`](crate::target::Task::Build).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Failure {
+    /// A check that failed or was skipped, as the verification answered it.
+    Check(Check),
+    /// A record the assignment needs judged, or one scenario of it, that no check judged.
+    Unjudged {
+        /// The id of the record, `REQ-NNN` or `ADR-NNN`.
+        obligation: String,
+        /// The 1-based scenario of that requirement, absent for the record as a whole.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scenario: Option<u32>,
+    },
+}
+
+impl Failure {
+    /// Returns the failure as one line for a person to read, a record `assignment` keeps marked `(kept)`.
+    ///
+    /// It reads as `` `REQ-002` scenario 2: `count` failed: expected 2 ``, or
+    /// `` `ADR-001` has no check ``.
+    #[must_use]
+    pub fn describe<'a>(&'a self, assignment: &'a Assignment) -> impl Display + 'a {
+        fmt::from_fn(move |f| {
+            let (id, scenario) = match self {
+                Self::Check(check) => (check.obligation.as_str(), check.scenario),
+                Self::Unjudged { obligation, scenario } => (obligation.as_str(), *scenario),
+            };
+            write!(f, "{}", Judged { id, scenario })?;
+            if assignment.keep.iter().any(|kept| kept == id) {
+                f.write_str(" (kept)")?;
+            }
+            match self {
+                Self::Check(check) if check.status == Status::Skipped => {
+                    write!(f, ": `{}` was skipped", check.name)
+                }
+                Self::Check(check) => {
+                    write!(f, ": `{}` failed", check.name)?;
+                    let output = check.output.trim();
+                    if output.is_empty() { Ok(()) } else { write!(f, ": {output}") }
+                }
+                Self::Unjudged { .. } => f.write_str(" has no check"),
+            }
+        })
+    }
 }
 
 /// How one check ended, as its run showed.
@@ -141,7 +194,9 @@ impl Verdict {
     ///
     /// The verdict passes only when no check failed or was skipped, and each
     /// of the assignment's [`judged`](Assignment::judged) records has a
-    /// check. A line about a record the assignment keeps marks it `(kept)`.
+    /// check. Each line is one of [`failures`](Self::failures), in its order,
+    /// as [`Failure::describe`] reads it, so a record the assignment keeps is
+    /// marked `(kept)`.
     ///
     /// A check's word that it passed is all the verdict holds; the engine
     /// trusts no other field of it.
@@ -171,32 +226,27 @@ impl Verdict {
     /// ```
     #[must_use]
     pub fn unmet(&self, assignment: &Assignment) -> Vec<String> {
-        let mut unmet = Vec::new();
-        let label = |judged: Judged<'_>| {
-            if assignment.keep.iter().any(|id| id == judged.id) {
-                format!("{judged} (kept)")
-            } else {
-                judged.to_string()
-            }
-        };
+        self.failures(assignment)
+            .iter()
+            .map(|failure| format!("- {}", failure.describe(assignment)))
+            .collect()
+    }
 
+    /// Returns each reason the verdict does not pass `assignment`; empty when it passes.
+    ///
+    /// Each failed or skipped check, in the verdict's order, then each of the
+    /// assignment's [`judged`](Assignment::judged) records no check judged,
+    /// in the assignment's order.
+    #[must_use]
+    pub fn failures(&self, assignment: &Assignment) -> Vec<Failure> {
         // what ran and did not pass
-        for check in &self.checks {
-            let at = label(Judged {
-                id: &check.obligation,
-                scenario: check.scenario,
-            });
-            match check.status {
-                Status::Passed => {}
-                Status::Failed => {
-                    let output = check.output.trim();
-                    let tail =
-                        if output.is_empty() { String::new() } else { format!(": {output}") };
-                    unmet.push(format!("- {at}: `{}` failed{tail}", check.name));
-                }
-                Status::Skipped => unmet.push(format!("- {at}: `{}` was skipped", check.name)),
-            }
-        }
+        let mut failures: Vec<Failure> = self
+            .checks
+            .iter()
+            .filter(|check| check.status != Status::Passed)
+            .cloned()
+            .map(Failure::Check)
+            .collect();
 
         // what the assignment needs judged and nothing judged
         for required in assignment.judged() {
@@ -205,9 +255,12 @@ impl Verdict {
                     && (required.scenario.is_none() || check.scenario == required.scenario)
             });
             if !judged {
-                unmet.push(format!("- {} has no check", label(required)));
+                failures.push(Failure::Unjudged {
+                    obligation: required.id.to_owned(),
+                    scenario: required.scenario,
+                });
             }
         }
-        unmet
+        failures
     }
 }
