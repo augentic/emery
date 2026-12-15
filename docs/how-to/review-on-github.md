@@ -1,6 +1,6 @@
 # Review a proposal's work on GitHub
 
-This guide shows how to publish the work a staged proposal implies as GitHub issues on a Projects v2 board with `emery roadmap`, refine that breakdown from feedback, and recover a run that stopped. It is for operators who review work on a GitHub board.
+This guide shows how to publish the work a staged proposal implies as GitHub issues on a Projects v2 board with `emery roadmap`, guide or refine that breakdown with feedback, and recover a run that stopped. It is for operators who review work on a GitHub board.
 
 > [!WARNING]
 > **One writer per target.** Never run `emery roadmap` and `emery specify` for the same target at the same time, from this workspace, another process, or another workspace. Emery rechecks the staged proposal before each issue and stops on a change it sees, but concurrent use is not safe.
@@ -56,6 +56,12 @@ emery roadmap
 
 The first call publishes: Emery asks for no confirmation of the destination, so check the `[roadmap]` table before you run it. Emery drafts a breakdown, creates one issue per work item, puts each on the board, and prints the board, each issue's link, and any change of the proposal no item covers. There is no preview to approve first: the issues are the review surface. When the repository is public, the output says so after the repository: `the issues are public: anyone can read them`.
 
+If you already know how the work should be grouped, say so on that first call, and only the guided breakdown is published:
+
+```bash
+emery roadmap --feedback "Group the export changes in one issue."
+```
+
 ---
 
 ## 2. Refine the breakdown
@@ -68,7 +74,10 @@ emery roadmap --feedback "Combine the export issues; keep the permission rule a 
 
 Emery revises the breakdown and updates the issues of the items that survive in place, at the same URLs. An item that no longer stands alone is flagged and its issue left as it is, listed under `affected issues:` for you to reconcile.
 
-If the feedback would change what a requirement or decision obliges, Emery asks a question instead and publishes nothing. Take that change through `emery specify`, then refine again.
+On the first call or any later one, feedback Emery cannot apply saves and publishes nothing, and the output says why and what to do next:
+
+- `the feedback is unclear`: run the command again with feedback that stands on its own, naming the issues or changes to regroup. Emery does not remember the feedback it could not apply.
+- `the feedback would change a requirement or decision`: feedback never changes an obligation. Make that change with `emery specify`, then run `emery roadmap` on the proposal it stages.
 
 Stop refining when the board looks right. There is no review-complete step, and publishing never starts a build.
 

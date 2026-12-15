@@ -29,7 +29,7 @@ This page is the CLI reference for `emery roadmap`, which publishes the work bre
 
 ```bash
 emery roadmap                                        # draft the first breakdown, or publish the saved one again
-emery roadmap --feedback "Combine the export issues"  # refine the saved breakdown and update its issues
+emery roadmap --feedback "Combine the export issues"  # guide the first draft, or refine the saved breakdown and update its issues
 emery roadmap --carry <confirmation>                 # confirm carrying an issue across a replacement candidate
 emery roadmap --config changes.toml                  # name the target and destination in another file
 ```
@@ -42,7 +42,7 @@ emery roadmap --config changes.toml                  # name the target and desti
 
 Every call is the same one operation, in order:
 
-1. Pin the proposal staged for the target.
+1. Refuse blank `--feedback`, then pin the proposal staged for the target.
 2. Resolve the destination, held to the one the target's roadmap published to.
 3. Draft, refine, or resume the breakdown.
 4. Confirm each `--carry`.
@@ -61,11 +61,16 @@ Each target has one roadmap, and once it has published it keeps its repository a
 | Saved breakdown for the target | `--feedback` | What the call does |
 | --- | --- | --- |
 | None | Absent | Asks the model to group the proposal's changes into work items, saves that breakdown, and publishes it. |
-| None | Given | Refused (`bad_request`): there is nothing to refine yet. |
-| Saved | Given | Asks the model to revise the saved breakdown from the feedback, keeping the ID of every item that survives, and publishes it. A question in place of a revision is printed (exit `0`) and nothing is saved or published. |
+| None | Given | Asks the model to group the proposal's changes into work items as the feedback asks, saves that breakdown, and publishes it. No unguided draft is published first. |
+| Saved | Given | Asks the model to revise the saved breakdown from the feedback, keeping the ID of every item that survives, and publishes it. |
 | Saved | Absent | Publishes the saved breakdown again with no model turn. This resumes a stopped run; once every issue reads as the breakdown renders it, it writes nothing. |
 
-Feedback regroups and rewords work; it never changes an obligation. Feedback that would change a requirement or decision comes back as a question that points at `emery specify`.
+Feedback groups and words work; it never changes an obligation, and no item drops one to satisfy it. Whether it guides a first draft or refines a saved breakdown, feedback Emery cannot apply ends the call with exit `0`, and nothing is saved, confirmed, or published:
+
+- Feedback the records cannot ground is explained, with what to clarify. Run the command again with clearer, self-contained feedback.
+- Feedback that would change a requirement or decision names that record. Make the change with `emery specify`; the next call reviews the proposal it stages.
+
+Emery keeps no conversation between calls: each call reads only its own feedback. Blank `--feedback` is refused with `bad_request`, and `--feedback` carrying a credential with `secret-detected`, before anything is read: such feedback never reaches the model or a saved breakdown.
 
 After a new `emery specify` run, the saved breakdown was drafted for an earlier proposal. A call without feedback is then refused with `proposal-stale`. Pass `--feedback` to carry the breakdown's items to the new proposal; Emery never silently drafts a new breakdown over issues it already published.
 
@@ -87,7 +92,7 @@ Two proposals over the same base can give a new record ID different content. Whe
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--feedback <TEXT>` | *(none)* | Refine the saved breakdown with this feedback, in plain words. |
+| `--feedback <TEXT>` | *(none)* | Guide the first draft, or refine the saved breakdown, with this feedback in plain words. Must not be blank. |
 | `--carry <CONFIRMATION>` | *(none)* | Confirm carrying an issue across a replacement candidate, with the confirmation the `issue-conflict` refusal names. Repeatable. |
 | `--config [<path>]`, `-c` | `emery.toml` | The file naming the `[target]` and `[roadmap]` tables. The omitted value selects `emery.toml`. |
 
@@ -115,12 +120,15 @@ published breakdown 3f9a0c51e2d4 (refined)
 
 The first line names the revision published and how it was reached: `drafted`, `refined`, or `resumed`. `the issues are public` follows the repository only when it is public, whatever the board's visibility. An `uncovered by any item:` line lists changes of the proposal no item names. `affected issues:` lists each published issue the revision affects, with its action and why, from the trace taken before publishing.
 
-A question in place of a refinement prints:
+Feedback Emery cannot apply prints the obstacle, its explanation, and the next step. The first line names the breakdown that still stands, when one is saved:
 
 ```text
-nothing published: the refinement asks a question, and breakdown 3f9a0c51e2d4 stands
-  this changes an obligation; take it through `emery specify`: Keeping the CSV export changes REQ-001, which the proposal retires.
+nothing saved or published: the feedback would change a requirement or decision; breakdown 3f9a0c51e2d4 stands
+  Keeping the CSV export changes REQ-001, which the proposal retires.
+  next: make that change with `emery specify`, then run `emery roadmap` on the proposal it stages
 ```
+
+Unclear feedback prints `the feedback is unclear` and ``next: run `emery roadmap --feedback` again with clearer, self-contained feedback``.
 
 ---
 
@@ -135,14 +143,14 @@ See [CLI output shapes](../cli-output-shapes.md#emery-roadmap).
 | Error code | Exit | Cause | Recovery |
 | --- | --- | --- | --- |
 | `build-target-required` | `1` | No `[target]` table in `--config` or `emery.toml`. | Add `[target]`, or pass `--config <path>` naming one. |
-| `bad_request` | `1` | No `[roadmap]` table; a malformed `[roadmap]` key; `--feedback` with no breakdown saved; no `GITHUB_TOKEN`; or GitHub refused the credential or a request. | Do what the message and hint name. |
+| `bad_request` | `1` | No `[roadmap]` table; a malformed `[roadmap]` key; blank `--feedback`; no `GITHUB_TOKEN`; or GitHub refused the credential or a request. | Do what the message and hint name. |
 | `nothing-staged` | `2` | No proposal is staged for the target. | Run `emery specify`. |
 | `proposal-stale` | `1` | The saved breakdown was drafted for an earlier proposal, or the proposal changed while the call ran. | Re-run with `--feedback` to carry the breakdown over. |
 | `issue-conflict` | `5` | An issue to update was edited on GitHub, or an issue waits for a carry across a replacement candidate. Nothing was written. | Restore the issue as Emery last applied it, refine so the item is flagged, or pass `--carry <confirmation>`. |
 | `publish-uncertain` | `5` | A create may have landed and no single issue carries its marker, or its card is archived. | Look in the repository, closed issues included, then run the command again. Never delete Emery's state to retry. |
 | `conflict` | `5` | The target's roadmap published to another repository or board than `[roadmap]` names; the repository or board resolved to another node during the call, with nothing sent; or another run changed the target's breakdown, publishing state, or confirmations meanwhile. | Restore `repository` and `project` in `[roadmap]`; otherwise run the command again once the other run finishes. |
 | `projection-missing` | `5` | This workspace holds no publishing state for the target, yet issues carry its markers. | Publish from the workspace that holds the state, or restore it here. |
-| `secret-detected` | `1` | An issue's title or body carries a credential. Nothing is sent. | Remove the credential from the sources, re-run `emery specify`, then this command. |
+| `secret-detected` | `1` | `--feedback` carries a credential, refused before any model turn or write; or an issue's title or body carries one, and nothing is sent. | Remove the credential from `--feedback`; or remove it from the sources, re-run `emery specify`, then this command. |
 | `bad_gateway` | `4` | GitHub or the model failed upstream. A stopped publication names how far each item got. | Run the command again; it resumes. |
 
 ---

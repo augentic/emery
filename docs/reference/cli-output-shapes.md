@@ -83,7 +83,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `repository-required` | `1` | `specify`, `build`, `show` | `[target] repository = "."` is set, but the project directory is not a Git repository. |
 | `base-not-sealed` | `1` | `specify`, `build` | `specify` or `build` found a project checkout (`repository = "."`) with no commit, which Emery never starts; or `build` found uncommitted changes outside `.emery/`. |
 | `verify-failed` | `1` | `build` | The candidate copy lacks the exact staged pair or a file one of its records binds by digest, verification changed a tracked file, or the repair's verdict, like the first, has failed, skipped or missing checks. The message names the document, path or checks at issue, the candidate and its repository (and, after a repair, the candidate it repaired), and any copy left for inspection. |
-| `secret-detected` | `1` | `build`, `roadmap` | Secret gate caught a credential filename or token pattern in what the build or the initialisation wrote, or in a document of the staged proposal. A staged document is checked before any adapter loads, and the message then says the proposal `as staged carries a credential`; only a new `specify` clears it. Nothing is committed. |
+| `secret-detected` | `1` | `build`, `roadmap` | Secret gate caught a credential filename or token pattern in what the build or the initialisation wrote, or in a document of the staged proposal; for `roadmap`, in `--feedback`, before any model turn or write, or in an issue's title or body, before it is sent. A staged document is checked before any adapter loads, and the message then says the proposal `as staged carries a credential`; only a new `specify` clears it. Nothing is committed. |
 | `spec-rewritten` | `1` | `build` | What the build or the initialisation wrote touches root-level `spec/`. |
 | `spec-not-generated` | `2` | `show` | The target's repository is absent or has no commit, as before `emery specify` first runs for a new target. The message names a proposal staged for it. |
 | `nothing-staged` | `2` | `show amendment`, `build`, `roadmap` | No proposal is staged for the target. Where a run of `specify` claimed the target last, the message names it: one that has not finished or stopped early, or one whose sources change nothing. |
@@ -356,7 +356,7 @@ A published breakdown (`"outcome": "published"`):
 
 | Field | Type | Presence | Description |
 | --- | --- | --- | --- |
-| `outcome` | `string` | Always | `published`, or `asked` for a refinement answered with a question. |
+| `outcome` | `string` | Always | `published`, or `asked` for feedback Emery could not apply. |
 | `breakdown` | `string` | `published` | How the published revision was reached: `drafted`, `refined`, or `resumed` (published again with no model turn). |
 | `trace` | `object` | `published` | The trace taken before publishing: the `revision` traced, the `proposal` it was drafted for, the revision last `published` where one was, one entry per item Emery started to publish in `issues`, and the standing items it never started to publish in `create`. |
 | `trace.issues[].action` | `string` | `published` | `update`, `unchanged`, `confirm` (waits for `--carry`), `report-only` (flagged or dropped; left as it is), or `pending` (a create that may have landed). |
@@ -369,7 +369,7 @@ A published breakdown (`"outcome": "published"`):
 | `published.flagged` | `string[]` | `published` | The flagged items, whose issues are left as they are. |
 | `published.uncovered` | `{ operation, id }[]` | `published` | Changes of the proposal no item names. |
 
-A question in place of a refinement (`"outcome": "asked"`) publishes nothing and exits `0`:
+Feedback Emery could not apply, on a first draft or a refinement (`"outcome": "asked"`), saves and publishes nothing and exits `0`:
 
 ```json
 {
@@ -379,7 +379,11 @@ A question in place of a refinement (`"outcome": "asked"`) publishes nothing and
 }
 ```
 
-`revision` is the breakdown that still stands. `question.ask` is `clarify` when the feedback cannot be grounded in the records, or `specify` when it would change an obligation, which goes through `emery specify`.
+| Field | Type | Presence | Description |
+| --- | --- | --- | --- |
+| `revision` | `string` | When a breakdown is saved | The breakdown that still stands. Omitted when the feedback guided a first draft. |
+| `question.ask` | `string` | Always | `clarify` when the feedback cannot be grounded in the records; give clearer feedback on another call. `specify` when it would change a requirement or decision; make that change with `emery specify`. |
+| `question.text` | `string` | Always | What is ambiguous, or which requirement or decision the feedback would change. |
 
 A publication that stops partway fails with the error's own code and exit, and its `message` ends with how far each item got, such as ``Publishing stopped at item `ITEM-001`: `ITEM-001` pending-membership (https://github.com/acme/orders-roadmap/issues/21); `ITEM-002` unattempted``. Running the command again resumes it.
 
