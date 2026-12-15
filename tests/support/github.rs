@@ -19,10 +19,11 @@ pub use host::{Failure, Github, Transport, WasiGithub};
 // The credential the scripted host holds, which no request body carries.
 const TOKEN: &str = "emery-test-credential";
 
-// The repository and project the scripted destination names.
-pub const ORGANIZATION: &str = "disposable";
+// The repository and project the scripted destination names. The board
+// belongs to the repository's owner, `disposable`.
 pub const REPOSITORY: &str = "disposable/sandbox";
-pub const PROJECT: u32 = 1;
+pub const PROJECT: u32 = 7;
+pub const PROJECT_URL: &str = "https://github.com/orgs/disposable/projects/7";
 pub const REPOSITORY_ID: &str = "R_1";
 pub const PROJECT_ID: &str = "PVT_1";
 pub const ISSUE_ID: &str = "I_12";
@@ -42,11 +43,17 @@ impl Exchange {
     // A resolve of the scripted destination answering with the repository
     // and project as `resolved` describes them.
     pub fn resolve(resolved: &Resolved) -> Self {
-        let (owner, repo) = REPOSITORY.split_once('/').expect("an `owner/name` repository");
+        Self::resolve_at(REPOSITORY, PROJECT, resolved)
+    }
+
+    // A resolve of repository `repository` and project `number` of its
+    // owner's organization, answering as `resolved` describes them.
+    pub fn resolve_at(repository: &str, number: u32, resolved: &Resolved) -> Self {
+        let (owner, repo) = repository.split_once('/').expect("an `owner/name` repository");
         Self {
             operation: "Resolve".to_owned(),
             variables: json!({
-                "owner": owner, "repo": repo, "org": ORGANIZATION, "number": PROJECT,
+                "owner": owner, "repo": repo, "org": owner, "number": number,
             }),
             status: 200,
             response: json!({"data": {
@@ -55,10 +62,10 @@ impl Exchange {
                     "nameWithOwner": resolved.repository_name,
                     "visibility": resolved.repository_visibility,
                 },
-                "organization": { "login": ORGANIZATION, "projectV2": {
+                "organization": { "login": owner, "projectV2": {
                     "id": resolved.project_id,
-                    "number": PROJECT,
-                    "url": "https://github.com/orgs/disposable/projects/1",
+                    "number": number,
+                    "url": format!("https://github.com/orgs/{owner}/projects/{number}"),
                     "public": resolved.project_public,
                 }},
             }}),

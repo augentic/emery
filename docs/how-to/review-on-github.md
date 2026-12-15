@@ -24,7 +24,7 @@ This guide shows how to publish the work a staged proposal implies as GitHub iss
 ## Before you start
 
 - A proposal is staged for the target: run [`emery specify`](../reference/cli/specify.md) and review it with `emery show amendment`.
-- An issue repository and a Projects v2 board exist in one organization.
+- An issue repository and a Projects v2 board exist in one organization, the repository's owner.
 - A GitHub token that can write the repository's issues and add items to the board is exported as `GITHUB_TOKEN`. Keep it out of `emery.toml` and the project directory.
 
 ---
@@ -40,13 +40,13 @@ adapter = "emery:omnia@0.39.0"
 repository = "."
 
 [roadmap]
-organization = "acme"            # owns the board
-project = 7                      # the board's number, from its URL
-repository = "acme/orders-roadmap"
-lineage = "orders"               # names this breakdown; keep it stable
+repository = "acme/orders-roadmap"  # the issue repository
+project = 7                         # the board's number, from https://github.com/orgs/acme/projects/7
 ```
 
-Every key is required. Emery never infers them from a remote or a target's name. See [the `[roadmap]` table](../reference/config.md#the-roadmap-table).
+Both keys are required. The board belongs to the repository's owner, so `acme` is named once. Emery never infers either key from a remote or a target's name. See [the `[roadmap]` table](../reference/config.md#the-roadmap-table).
+
+Each target has one roadmap. Once it publishes, it keeps that repository and board: a `[roadmap]` pointing elsewhere is refused with `conflict` until you restore it.
 
 Then publish:
 
@@ -137,7 +137,9 @@ cargo test --locked --test roadmap_journey -- --ignored --nocapture
 
 The journey stages the order-export proposal, checks the repository is private, then publishes two issues, combines them, archives the CSV issue's card, refines again, repeats with no writes, and retitles the surviving issue to see Emery stop with `issue-conflict`. It prints each step's issue links and the GitHub writes Emery sent, and fails at the first unmet expectation. The model's answers are scripted, so the run needs no model credentials.
 
-Cleanup is yours. Each run leaves two open issues, one with an archived card. Close or delete them and remove their cards when you are done. Each run publishes under a new lineage, so issues an earlier run left never affect the next.
+Each run stages the proposal for a new target named `journey-<milliseconds>`, so you can run it again on the same destination: a run publishes and updates only its own issues, and issues an earlier run left, open or closed, never affect the next.
+
+Cleanup is yours. Each run leaves two open issues, one with an archived card. Close or delete them and remove their cards when you are done.
 
 ---
 

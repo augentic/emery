@@ -89,7 +89,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `nothing-staged` | `2` | `show amendment`, `build`, `roadmap` | No proposal is staged for the target. Where a run of `specify` claimed the target last, the message names it: one that has not finished or stopped early, or one whose sources change nothing. |
 | `issue-conflict` | `5` | `roadmap` | An issue Emery would update no longer stands as it last applied it (title, body, repository, or card), or an issue is carried across a replacement candidate the operator has not confirmed; the message names each issue and, for a candidate, its confirmation. Nothing was written to GitHub. |
 | `publish-uncertain` | `5` | `roadmap` | An issue whose create may have landed is carried by no issue, by several, or cannot be searched for, or its card on the board is archived. The message names how far each item got. |
-| `projection-missing` | `5` | `roadmap` | This workspace holds no publishing state for the lineage, yet issues of the repository carry its markers, or more match than one search reads. Nothing was written. |
+| `projection-missing` | `5` | `roadmap` | This workspace holds no publishing state for the target, yet issues of the repository carry its markers, or more match than one search reads. Nothing was written. |
 | `proposal-superseded` | `5` | `specify` | A later run of `specify` for the same target claimed it before this run finished. This run staged nothing, and the later run's claim and documents stand. |
 | `revision-not-found` | `2` | `specify`, `build`, `show` | Remote Git repository URL or `revision` ref could not be found, or (`show amendment`) the target repository no longer holds the commit the proposal was drafted over, which the message names. |
 

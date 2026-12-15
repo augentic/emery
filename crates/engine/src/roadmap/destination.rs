@@ -1,7 +1,8 @@
-//! Resolves the GitHub destination a roadmap lineage names, and gates every write to it.
+//! Resolves the GitHub destination a target's roadmap names, and gates every write to it.
 //!
-//! A destination is an issue repository and a Projects v2 board, named
-//! explicitly and resolved fresh from GitHub on every use. The visibility
+//! A destination is an issue repository and a Projects v2 board of the
+//! organization that owns it, named explicitly and resolved fresh from
+//! GitHub on every use. The visibility
 //! of each is read: a private board does not hide the issues of a public
 //! repository.
 //!
@@ -20,21 +21,18 @@ use super::projection;
 use crate::github::{self, Card, Issue, Matches, Observed, Project, Repository, Visibility};
 use crate::secrets;
 
-/// The GitHub destination a roadmap lineage publishes to, as the operator names it.
+/// The GitHub destination a target's roadmap publishes to, as the operator names it.
 ///
-/// Every field is explicit. None is inferred from a checkout's remote, its
-/// path, or a target's name.
+/// The board belongs to the organization that owns the issue repository.
+/// Both fields are explicit. Neither is inferred from a checkout's remote,
+/// its path, or a target's name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Destination {
-    /// The organization that owns the Projects v2 board.
-    pub organization: String,
-    /// The board's number within the organization.
+    /// The board's number within the repository owner's organization, as its URL shows it.
     pub project: u32,
     /// The issue repository, as `owner/name`.
     pub repository: String,
-    /// The roadmap lineage the destination serves, kebab-case.
-    pub lineage: String,
 }
 
 impl Destination {
@@ -48,9 +46,9 @@ impl Destination {
     ///
     /// # Errors
     ///
-    /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when `target` or the
-    ///   lineage is not kebab-case, a field is malformed, or GitHub refuses
-    ///   the credential or the request.
+    /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when `target` is not
+    ///   kebab-case, a field is malformed, or GitHub refuses the credential
+    ///   or the request.
     /// - Returns [`omnia_sdk::ErrorKind::NotFound`] when GitHub finds no such
     ///   repository or project.
     /// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when GitHub is
@@ -61,10 +59,11 @@ impl Destination {
             return Err(bad_request!("target `{target}` is not a kebab-case name"));
         }
         let (owner, name) = self.validate()?;
-        let resolved = github::resolve(owner, name, &self.organization, self.project).await?;
+        let organization = owner;
+        let resolved = github::resolve(owner, name, organization, self.project).await?;
         let (repository, project) = (resolved.repository, resolved.project);
         if !repository.name.eq_ignore_ascii_case(&self.repository)
-            || !project.organization.eq_ignore_ascii_case(&self.organization)
+            || !project.organization.eq_ignore_ascii_case(organization)
             || project.number != self.project
         {
             return Err(bad_gateway!(
@@ -74,7 +73,7 @@ impl Destination {
                 project.organization,
                 project.number,
                 self.repository,
-                self.organization,
+                organization,
                 self.project
             ));
         }
@@ -90,15 +89,6 @@ impl Destination {
 
     // The repository's owner and name, once every field is well formed.
     fn validate(&self) -> Result<(&str, &str), Error> {
-        if !emery_adapter::is_kebab(&self.lineage) {
-            return Err(bad_request!("lineage `{}` is not a kebab-case name", self.lineage));
-        }
-        if !is_login(&self.organization) {
-            return Err(bad_request!(
-                "organization `{}` is not a GitHub organization name",
-                self.organization
-            ));
-        }
         if !(1..=Self::MAX_PROJECT).contains(&self.project) {
             return Err(bad_request!("project `{}` is not a Projects v2 number", self.project));
         }
@@ -150,20 +140,14 @@ pub struct ResolvedDestination {
 }
 
 impl ResolvedDestination {
-    // Requires the lineage, where it published before, to have published to
-    // this destination, by node id.
+    // Requires the target's roadmap, where it published before, to have
+    // published to this destination, by node id.
     //
     // # Errors
     //
     // As `projection::require_destination`.
     pub(crate) async fn require_kept(&self) -> Result<(), Error> {
-        projection::require_destination(
-            &self.target,
-            self.lineage(),
-            &self.project.id,
-            &self.repository.id,
-        )
-        .await
+        projection::require_destination(&self.target, &self.project.id, &self.repository.id).await
     }
 
     /// Creates an issue titled `title` with `body` in the destination's repository.
@@ -250,10 +234,6 @@ impl ResolvedDestination {
         &self.target
     }
 
-    pub(crate) fn lineage(&self) -> &str {
-        &self.requested.lineage
-    }
-
     pub(crate) const fn repository(&self) -> &Repository {
         &self.repository
     }
@@ -287,10 +267,8 @@ impl ResolvedDestination {
             return Ok(());
         }
         Err(conflict!(
-            "the GitHub destination of target `{}`, lineage `{}`, changed during the run: {}; \
-             nothing was sent",
+            "the GitHub destination of target `{}` changed during the run: {}; nothing was sent",
             self.target,
-            self.lineage(),
             moved.join(", and ")
         ))
     }

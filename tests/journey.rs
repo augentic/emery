@@ -118,7 +118,7 @@ fn recorded(step: &str, candidate: &str, outcomes: &str) {
 
 #[tokio::test]
 async fn order_export() {
-    let journey = Journey::new().await;
+    let journey = Journey::new("orders").await;
     let repo = &journey.repo;
     repo.unchanged_checkout();
     repo.service(&repo.seed, None);

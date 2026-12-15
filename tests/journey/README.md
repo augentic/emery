@@ -29,7 +29,7 @@ The journey runs in `make test` and the required `ci / Test` check. Repeating bo
 
 ## The review on GitHub
 
-`tests/roadmap_journey.rs` stages the same proposal through A1–A2 (`proposal.rs`, which both journeys share) and reviews it with `emery roadmap` on a real, disposable GitHub board. It never builds, since a published proposal cannot be reviewed. It writes to GitHub, so it is `#[ignore]`d and also needs its opt-in variables; [the how-to](../../docs/how-to/review-on-github.md#prove-the-review-on-a-disposable-board) names them and the command. The model's breakdown answers are under `roadmap/`.
+`tests/roadmap_journey.rs` stages the same proposal through A1–A2 (`proposal.rs`, which both journeys share) and reviews it with `emery roadmap` on a real, disposable GitHub board. It stages the proposal for a fresh `journey-<milliseconds>` target, so successive runs on one destination publish only their own issues; the ordinary journey keeps the `orders` target. It never builds, since a published proposal cannot be reviewed. It writes to GitHub, so it is `#[ignore]`d and also needs its opt-in variables; [the how-to](../../docs/how-to/review-on-github.md#prove-the-review-on-a-disposable-board) names them and the command. The model's breakdown answers are under `roadmap/`.
 
 | Step | What must be observable |
 | --- | --- |

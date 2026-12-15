@@ -12,26 +12,26 @@ use test_programs::helpers::scenario;
 omnia_sdk::command::export!(run);
 
 // One operation: pin the proposal staged for `target`, recheck `pin`,
-// draft and save a breakdown under `lineage`, refine its `revision` from
+// draft and save its roadmap's breakdown, refine its `revision` from
 // `feedback`, or load a saved `revision`; or, for a `destination`, resolve
 // it, create an issue through it, add issue `issue` to its project, or
-// publish the saved `revision` of its lineage to it; or trace the saved
-// `revision` against what its lineage published, or confirm a carry across
-// a replacement with a `confirmation`.
+// publish the saved `revision` to it; or trace the saved `revision`
+// against what the roadmap published, or confirm a carry across a
+// replacement with a `confirmation`.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "op")]
 enum Scenario {
     Pin { target: TargetRef },
     Recheck { pin: Pin },
-    Draft { target: TargetRef, lineage: String },
-    Refine { target: TargetRef, lineage: String, revision: String, feedback: String },
-    Load { target: String, lineage: String, revision: String },
+    Draft { target: TargetRef },
+    Refine { target: TargetRef, revision: String, feedback: String },
+    Load { target: String, revision: String },
     Destination { target: String, destination: Destination },
     Create { target: String, destination: Destination, title: String, body: String },
     Add { target: String, destination: Destination, issue: String },
     Publish { target: TargetRef, revision: String, destination: Destination },
-    Trace { target: TargetRef, lineage: String, revision: String },
-    Confirm { target: TargetRef, lineage: String, revision: String, confirmation: String },
+    Trace { target: TargetRef, revision: String },
+    Confirm { target: TargetRef, revision: String, confirmation: String },
 }
 
 #[derive(Serialize)]
@@ -67,22 +67,15 @@ async fn run() -> Response {
                 rechecked: pin.proposal().to_owned(),
             })
         }),
-        Scenario::Draft { target, lineage } => {
-            roadmap::draft(target, &lineage).await.map(|saved| json_line(&saved))
-        }
+        Scenario::Draft { target } => roadmap::draft(target).await.map(|saved| json_line(&saved)),
         Scenario::Refine {
             target,
-            lineage,
             revision,
             feedback,
-        } => roadmap::refine(target, &lineage, &revision, &feedback)
-            .await
-            .map(|refined| json_line(&refined)),
-        Scenario::Load {
-            target,
-            lineage,
-            revision,
-        } => roadmap::load(&target, &lineage, &revision).await.map(|saved| json_line(&saved)),
+        } => roadmap::refine(target, &revision, &feedback).await.map(|refined| json_line(&refined)),
+        Scenario::Load { target, revision } => {
+            roadmap::load(&target, &revision).await.map(|saved| json_line(&saved))
+        }
         Scenario::Destination { target, destination } => {
             destination.resolve(&target).await.map(|resolved| json_line(&resolved))
         }
@@ -108,19 +101,16 @@ async fn run() -> Response {
         } => roadmap::publish(target, &revision, &destination)
             .await
             .map(|published| json_line(&published)),
-        Scenario::Trace {
-            target,
-            lineage,
-            revision,
-        } => roadmap::trace(target, &lineage, &revision).await.map(|trace| json_line(&trace)),
+        Scenario::Trace { target, revision } => {
+            roadmap::trace(target, &revision).await.map(|trace| json_line(&trace))
+        }
         Scenario::Confirm {
             target,
-            lineage,
             revision,
             confirmation,
-        } => roadmap::confirm(target, &lineage, &revision, &confirmation)
-            .await
-            .map(|trace| json_line(&trace)),
+        } => {
+            roadmap::confirm(target, &revision, &confirmation).await.map(|trace| json_line(&trace))
+        }
     };
     match outcome {
         Ok(line) => Response::success(line),

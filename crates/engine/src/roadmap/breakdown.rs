@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use super::saved::Stored;
-use super::{Pin, Pinned};
+use super::{LINEAGE, Pin, Pinned};
 use crate::brief::{Brief, Review};
 use crate::pair::{Decision, Operation, Pair, Requirement, Summary};
 use crate::revision::ItemId;
@@ -151,8 +151,8 @@ impl Item {
     }
 }
 
-// A breakdown of one pinned proposal for one roadmap lineage of its
-// target, as a revision stores it.
+// A breakdown of one pinned proposal for its target's roadmap, as a
+// revision stores it. `lineage` is always `LINEAGE`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Breakdown {
@@ -224,7 +224,7 @@ impl Breakdown {
     // work is numbered above every item `parent` held, so no id names two
     // outcomes.
     pub fn new(
-        pinned: &Pinned, lineage: &str, parent: Option<&Stored>, entries: Vec<Entry>,
+        pinned: &Pinned, parent: Option<&Stored>, entries: Vec<Entry>,
     ) -> Result<Self, Error> {
         let used = parent.into_iter().flat_map(|prior| prior.breakdown.items.iter().map(Item::id));
         let mut free = ItemId::free_after(used);
@@ -242,7 +242,7 @@ impl Breakdown {
             .collect::<Result<_, Error>>()?;
         Ok(Self {
             version: VERSION,
-            lineage: lineage.to_owned(),
+            lineage: LINEAGE.to_owned(),
             pin: pinned.pin.clone(),
             parent: parent.map(|prior| prior.id.clone()),
             changes: pinned.summary(),
@@ -250,17 +250,13 @@ impl Breakdown {
         })
     }
 
-    // Whether the breakdown was drafted for `target`'s roadmap `lineage`.
-    pub fn belongs_to(&self, target: &str, lineage: &str) -> bool {
-        self.pin.target().name == target && self.lineage == lineage
+    // Whether the breakdown was drafted for `target`'s roadmap.
+    pub fn belongs_to(&self, target: &str) -> bool {
+        self.pin.target().name == target && self.lineage == LINEAGE
     }
 
     pub const fn pin(&self) -> &Pin {
         &self.pin
-    }
-
-    pub fn lineage(&self) -> &str {
-        &self.lineage
     }
 
     pub fn items(&self) -> &[Item] {

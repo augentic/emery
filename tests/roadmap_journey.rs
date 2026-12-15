@@ -95,14 +95,10 @@ impl Destination {
         format!("{}/{}", self.org, self.repo)
     }
 
-    // The `[roadmap]` table naming this destination under `lineage`.
-    fn config(&self, lineage: &str) -> String {
-        format!(
-            "[roadmap]\norganization = \"{}\"\nproject = {}\nrepository = \"{}\"\nlineage = \"{lineage}\"\n",
-            self.org,
-            self.project,
-            self.repository()
-        )
+    // The `[roadmap]` table naming this destination: the repository and the board number its
+    // owner's organization holds.
+    fn config(&self) -> String {
+        format!("[roadmap]\nrepository = \"{}\"\nproject = {}\n", self.repository(), self.project)
     }
 }
 
@@ -351,20 +347,20 @@ struct Review {
 }
 
 impl Review {
-    // Stages the order-export proposal and names the destination under a fresh lineage, which
-    // no earlier run's issues carry.
+    // Stages the order-export proposal for a fresh target, whose markers no earlier run's
+    // issues carry, open or closed, and names the destination.
     async fn new(destination: Destination) -> Self {
         let transport = RecordingTransport::default();
         let github = Github::new(transport.clone(), Some(&destination.token)).expect("a token");
-        let journey = Journey::new().await;
-        journey.first_proposal().await;
         let millis = SystemTime::now().duration_since(UNIX_EPOCH).expect("a clock").as_millis();
-        let lineage = format!("journey-{millis}");
-        journey.repo.project.write(CONFIG, destination.config(&lineage));
+        let target = format!("journey-{millis}");
+        let journey = Journey::new(&target).await;
+        journey.first_proposal().await;
+        journey.repo.project.write(CONFIG, destination.config());
         evidence(
             "destination",
             &format!(
-                "{}, project #{}, lineage `{lineage}`",
+                "{}, project #{}, target `{target}`",
                 destination.repository(),
                 destination.project
             ),

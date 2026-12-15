@@ -1,9 +1,9 @@
-//! Publishes a saved breakdown revision to the lineage's project: new issues for new items, and in-place updates of the issues that survive.
+//! Publishes a saved breakdown revision to the target roadmap's project: new issues for new items, and in-place updates of the issues that survive.
 //!
 //! Each item that stands as work has one issue, created once and put on
 //! the project. Its title is the item's title; its body states the outcome,
 //! the **Done when** conditions, the **Emery references**, and a hidden
-//! marker naming the project, target, lineage, and item.
+//! marker naming the project, target, and item.
 //!
 //! An issue whose title or body the revision changes is updated in place,
 //! and only those two fields, once it stands as Emery last applied it:
@@ -26,7 +26,7 @@
 //!   is applied; showing what Emery applied before, the update is sent
 //!   again; showing anything else, the run stops with `issue-conflict`.
 //!
-//! A lineage this workspace holds no state for is checked for issues already
+//! A roadmap this workspace holds no state for is checked for issues already
 //! carrying its markers before anything is written (`projection-missing`).
 
 use std::collections::BTreeMap;
@@ -36,12 +36,12 @@ use omnia_sdk::{Error, ErrorKind, server_error};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
-use super::Pinned;
 use super::breakdown::{Breakdown, Effect, Item};
 use super::destination::{CreateFailure, ResolvedDestination};
 use super::projection::{Binding, Content, Journal, Phase};
 use super::saved::{Head, Stored};
 use super::trace::{Action, Trace, Tracer};
+use super::{LINEAGE, Pinned};
 use crate::github::{Found, Issue, Observed, Repository};
 use crate::pair::Summary;
 use crate::revision::ItemId;
@@ -49,7 +49,7 @@ use crate::revision::ItemId;
 // The code of a stop whose outcome on GitHub is not known.
 const UNCERTAIN: &str = "publish-uncertain";
 
-// The code of a first publication over a lineage that may be published
+// The code of a first publication over a roadmap that may be published
 // already.
 const MISSING: &str = "projection-missing";
 
@@ -174,36 +174,36 @@ pub enum Progress {
 }
 
 // The hidden line that identifies an item's issue, and the two words
-// GitHub search finds it by: one hex digest for the lineage and one for
-// the item, each scoped to the project and target too, since a lineage's
-// name is unique only within its target.
+// GitHub search finds it by: one hex digest for the target's roadmap and
+// one for the item, each scoped to the project too.
 struct Marker {
-    lineage_word: String,
+    roadmap_word: String,
     item_word: String,
 }
 
 impl Marker {
     const VERSION: u32 = 1;
 
-    fn new(project: &str, target: &str, lineage: &str, item: ItemId) -> Self {
+    fn new(project: &str, target: &str, item: ItemId) -> Self {
         Self {
-            lineage_word: Self::lineage_word(project, target, lineage),
-            item_word: digest("item", &[project, target, lineage, &item.to_string()]),
+            roadmap_word: Self::roadmap_word(project, target),
+            item_word: digest("item", &[project, target, LINEAGE, &item.to_string()]),
         }
     }
 
-    // The word every marker of the lineage carries.
-    fn lineage_word(project: &str, target: &str, lineage: &str) -> String {
-        digest("lineage", &[project, target, lineage])
+    // The word every marker of the target's roadmap carries. The digest's
+    // kind and the marker text still say `lineage`, as published issues do.
+    fn roadmap_word(project: &str, target: &str) -> String {
+        digest("lineage", &[project, target, LINEAGE])
     }
 
-    // The start every marker carrying `lineage_word` shares.
-    fn lineage_prefix(lineage_word: &str) -> String {
-        format!("<!-- emery-roadmap v{} lineage {lineage_word} ", Self::VERSION)
+    // The start every marker carrying `roadmap_word` shares.
+    fn roadmap_prefix(roadmap_word: &str) -> String {
+        format!("<!-- emery-roadmap v{} lineage {roadmap_word} ", Self::VERSION)
     }
 
     fn line(&self) -> String {
-        format!("{}item {} -->", Self::lineage_prefix(&self.lineage_word), self.item_word)
+        format!("{}item {} -->", Self::roadmap_prefix(&self.roadmap_word), self.item_word)
     }
 }
 
@@ -221,8 +221,8 @@ pub fn digest(kind: &str, parts: &[&str]) -> String {
 // The body `item`'s issue publishes with on the project with node id
 // `project`: the outcome, the conditions, the records it names, and its
 // marker.
-pub fn render(item: &Item, project: &str, target: &str, lineage: &str) -> String {
-    let marker = Marker::new(project, target, lineage, item.id());
+pub fn render(item: &Item, project: &str, target: &str) -> String {
+    let marker = Marker::new(project, target, item.id());
     let conditions: Vec<String> =
         item.done_when().iter().map(|condition| format!("- {condition}")).collect();
     let references: Vec<String> = item
@@ -240,7 +240,7 @@ pub fn render(item: &Item, project: &str, target: &str, lineage: &str) -> String
         .collect();
     format!(
         "{outcome}\n\n## Done when\n\n{conditions}\n\n## Emery references\n\n{references}\n\nWork \
-         item `{id}` of roadmap `{lineage}` for Emery target `{target}`.\n\n{marker}\n",
+         item `{id}` for Emery target `{target}`.\n\n{marker}\n",
         outcome = item.outcome(),
         conditions = conditions.join("\n"),
         references = references.join("\n"),
@@ -387,12 +387,11 @@ impl Publisher {
         self.breakdown().items().iter().filter(|item| !item.is_flagged())
     }
 
-    // Requires no issue of the repository to carry a marker of the lineage
-    // already, since this workspace holds no state for it.
+    // Requires no issue of the repository to carry a marker of the target's
+    // roadmap already, since this workspace holds no state for it.
     async fn require_unclaimed(&self) -> Result<(), Error> {
-        let (target, lineage) = (self.destination.target(), self.destination.lineage());
-        let word = Marker::lineage_word(&self.destination.project().id, target, lineage);
-        let prefix = Marker::lineage_prefix(&word);
+        let word = Marker::roadmap_word(&self.destination.project().id, self.destination.target());
+        let prefix = Marker::roadmap_prefix(&word);
         let matches = self.destination.find_issues(&word).await?;
         let claimed: Vec<&str> = matches
             .issues
@@ -597,18 +596,16 @@ impl Publisher {
     }
 
     // Requires the pinned proposal to stay staged and the revision to stay
-    // the lineage's head.
+    // the roadmap's head.
     async fn recheck(&self) -> Result<(), Error> {
         self.tracer.pin().recheck().await?;
-        let (target, lineage) = (self.destination.target(), self.destination.lineage());
-        Head::read(target, lineage).await?.require(self.revision())?;
+        Head::read(self.destination.target()).await?.require(self.revision())?;
         Ok(())
     }
 
     // What `item`'s issue says under the revision, with the proposal and
     // the records it is rendered from.
     fn content(&self, item: &Item) -> Result<Content, Error> {
-        let (target, lineage) = (self.destination.target(), self.destination.lineage());
         let records = item
             .records()
             .iter()
@@ -626,7 +623,7 @@ impl Publisher {
         Ok(Content {
             proposal: self.tracer.pin().proposal().to_owned(),
             title: item.title().to_owned(),
-            body: render(item, &self.destination.project().id, target, lineage),
+            body: render(item, &self.destination.project().id, self.destination.target()),
             records,
         })
     }
@@ -746,7 +743,7 @@ impl Publisher {
 
     fn marker(&self, item: ItemId) -> Marker {
         let destination = &self.destination;
-        Marker::new(&destination.project().id, destination.target(), destination.lineage(), item)
+        Marker::new(&destination.project().id, destination.target(), item)
     }
 
     fn binding(&self, item: ItemId) -> Result<Binding, Error> {
@@ -760,16 +757,16 @@ impl Publisher {
         self.binding(item)?.issue.ok_or_else(|| server_error!("item `{item}` has no issue saved"))
     }
 
-    // The refusal of a first publication: the lineage may already be
+    // The refusal of a first publication: the roadmap may already be
     // published, for the reason `why`.
     fn projection_missing(&self, why: &str) -> Error {
-        let (target, lineage) = (self.destination.target(), self.destination.lineage());
+        let target = self.destination.target();
         Error::conflict(
             MISSING,
             format!(
-                "this workspace holds no publishing state for target `{target}`, lineage \
-                 `{lineage}`, but {why}, so Emery writes nothing: publish from the workspace that \
-                 holds that state, or restore its saved state here"
+                "this workspace holds no publishing state for target `{target}`, but {why}, so \
+                 Emery writes nothing: publish from the workspace that holds that state, or \
+                 restore its saved state here"
             ),
         )
     }
@@ -802,7 +799,7 @@ impl Publisher {
     }
 
     fn report(&self) -> Published {
-        let (target, lineage) = (self.destination.target(), self.destination.lineage());
+        let target = self.destination.target();
         let project = &self.destination.project().id;
         let (flagged, standing): (Vec<&Item>, Vec<&Item>) =
             self.breakdown().items().iter().partition(|item| item.is_flagged());
@@ -818,7 +815,7 @@ impl Publisher {
                         Phase::Published
                             if binding
                                 .content
-                                .reads(item.title(), &render(item, project, target, lineage)) =>
+                                .reads(item.title(), &render(item, project, target)) =>
                         {
                             Progress::Published
                         }

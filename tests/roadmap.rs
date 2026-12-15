@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use emery_engine::roadmap::{
-    CARRY_KEY, CONTAINER, Destination, HEAD_KEY, LINEAGE_MOVED, PROJECTION_KEY, Pin,
+    CARRY_KEY, CONTAINER, DESTINATION_MOVED, Destination, HEAD_KEY, PROJECTION_KEY, Pin,
 };
 use emery_engine::vcs::{PROJECT, REVISION, TargetRef};
 use omnia_sdk::bad_gateway;
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use support::github::{
-    Exchange, ISSUE_ID, ISSUE_URL, ITEM_ID, ORGANIZATION, PROJECT as BOARD, PROJECT_ID, REPOSITORY,
+    Exchange, ISSUE_ID, ISSUE_URL, ITEM_ID, PROJECT as BOARD, PROJECT_ID, PROJECT_URL, REPOSITORY,
     Resolved, issue_url, item_id,
 };
 use support::provider::{Provider, evidence, requirement};
@@ -48,8 +48,8 @@ const EMPTY_DESIGN: &[u8] = b"{\n  \"emery\": 11,\n  \"decisions\": []\n}\n";
 // The version-control calls that would write a commit, a branch, or a repository.
 const WRITES: [&str; 5] = ["commit ", "label ", "init ", "clone ", "pushed "];
 
-// The roadmap lineage the drafts are saved under.
-const LINEAGE: &str = "review";
+// The name a target's one roadmap is stored and marked under.
+const LINEAGE: &str = "default";
 // A revision id no draft saved.
 const UNSAVED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -58,15 +58,15 @@ const UNSAVED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef012345678
 enum Scenario {
     Pin { target: TargetRef },
     Recheck { pin: Pin },
-    Draft { target: TargetRef, lineage: String },
-    Refine { target: TargetRef, lineage: String, revision: String, feedback: String },
-    Load { target: String, lineage: String, revision: String },
+    Draft { target: TargetRef },
+    Refine { target: TargetRef, revision: String, feedback: String },
+    Load { target: String, revision: String },
     Destination { target: String, destination: Destination },
     Create { target: String, destination: Destination, title: String, body: String },
     Add { target: String, destination: Destination, issue: String },
     Publish { target: TargetRef, revision: String, destination: Destination },
-    Trace { target: TargetRef, lineage: String, revision: String },
-    Confirm { target: TargetRef, lineage: String, revision: String, confirmation: String },
+    Trace { target: TargetRef, revision: String },
+    Confirm { target: TargetRef, revision: String, confirmation: String },
 }
 
 // The operator's feedback asking for the order-export work as one item.
@@ -75,23 +75,18 @@ const COMBINE: &str = "Combine the export changes into one item.";
 fn refine_of(revision: &str, feedback: &str) -> Scenario {
     Scenario::Refine {
         target: project_target(),
-        lineage: LINEAGE.to_owned(),
         revision: revision.to_owned(),
         feedback: feedback.to_owned(),
     }
 }
 
-fn draft_of(target: TargetRef) -> Scenario {
-    Scenario::Draft {
-        target,
-        lineage: LINEAGE.to_owned(),
-    }
+const fn draft_of(target: TargetRef) -> Scenario {
+    Scenario::Draft { target }
 }
 
-fn load_of(lineage: &str, revision: &str) -> Scenario {
+fn load_of(target: &str, revision: &str) -> Scenario {
     Scenario::Load {
-        target: TARGET.to_owned(),
-        lineage: lineage.to_owned(),
+        target: target.to_owned(),
         revision: revision.to_owned(),
     }
 }
@@ -316,7 +311,7 @@ fn head_record(revision: &str) -> Vec<u8> {
     serde_json::to_vec(&json!({ "revision": revision })).expect("head JSON")
 }
 
-// Drafts a breakdown, holding it to write the lineage's head and the one
+// Drafts a breakdown, holding it to write the roadmap's head and the one
 // revision it names, and nothing else: no staged proposal, pair, or branch.
 async fn drafted(provider: &Provider, target: TargetRef) -> SavedView {
     let (stdout, revision) = saves(provider, draft_of(target)).await;
@@ -343,7 +338,7 @@ async fn refine_refused(provider: &Provider, revision: &str, exit: u8, code: &st
     parse_refusal(&resp, exit, code)
 }
 
-// Runs `scenario`, holding it to write the lineage's head and the one
+// Runs `scenario`, holding it to write the roadmap's head and the one
 // revision it names; returns its stdout and that revision.
 async fn saves(provider: &Provider, scenario: Scenario) -> (Vec<u8>, String) {
     let before = provider.storage.snapshot().await;
@@ -357,7 +352,7 @@ async fn saves(provider: &Provider, scenario: Scenario) -> (Vec<u8>, String) {
     assert_eq!(
         changed(&before.state, &after.state),
         [head_key()],
-        "only the lineage's head changes"
+        "only the roadmap's head changes"
     );
     assert_eq!(after.state[&head_key()], head_record(&revision));
     assert_eq!(changed(&before.objects, &after.objects), [object], "only the revision is added");
@@ -374,8 +369,8 @@ async fn draft_refused(provider: &Provider, target: TargetRef, exit: u8, code: &
     parse_refusal(&resp, exit, code)
 }
 
-async fn loaded(provider: &Provider, lineage: &str, revision: &str) -> Value {
-    let resp = drive(provider, load_of(lineage, revision)).await;
+async fn loaded(provider: &Provider, revision: &str) -> Value {
+    let resp = drive(provider, load_of(TARGET, revision)).await;
     assert_eq!(resp.exit, 0, "{}", String::from_utf8_lossy(&resp.stderr));
     serde_json::from_slice(&resp.stdout).expect("the loaded view")
 }
@@ -459,13 +454,13 @@ async fn order_export() {
     provider.model.assert_exhausted();
 
     // the revision reads back whole, with no model turn
-    let reloaded = loaded(&provider, LINEAGE, &saved.revision).await;
+    let reloaded = loaded(&provider, &saved.revision).await;
     assert_eq!(reloaded["breakdown"]["items"][1]["id"], "ITEM-002");
     recheck_ok(&provider, breakdown.pin.clone()).await;
 
     provider.source.evidence.insert("docs".to_owned(), Err(bad_gateway!("the adapter exploded")));
     assert_eq!(cli(&provider, &SPECIFY).await.exit, 4);
-    assert_eq!(loaded(&provider, LINEAGE, &saved.revision).await, reloaded);
+    assert_eq!(loaded(&provider, &saved.revision).await, reloaded);
     provider.model.assert_exhausted();
 }
 
@@ -581,7 +576,7 @@ async fn head_moved() {
     assert!(provider.storage.list_objects(CONTAINER).await.is_empty(), "nothing is saved");
 }
 
-// A second draft of the lineage replaces the head, names the revision it
+// A second draft of the roadmap replaces the head, names the revision it
 // replaced, and numbers its items above every earlier one; the earlier
 // revision still reads.
 #[tokio::test]
@@ -595,38 +590,25 @@ async fn redrafted() {
     assert_eq!(second.breakdown.parent.as_deref(), Some(first.revision.as_str()));
     let ids: Vec<&str> = second.breakdown.items.iter().map(|item| item.id.as_str()).collect();
     assert_eq!(ids, ["ITEM-003", "ITEM-004"]);
-    assert_eq!(loaded(&provider, LINEAGE, &first.revision).await["revision"], first.revision);
+    assert_eq!(loaded(&provider, &first.revision).await["revision"], first.revision);
     provider.model.assert_exhausted();
 }
 
-// A malformed lineage is refused before any pin or model turn.
-#[tokio::test]
-async fn malformed_lineage() {
-    let (provider, _) = staged_order_export().await;
-    let bad = Scenario::Draft {
-        target: project_target(),
-        lineage: "Not Kebab".to_owned(),
-    };
-
-    parse_refusal(&drive(&provider, bad).await, 1, "bad_request");
-    provider.model.assert_exhausted();
-}
-
-// A revision another lineage saved, or none did, is not found; a malformed
-// id or lineage is refused.
+// A revision another target saved, or none did, is not found; a malformed
+// id or target is refused.
 #[tokio::test]
 async fn unsaved_revisions() {
     let provider = holding_answering([breakdown_answer()]);
     stage_order_export(&provider).await;
     let saved = drafted(&provider, project_target()).await;
 
-    for (lineage, revision, exit, code) in [
-        (LINEAGE, UNSAVED, 2, "not_found"),
+    for (target, revision, exit, code) in [
+        (TARGET, UNSAVED, 2, "not_found"),
         ("other", saved.revision.as_str(), 2, "not_found"),
-        (LINEAGE, "not-an-id", 1, "bad_request"),
+        (TARGET, "not-an-id", 1, "bad_request"),
         ("Not Kebab", saved.revision.as_str(), 1, "bad_request"),
     ] {
-        let resp = drive(&provider, load_of(lineage, revision)).await;
+        let resp = drive(&provider, load_of(target, revision)).await;
         parse_refusal(&resp, exit, code);
     }
     provider.model.assert_exhausted();
@@ -658,7 +640,7 @@ fn kept(mut item: Value, id: &str) -> Value {
     item
 }
 
-// A provider holding the order-export breakdown as the lineage's head,
+// A provider holding the order-export breakdown as the roadmap's head,
 // whose model then gives `answers`; returns the head's revision.
 async fn drafted_answering<T: Into<String>>(
     answers: impl IntoIterator<Item = T>,
@@ -698,7 +680,7 @@ async fn merged() {
     );
     assert_eq!(listed(&saved.covered), listed(&breakdown.changes));
     assert!(saved.uncovered.is_empty(), "{saved:?}");
-    assert_eq!(loaded(&provider, LINEAGE, &first).await["revision"], first);
+    assert_eq!(loaded(&provider, &first).await["revision"], first);
 
     let brief = provider.model.seen()[1].messages.join("\n");
     for fragment in [COMBINE, &format!("Revision `{first}`"), "\"id\":\"ITEM-001\""] {
@@ -723,7 +705,7 @@ async fn flagged_uncovered() {
 }
 
 // Splitting the JSON item keeps its id on the part the answer names and
-// numbers the other above every id the lineage held.
+// numbers the other above every id the roadmap held.
 #[tokio::test]
 async fn split() {
     let mut count = kept(json_item(), "ITEM-002");
@@ -802,7 +784,7 @@ async fn refine_refused_answers() {
     provider.model.assert_exhausted();
 }
 
-// A revision that is not the head, a lineage with no head, and blank
+// A revision that is not the head, a roadmap with no head, and blank
 // feedback are refused before the model is asked.
 #[tokio::test]
 async fn refine_stale() {
@@ -1054,10 +1036,8 @@ const BODY: &str = "Operators can no longer download their visible orders as CSV
 
 fn named() -> Destination {
     Destination {
-        organization: ORGANIZATION.to_owned(),
         project: BOARD,
         repository: REPOSITORY.to_owned(),
-        lineage: LINEAGE.to_owned(),
     }
 }
 
@@ -1144,7 +1124,7 @@ async fn resolved_destinations() {
 
     let answer = resolved_destination(&provider, &resolved).await;
     assert_eq!(answer["target"], TARGET);
-    assert_eq!(answer["requested"]["lineage"], LINEAGE);
+    assert_eq!(answer["requested"], json!({"project": BOARD, "repository": REPOSITORY}));
     assert_eq!(answer["repository"]["name"], REPOSITORY);
     assert_eq!(answer["repository"]["visibility"], "public");
     assert_eq!(answer["project"]["visibility"], "private");
@@ -1261,15 +1241,11 @@ async fn malformed_destination() {
             ..named()
         },
         Destination {
-            organization: "-disposable".to_owned(),
+            repository: "-disposable/sandbox".to_owned(),
             ..named()
         },
         Destination {
             project: 0,
-            ..named()
-        },
-        Destination {
-            lineage: "Review".to_owned(),
             ..named()
         },
     ];
@@ -1311,8 +1287,8 @@ fn digest(kind: &str, parts: &[&str]) -> String {
     hex::encode(hasher.finalize())
 }
 
-// The word every marker of the lineage carries on the scripted project.
-fn lineage_word() -> String {
+// The word every marker of the target's roadmap carries on the scripted project.
+fn roadmap_word() -> String {
     digest("lineage", &[PROJECT_ID, TARGET, LINEAGE])
 }
 
@@ -1321,7 +1297,7 @@ fn item_word(item: &str) -> String {
 }
 
 fn marker(item: &str) -> String {
-    format!("<!-- emery-roadmap v1 lineage {} item {} -->", lineage_word(), item_word(item))
+    format!("<!-- emery-roadmap v1 lineage {} item {} -->", roadmap_word(), item_word(item))
 }
 
 // The body an item publishes as: its outcome, conditions, references, and
@@ -1335,12 +1311,8 @@ fn body(item: &Value, id: &str, references: &[&str]) -> String {
     for reference in references {
         writeln!(body, "- {reference}").expect("a string");
     }
-    write!(
-        body,
-        "\nWork item `{id}` of roadmap `{LINEAGE}` for Emery target `{TARGET}`.\n\n{}\n",
-        marker(id)
-    )
-    .expect("a string");
+    write!(body, "\nWork item `{id}` for Emery target `{TARGET}`.\n\n{}\n", marker(id))
+        .expect("a string");
     body
 }
 
@@ -1381,7 +1353,7 @@ fn creates_in(resolved: &Resolved, title: &str, body: &str, number: u32) -> [Exc
 }
 
 // The opening of a publication: the destination's resolve, then, for a
-// lineage with no state, the search for its markers.
+// roadmap with no state, the search for its markers.
 fn opening(first: bool) -> Vec<Exchange> {
     opening_in(&Resolved::default(), first)
 }
@@ -1389,7 +1361,7 @@ fn opening(first: bool) -> Vec<Exchange> {
 fn opening_in(resolved: &Resolved, first: bool) -> Vec<Exchange> {
     let mut exchanges = vec![Exchange::resolve(resolved)];
     if first {
-        exchanges.push(Exchange::find(&lineage_word(), &[], false));
+        exchanges.push(Exchange::find(&roadmap_word(), &[], false));
     }
     exchanges
 }
@@ -1407,7 +1379,7 @@ fn publishes_both_in(resolved: &Resolved, first: bool) -> Vec<Exchange> {
     exchanges
 }
 
-// A provider whose lineage head is the order-export breakdown; returns the
+// A provider whose roadmap head is the order-export breakdown; returns the
 // head's revision.
 async fn publishable() -> (Provider, String) {
     drafted_answering(Vec::<String>::new()).await
@@ -1415,7 +1387,7 @@ async fn publishable() -> (Provider, String) {
 
 // Runs one publication over exactly `exchanges`, holding it to take no
 // model turn, to write no repository, `spec/`, or working copy, and to
-// change no storage but the lineage's publishing state.
+// change no storage but the roadmap's publishing state.
 async fn publishing(
     provider: &Provider, revision: &str, exchanges: impl IntoIterator<Item = Exchange>,
 ) -> Response {
@@ -1477,7 +1449,7 @@ fn creates_sent(provider: &Provider) -> usize {
     provider.github.sent().iter().filter(|operation| *operation == "Create").count()
 }
 
-// A first publication searches the repository for the lineage's markers,
+// A first publication searches the repository for the roadmap's markers,
 // then creates each item's issue once and puts it on the project, saving
 // each step. Publishing the same revision again writes nothing and asks
 // GitHub only to resolve the destination.
@@ -1490,7 +1462,7 @@ async fn publish_new() {
 
     assert_eq!(published["revision"], revision);
     assert_eq!(published["repository"], REPOSITORY);
-    assert_eq!(published["project"], "https://github.com/orgs/disposable/projects/1");
+    assert_eq!(published["project"], PROJECT_URL);
     assert_eq!(progress(&published), ["ITEM-001 published", "ITEM-002 published"]);
     assert_eq!(published["items"][0]["issue"]["url"], issue_url(CSV_ISSUE));
     assert_eq!(published["items"][1]["project-item"], item_id(JSON_ISSUE));
@@ -1703,14 +1675,14 @@ async fn archived_card() {
     refusal.assert_mentions("`ITEM-002` unattempted");
 }
 
-// Issues already carrying the lineage's markers, open or closed, on the
+// Issues already carrying the roadmap's markers, open or closed, on the
 // board or not, stop a first publication before any write.
 #[tokio::test]
 async fn projection_missing() {
     let (provider, revision) = publishable().await;
     let exchanges = [
         Exchange::resolve(&Resolved::default()),
-        Exchange::find(&lineage_word(), &[(9, &json_body())], false),
+        Exchange::find(&roadmap_word(), &[(9, &json_body())], false),
     ];
 
     let resp = publishing(&provider, &revision, exchanges).await;
@@ -1720,10 +1692,10 @@ async fn projection_missing() {
     refusal.assert_mentions("restore its saved state");
     assert_eq!(projection(&provider).await, None, "nothing is saved");
 
-    // more matches than one search reads cannot show the lineage unpublished
+    // more matches than one search reads cannot show the roadmap unpublished
     let exchanges = [
         Exchange::resolve(&Resolved::default()),
-        Exchange::find(&lineage_word(), &[(9, "quotes the marker word alone")], true),
+        Exchange::find(&roadmap_word(), &[(9, "quotes the marker word alone")], true),
     ];
     let resp = publishing(&provider, &revision, exchanges).await;
     parse_refusal(&resp, 5, "projection-missing").assert_mentions("than one search reads");
@@ -1748,7 +1720,7 @@ async fn publish_superseded() {
     assert_eq!(creates_sent(&provider), 1);
 }
 
-// A revision that is not the lineage's head, and one drafted for a
+// A revision that is not the roadmap's head, and one drafted for a
 // proposal no longer staged, are refused before any write.
 #[tokio::test]
 async fn publish_stale() {
@@ -1794,7 +1766,7 @@ fn combined_body(item: &Value) -> String {
     )
 }
 
-// A provider whose lineage published both order-export issues, as 21 and
+// A provider whose roadmap published both order-export issues, as 21 and
 // 22, from its first breakdown; its model then gives `answers`. Returns
 // the published revision.
 async fn published_both<T: Into<String>>(
@@ -2138,7 +2110,6 @@ const CARRY: &str = "Carry the breakdown over to the new proposal.";
 fn trace_of(revision: &str) -> Scenario {
     Scenario::Trace {
         target: project_target(),
-        lineage: LINEAGE.to_owned(),
         revision: revision.to_owned(),
     }
 }
@@ -2146,7 +2117,6 @@ fn trace_of(revision: &str) -> Scenario {
 fn confirm_of(revision: &str, confirmation: &str) -> Scenario {
     Scenario::Confirm {
         target: project_target(),
-        lineage: LINEAGE.to_owned(),
         revision: revision.to_owned(),
         confirmation: confirmation.to_owned(),
     }
@@ -2217,7 +2187,7 @@ fn title_of(item: &Value) -> &str {
     item["title"].as_str().expect("a title")
 }
 
-// A provider whose lineage published the three traced items, as issues
+// A provider whose roadmap published the three traced items, as issues
 // 21, 22 and 23, from a breakdown of the order-export proposal adding
 // `REQ-004` as `AUDITED`; its model then gives `answers`. Returns the
 // published revision.
@@ -2594,7 +2564,7 @@ async fn trace_pending() {
     assert_eq!(trace["published"], revision);
 }
 
-// A lineage with nothing published traces no issue and lists every item
+// A roadmap with nothing published traces no issue and lists every item
 // to create.
 #[tokio::test]
 async fn trace_unpublished() {
@@ -2696,17 +2666,14 @@ async fn trace_replaced_withdrawal() {
 
 // --- the `emery roadmap` command ---
 
-// The project's target beside the scripted destination, under `LINEAGE`.
-const ROADMAP_CONFIG: &str = r#"[target]
-adapter = "acme:builder@2.1.0"
-repository = "."
-
-[roadmap]
-organization = "disposable"
-project = 1
-repository = "disposable/sandbox"
-lineage = "review"
-"#;
+// The project's target beside a destination: the issue `repository` and the
+// number of a board its owner's organization holds.
+fn roadmap_config(repository: &str, project: u32) -> String {
+    format!(
+        "[target]\nadapter = \"acme:builder@2.1.0\"\nrepository = \".\"\n\n\
+         [roadmap]\nrepository = \"{repository}\"\nproject = {project}\n"
+    )
+}
 
 // Runs `emery --format json roadmap --config roadmap.toml` with `flags`
 // over exactly `exchanges`, holding it to send those requests alone and to
@@ -2721,16 +2688,23 @@ async fn roadmap_as(
     provider: &Provider, format: &str, flags: &[&str],
     exchanges: impl IntoIterator<Item = Exchange>,
 ) -> Response {
-    let config = provider.write_project("roadmap.toml", ROADMAP_CONFIG);
+    let config = provider.write_project("roadmap.toml", roadmap_config(REPOSITORY, BOARD));
+    let mut argv = vec!["emery", "--format", format, "roadmap", "--config", config.as_str()];
+    argv.extend(flags);
+    roadmap_argv(provider, &argv, exchanges).await
+}
+
+// Runs `argv` over exactly `exchanges`, holding it as `roadmap` does.
+async fn roadmap_argv(
+    provider: &Provider, argv: &[&str], exchanges: impl IntoIterator<Item = Exchange>,
+) -> Response {
     let exchanges: Vec<Exchange> = exchanges.into_iter().collect();
     let expected: Vec<String> =
         exchanges.iter().map(|exchange| exchange.operation.clone()).collect();
     let sent_before = provider.github.sent().len();
     provider.github.expect(exchanges);
-    let mut argv = vec!["emery", "--format", format, "roadmap", "--config", config.as_str()];
-    argv.extend(flags);
 
-    let resp = cli(provider, &argv).await;
+    let resp = cli(provider, argv).await;
 
     provider.github.assert_exhausted();
     assert_eq!(provider.github.sent()[sent_before..], expected, "the GitHub requests sent");
@@ -2789,7 +2763,7 @@ async fn roadmap_review() {
     let first = reviewed(&roadmap(&provider, &[], exchanges).await);
     assert_eq!(first["breakdown"], "drafted");
     let published = &first["published"];
-    assert_eq!(published["project"], "https://github.com/orgs/disposable/projects/1");
+    assert_eq!(published["project"], PROJECT_URL);
     assert_eq!(published["public-issues"], true);
     assert_eq!(progress(published), ["ITEM-001 published", "ITEM-002 published"]);
     assert_eq!(published["items"][1]["issue"]["url"], issue_url(JSON_ISSUE));
@@ -2805,7 +2779,7 @@ async fn roadmap_review() {
     let refined = reviewed(&roadmap(&provider, &["--feedback", COMBINE], exchanges).await);
     assert_eq!(refined["breakdown"], "refined");
     assert_eq!(progress(&refined["published"]), ["ITEM-002 published"]);
-    assert_eq!(refined["published"]["items"][0]["issue"]["url"], issue_url(JSON_ISSUE));
+    assert_eq!(refined["published"]["items"][0]["issue"], published["items"][1]["issue"]);
     assert_eq!(refined["published"]["flagged"], json!(["ITEM-001"]));
     let affected = actions(&refined["trace"]);
     assert_eq!(
@@ -2826,6 +2800,56 @@ async fn roadmap_review() {
     assert_eq!(resumed["published"], refined["published"]);
     assert_eq!(provider.storage.snapshot().await, before, "a clean repeat writes nothing");
     assert_eq!((sent(&provider, "Create"), sent(&provider, "Update")), (2, 1));
+    provider.model.assert_exhausted();
+}
+
+// A project-root `[roadmap]` naming only the issue repository and the
+// board's number publishes; the board is looked up in the repository
+// owner's organization.
+#[tokio::test]
+async fn minimal_roadmap_config() {
+    let provider = holding_answering([breakdown_answer()]);
+    stage_order_export(&provider).await;
+    provider.write_project("emery.toml", roadmap_config(REPOSITORY, BOARD));
+    let resolve = Exchange::resolve(&Resolved::default());
+    assert_eq!(
+        resolve.variables,
+        json!({"owner": "disposable", "repo": "sandbox", "org": "disposable", "number": 7})
+    );
+    let mut exchanges = vec![resolve];
+    exchanges.extend(publishes_both(true));
+
+    let resp = roadmap_argv(&provider, &["emery", "--format", "json", "roadmap"], exchanges).await;
+
+    let first = reviewed(&resp);
+    assert_eq!(first["published"]["project"], PROJECT_URL);
+    assert_eq!(progress(&first["published"]), ["ITEM-001 published", "ITEM-002 published"]);
+    provider.model.assert_exhausted();
+}
+
+// Neither the organization nor a roadmap name is a setting: either is an
+// unknown field, even with the value Emery would use, refused before any
+// model turn or GitHub request.
+#[tokio::test]
+async fn removed_roadmap_keys() {
+    let (provider, _) = staged_order_export().await;
+    let before = provider.storage.snapshot().await;
+
+    for (key, line) in
+        [("organization", "organization = \"disposable\""), ("lineage", "lineage = \"default\"")]
+    {
+        let config = provider.write_project(
+            "removed.toml",
+            format!("{}{line}\n", roadmap_config(REPOSITORY, BOARD)),
+        );
+        let argv = ["emery", "--format", "json", "roadmap", "--config", config.as_str()];
+        let resp = roadmap_argv(&provider, &argv, []).await;
+
+        let envelope = roadmap_refused(&resp, 1, "bad_request");
+        assert!(message(&envelope).contains(&format!("unknown field `{key}`")), "{envelope}");
+    }
+    assert_eq!(provider.storage.snapshot().await, before, "nothing is written");
+    provider.model.assert_exhausted();
 }
 
 // The first call publishes to a public repository behind a private board,
@@ -2877,7 +2901,7 @@ async fn roadmap_text() {
     let text = String::from_utf8(resp.stdout).expect("utf-8 text");
     assert!(text.starts_with("published breakdown "), "{text}");
     assert!(text.contains("(refined)"), "{text}");
-    assert!(text.contains("  board https://github.com/orgs/disposable/projects/1\n"), "{text}");
+    assert!(text.contains(&format!("  board {PROJECT_URL}\n")), "{text}");
     assert!(text.contains("  issues in disposable/sandbox\n"), "{text}");
     assert!(text.contains(&format!("  `ITEM-002` published ({})\n", issue_url(JSON_ISSUE))));
     assert!(text.contains("  flagged, left for you to reconcile: ITEM-001\n"), "{text}");
@@ -3040,27 +3064,43 @@ async fn roadmap_carry() {
     provider.model.assert_exhausted();
 }
 
-// A lineage that published is never moved to another destination: once its
-// repository resolves to another node, the call is refused before anything
-// is drafted or written, pointing at a new lineage.
+// A target's published roadmap never moves to another destination: a
+// `[roadmap]` naming another repository or board, or names GitHub now
+// resolves to other nodes, is refused before anything is drafted or
+// written, and the hint says to restore the destination.
 #[tokio::test]
 async fn roadmap_moved() {
     let (provider, _) = published_both(Vec::<String>::new()).await;
-    let moved = Resolved {
-        repository_id: "R_2".to_owned(),
+    let ids = |repository_id: &str, project_id: &str| Resolved {
+        repository_id: repository_id.to_owned(),
+        project_id: project_id.to_owned(),
         ..Resolved::default()
     };
+    let moves = [
+        ("repository", "disposable/other", BOARD, ids("R_2", PROJECT_ID)),
+        ("board", REPOSITORY, 8, ids("R_1", "PVT_2")),
+        ("node ids", REPOSITORY, BOARD, ids("R_2", "PVT_2")),
+    ];
     let before = provider.storage.snapshot().await;
 
-    for flags in [&["--feedback", COMBINE][..], &[][..]] {
-        let resp = roadmap(&provider, flags, [Exchange::resolve(&moved)]).await;
+    for (moved, repository, project, resolved) in moves {
+        let resolved = Resolved {
+            repository_name: repository.to_owned(),
+            ..resolved
+        };
+        let resolve = Exchange::resolve_at(repository, project, &resolved);
+        let config = provider.write_project("moved.toml", roadmap_config(repository, project));
+        for flags in [&["--feedback", COMBINE][..], &[][..]] {
+            let mut argv = vec!["emery", "--format", "json", "roadmap", "--config", &config];
+            argv.extend(flags);
+            let resp = roadmap_argv(&provider, &argv, [resolve.clone()]).await;
 
-        let envelope = roadmap_refused(&resp, 5, "conflict");
-        assert!(message(&envelope).contains(LINEAGE_MOVED), "{envelope}");
-        assert!(
-            envelope["hint"].as_str().is_some_and(|hint| hint.contains("new `lineage`")),
-            "{envelope}"
-        );
+            let envelope = roadmap_refused(&resp, 5, "conflict");
+            assert!(message(&envelope).contains(DESTINATION_MOVED), "{moved}: {envelope}");
+            let hint = envelope["hint"].as_str().expect("a hint");
+            assert!(hint.contains("restore `repository` and `project`"), "{moved}: {hint}");
+            assert!(!hint.contains("lineage"), "{moved}: {hint}");
+        }
     }
     assert_eq!(provider.storage.snapshot().await, before, "nothing is written");
     provider.model.assert_exhausted();
