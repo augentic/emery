@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="940" height="720" viewBox="0 0 940 720" role="img" aria-labelledby="title desc">
   <title id="title">The system specification · RFC 0006</title>
-  <desc id="desc">The tariff and response schema both name the quotation requirement. An independent ADR calls for synchronous HTTP. The target adapter chooses an unspecified route by convention. When the carrier raises a rate, check the file integrity and verify every affected behaviour.</desc>
+  <desc id="desc">The tariff and response schema both name the quotation requirement. An independent ADR calls for synchronous HTTP. The target adapter chooses an unspecified route by convention. When the carrier raises a rate, one row of the inline tariff changes and every affected behaviour is verified.</desc>
   <defs>
     <marker id="arrow" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto">
       <path d="M0 0 7 3.5 0 7Z" fill="#586c86"/>
@@ -70,18 +70,18 @@
     <text x="64" y="187">Check both the charge and currency.</text>
     <text x="550" y="166">Clients need an immediate answer.</text>
     <text x="550" y="187">No callback service is required.</text>
-    <text x="64" y="357">File · delivery-tariffs.csv</text>
+    <text x="64" y="357">Inline · Markdown table</text>
     <text x="64" y="403">Inline · JSON Schema</text>
     <text x="550" y="359">Honour the tariff, schema and HTTP</text>
     <text x="550" y="380">decision. No route is prescribed, so</text>
     <text x="550" y="401">choose one by convention.</text>
     <text x="64" y="593">CON-001 · Zone A, up to 2 kg</text>
     <g font-family="Menlo, Consolas, monospace" font-size="15">
-      <text x="64" y="620" fill="#ba3055">− A,2,500,GBP</text>
-      <text x="64" y="643" fill="#10654c">+ A,2,525,GBP</text>
+      <text x="64" y="620" fill="#ba3055">− | A | 2 | 500 | GBP |</text>
+      <text x="64" y="643" fill="#10654c">+ | A | 2 | 525 | GBP |</text>
     </g>
     <text x="550" y="593">If quotes, charges and refunds use</text>
     <text x="550" y="615">this tariff, check all three against £5.25.</text>
-    <text x="550" y="650" font-weight="bold" fill="#162339">Matching bytes alone is not a pass.</text>
+    <text x="550" y="650" font-weight="bold" fill="#162339">The right text alone is not a pass.</text>
   </g>
 </svg>

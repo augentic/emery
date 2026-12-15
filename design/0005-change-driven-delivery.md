@@ -129,17 +129,16 @@ New records and all references to them use change-local placeholders. At resolut
 
 ### Change 151: revise a tariff
 
-In the [delivery example](0006-system-specification.md#change-a-contract-without-rewriting-its-consumers), a carrier raises one rate from £5.00 to £5.25. The work item names `CON-001`. Both `base.contracts` and `proposed.contracts` contain that whole record. The path stays the same, the digest changes and the four requirement and decision lists are empty. Review shows the actual file difference:
+In the [delivery example](0006-system-specification.md#change-a-contract-without-rewriting-its-consumers), a carrier raises one rate from £5.00 to £5.25. The work item names `CON-001`. Both `base.contracts` and `proposed.contracts` contain that whole record. Only its content changes, and the four requirement and decision lists are empty. Review shows the difference in the contract's content:
 
 ```diff
- zone,max_kg,charge_minor,currency
--A,2,500,GBP
-+A,2,525,GBP
+ | Zone | Up to and including (kg) | Charge (minor units) | Currency |
+ | --- | --- | --- | --- |
+-| A | 2 | 500 | GBP |
++| A | 2 | 525 | GBP |
 ```
 
-**A pin identifies bytes. It cannot supply them.** Store the proposed file bytes alongside the typed change, keyed by contract ID or placeholder. Require exactly one attachment for each file-backed contract in `proposed`, none for inline content or retirements. Check length and digest before accepting a write and on read. A backend may store immutable blobs separately, but must return one complete version or fail. Do not rely on a local source path, a mutable link or the model to reproduce a file.
-
-At resolution, check the originals against Git, combine unchanged files from Git with the reviewed attachments and remove files no longer in the catalogue. The engine makes the proposed files available to the build and commits them with the documents. The adapter cannot edit them. Verify the clean candidate against the same pins. **Edited:** one contract. **Also verify:** quotes, charges and refunds that depend on it, even though their requirements were not edited.
+**The definition travels in the record.** [Contract content is inline](0006-system-specification.md#authoritative-definitions-contractsjson), so the change carries no file, attachment or pin. At resolution, the engine writes the proposed content into `contracts.json` with the other documents and commits it with the code. The adapter cannot edit `spec/`. **Edited:** one contract. **Also verify:** quotes, charges and refunds that depend on it, even though their requirements were not edited.
 
 ## One review, one delivery
 
@@ -152,8 +151,8 @@ emery build --change 142 --proposal "$reviewed_id"
 ```
 
 1. **Resolve for review.** Read the whole change from the store and the current system specification from Git. Check each `base` record against its counterpart in Git byte for byte. Apply the difference, resolving placeholders and references. Validate the complete result, including links outside the change. No model turn or fresh reading of the original sources is needed.
-2. **Check the pin.** Before loading a target adapter, resolve the whole change again. The proposal ID covers the target, base commit and all three canonical documents, including the verified file pins. A different result or base stops the build for fresh review. Regrouping work items alone needs no new approval.
-3. **Deliver.** The [target adapter](0006-system-specification.md#what-the-target-adapter-decides) implements the approved behaviour within the operator's architectural and contractual constraints. It decides the remaining details, deterministically where possible. Commit the pinned specification with the code and tests and verify a clean copy. Only a pass can advance the [local result branch](../docs/glossary.md#result-branch), and only if it still stands where expected. A failed build leaves the change open.
+2. **Check the pin.** Before loading a target adapter, resolve the whole change again. The proposal ID covers the target, base commit and all three canonical documents. A different result or base stops the build for fresh review. Regrouping work items alone needs no new approval.
+3. **Deliver.** The [target adapter](0006-system-specification.md#what-the-target-adapter-decides) implements the approved behaviour within the operator's architectural and contractual constraints. It decides the remaining details, deterministically where possible. Commit the approved specification with the code and tests and verify a clean copy. Only a pass can advance the [local result branch](../docs/glossary.md#result-branch), and only if it still stands where expected. A failed build leaves the change open.
 4. **Complete.** Emery keeps a digest of the typed change it built, including work item membership and contents. After publication it links the verified commit and closes the change only if the digest still matches. A newer request stays open. If the tracker is unavailable or only some children close, report that Git advanced and retry the outstanding updates without rebuilding.
 
 Ship named changes and mandatory approval together. There is no interim optional pin for staged builds. If the proposal ID differs, show both IDs and direct the operator to `emery show change <id>` for fresh review, not to recreate the request. Git publication and issue closure are separate operations. Closing an issue never makes a specification current.
@@ -207,7 +206,7 @@ Omit `[change]` or set `store = "local"` for local storage. If the selected back
 - **GitHub (`emery-change-github`).** Use a native GitHub client, not calls back through `emery:github`. Keep one issue or a Goal and sub-issues readable and recoverable from typed data without parsing rendered prose. A comment is discussion, not an amendment. No Projects board is required.
 - **Linear (`emery-change-linear`).** Defer until the same change can make the round trip locally and through GitHub. Adding a compatible backend changes the runtime, not the guest.
 
-For change 142, the GitHub parent can hold both record sets and a manifest covering their digests, any file attachments, the expected children and each child's digest. Each child holds one work item with its record references. Journal writes, update children first and write the manifest last. Check the manifest against the assembled change. Refuse missing or unexpected children, mismatched digests or a change in membership or contents during the read. Check for competing edits before writing and verify the result afterwards. These checks do not make GitHub writes atomic.
+For change 142, the GitHub parent can hold both record sets and a manifest covering their digests, the expected children and each child's digest. Each child holds one work item with its record references. Journal writes, update children first and write the manifest last. Check the manifest against the assembled change. Refuse missing or unexpected children, mismatched digests or a change in membership or contents during the read. Check for competing edits before writing and verify the result afterwards. These checks do not make GitHub writes atomic.
 
 Keep the useful checks from the work breakdown: group related records, validate references and show which operations no item covers. If a create reply is lost, establish whether the issue exists before retrying. If the outcome is uncertain, stop rather than risk a duplicate.
 
@@ -215,9 +214,9 @@ Keep the useful checks from the work breakdown: group related records, validate 
 
 The package name and fully typed grammar are agreed. **The following draft is for discussion**, not a shipped interface. It shows what would live in `wit/change/change.wit`.
 
-**One grammar, two scopes.** Both the target adapter and the change store use [`emery:spec/types`](0006-system-specification.md#shared-wit-grammar). A change contains only the affected records; a proposal contains them all. The store imports no adapter operations. Contract references replace the bound-data blocks of grammar 11.
+**One grammar, two scopes.** Both the target adapter and the change store use [`emery:spec/types`](0006-system-specification.md#shared-wit-grammar). A change contains only the affected records; a proposal contains them all. The store imports no adapter operations. Contracts replace the bound-data blocks of grammar 11.
 
-`types` adds `citation`, `work-item` and `change`. `store` carries the file bytes the contracts identify and handles persistence, state transitions, pagination and destination confirmation. A backend must not silently truncate a listing or write to an unconfirmed remote destination.
+`types` adds `citation`, `work-item` and `change`. `store` handles persistence, state transitions, pagination and destination confirmation. A backend must not silently truncate a listing or write to an unconfirmed remote destination.
 
 ```wit
 package emery:change@0.1.0;
@@ -277,15 +276,11 @@ interface store {
 
   variant state { open, completed(delivery), abandoned }
 
-  /// Exact proposed bytes, keyed by the contract ID on the proposed side.
-  record attachment { contract: string, data: list<u8> }
-
   record entry {
     id: id,
     version: version,
     state: state,
     change: change,
-    files: list<attachment>,
   }
 
   record summary { id: id, version: version, title: string }
@@ -303,12 +298,11 @@ interface store {
   }
 
   resource store {
-    create: async func(change: change, files: list<attachment>) -> result<entry, failure>;
+    create: async func(change: change) -> result<entry, failure>;
     read: async func(id: id) -> result<entry, failure>;
     /// Open changes for the target.
     %list: async func(target: string, cursor: option<string>) -> result<page, failure>;
-    update: async func(id: id, expected: version, change: change, files: list<attachment>)
-      -> result<entry, failure>;
+    update: async func(id: id, expected: version, change: change) -> result<entry, failure>;
     abandon: async func(id: id, expected: version) -> result<_, failure>;
     complete: async func(built: delivery, expected: version) -> result<_, failure>;
   }
@@ -325,7 +319,7 @@ world imports {
 
 ### Reading the draft
 
-For 142, the IDs below stand for whole records. The contract is inline, so `entry.files` is empty. Both change-side `decisions` lists are empty; any current ADRs carry forward unchanged.
+For 142, the IDs below stand for whole records. Both change-side `decisions` lists are empty; any current ADRs carry forward unchanged.
 
 | Where | Requirements | Contracts |
 | --- | --- | --- |
@@ -341,7 +335,7 @@ The engine checks what WIT cannot express:
 - The grammar stamp matches the current system's. Each record ID occurs at most once per side.
 - `base` uses permanent IDs only. A permanent ID in `proposed` must also appear in `base`. Only additions have placeholder IDs.
 - The change has at least one work item. Work items and citations refer to known records. Every placeholder names an addition of the right kind in this change.
-- Every requirement named by a contract exists in the complete result, even when the contract is untouched. The proposed file bytes match their pins.
+- Every requirement named by a contract exists in the complete result, even when the contract is untouched.
 
 Backends must preserve the order of each list, because the order of additions determines ID allocation.
 
@@ -349,14 +343,14 @@ Backends must preserve the order of each list, because the order of additions de
 | --- | --- |
 | `store.id` | The request in the opened store, stable across amendments and after closure. |
 | `version` | The backend's opaque token for the state read. An update must check it. |
-| `delivery.digest` | The exact `types.change` value the engine built, including work items and the pins that bind the attachments. Exclude store metadata. |
+| `delivery.digest` | The exact `types.change` value the engine built, including work items. Exclude store metadata. |
 | `delivery.proposal` | The proposal ID: the target, base commit and complete specification the reviewer approved. |
 
 Regrouping work items can change the version and digest without invalidating approval. To retry `complete`, read the change again, compare its digest with the saved delivery and pass the freshly observed version. A different digest leaves the newer request open. Repeating the same delivery must finish outstanding updates without closing anything twice or rebuilding.
 
 ## Where to start
 
-Start with [grammar 12 and the adapter boundary](0006-system-specification.md#moving-from-grammar-11). Then exercise authoring, review, delivery and recovery end to end with the local store before adding GitHub. Use both examples: 142 exercises a withdrawal, revised scenarios and an inline response contract; 151 changes only a file-backed contract and still requires behavioural verification.
+Start with [grammar 12 and the adapter boundary](0006-system-specification.md#moving-from-grammar-11). Then exercise authoring, review, delivery and recovery end to end with the local store before adding GitHub. Use both examples: 142 exercises a withdrawal, revised scenarios and a response contract; 151 changes only one row of a tariff contract and still requires behavioural verification.
 
 ## Open questions
 
@@ -372,12 +366,12 @@ When a rule or example changes, check the corresponding work under [local change
 
 | Design change | Issues to check |
 | --- | --- |
-| Change grammar, attachments and work items | [Typed change](https://github.com/augentic/emery/issues/574), [shared records](https://github.com/augentic/emery/issues/567), [issue families](https://github.com/augentic/emery/issues/590) |
+| Change grammar and work items | [Typed change](https://github.com/augentic/emery/issues/574), [shared records](https://github.com/augentic/emery/issues/567), [issue families](https://github.com/augentic/emery/issues/590) |
 | Store selection and the life of a change | [Local store](https://github.com/augentic/emery/issues/575), [commands and skills](https://github.com/augentic/emery/issues/580), [GitHub store](https://github.com/augentic/emery/issues/589) |
 | Retiring staging and roadmap publication | [CLI removal](https://github.com/augentic/emery/issues/580), [review](https://github.com/augentic/emery/issues/579), [mandatory approval](https://github.com/augentic/emery/issues/581), [retry after publication](https://github.com/augentic/emery/issues/585), [store equivalence](https://github.com/augentic/emery/issues/592) |
 | Authoring and refinement | [Behaviour and work items](https://github.com/augentic/emery/issues/576), [decisions and contracts](https://github.com/augentic/emery/issues/577) |
 | Resolving against Git and reviewing intervening changes | [Resolution](https://github.com/augentic/emery/issues/578), [review](https://github.com/augentic/emery/issues/579), [approval](https://github.com/augentic/emery/issues/581) |
-| Building and verifying | [Reviewed files](https://github.com/augentic/emery/issues/582), [conformance](https://github.com/augentic/emery/issues/583), [conversion](https://github.com/augentic/emery/issues/586) |
+| Building and verifying | [Building the reviewed change](https://github.com/augentic/emery/issues/581), [conformance](https://github.com/augentic/emery/issues/583), [conversion](https://github.com/augentic/emery/issues/586) |
 | Publication and recovery | [Receipt](https://github.com/augentic/emery/issues/584), [retry](https://github.com/augentic/emery/issues/585), [GitHub completion](https://github.com/augentic/emery/issues/591) |
 | Competing edits, provider limits and interrupted writes | [GitHub guarantees](https://github.com/augentic/emery/issues/588), [single issue](https://github.com/augentic/emery/issues/589), [parent and children](https://github.com/augentic/emery/issues/590) |
 | Order exports and tariff examples | [Local journeys](https://github.com/augentic/emery/issues/587), [equivalence across stores](https://github.com/augentic/emery/issues/592) |

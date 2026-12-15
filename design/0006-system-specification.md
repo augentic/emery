@@ -18,20 +18,18 @@ Keep canonical JSON beside the implementation and tests. Read and commit the who
 spec/
 ├── spec.json
 ├── design.json
-├── contracts.json
-└── contracts/
-    └── delivery-tariffs.csv
+└── contracts.json
 ```
 
 | Document | Records | What survives delivery |
 | --- | --- | --- |
 | `spec.json` | Requirements (`REQ-NNN`) | Behaviour by role, illustrated by named scenarios (`SCN-NNN` within a requirement). |
 | `design.json` | Decisions (`ADR-NNN`) | Current architectural commitments, their context and consequences. |
-| `contracts.json` | Contracts (`CON-NNN`) | Authoritative definitions, inline or pinned to files under `spec/contracts/`, and the requirements they apply to. |
+| `contracts.json` | Contracts (`CON-NNN`) | Authoritative definitions, each held inline as Markdown text, and the requirements they apply to. |
 
 The catalogue earns its own document because a contract can change independently and apply to many behaviours. Keep the link in one direction: **contract → requirement**. Changing an API need not rewrite a behavioural specification or an ADR.
 
-All three documents carry `emery: 12`. A behaviour-only request can leave `decisions: []` and `contracts: []`; the file directory is needed only for file content. A missing document, mixed stamps, unknown fields, duplicate IDs or broken links invalidate the whole specification. Preserve list order, write fields in declaration order and end each document with one newline, as [the pair does today](../crates/engine/src/pair.rs#L107-L114).
+All three documents carry `emery: 12`. A behaviour-only request can leave `decisions: []` and `contracts: []`. A missing document, mixed stamps, unknown fields, duplicate IDs or broken links invalidate the whole specification. Preserve list order, write fields in declaration order and end each document with one newline, as [the pair does today](../crates/engine/src/pair.rs#L107-L114).
 
 Keep intent, sources cited in support, work items, tracker IDs, approval and delivery state in the change store. Git records history. Neither a feature hierarchy nor a separate collection of acceptance criteria is needed to describe the delivered system.
 
@@ -124,35 +122,32 @@ An observed registration in legacy code remains evidence for analysis, not a com
       "name": "Delivery tariffs",
       "description": "The inclusive upper weight limit and delivery charge for each zone.",
       "requirements": ["REQ-006"],
-      "content": {
-        "file": {
-          "path": "spec/contracts/delivery-tariffs.csv",
-          "bytes": 46,
-          "sha256": "579e35a045f410167681a04e2bf73c428c4bea213c96824d9995ec44ca63d97d"
-        }
-      }
+      "content": "| Zone | Up to and including (kg) | Charge (minor units) | Currency |\n| --- | --- | --- | --- |\n| A | 2 | 500 | GBP |\n"
     },
     {
       "id": "CON-002",
       "name": "Quotation response schema",
       "description": "The JSON Schema the checkout client requires.",
       "requirements": ["REQ-006"],
-      "content": {
-        "inline": "{\"type\":\"object\",\"required\":[\"charge\",\"currency\"],\"properties\":{\"charge\":{\"type\":\"integer\"},\"currency\":{\"type\":\"string\"}}}"
-      }
+      "content": "```json\n{\"type\":\"object\",\"required\":[\"charge\",\"currency\"],\"properties\":{\"charge\":{\"type\":\"integer\"},\"currency\":{\"type\":\"string\"}}}\n```\n"
     }
   ]
 }
 ```
 
-The file above contains these UTF-8 bytes, with LF line endings and one final newline:
+Decoded, `CON-001` reads as this Markdown table:
 
-```csv
-zone,max_kg,charge_minor,currency
-A,2,500,GBP
+```markdown
+| Zone | Up to and including (kg) | Charge (minor units) | Currency |
+| --- | --- | --- | --- |
+| A | 2 | 500 | GBP |
 ```
 
-Both contracts name `REQ-006`. One fixes the business tariff and the other fixes the response shape. The requirement needs no knowledge of either file format. Preserve the contract ID across revisions and moves. A different obligation gets its own ID.
+Both contracts name `REQ-006`. One fixes the business tariff and the other fixes the response shape. The requirement needs no knowledge of either format. Preserve the contract ID across revisions and moves. A different obligation gets its own ID.
+
+**Content is inline Markdown.** A table, a list or a fenced block can carry a tariff, a schema or a message format. Keep each contract to one definition a reader can review: split a large document into several contracts, each naming the requirements it governs, rather than embedding it whole. The engine never parses or renders the content. It compares it byte for byte and hands it to the target adapter as written.
+
+**Why not files?** A file outside `contracts.json` needs a pin to prove its bytes, a check that the file matches the pin at every step, and an attachment beside each stored change. Inline content needs none of these: the record is the definition, so editing the definition edits the record, and Git and review see it directly.
 
 `requirements` lists distinct requirement IDs to which the contract applies. Reserve `[]` for an explicitly system-wide contract, never an unknown mapping. A contract can cover several behaviours. Its list defines the scope of conformance checks, not a positional mapping between requirements and operations within a document.
 
@@ -163,20 +158,20 @@ Finding an OpenAPI document in a legacy repository tells us something about the 
 | Concern | Who answers it | Example |
 | --- | --- | --- |
 | Authority | Author and source reconciliation | Must the new service honour this tariff? |
-| Binding and integrity | Engine | Are these the exact bytes that were reviewed? |
+| Binding | Engine | Is this the exact text that was reviewed? |
 | Conformance | Verification against the implementation | Does a 2 kg zone A parcel actually cost £5.00? |
 
 Resolve authority before comparing content. Compare winning definitions by their bytes, not by source label. Missing mandatory content or conflicting winners stop authoring. A description, a URL or a model's reconstruction cannot substitute for the definition.
 
-Inline means verbatim UTF-8 text after JSON decoding. A file binding names a unique repository-relative path under `spec/contracts/`, its byte length and lowercase SHA-256 digest. Use the existing [file integrity checks](../crates/engine/src/pair/bound.rs#L29-L57): no path escape, links or unchecked checkout conversions. Check the current files in Git, the proposed bytes before building and the clean candidate before verification. Refuse missing, unexpected or mismatched files. Only the engine writes `spec/`.
+Content is verbatim, non-blank UTF-8 text after JSON decoding. It lives in `contracts.json` with the rest of the specification, so the checks that hold the three documents to what was reviewed hold it too. Only the engine writes `spec/`.
 
 ### Change a contract without rewriting its consumers
 
-Suppose `CON-001` also names the charging and refund requirements. [Change 151](0005-change-driven-delivery.md#change-151-revise-a-tariff) raises the zone A charge from 500 to 525 minor units. Its two sides differ only in `CON-001` and the file it pins. Neither the quotation requirement nor the HTTP decision needs rewording.
+Suppose `CON-001` also names the charging and refund requirements. [Change 151](0005-change-driven-delivery.md#change-151-revise-a-tariff) raises the zone A charge from 500 to 525 minor units. Its two sides differ only in one row of `CON-001`'s content. Neither the quotation requirement nor the HTTP decision needs rewording.
 
 1. Resolve references against the **complete** system. A surviving contract cannot name a retired requirement. Amend or retire it explicitly; never remove the last link automatically and thereby broaden its scope.
-2. For each added, revised or retired contract, take the union of its scope before and after the change. Include all requirements on a side where the contract is system-wide. Show the affected behaviours separately from the edited records. A change of scope matters even if the bytes stay the same.
-3. Give the target the reviewed definitions and the affected obligations. Check the contract and its consumers, including unchanged scenarios and applicable decisions. A test of the example must now expect £5.25, not read the answer from the implementation. A passing digest check alone cannot establish conformance. Missing conformance evidence cannot count as a pass.
+2. For each added, revised or retired contract, take the union of its scope before and after the change. Include all requirements on a side where the contract is system-wide. Show the affected behaviours separately from the edited records. A change of scope matters even if the content stays the same.
+3. Give the target the reviewed definitions and the affected obligations. Check the contract and its consumers, including unchanged scenarios and applicable decisions. A test of the example must now expect £5.25, not read the answer from the implementation. Holding the reviewed text alone cannot establish conformance. Missing conformance evidence cannot count as a pass.
 
 If a scenario itself promises £5.00, the tariff change alone is insufficient. Surface the conflict; do not silently rewrite the scenario to make the build pass.
 
@@ -211,24 +206,14 @@ interface types {
     consequences: list<string>,
   }
 
-  record file-reference {
-    path: string,
-    bytes: u64,
-    sha256: string,
-  }
-
-  variant content {
-    inline(string),
-    file(file-reference),
-  }
-
   record contract {
     id: string,
     name: string,
     description: string,
     /// The behaviours this definition governs. Empty only for system-wide scope.
     requirements: list<string>,
-    content: content,
+    /// The definition, as verbatim Markdown text.
+    content: string,
   }
 
   record specification {
@@ -239,7 +224,7 @@ interface types {
 }
 ```
 
-`specification` carries the three lists. Git stores one list per document with its grammar stamp; a change states its stamp once for both sides. JSON represents `content` as an object with one case key. Empty lists stay explicit. Code checks the invariants WIT cannot express. The target receives the complete resolved specification, never unresolved placeholders.
+`specification` carries the three lists. Git stores one list per document with its grammar stamp; a change states its stamp once for both sides. JSON represents `content` as a string. Empty lists stay explicit. Code checks the invariants WIT cannot express. The target receives the complete resolved specification, never unresolved placeholders.
 
 ## Moving from grammar 11
 
@@ -247,7 +232,7 @@ This is a breaking change to the engine, adapter contract, SDK, checks and fixtu
 
 - **Read explicitly.** Distinguish a valid old pair from an incomplete new specification. Never infer an empty catalogue from a missing grammar 12 document. Keep grammar 10 legacy. Do not upgrade on read or silently reinterpret an old open change.
 - **Propose a reviewed conversion.** Preserve requirement IDs and the IDs of continuing architectural choices. Assign initial scenario IDs in existing order, keep each old `then` as one outcome and review descriptive names. Do not split prose heuristically. Review which old triggers and interface details in decisions are binding. Move those definitions into contracts under new IDs, not into ADRs. Leave unconstrained implementation choices to the adapter.
-- **Preserve exact content.** Use the existing [bound-data reader](../crates/adapter/src/bound.rs) to lift each versioned block out of prose. Check pins before moving bytes and retain origin as evidence. Review each contract's scope with the operator, using old links as evidence only. Equal bytes alone do not establish shared business identity. Refuse a malformed block or missing file.
+- **Preserve exact content.** Use the existing [bound-data reader](../crates/adapter/src/bound.rs) to lift each versioned block out of prose. Copy bound data into a contract's content verbatim. For a bound file, check its pin in the target base, then copy its bytes verbatim; refuse a file that is not UTF-8 text. Retain origin as evidence. Review each contract's scope with the operator, using old links as evidence only. Equal bytes alone do not establish shared business identity. Refuse a malformed block or missing file.
 - **Publish together.** Review the complete conversion, rebuild and verify before advancing Git. No mixed-grammar commit. An old change must be reconciled against the converted specification and approved afresh.
 
 ## Questions for implementation
@@ -255,7 +240,7 @@ This is a breaking change to the engine, adapter contract, SDK, checks and fixtu
 - How should the author confirm scenario continuity when one example splits into several, or several become one?
 - When a contract covers several operations and behaviours, what extra information, if any, does a concrete adapter need to match them deterministically? Keep this separate from ADRs.
 - How should a target report conformance to a contract format it cannot check directly? Start with actual consumers, not a universal schema or rules language.
-- How should a reviewed conversion handle code that still reads a bound file at its old path? Never relocate it behind the implementation's back.
+- When conversion copies a bound file that code still reads, the file stays as part of the implementation and the contract becomes the authority. How should verification notice the two drifting apart? Never move or delete the file behind the implementation's back.
 
 ## Issues to review
 
@@ -266,7 +251,7 @@ When a rule or example changes, check the corresponding work under [the system s
 | Shared types and Git documents | [Record types](https://github.com/augentic/emery/issues/567), [three-document reader](https://github.com/augentic/emery/issues/568), [change grammar](https://github.com/augentic/emery/issues/574) |
 | Behaviour and scenario identity | [Authoring](https://github.com/augentic/emery/issues/576), [ID allocation](https://github.com/augentic/emery/issues/578), [adapter checks](https://github.com/augentic/emery/issues/571), [review](https://github.com/augentic/emery/issues/579) |
 | Decisions, evidence and who chooses an interface | [Source adapters](https://github.com/augentic/emery/issues/570), [decisions and contracts](https://github.com/augentic/emery/issues/577), [target adapters](https://github.com/augentic/emery/issues/571) |
-| Contract content and scope | [File integrity](https://github.com/augentic/emery/issues/569), [affected behaviours](https://github.com/augentic/emery/issues/572), [candidate files](https://github.com/augentic/emery/issues/582), [conformance](https://github.com/augentic/emery/issues/583) |
+| Contract content and scope | [Inline content](https://github.com/augentic/emery/issues/599), [affected behaviours](https://github.com/augentic/emery/issues/572), [conformance](https://github.com/augentic/emery/issues/583) |
 | Moving from grammar 11 | [Conversion review](https://github.com/augentic/emery/issues/573), [verified conversion](https://github.com/augentic/emery/issues/586), [local examples](https://github.com/augentic/emery/issues/587) |
 
-For changes to how a request carries these records and files between stores, see [the change-driven delivery issues](0005-change-driven-delivery.md#issues-to-review).
+For changes to how a request carries these records between stores, see [the change-driven delivery issues](0005-change-driven-delivery.md#issues-to-review).
