@@ -8,8 +8,9 @@
 //! - [`Pin::recheck`] stops a later step once that proposal was cleared or
 //!   replaced, or the target moved, without selecting a replacement.
 //! - [`draft`] asks the model to group the pinned proposal's changes into
-//!   work items, checks every record each item names, and saves the result
-//!   as an immutable revision under the target's roadmap.
+//!   work items, guided by any feedback the operator gave, checks every
+//!   record each item names, and saves the result as an immutable revision
+//!   under the target's roadmap.
 //! - [`refine`] revises the roadmap's saved breakdown from the operator's
 //!   feedback, keeping the id of every item that survives, including
 //!   across a new proposal of the target.
@@ -34,13 +35,14 @@
 
 mod breakdown;
 mod destination;
+mod feedback;
 mod projection;
 mod publish;
 mod refine;
 mod saved;
 mod trace;
 
-use omnia_sdk::{Error, bad_request};
+use omnia_sdk::Error;
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 
@@ -49,13 +51,13 @@ use self::breakdown::Breakdown;
 pub(crate) use self::breakdown::BreakdownBrief;
 pub use self::breakdown::Coverage;
 pub use self::destination::{Destination, ResolvedDestination};
+use self::feedback::Answered;
+pub use self::feedback::{Ask, Feedback, Question};
 pub use self::projection::{DESTINATION_MOVED, PROJECTION_KEY};
 use self::publish::Publisher;
 pub use self::publish::{Progress, Publication, Published};
 #[cfg(test)]
 pub(crate) use self::refine::RefineBrief;
-use self::refine::Refinement;
-pub use self::refine::{Ask, Question};
 pub use self::saved::{CONTAINER, HEAD_KEY};
 use self::saved::{Head, Stored};
 use self::trace::Tracer;
@@ -228,7 +230,7 @@ impl From<Pinned> for Pin {
     }
 }
 
-/// Drafts a work breakdown of the proposal staged for `target` and saves it as the target's roadmap.
+/// Drafts a work breakdown of the proposal staged for `target`, guided by the operator's `feedback`, and saves it as the target's roadmap.
 ///
 /// The proposal is pinned as [`pin`] pins it. The model groups its change
 /// list into items, each naming the records it delivers and the unchanged
@@ -236,6 +238,10 @@ impl From<Pinned> for Pin {
 /// proposed pair and the records the proposal retires, and numbers each
 /// item above every item the roadmap held before. A change no item names
 /// is reported in [`Saved`] as uncovered, never invented or dropped.
+///
+/// `feedback`, when given, guides how the work is grouped and described,
+/// never what a record obliges. The model may answer with a [`Question`]
+/// in place of any item, as [`refine`] does, and nothing is saved.
 ///
 /// The pin is rechecked after the model answers. Only then is the
 /// revision saved and the roadmap's head moved to it, conditionally on the
@@ -256,15 +262,18 @@ impl From<Pinned> for Pin {
 ///   answer of the model has the answer's shape.
 /// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when the model fails
 ///   upstream.
-pub async fn draft(target: TargetRef) -> Result<Saved, Error> {
+pub async fn draft(target: TargetRef, feedback: Option<&Feedback>) -> Result<Drafted, Error> {
     let pinned = pin(target).await?;
     let head = Head::read(&pinned.pin.target.name).await?;
 
-    let accepted = breakdown::BreakdownBrief::new(&pinned).judge().await?;
+    let entries = match breakdown::BreakdownBrief::new(&pinned, feedback).judge().await? {
+        Answered::Asked(question) => return Ok(Drafted::Asked { question }),
+        Answered::Work(entries) => entries,
+    };
     pinned.recheck().await?;
 
-    let breakdown = Breakdown::new(&pinned, head.standing(), accepted)?;
-    Ok(head.install(breakdown).await?.into())
+    let breakdown = Breakdown::new(&pinned, head.standing(), entries)?;
+    Ok(Drafted::Saved(Box::new(head.install(breakdown).await?.into())))
 }
 
 /// Refines the breakdown revision `revision` saved for `target`'s roadmap from the operator's `feedback`.
@@ -280,8 +289,8 @@ pub async fn draft(target: TargetRef) -> Result<Saved, Error> {
 ///   every id the roadmap held. A flagged item keeps its content and id for
 ///   the operator to reconcile, and covers no change. The revision is saved
 ///   as [`draft`] saves one, naming `revision` as its parent.
-/// - A question, when the feedback cannot be grounded in the records or
-///   would change a requirement or decision, which goes through
+/// - A [`Question`], when the feedback cannot be grounded in the records
+///   or would change a requirement or decision, which goes through
 ///   [`specify`](crate::specify::specify) instead. Nothing is saved.
 ///
 /// `revision` may have been drafted for an earlier proposal of the target,
@@ -298,8 +307,8 @@ pub async fn draft(target: TargetRef) -> Result<Saved, Error> {
 ///   raises when the proposal was cleared, replaced, or its target moved
 ///   while the model answered; nothing is saved.
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when `revision` is not a
-///   revision id, `feedback` is blank, or the model's answers ran out
-///   before one passed the checks.
+///   revision id, or the model's answers ran out before one passed the
+///   checks.
 /// - Returns [`omnia_sdk::ErrorKind::NotFound`] when no breakdown is saved
 ///   for the target.
 /// - Returns [`omnia_sdk::ErrorKind::Conflict`] when `revision` is not the
@@ -309,22 +318,21 @@ pub async fn draft(target: TargetRef) -> Result<Saved, Error> {
 ///   answer of the model has the answer's shape.
 /// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when the model fails
 ///   upstream.
-pub async fn refine(target: TargetRef, revision: &str, feedback: &str) -> Result<Refined, Error> {
-    if feedback.trim().is_empty() {
-        return Err(bad_request!("the feedback to refine the breakdown with is blank"));
-    }
+pub async fn refine(
+    target: TargetRef, revision: &str, feedback: &Feedback,
+) -> Result<Refined, Error> {
     let pinned = pin(target).await?;
     let head = Head::read(&pinned.pin.target.name).await?;
     let prior = head.require(revision)?;
 
     let entries = match refine::RefineBrief::new(&pinned, prior, feedback).judge().await? {
-        Refinement::Asked(question) => {
+        Answered::Asked(question) => {
             return Ok(Refined::Asked {
                 revision: revision.to_owned(),
                 question,
             });
         }
-        Refinement::Revised(entries) => entries,
+        Answered::Work(entries) => entries,
     };
     pinned.recheck().await?;
 
@@ -504,9 +512,6 @@ pub const STALE_BREAKDOWN: &str = "refine it with feedback to carry its items to
 /// The phrase an `issue-conflict` refusal carries for an issue waiting on a carry across a replacement candidate.
 pub const UNCONFIRMED_CARRY: &str = "replacement candidate";
 
-/// The phrase a [`review`] refusal carries when it is given feedback and no breakdown is saved to refine.
-pub const NOTHING_TO_REFINE: &str = "no breakdown is saved to refine with feedback";
-
 /// What an operator asks of [`review`]: the target, its destination, and what this call adds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
@@ -514,8 +519,8 @@ pub struct Request {
     pub target: TargetRef,
     /// The GitHub destination.
     pub destination: Destination,
-    /// The operator's feedback to refine the target's saved breakdown with.
-    pub feedback: Option<String>,
+    /// The operator's feedback, guiding a first draft or refining the target's saved breakdown.
+    pub feedback: Option<Feedback>,
     /// The operator's confirmations of carries across replacement candidates, as [`Finding::Replacement`] gives them.
     pub carries: Vec<String>,
 }
@@ -530,10 +535,12 @@ pub struct Request {
 ///    nothing else happens: no model turn, no storage write, and no GitHub
 ///    write.
 /// 3. The breakdown is chosen:
-///    - with no breakdown saved for the target, one is drafted, as
-///      [`draft`] does;
+///    - with no breakdown saved for the target, one is drafted, guided by
+///      any `feedback`, as [`draft`] does;
 ///    - with `feedback`, the saved breakdown is refined, as [`refine`]
-///      does; a question in place of a revision ends the call;
+///      does;
+///    - either way, a [`Question`] in place of work ends the call, with
+///      nothing saved, confirmed, or published;
 ///    - otherwise the saved breakdown is published again as it stands,
 ///      with no model turn.
 /// 4. Each of `carries` is confirmed, as [`confirm`] does.
@@ -548,12 +555,10 @@ pub struct Request {
 ///
 /// - Returns every error class [`pin`], [`Destination::resolve`],
 ///   [`draft`], [`refine`], [`confirm`], [`trace`], and [`publish`] raise.
-/// - Returns [`omnia_sdk::ErrorKind::BadRequest`]:
-///   - with code `proposal-stale`, when the request gives no feedback and
-///     the saved breakdown was drafted for another proposal or target
-///     standing than the one staged, carrying [`STALE_BREAKDOWN`];
-///   - when the request gives feedback and no breakdown is saved, carrying
-///     [`NOTHING_TO_REFINE`].
+/// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code
+///   `proposal-stale` when the request gives no feedback and the saved
+///   breakdown was drafted for another proposal or target standing than the
+///   one staged, carrying [`STALE_BREAKDOWN`].
 /// - Returns [`omnia_sdk::ErrorKind::Conflict`] carrying [`DESTINATION_MOVED`]
 ///   when the target's roadmap published to another project or issue repository
 ///   than the destination names, before any model turn or write.
@@ -576,17 +581,23 @@ pub async fn review(request: Request) -> Result<Reviewed, Error> {
     // the breakdown: drafted, refined, or resumed as saved
     let head = Head::read(&name).await?;
     let (step, revision) = match (head.standing(), feedback) {
-        (None, None) => (BreakdownStep::Drafted, draft(target.clone()).await?.revision),
-        (None, Some(_)) => {
-            return Err(bad_request!(
-                "{NOTHING_TO_REFINE} for target `{name}`; review it without feedback to draft one"
-            ));
-        }
+        (None, feedback) => match draft(target.clone(), feedback.as_ref()).await? {
+            Drafted::Saved(saved) => (BreakdownStep::Drafted, saved.revision),
+            Drafted::Asked { question } => {
+                return Ok(Reviewed::Asked {
+                    revision: None,
+                    question,
+                });
+            }
+        },
         (Some(stored), Some(feedback)) => {
             match refine(target.clone(), &stored.id, &feedback).await? {
                 Refined::Saved(saved) => (BreakdownStep::Refined, saved.revision),
                 Refined::Asked { revision, question } => {
-                    return Ok(Reviewed::Asked { revision, question });
+                    return Ok(Reviewed::Asked {
+                        revision: Some(revision),
+                        question,
+                    });
                 }
             }
         }
@@ -612,17 +623,18 @@ pub async fn review(request: Request) -> Result<Reviewed, Error> {
 /// The outcome of a [`review`]: a published breakdown, or a question for the operator.
 ///
 /// Serialises with `outcome` naming the variant: `published` with the
-/// fields of [`Review`], or `asked` with the `revision` that still stands
-/// and the [`Question`].
+/// fields of [`Review`], or `asked` with the [`Question`] and, when a
+/// breakdown is saved, the `revision` that still stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case", tag = "outcome")]
 pub enum Reviewed {
     /// The breakdown, published.
     Published(Box<Review>),
-    /// A question in place of a refined revision; nothing was saved or published.
+    /// A question in place of a drafted or refined revision; nothing was saved or published.
     Asked {
-        /// The revision that still stands as the roadmap's head.
-        revision: String,
+        /// The revision that still stands as the roadmap's head, if one is saved.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
         /// The question in place of a revision.
         question: Question,
     },
@@ -672,6 +684,22 @@ pub enum BreakdownStep {
     Refined,
     /// The saved breakdown was published again as it stands, with no model turn.
     Resumed,
+}
+
+/// The outcome of a [`draft`]: a saved revision, or a question for the operator.
+///
+/// Serialises with `outcome` naming the variant: `saved` with the fields of
+/// [`Saved`], or `asked` with the [`Question`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case", tag = "outcome")]
+pub enum Drafted {
+    /// The drafted breakdown, saved as the roadmap's head.
+    Saved(Box<Saved>),
+    /// A question in place of a revision; nothing was saved.
+    Asked {
+        /// The question in place of a revision.
+        question: Question,
+    },
 }
 
 /// The outcome of a [`refine`]: a saved revision, or a question for the operator.

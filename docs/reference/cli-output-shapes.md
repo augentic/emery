@@ -356,7 +356,7 @@ A published breakdown (`"outcome": "published"`):
 
 | Field | Type | Presence | Description |
 | --- | --- | --- | --- |
-| `outcome` | `string` | Always | `published`, or `asked` for a refinement answered with a question. |
+| `outcome` | `string` | Always | `published`, or `asked` for feedback Emery could not apply. |
 | `breakdown` | `string` | `published` | How the published revision was reached: `drafted`, `refined`, or `resumed` (published again with no model turn). |
 | `trace` | `object` | `published` | The trace taken before publishing: the `revision` traced, the `proposal` it was drafted for, the revision last `published` where one was, one entry per item Emery started to publish in `issues`, and the standing items it never started to publish in `create`. |
 | `trace.issues[].action` | `string` | `published` | `update`, `unchanged`, `confirm` (waits for `--carry`), `report-only` (flagged or dropped; left as it is), or `pending` (a create that may have landed). |
@@ -369,7 +369,7 @@ A published breakdown (`"outcome": "published"`):
 | `published.flagged` | `string[]` | `published` | The flagged items, whose issues are left as they are. |
 | `published.uncovered` | `{ operation, id }[]` | `published` | Changes of the proposal no item names. |
 
-A question in place of a refinement (`"outcome": "asked"`) publishes nothing and exits `0`:
+Feedback Emery could not apply, on a first draft or a refinement (`"outcome": "asked"`), saves and publishes nothing and exits `0`:
 
 ```json
 {
@@ -379,7 +379,11 @@ A question in place of a refinement (`"outcome": "asked"`) publishes nothing and
 }
 ```
 
-`revision` is the breakdown that still stands. `question.ask` is `clarify` when the feedback cannot be grounded in the records, or `specify` when it would change an obligation, which goes through `emery specify`.
+| Field | Type | Presence | Description |
+| --- | --- | --- | --- |
+| `revision` | `string` | When a breakdown is saved | The breakdown that still stands. Omitted when the feedback guided a first draft. |
+| `question.ask` | `string` | Always | `clarify` when the feedback cannot be grounded in the records; give clearer feedback on another call. `specify` when it would change a requirement or decision; make that change with `emery specify`. |
+| `question.text` | `string` | Always | What is ambiguous, or which requirement or decision the feedback would change. |
 
 A publication that stops partway fails with the error's own code and exit, and its `message` ends with how far each item got, such as ``Publishing stopped at item `ITEM-001`: `ITEM-001` pending-membership (https://github.com/acme/orders-roadmap/issues/21); `ITEM-002` unattempted``. Running the command again resumes it.
 

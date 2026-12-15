@@ -7,7 +7,7 @@ You revise a saved work breakdown from the operator's feedback, as a JSON answer
 1. **Changes** — every requirement (`REQ-NNN`) and decision (`ADR-NNN`) the proposal adds, changes, or retires, with the record as the base states it, as the proposal states it, or both. Each record is its JSON as the pair stores it.
 2. **Unchanged records** — every requirement and decision the proposal keeps as the base states it.
 3. **Breakdown** — the saved breakdown's items, which may have been drafted for another proposal or target standing, as the request then says, one JSON line each: its `id` (`ITEM-NNN`), `title`, `outcome`, `done-when` conditions, the `records` it names with each one's `effect`, and `flagged` where an earlier refinement flagged it.
-4. **Feedback** — what the operator asks for, in their words.
+4. **Feedback** — what the operator asks for, in their words, applied as the next part says.
 
 ## What you answer
 
@@ -20,12 +20,7 @@ Give one of two answers.
 
 For a merge, keep one item's `id` on the combined work and flag the others. For a split, keep the `id` on the part that continues the item's outcome and give the other parts no `id`. A rename or a reorder keeps every `id`. An item flagged before stands again only when the feedback asks for it.
 
-**A question.** Give `question` instead, with `items` and `flagged` empty, when:
-
-- the feedback cannot be grounded in the records listed, so the operator must clarify it (`ask`: `clarify`);
-- the feedback would change what a requirement or decision obliges, rather than how work is grouped or described, so it goes through `specify` (`ask`: `specify`).
-
-The `text` is a paragraph saying what you cannot do and what you need.
+**A question**, when the feedback cannot be applied, as the next part says.
 
 ## Conventions
 
@@ -35,4 +30,4 @@ The `text` is a paragraph saying what you cannot do and what you need.
 - **An unchanged record is a constraint, not work.** Name one in the item whose work must keep it true. It never makes an item of its own.
 - **Leave a change out rather than force it.** A change no item delivers is reported to the operator as uncovered.
 - **No ids of your own.** The engine numbers new items; never give an id the breakdown does not hold, an issue number, or a link.
-- **Plain text.** `title`, each `done_when` line, and each `reason` is one line. `outcome` and the question's `text` are paragraphs whose lines do not open with `#`.
+- **Plain text.** `title`, each `done_when` line, and each `reason` is one line. `outcome` is a paragraph whose lines do not open with `#`.

@@ -3,9 +3,11 @@
 //! A [`Ledger`] lists every record a breakdown may name: each one the
 //! proposal adds, changes, or retires, and each one it keeps unchanged. The
 //! [`BreakdownBrief`] asks the model to group that change list into
-//! outcomes. The engine checks each item's references, allocates its id, and
-//! derives which changes no item covers. A refinement
-//! ([`refine`](super::refine)) builds its revision from the same parts.
+//! outcomes, guided by any feedback the operator gave, or to ask the
+//! operator instead when that feedback cannot be applied. The engine checks
+//! each item's references, allocates its id, and derives which changes no
+//! item covers. A refinement ([`refine`](super::refine)) builds its
+//! revision from the same parts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
@@ -16,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
+use super::feedback::{Answered, Feedback, Question};
 use super::saved::Stored;
 use super::{LINEAGE, Pin, Pinned};
 use crate::brief::{Brief, Review};
@@ -492,28 +495,35 @@ impl Display for Ledger<'_> {
     }
 }
 
-// The typed question for a first breakdown of a pinned proposal.
+// The typed question for a first breakdown of a pinned proposal, guided by
+// the operator's `feedback` when given. Only guided work may be answered
+// with a question.
 pub struct BreakdownBrief<'a> {
     ledger: Ledger<'a>,
+    feedback: Option<&'a Feedback>,
 }
 
 impl<'a> BreakdownBrief<'a> {
-    pub fn new(pinned: &'a Pinned) -> Self {
+    pub fn new(pinned: &'a Pinned, feedback: Option<&'a Feedback>) -> Self {
         Self {
             ledger: Ledger::of(pinned),
+            feedback,
         }
     }
 }
 
 impl Brief for BreakdownBrief<'_> {
     type Answer = BreakdownAnswer;
-    type Output = Vec<Entry>;
+    type Output = Answered;
 
     const NAME: &'static str = "breakdown-draft";
-    const PROSE: &'static [&'static str] = &["breakdown.md"];
+    const PROSE: &'static [&'static str] = &["breakdown.md", "feedback.md"];
 
     fn tighten(&self, schema: &mut Value) -> Result<(), Error> {
-        Self::at(schema, "/properties/items")?.insert("minItems".to_owned(), json!(1));
+        if self.feedback.is_none() {
+            Self::at(schema, "/properties/items")?.insert("minItems".to_owned(), json!(1));
+            Self::at(schema, "/properties")?.remove("question");
+        }
         let records = Self::at(schema, "/$defs/ItemDraft/properties/records")?;
         records.insert("minItems".to_owned(), json!(1));
         records.insert("items".to_owned(), json!({ "enum": self.ledger.ids() }));
@@ -525,6 +535,13 @@ impl Brief for BreakdownBrief<'_> {
     }
 
     fn verify(&self, answer: &BreakdownAnswer, review: &mut Review) {
+        if let Some(question) = &answer.question {
+            if self.feedback.is_none() {
+                review.note("the request carries no feedback to ask about; give `items`");
+            }
+            question.check(!answer.items.is_empty(), review);
+            return;
+        }
         if answer.items.is_empty() {
             review.note("the breakdown proposes no item");
         }
@@ -537,14 +554,27 @@ impl Brief for BreakdownBrief<'_> {
         }
     }
 
-    fn into_output(self, answer: BreakdownAnswer) -> Result<Vec<Entry>, Error> {
-        answer.items.into_iter().map(|item| self.ledger.accept(item).map(Entry::New)).collect()
+    fn into_output(self, answer: BreakdownAnswer) -> Result<Answered, Error> {
+        if let Some(question) = answer.question {
+            return Ok(Answered::Asked(question.trimmed()));
+        }
+        let entries = answer
+            .items
+            .into_iter()
+            .map(|item| self.ledger.accept(item).map(Entry::New))
+            .collect::<Result<_, Error>>()?;
+        Ok(Answered::Work(entries))
     }
 }
 
+// The records, then the feedback as the operator gave it, if any.
 impl Display for BreakdownBrief<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        self.ledger.fmt(f)
+        self.ledger.fmt(f)?;
+        if let Some(feedback) = self.feedback {
+            write!(f, "\n\n## Feedback\n\n{feedback}")?;
+        }
+        Ok(())
     }
 }
 
@@ -552,8 +582,11 @@ impl Display for BreakdownBrief<'_> {
 #[serde(deny_unknown_fields)]
 #[schemars(title = "Emery work breakdown")]
 pub struct BreakdownAnswer {
-    /// The work items, each one outcome a reviewer can call done.
+    /// The work items, each one outcome a reviewer can call done; empty when asking.
+    #[serde(default)]
     items: Vec<ItemDraft>,
+    /// A question for the operator in place of any work; absent when drafting.
+    question: Option<Question>,
 }
 
 // One item as the model states it, in a first draft or a refinement.

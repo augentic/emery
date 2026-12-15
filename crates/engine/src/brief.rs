@@ -110,6 +110,7 @@ static PROSE: &[emery_prose::Doc] = emery_prose::prose![
     "../prose/authority.md",
     "../prose/breakdown.md",
     "../prose/decisions.md",
+    "../prose/feedback.md",
     "../prose/grouping.md",
     "../prose/refine.md",
     "../prose/scenarios.md",

@@ -20,8 +20,7 @@ use clap::{Parser, Subcommand};
 use emery_engine::build::{BuildInput, BuildOutput, STAGED_LEAK, build};
 use emery_engine::is_retryable;
 use emery_engine::roadmap::{
-    DESTINATION_MOVED, NO_CREDENTIAL, NOTHING_TO_REFINE, Request, Reviewed, STALE_BREAKDOWN,
-    UNCONFIRMED_CARRY, review,
+    DESTINATION_MOVED, NO_CREDENTIAL, Request, Reviewed, STALE_BREAKDOWN, UNCONFIRMED_CARRY, review,
 };
 use emery_engine::show::{Artifact, PROPOSAL_BASE, ShowInput, ShowOutput, show};
 use emery_engine::specify::{SpecifyInput, SpecifyOutput, specify};
@@ -290,11 +289,14 @@ const ROADMAP_DESC: &str = "Publish the work breakdown of the proposal staged fo
     `GITHUB_TOKEN`, which the runtime reads and no guest sees. The first call publishes: \
     Emery asks for no confirmation of the destination. Issues in a public repository are \
     public whatever the board's visibility.\n\n\
-    With no breakdown saved for the target, the call drafts one. With `--feedback`, it \
-    refines the saved breakdown, keeping each surviving item's issue; a question in place \
-    of a revision is printed and nothing is published. With neither, it publishes the \
-    saved breakdown again without a model turn, resuming a stopped run; a breakdown drafted \
-    for an earlier proposal needs `--feedback` to carry it over (`proposal-stale`). Each \
+    With no breakdown saved for the target, the call drafts one, grouped and worded as \
+    any `--feedback` asks. With `--feedback` and a saved breakdown, it refines that \
+    breakdown, keeping each surviving item's issue. Feedback never changes what a \
+    requirement or decision obliges: when it is unclear, or would change one, the call \
+    says what to clarify or to take the change through `emery specify`, and saves and \
+    publishes nothing. Without `--feedback`, a saved breakdown is published again without \
+    a model turn, resuming a stopped run; a breakdown drafted for an earlier proposal \
+    needs `--feedback` to carry it over (`proposal-stale`). Each \
     item that stands gets one issue, created once and put on the board, or its title and \
     body updated in place; Emery never overwrites an edit made on GitHub \
     (`issue-conflict`), and never closes, archives, or deletes an issue. An issue carried \
@@ -319,7 +321,7 @@ enum Verb {
     long_about = ROADMAP_DESC
 )]
 struct RoadmapArgs {
-    /// Refine the saved breakdown with this feedback, in plain words.
+    /// Guide the first draft, or refine the saved breakdown, with this feedback in plain words.
     #[arg(long, value_name = "TEXT")]
     feedback: Option<String>,
     /// Confirm carrying an issue across a replacement candidate, with the confirmation the refusal names; repeatable.
@@ -334,11 +336,12 @@ impl TryFrom<RoadmapArgs> for Request {
     type Error = Error;
 
     fn try_from(args: RoadmapArgs) -> Result<Self, Error> {
+        let feedback = args.feedback.as_deref().map(str::parse).transpose()?;
         let (target, destination) = config::roadmap(args.config.as_deref())?;
         Ok(Self {
             target,
             destination,
-            feedback: args.feedback,
+            feedback,
             carries: args.carry,
         })
     }
@@ -582,11 +585,8 @@ impl Invoked {
             "bad_request" if description.contains(config::NO_ROADMAP) => {
                 "add a `[roadmap]` table with the issue `repository` (`owner/name`) and the board's `project` number to `emery.toml`"
             }
-            "bad_request" if description.contains(NOTHING_TO_REFINE) => {
-                "run `emery roadmap` without `--feedback` to draft and publish the first breakdown"
-            }
             "secret-detected" => {
-                "the credential came from the proposal into the breakdown; remove it from the sources, run `emery specify` again, then `emery roadmap --feedback <text>`"
+                "the credential reached the breakdown from the proposal or the feedback; remove it from the sources and run `emery specify` again, or give `--feedback` without it"
             }
             "conflict" if description.contains(DESTINATION_MOVED) => {
                 "restore `repository` and `project` in `[roadmap]` to the repository and board this target published to"

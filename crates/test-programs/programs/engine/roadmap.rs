@@ -67,12 +67,16 @@ async fn run() -> Response {
                 rechecked: pin.proposal().to_owned(),
             })
         }),
-        Scenario::Draft { target } => roadmap::draft(target).await.map(|saved| json_line(&saved)),
+        Scenario::Draft { target } => {
+            roadmap::draft(target, None).await.map(|drafted| json_line(&drafted))
+        }
         Scenario::Refine {
             target,
             revision,
             feedback,
-        } => roadmap::refine(target, &revision, &feedback).await.map(|refined| json_line(&refined)),
+        } => async { roadmap::refine(target, &revision, &feedback.parse()?).await }
+            .await
+            .map(|refined| json_line(&refined)),
         Scenario::Load { target, revision } => {
             roadmap::load(&target, &revision).await.map(|saved| json_line(&saved))
         }

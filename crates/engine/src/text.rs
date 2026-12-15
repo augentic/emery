@@ -91,7 +91,7 @@ impl Render for Reviewed {
     fn render(&self, w: &mut dyn fmt::Write) -> fmt::Result {
         match self {
             Self::Published(review) => review.render(w),
-            Self::Asked { revision, question } => asked(revision, question, w),
+            Self::Asked { revision, question } => asked(revision.as_deref(), question, w),
         }
     }
 }
@@ -134,18 +134,27 @@ impl Render for Review {
     }
 }
 
-// A refinement's question in place of a revision; `revision` still stands.
-fn asked(revision: &str, question: &Question, w: &mut dyn fmt::Write) -> fmt::Result {
-    writeln!(
-        w,
-        "nothing published: the refinement asks a question, and breakdown {} stands",
-        short_revision(revision)
-    )?;
-    let ask = match question.ask() {
-        Ask::Clarify => "clarify the feedback",
-        Ask::Specify => "this changes an obligation; take it through `emery specify`",
+// A question in place of a drafted or refined revision; `revision`, when
+// one is saved, still stands.
+fn asked(revision: Option<&str>, question: &Question, w: &mut dyn fmt::Write) -> fmt::Result {
+    let (obstacle, next) = match question.ask() {
+        Ask::Clarify => (
+            "the feedback is unclear",
+            "run `emery roadmap --feedback` again with clearer, self-contained feedback",
+        ),
+        Ask::Specify => (
+            "the feedback would change a requirement or decision",
+            "make that change with `emery specify`, then run `emery roadmap` on the proposal it \
+             stages",
+        ),
     };
-    writeln!(w, "  {ask}: {}", question.text())
+    write!(w, "nothing saved or published: {obstacle}")?;
+    match revision {
+        Some(revision) => writeln!(w, "; breakdown {} stands", short_revision(revision))?,
+        None => writeln!(w)?,
+    }
+    writeln!(w, "  {}", question.text())?;
+    writeln!(w, "  next: {next}")
 }
 
 fn short_revision(revision: &str) -> &str {

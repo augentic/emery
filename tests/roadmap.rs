@@ -185,6 +185,12 @@ enum RefinedView {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "outcome")]
+enum DraftedView {
+    Saved(Box<SavedView>),
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReferenceView {
     id: String,
@@ -315,9 +321,9 @@ fn head_record(revision: &str) -> Vec<u8> {
 // revision it names, and nothing else: no staged proposal, pair, or branch.
 async fn drafted(provider: &Provider, target: TargetRef) -> SavedView {
     let (stdout, revision) = saves(provider, draft_of(target)).await;
-    let saved: SavedView = serde_json::from_slice(&stdout).expect("the saved view");
+    let DraftedView::Saved(saved) = serde_json::from_slice(&stdout).expect("a saved draft");
     assert_eq!(saved.revision, revision);
-    saved
+    *saved
 }
 
 // Refines the revision `revision` from `feedback`, holding the refinement
@@ -525,13 +531,15 @@ async fn corrected() {
 }
 
 // Answers that never pass the checks, or never have the answer's shape,
-// save nothing.
+// save nothing. A draft no feedback guides has nothing to ask about.
 #[tokio::test]
 async fn refused_answers() {
     let mut unknown = csv_item();
     unknown["records"] = json!(["REQ-009"]);
+    let unguided = json!({ "question": { "ask": "clarify", "text": "Which grouping?" } });
     let cases = [
         (json!({ "items": [unknown] }).to_string(), 1, "exhausted"),
+        (unguided.to_string(), 1, "exhausted"),
         ("not a breakdown".to_owned(), 3, "invalid"),
     ];
     for (answer, exit, code) in cases {
@@ -2989,27 +2997,150 @@ async fn roadmap_stale() {
     provider.model.assert_exhausted();
 }
 
-// Feedback the model answers with a question publishes nothing and exits
-// cleanly, naming the revision that still stands.
+// The operator's grouping guidance on the first call, with no breakdown
+// saved.
+const GROUPED: &str = "Group the export changes in one issue";
+
+// The order-export work as one new item, as `GROUPED` asks.
+fn grouped_item() -> Value {
+    let mut item = combined_item("ITEM-001");
+    item.as_object_mut().expect("an item").remove("id");
+    item
+}
+
+// Feedback on the first call guides the draft itself: the draft request
+// carries it, and only the combined item is created and boarded.
 #[tokio::test]
-async fn roadmap_question() {
-    let text = "Keeping the CSV export changes REQ-001, which the proposal retires.";
-    let answer = json!({ "question": { "ask": "specify", "text": text } });
-    let (provider, first) = published_both([answer.to_string()]).await;
-    let before = provider.storage.snapshot().await;
+async fn roadmap_first_feedback() {
+    let grouped = grouped_item();
+    let provider = holding_answering([json!({ "items": [grouped.clone()] }).to_string()]);
+    stage_order_export(&provider).await;
+    let references =
+        ["Withdraws `REQ-001`", "Changes `REQ-002`", "Changes `ADR-001`", "Preserves `REQ-003`"];
+    let mut exchanges = vec![Exchange::resolve(&Resolved::default())];
+    exchanges.extend(opening(true));
+    exchanges.extend(creates(
+        title_of(&grouped),
+        &body(&grouped, "ITEM-001", &references),
+        CSV_ISSUE,
+    ));
 
-    let resp = roadmap(
-        &provider,
-        &["--feedback", "Keep the CSV export after all."],
-        [Exchange::resolve(&Resolved::default())],
-    )
-    .await;
+    let first = reviewed(&roadmap(&provider, &["--feedback", GROUPED], exchanges).await);
 
-    let asked = ok_json(&resp);
-    assert_eq!(asked["outcome"], "asked");
-    assert_eq!(asked["revision"], first);
-    assert_eq!(asked["question"], json!({ "ask": "specify", "text": text }));
-    assert_eq!(provider.storage.snapshot().await, before, "nothing is saved");
+    let seen = provider.model.seen();
+    assert_eq!(seen.len(), 1, "one draft turn");
+    let system = seen[0].system.as_deref().expect("a system prompt");
+    assert!(system.starts_with("# Draft a work breakdown"), "a draft, not a refinement");
+    let request = seen[0].messages.join("\n");
+    assert!(request.contains(&format!("## Feedback\n\n{GROUPED}")), "{request}");
+    assert_eq!(first["breakdown"], "drafted");
+    assert_eq!(progress(&first["published"]), ["ITEM-001 published"]);
+    assert_eq!(first["published"]["uncovered"], json!([]));
+    assert_eq!(creates_sent(&provider), 1);
+    provider.model.assert_exhausted();
+}
+
+// Feedback that is unclear, or would keep a requirement the proposal
+// retires, saves and publishes nothing, on a first draft or over a
+// published breakdown. The JSON names the revision only once one stands.
+// The text gives the obstacle and the next step, never the feedback.
+#[tokio::test]
+async fn roadmap_feedback_next_step() {
+    let cases = [
+        (
+            "clarify",
+            "Make the work better.",
+            "The feedback names no change or grouping the records support.",
+            "the feedback is unclear",
+            "run `emery roadmap --feedback` again with clearer, self-contained feedback",
+        ),
+        (
+            "specify",
+            "Keep the CSV export after all.",
+            "Keeping the CSV export changes REQ-001, which the proposal retires.",
+            "the feedback would change a requirement or decision",
+            "make that change with `emery specify`",
+        ),
+    ];
+    for (ask, feedback, explanation, obstacle, next) in cases {
+        let question = json!({ "ask": ask, "text": explanation });
+        let answer = json!({ "question": question }).to_string();
+        let fresh = holding_answering([answer.clone(), answer.clone()]);
+        stage_order_export(&fresh).await;
+        let (published, first) = published_both([answer.clone(), answer]).await;
+
+        for (provider, revision) in [(fresh, None), (published, Some(first))] {
+            let before = provider.storage.snapshot().await;
+            let resolve = [Exchange::resolve(&Resolved::default())];
+
+            let json = roadmap(&provider, &["--feedback", feedback], resolve.clone()).await;
+            let text = roadmap_as(&provider, "text", &["--feedback", feedback], resolve).await;
+
+            let asked = ok_json(&json);
+            assert_eq!(asked["outcome"], "asked", "{ask}: {asked}");
+            assert_eq!(asked["question"], question, "{ask}");
+            assert_eq!(asked.get("revision").and_then(Value::as_str), revision.as_deref());
+            assert!(asked.get("published").is_none(), "{ask}: {asked}");
+            assert_eq!(text.exit, 0, "{}", String::from_utf8_lossy(&text.stderr));
+            let text = String::from_utf8(text.stdout).expect("utf-8 text");
+            let stands = revision
+                .as_deref()
+                .map(|revision| format!("; breakdown {} stands", &revision[..12]));
+            assert!(
+                text.starts_with(&format!(
+                    "nothing saved or published: {obstacle}{}\n",
+                    stands.unwrap_or_default()
+                )),
+                "{text}"
+            );
+            assert!(text.contains(&format!("  {explanation}\n")), "{text}");
+            assert!(text.contains(&format!("  next: {next}")), "{text}");
+            assert!(!text.contains(feedback), "the feedback is not echoed: {text}");
+            assert_eq!(provider.storage.snapshot().await, before, "nothing is saved");
+            provider.model.assert_exhausted();
+        }
+    }
+}
+
+// Blank feedback is refused before anything is read, with or without a
+// saved breakdown. Feedback left out is no feedback, as `roadmap_review`
+// shows.
+#[tokio::test]
+async fn roadmap_blank_feedback() {
+    let (fresh, _) = staged_order_export().await;
+    let (published, _) = published_both(Vec::<String>::new()).await;
+
+    for provider in [fresh, published] {
+        let before = provider.storage.snapshot().await;
+        for blank in ["", " \n\t "] {
+            let resp = roadmap(&provider, &["--feedback", blank], []).await;
+
+            let envelope = roadmap_refused(&resp, 1, "bad_request");
+            assert!(message(&envelope).contains("the feedback is blank"), "{envelope}");
+        }
+        assert_eq!(provider.storage.snapshot().await, before, "nothing is written");
+        provider.model.assert_exhausted();
+    }
+}
+
+// A credential the guided draft puts in an issue is screened as any other:
+// the call stops before the issue is sent, and never repeats it.
+#[tokio::test]
+async fn roadmap_guided_secret() {
+    let token = format!("ghp_{}", "a1".repeat(18));
+    let mut grouped = grouped_item();
+    grouped["outcome"] = json!(format!("The export authenticates with {token}."));
+    let provider = holding_answering([json!({ "items": [grouped] }).to_string()]);
+    stage_order_export(&provider).await;
+    let mut exchanges = vec![Exchange::resolve(&Resolved::default())];
+    exchanges.extend(opening(true));
+
+    let resp = roadmap(&provider, &["--feedback", GROUPED], exchanges).await;
+
+    assert!(!String::from_utf8_lossy(&resp.stderr).contains(&token), "the value stays out");
+    let envelope = roadmap_refused(&resp, 1, "secret-detected");
+    assert!(message(&envelope).contains("the issue body carries a GitHub token"), "{envelope}");
+    assert_eq!(creates_sent(&provider), 0);
     provider.model.assert_exhausted();
 }
 
@@ -3106,8 +3237,8 @@ async fn roadmap_moved() {
     provider.model.assert_exhausted();
 }
 
-// A configuration naming no destination, and feedback with no breakdown to
-// refine, are refused before any model turn or write.
+// A configuration naming no destination is refused before any model turn
+// or write.
 #[tokio::test]
 async fn roadmap_unconfigured() {
     let (provider, _) = staged_order_export().await;
@@ -3119,11 +3250,5 @@ async fn roadmap_unconfigured() {
     let envelope = roadmap_refused(&resp, 1, "bad_request");
     assert!(message(&envelope).contains("`[roadmap]`"), "{envelope}");
     assert!(envelope["hint"].as_str().is_some_and(|hint| hint.contains("`[roadmap]`")));
-
-    let resp =
-        roadmap(&provider, &["--feedback", COMBINE], [Exchange::resolve(&Resolved::default())])
-            .await;
-    let envelope = roadmap_refused(&resp, 1, "bad_request");
-    assert!(message(&envelope).contains("no breakdown is saved"), "{envelope}");
     roadmap_untouched(&provider).await;
 }

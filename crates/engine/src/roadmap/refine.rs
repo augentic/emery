@@ -2,7 +2,8 @@
 //!
 //! The [`RefineBrief`] gives the model the pinned proposal's records, the
 //! breakdown that stands, and the feedback. The model keeps, revises,
-//! splits, merges, or flags the items, or asks the operator instead. The
+//! splits, merges, or flags the items, or asks the operator a
+//! [`Question`] instead. The
 //! engine holds every item of the breakdown to exactly one account, numbers
 //! only new work, and refuses an id moved to an outcome that shares none of
 //! its changes. A breakdown drafted for another proposal of the target is
@@ -14,71 +15,29 @@ use std::fmt::{self, Display, Formatter};
 
 use omnia_sdk::{Error, server_error};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Pinned;
 use super::breakdown::{Entry, Item, ItemDraft, Ledger};
+use super::feedback::{Answered, Feedback, Question};
 use super::saved::Stored;
 use crate::brief::{Brief, Review};
 use crate::revision::ItemId;
-
-/// What a refinement's question needs of the operator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum Ask {
-    /// The feedback cannot be grounded in the records, so the operator clarifies it.
-    Clarify,
-    /// The feedback changes what a requirement or decision obliges, so it goes through `specify`.
-    Specify,
-}
-
-/// A question a refinement puts to the operator in place of a revision.
-///
-/// Serialises as `ask` and `text`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Question {
-    /// Whether the operator clarifies the feedback, or takes the change through `specify`.
-    ask: Ask,
-    /// The question, as a paragraph.
-    text: String,
-}
-
-impl Question {
-    /// Returns what the question needs of the operator.
-    #[must_use]
-    pub const fn ask(&self) -> Ask {
-        self.ask
-    }
-
-    /// Returns the question's text.
-    #[must_use]
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-}
-
-// What the model made of the feedback: the breakdown's next items, or a
-// question for the operator in place of any revision.
-pub enum Refinement {
-    Revised(Vec<Entry>),
-    Asked(Question),
-}
 
 // The typed question for a refinement of the breakdown `prior` from the
 // operator's `feedback`.
 pub struct RefineBrief<'a> {
     ledger: Ledger<'a>,
     prior: &'a Stored,
-    feedback: &'a str,
+    feedback: &'a Feedback,
     // whether `prior` was drafted for another proposal, or over another
     // target standing, than the one pinned, which the brief tells the model
     carried: bool,
 }
 
 impl<'a> RefineBrief<'a> {
-    pub fn new(pinned: &'a Pinned, prior: &'a Stored, feedback: &'a str) -> Self {
+    pub fn new(pinned: &'a Pinned, prior: &'a Stored, feedback: &'a Feedback) -> Self {
         Self {
             ledger: Ledger::of(pinned),
             prior,
@@ -94,10 +53,10 @@ impl<'a> RefineBrief<'a> {
 
 impl Brief for RefineBrief<'_> {
     type Answer = RefineAnswer;
-    type Output = Refinement;
+    type Output = Answered;
 
     const NAME: &'static str = "breakdown-refine";
-    const PROSE: &'static [&'static str] = &["refine.md"];
+    const PROSE: &'static [&'static str] = &["refine.md", "feedback.md"];
 
     fn tighten(&self, schema: &mut Value) -> Result<(), Error> {
         let ids = self.prior_ids();
@@ -115,13 +74,7 @@ impl Brief for RefineBrief<'_> {
 
     fn verify(&self, answer: &RefineAnswer, review: &mut Review) {
         if let Some(question) = &answer.question {
-            if !answer.items.is_empty() || !answer.flagged.is_empty() {
-                review.note(
-                    "the answer both asks a question and revises the breakdown; give one or the \
-                     other",
-                );
-            }
-            review.paragraph(&question.text, "`question` `text`");
+            question.check(!answer.items.is_empty() || !answer.flagged.is_empty(), review);
             return;
         }
 
@@ -180,10 +133,9 @@ impl Brief for RefineBrief<'_> {
         }
     }
 
-    fn into_output(self, answer: RefineAnswer) -> Result<Refinement, Error> {
-        if let Some(Question { ask, text }) = answer.question {
-            let text = text.trim().to_owned();
-            return Ok(Refinement::Asked(Question { ask, text }));
+    fn into_output(self, answer: RefineAnswer) -> Result<Answered, Error> {
+        if let Some(question) = answer.question {
+            return Ok(Answered::Asked(question.trimmed()));
         }
         let parse = |id: &str| {
             id.parse::<ItemId>()
@@ -210,7 +162,7 @@ impl Brief for RefineBrief<'_> {
                 .ok_or_else(|| server_error!("a flagged item `{id}` is not the breakdown's"))?;
             entries.push(Entry::Flagged(item.clone().flagged(reason.trim().to_owned())));
         }
-        Ok(Refinement::Revised(entries))
+        Ok(Answered::Work(entries))
     }
 }
 
@@ -233,7 +185,7 @@ impl Display for RefineBrief<'_> {
             let json = serde_json::to_string(item).map_err(|_unserialisable| fmt::Error)?;
             write!(f, "\n- {json}")?;
         }
-        write!(f, "\n\n## Feedback\n\n{}", self.feedback.trim())
+        write!(f, "\n\n## Feedback\n\n{}", self.feedback)
     }
 }
 
