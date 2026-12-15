@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use emery_engine::roadmap::{
-    CARRY_KEY, CONTAINER, DESTINATION_MOVED, Destination, HEAD_KEY, PROJECTION_KEY, Pin,
+    CONTAINER, DESTINATION_MOVED, Destination, HEAD_KEY, PROJECTION_KEY, Pin,
 };
 use emery_engine::vcs::{PROJECT, REVISION, TargetRef};
 use omnia_sdk::bad_gateway;
@@ -18,11 +18,11 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use support::github::{
     Exchange, ISSUE_ID, ISSUE_URL, ITEM_ID, PROJECT as BOARD, PROJECT_ID, PROJECT_URL, REPOSITORY,
-    Resolved, issue_url, item_id,
+    Resolved, issue_id, issue_url, item_id,
 };
 use support::provider::{Provider, evidence, requirement};
 use support::storage::staged;
-use support::store::{drafting, record, seed, slot, stage};
+use support::store::{documents, drafting, next_run, proposal, ready, record, seed, slot, stage};
 use support::vcs::{HEAD, entry};
 use support::{cli, envelope_bytes};
 use test_programs::ENGINE_ROADMAP;
@@ -59,14 +59,13 @@ enum Scenario {
     Pin { target: TargetRef },
     Recheck { pin: Pin },
     Draft { target: TargetRef },
-    Refine { target: TargetRef, revision: String, feedback: String },
+    Refine { target: TargetRef, revision: String, feedback: Option<String> },
     Load { target: String, revision: String },
     Destination { target: String, destination: Destination },
     Create { target: String, destination: Destination, title: String, body: String },
     Add { target: String, destination: Destination, issue: String },
     Publish { target: TargetRef, revision: String, destination: Destination },
     Trace { target: TargetRef, revision: String },
-    Confirm { target: TargetRef, revision: String, confirmation: String },
 }
 
 // The operator's feedback asking for the order-export work as one item.
@@ -76,7 +75,7 @@ fn refine_of(revision: &str, feedback: &str) -> Scenario {
     Scenario::Refine {
         target: project_target(),
         revision: revision.to_owned(),
-        feedback: feedback.to_owned(),
+        feedback: Some(feedback.to_owned()),
     }
 }
 
@@ -2053,56 +2052,6 @@ async fn lost_update() {
     assert_eq!(provider.storage.snapshot().await, before, "nothing is saved");
 }
 
-// Once the operator confirms a carry, publishing records the proposal it
-// was published under with no GitHub write, so a later proposal that keeps
-// the record asks for no confirmation again.
-#[tokio::test]
-async fn publish_confirmed() {
-    let (provider, published) = published_audit([carried_answer(), carried_answer()]).await;
-    let notified = audited_spec(NOTIFIED);
-    stage(&provider.storage, TARGET, HEAD, None, &notified, PROPOSED_DESIGN).await;
-    let revision = refined(&provider, &published, CARRY).await.revision;
-    let digest = confirmation(&traced(&provider, &revision).await, "ITEM-003");
-    ok_json(&run(&provider, confirm_of(&revision, &digest)).await);
-
-    ok_json(&publishing(&provider, &revision, opening(false)).await);
-
-    let id = stage(
-        &provider.storage,
-        TARGET,
-        HEAD,
-        None,
-        &reworded_scenario(&notified),
-        PROPOSED_DESIGN,
-    )
-    .await;
-    let revision = refined(&provider, &revision, CARRY).await.revision;
-    let trace = traced(&provider, &revision).await;
-    assert_eq!(traced_issue(&trace, "ITEM-003")["action"], "unchanged");
-    assert_eq!(findings(&trace, "ITEM-003"), Vec::<String>::new());
-    assert_ne!(traced_issue(&trace, "ITEM-003")["proposal"], json!(id));
-    assert_eq!(sent(&provider, "Update"), 0);
-    provider.model.assert_exhausted();
-}
-
-// An issue carried across a replacement the operator has not confirmed
-// stops the run before any write.
-#[tokio::test]
-async fn publish_unconfirmed() {
-    let (provider, published) = published_audit([carried_answer()]).await;
-    stage(&provider.storage, TARGET, HEAD, None, &audited_spec(NOTIFIED), PROPOSED_DESIGN).await;
-    let revision = refined(&provider, &published, CARRY).await.revision;
-    let before = provider.storage.snapshot().await;
-
-    let resp = publishing(&provider, &revision, opening(false)).await;
-
-    let refusal = parse_refusal(&resp, 5, "issue-conflict");
-    refusal.assert_mentions(&format!("item `ITEM-003` ({})", issue_url(AUDIT_ISSUE)));
-    refusal.assert_mentions("has not confirmed");
-    assert_eq!(provider.storage.snapshot().await, before, "nothing is saved");
-    provider.model.assert_exhausted();
-}
-
 // --- tracing ---
 
 // The issue number GitHub gives the audit item's issue.
@@ -2120,18 +2069,6 @@ fn trace_of(revision: &str) -> Scenario {
         target: project_target(),
         revision: revision.to_owned(),
     }
-}
-
-fn confirm_of(revision: &str, confirmation: &str) -> Scenario {
-    Scenario::Confirm {
-        target: project_target(),
-        revision: revision.to_owned(),
-        confirmation: confirmation.to_owned(),
-    }
-}
-
-fn carry_key() -> String {
-    format!("{CARRY_KEY}.{TARGET}.{LINEAGE}")
 }
 
 // `document` with `edit` applied, as pretty JSON.
@@ -2297,18 +2234,6 @@ fn findings(trace: &Value, item: &str) -> Vec<String> {
         .collect()
 }
 
-// The confirmation a replacement finding of `item`'s issue gives.
-fn confirmation(trace: &Value, item: &str) -> String {
-    let traced = traced_issue(trace, item);
-    let finding = traced["findings"]
-        .as_array()
-        .expect("findings")
-        .iter()
-        .find(|finding| finding["kind"] == "replacement")
-        .expect("a replacement finding");
-    finding["confirmation"].as_str().expect("a confirmation").to_owned()
-}
-
 // A new proposal edits a scenario of the JSON count, withdraws the
 // permission rule two issues preserve, and moves the CSV retirement to
 // the audit item, flagging the CSV item. The JSON issue's wording stands,
@@ -2401,62 +2326,54 @@ async fn trace_routine() {
 }
 
 // A new proposal over the same base gives the added `REQ-004` other
-// content. Carrying the audit issue across it waits for the operator's
-// confirmation; a digest that confirms nothing is refused; the trace's own
-// confirmation carries it, and survives a repeat; and a later proposal
-// makes it stale, so the carry waits again.
+// content. The audit item kept under its id is saved as new work, so the
+// audit issue is separated: no item stands under its id, and the trace
+// names the item that delivers `REQ-004` now. A refinement of the same
+// proposal keeps the separation.
 #[tokio::test]
 async fn trace_replacement() {
-    let (provider, published) = published_audit([carried_answer(), carried_answer()]).await;
+    let kept_new = json!({
+        "items": [
+            kept(traced_csv(), "ITEM-001"),
+            kept(traced_json(), "ITEM-002"),
+            kept(audit_item(), "ITEM-004"),
+        ],
+    });
+    let (provider, published) = published_audit([carried_answer(), kept_new.to_string()]).await;
     stage(&provider.storage, TARGET, HEAD, None, &audited_spec(NOTIFIED), PROPOSED_DESIGN).await;
-    let revision = refined(&provider, &published, CARRY).await.revision;
+    let state = projection(&provider).await;
 
-    let trace = traced(&provider, &revision).await;
+    let saved = refined(&provider, &published, CARRY).await;
+    let trace = traced(&provider, &saved.revision).await;
 
+    assert_eq!(saved.breakdown.ids(), ["ITEM-001", "ITEM-002", "ITEM-004"]);
+    let (csv, audit) = (issue_url(CSV_ISSUE), issue_url(AUDIT_ISSUE));
     assert_eq!(
         actions(&trace),
         [
-            format!("ITEM-001 {} unchanged", issue_url(CSV_ISSUE)),
+            format!("ITEM-001 {csv} unchanged"),
             format!("ITEM-002 {} unchanged", issue_url(JSON_ISSUE)),
-            format!("ITEM-003 {} confirm", issue_url(AUDIT_ISSUE)),
+            format!("ITEM-003 {audit} separated"),
         ]
     );
-    assert_eq!(findings(&trace, "ITEM-003"), ["replacement REQ-004"]);
-    assert_eq!(traced_issue(&trace, "ITEM-003")["findings"][0]["confirmed"], false);
-    let digest = confirmation(&trace, "ITEM-003");
+    assert_eq!(
+        findings(&trace, "ITEM-003"),
+        [
+            "dropped".to_owned(),
+            format!("moved REQ-003 -> ITEM-001 {csv} -> ITEM-004 -"),
+            "replacement REQ-004".to_owned(),
+            "moved REQ-004 -> ITEM-004 -".to_owned(),
+        ]
+    );
+    assert_eq!(trace["create"], json!(["ITEM-004"]));
+    assert_eq!(projection(&provider).await, state, "every binding stands");
 
-    // a digest no candidate gives is refused, storing nothing
-    let resp = drive(&provider, confirm_of(&revision, UNSAVED)).await;
-    parse_refusal(&resp, 1, "bad_request").assert_mentions("confirms no replacement candidate");
-
-    let before = provider.storage.snapshot().await;
-    let confirmed = ok_json(&run(&provider, confirm_of(&revision, &digest)).await);
-    let after = provider.storage.snapshot().await;
-    assert_eq!(changed(&before.state, &after.state), [carry_key()], "only the confirmations");
-    assert_eq!(changed(&before.objects, &after.objects), Vec::<String>::new());
-    assert_eq!(traced_issue(&confirmed, "ITEM-003")["action"], "unchanged");
-    assert_eq!(traced_issue(&confirmed, "ITEM-003")["findings"][0]["confirmed"], true);
-    assert_eq!(traced(&provider, &revision).await, confirmed);
-
-    // confirming again stores nothing new
-    let resp = drive(&provider, confirm_of(&revision, &digest)).await;
-    assert_eq!(ok_json(&resp), confirmed);
-
-    // another proposal makes the confirmation stale
-    stage(
-        &provider.storage,
-        TARGET,
-        HEAD,
-        None,
-        &reworded_scenario(&audited_spec(NOTIFIED)),
-        PROPOSED_DESIGN,
-    )
-    .await;
-    let revision = refined(&provider, &revision, CARRY).await.revision;
-    let trace = traced(&provider, &revision).await;
-    assert_eq!(traced_issue(&trace, "ITEM-003")["action"], "confirm");
-    assert_ne!(confirmation(&trace, "ITEM-003"), digest);
-    assert_eq!(findings(&trace, "ITEM-002"), ["changed REQ-002"]);
+    // a refinement of the same proposal keeps the new work's id
+    let again = refined(&provider, &saved.revision, "Say notify.").await;
+    assert_eq!(again.breakdown.ids(), ["ITEM-001", "ITEM-002", "ITEM-004"]);
+    let trace = traced(&provider, &again.revision).await;
+    assert_eq!(traced_issue(&trace, "ITEM-003")["action"], "separated");
+    assert_eq!(trace["create"], json!(["ITEM-004"]));
     provider.model.assert_exhausted();
 }
 
@@ -2612,6 +2529,27 @@ async fn trace_redrafted() {
     provider.model.assert_exhausted();
 }
 
+// An item with a binding is never renumbered as new work, even once no
+// revision holds it: new work is numbered above every bound item.
+#[tokio::test]
+async fn numbered_above_bindings() {
+    let refinement = json!({
+        "items": [kept(csv_item(), "ITEM-001"), kept(json_item(), "ITEM-002"), decision_item()],
+    });
+    let (provider, first) = published_both([refinement.to_string()]).await;
+    let mut state = projection(&provider).await.expect("state");
+    let mut stray = state["items"][0].clone();
+    stray["item"] = json!("ITEM-009");
+    state["items"].as_array_mut().expect("bindings").push(stray);
+    let bytes = serde_json::to_vec(&state).expect("state JSON");
+    provider.storage.insert_state(&projection_key(), &bytes).await;
+
+    let saved = refined(&provider, &first, "Record the count decision on its own.").await;
+
+    assert_eq!(saved.breakdown.ids(), ["ITEM-001", "ITEM-002", "ITEM-010"]);
+    provider.model.assert_exhausted();
+}
+
 // An item flagged while carried to a proposal that keeps every record it
 // changed can stand again under that proposal: the change it named still
 // counts once it is a `keep`.
@@ -2648,8 +2586,8 @@ async fn refine_unflagged() {
 
 // Another proposal's `REQ-004` became current, and the staged proposal
 // withdraws it. The record the audit issue was published with never became
-// current, so carrying the issue across the withdrawal still waits for the
-// operator's confirmation.
+// current, so the issue is separated from the withdrawal, which the audit
+// item kept under its id delivers as new work.
 #[tokio::test]
 async fn trace_replaced_withdrawal() {
     let refinement = json!({
@@ -2667,8 +2605,17 @@ async fn trace_replaced_withdrawal() {
 
     let trace = traced(&provider, &revision).await;
 
-    assert_eq!(traced_issue(&trace, "ITEM-003")["action"], "confirm");
-    assert_eq!(findings(&trace, "ITEM-003"), ["replacement REQ-004"]);
+    assert_eq!(traced_issue(&trace, "ITEM-003")["action"], "separated");
+    assert_eq!(
+        findings(&trace, "ITEM-003"),
+        [
+            "dropped",
+            "moved REQ-003 -> ITEM-004 -",
+            "replacement REQ-004",
+            "moved REQ-004 -> ITEM-004 -"
+        ]
+    );
+    assert_eq!(trace["create"], json!(["ITEM-004"]));
     provider.model.assert_exhausted();
 }
 
@@ -2740,12 +2687,6 @@ fn roadmap_refused(resp: &Response, exit: u8, code: &str) -> Value {
 
 fn message(envelope: &Value) -> &str {
     envelope["message"].as_str().expect("a message")
-}
-
-// The 64-digit confirmation that follows `after` in `text`.
-fn confirmation_after<'a>(text: &'a str, after: &str) -> &'a str {
-    let at = text.find(after).unwrap_or_else(|| panic!("`{after}` in `{text}`")) + after.len();
-    &text[at..at + 64]
 }
 
 // The published outcome of an `emery roadmap` call that succeeded.
@@ -2976,24 +2917,113 @@ async fn roadmap_nothing_staged() {
     roadmap_untouched(&provider).await;
 }
 
-// A breakdown drafted for an earlier proposal is not published as it
-// stands: a bare call is refused, pointing at `--feedback`, before any
-// write or model turn.
+// A new proposal rewords a scenario of the JSON count. A bare call carries
+// the breakdown to it with one model turn and no feedback, keeps both
+// issues, and updates only the JSON issue the reconciliation retitles. A
+// bare repeat takes no model turn and writes nothing. Feedback on a later
+// proposal guides its reconciliation, in the same one turn.
 #[tokio::test]
-async fn roadmap_stale() {
-    let (provider, _) = published_both(Vec::<String>::new()).await;
-    stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, EMPTY_DESIGN).await;
-    let before = provider.storage.snapshot().await;
+async fn roadmap_reconciles_new_proposal() {
+    let mut counted = kept(json_item(), "ITEM-002");
+    counted["title"] = json!("Report the visible-order count in each JSON export");
+    let carried = json!({ "items": [kept(csv_item(), "ITEM-001"), counted.clone()] }).to_string();
+    let (provider, _) = published_both([carried.clone(), carried]).await;
+    let reworded = reworded_scenario(PROPOSED_SPEC);
+    let id = stage(&provider.storage, TARGET, HEAD, None, &reworded, PROPOSED_DESIGN).await;
+    let resolved = Resolved::default();
+    let (json, retitled) = ((json_title(), json_body()), (title_of(&counted), json_body()));
 
-    let resp = roadmap(&provider, &[], [Exchange::resolve(&Resolved::default())]).await;
+    let mut exchanges = vec![Exchange::resolve(&resolved)];
+    exchanges.extend(opening(false));
+    exchanges.push(Exchange::issue(JSON_ISSUE, &json.0, &json.1, Some(false)));
+    exchanges.extend(updates(JSON_ISSUE, (&json.0, &json.1), (retitled.0, &retitled.1)));
+    let first = reviewed(&roadmap(&provider, &[], exchanges).await);
 
-    let envelope = roadmap_refused(&resp, 1, "proposal-stale");
-    assert!(message(&envelope).contains("refine it with feedback"), "{envelope}");
-    assert!(
-        envelope["hint"].as_str().is_some_and(|hint| hint.contains("--feedback")),
-        "{envelope}"
+    let seen = provider.model.seen();
+    assert_eq!(seen.len(), 2, "the first draft, then one reconciliation");
+    let system = seen[1].system.as_deref().expect("a system prompt");
+    assert!(system.starts_with("# Refine a work breakdown"), "{system}");
+    let request = seen[1].messages.join("\n");
+    assert!(request.contains("another proposal or target standing"), "{request}");
+    assert!(!request.contains("## Feedback"), "no feedback is sent: {request}");
+    assert_eq!(first["breakdown"], "reconciled");
+    assert_eq!(first["trace"]["proposal"], id);
+    assert_eq!(
+        actions(&first["trace"]),
+        [
+            format!("ITEM-001 {} unchanged", issue_url(CSV_ISSUE)),
+            format!("ITEM-002 {} update", issue_url(JSON_ISSUE)),
+        ]
     );
+    assert_eq!(findings(&first["trace"], "ITEM-002"), ["changed REQ-002"]);
+    let published = &first["published"];
+    assert_eq!(progress(published), ["ITEM-001 published", "ITEM-002 published"]);
+    assert_eq!(published["items"][1]["issue"]["url"], issue_url(JSON_ISSUE), "the same issue");
+    assert_eq!(published["separated"], json!([]));
+    assert_eq!((creates_sent(&provider), sent(&provider, "Update")), (2, 1));
+
+    // a bare repeat: no model turn, and nothing written
+    let before = provider.storage.snapshot().await;
+    let mut exchanges = vec![Exchange::resolve(&resolved)];
+    exchanges.extend(opening(false));
+    let repeated = reviewed(&roadmap(&provider, &[], exchanges).await);
+    assert_eq!(repeated["breakdown"], "resumed");
+    assert_eq!(repeated["published"], first["published"]);
+    assert_eq!(provider.storage.snapshot().await, before, "a clean repeat writes nothing");
+
+    // feedback on a later proposal guides its one reconciliation turn
+    stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    let mut exchanges = vec![Exchange::resolve(&resolved)];
+    exchanges.extend(opening(false));
+    let guided = reviewed(&roadmap(&provider, &["--feedback", COMBINE], exchanges).await);
+    assert_eq!(guided["breakdown"], "reconciled");
+    let seen = provider.model.seen();
+    assert_eq!(seen.len(), 3, "one more turn");
+    let request = seen[2].messages.join("\n");
+    assert!(request.contains(&format!("## Feedback\n\n{COMBINE}")), "{request}");
+    assert_eq!((creates_sent(&provider), sent(&provider, "Update")), (2, 1));
+    provider.model.assert_exhausted();
+}
+
+// A staged proposal drafted over another commit, or one already built to
+// the result branch, is refused before any model turn, GitHub request, or
+// write; the hint says to propose again. A proposal staged in place of the
+// one the review pinned, while the model reconciles, is never reconciled
+// or published in its place: nothing is saved or published.
+#[tokio::test]
+async fn roadmap_refuses_stale_proposal() {
+    let (provider, _) = published_both(Vec::<String>::new()).await;
+    stage(&provider.storage, TARGET, ELSEWHERE, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    let before = provider.storage.snapshot().await;
+    let envelope = roadmap_refused(&roadmap(&provider, &[], []).await, 1, "proposal-stale");
+    assert!(message(&envelope).contains(&format!("`{ELSEWHERE}`")), "{envelope}");
+    let hint = envelope["hint"].as_str().expect("a hint");
+    assert!(hint.contains("run `emery specify` again"), "{hint}");
     assert_eq!(provider.storage.snapshot().await, before, "nothing is written");
+
+    let (provider, _) = published_both(Vec::<String>::new()).await;
+    publish_result_branch(&provider, PROPOSED_SPEC);
+    let before = provider.storage.snapshot().await;
+    roadmap_refused(&roadmap(&provider, &[], []).await, 1, "proposal-stale");
+    assert_eq!(provider.storage.snapshot().await, before, "nothing is written");
+    provider.model.assert_exhausted();
+
+    let carried = json!({ "items": [kept(csv_item(), "ITEM-001"), kept(json_item(), "ITEM-002")] });
+    let (provider, _) = published_both([carried.to_string()]).await;
+    let reworded = reworded_scenario(PROPOSED_SPEC);
+    let pinned = stage(&provider.storage, TARGET, HEAD, None, &reworded, PROPOSED_DESIGN).await;
+    let later = proposal(TARGET, HEAD, PROPOSED_SPEC, EMPTY_DESIGN);
+    let run = next_run(&provider.storage, TARGET).await;
+    documents(&provider.storage, &later, run, PROPOSED_SPEC, EMPTY_DESIGN, b"{}").await;
+    provider.faults.after_read(&slot(TARGET), ready(run, &later, TARGET, HEAD, None));
+    let state = projection(&provider).await;
+    let head = provider.storage.state(&head_key()).await;
+    let resp = roadmap(&provider, &[], [Exchange::resolve(&Resolved::default())]).await;
+    let envelope = roadmap_refused(&resp, 1, "proposal-stale");
+    let text = message(&envelope);
+    assert!(text.contains(&pinned) && text.contains(&later), "both are named: {text}");
+    assert_eq!(projection(&provider).await, state, "nothing is published");
+    assert_eq!(provider.storage.state(&head_key()).await, head, "nothing is saved");
     provider.model.assert_exhausted();
 }
 
@@ -3160,54 +3190,198 @@ async fn roadmap_guided_secret() {
     provider.model.assert_exhausted();
 }
 
-// An issue carried across a replacement candidate stops the call before any
-// write, naming the confirmation; `--carry` with it then updates the issue,
-// and the same call made again resumes, writing nothing.
+// The audit item's reconciliation onto a proposal that states `NOTIFIED`
+// for `REQ-004`, keeping the audit item's id on that work.
+fn notified_item() -> Value {
+    json!({
+        "title": "Notify the operator of each order export",
+        "outcome": "Every order export an operator downloads notifies the operator by email.",
+        "done_when": ["A JSON export sends one email"],
+        "records": ["REQ-004", "REQ-003"],
+    })
+}
+
+fn notified_body(item: &Value, id: &str, verb: &str) -> String {
+    body(item, id, &[&format!("{verb} `REQ-004`"), "Preserves `REQ-003`"])
+}
+
+// The issue number GitHub gives the work a reused id now names.
+const NOTIFIED_ISSUE: u32 = 24;
+
+// The separated pair a publication reports for the audit issue.
+fn audit_separation() -> Value {
+    json!([{
+        "record": "REQ-004",
+        "original": { "item": "ITEM-003", "issue": {
+            "id": issue_id(AUDIT_ISSUE), "url": issue_url(AUDIT_ISSUE),
+        } },
+        "new": [{ "item": "ITEM-004", "issue": {
+            "id": issue_id(NOTIFIED_ISSUE), "url": issue_url(NOTIFIED_ISSUE),
+        } }],
+    }])
+}
+
+// A new proposal gives the audit issue's `REQ-004`, never current as
+// published, other content. Whether the model keeps the audit item's id on
+// the new work or flags it beside new work, with or without feedback, and
+// for a withdrawal of the record too, the audit issue is never read or
+// written: the work gets `ITEM-004` and an issue of its own, and the text
+// and JSON pair both URLs. A bare repeat and a later refinement keeping
+// the new work reuse its issue and leave the audit issue alone.
 #[tokio::test]
-async fn roadmap_carry() {
-    let mut audit = kept(audit_item(), "ITEM-003");
-    audit["title"] = json!("Notify the operator of each order export");
-    let carried = json!({
-        "items": [kept(traced_csv(), "ITEM-001"), kept(traced_json(), "ITEM-002"), audit.clone()],
+async fn roadmap_separates_reused_id() {
+    let notified = notified_item();
+    let kept_answer = json!({
+        "items": [
+            kept(traced_csv(), "ITEM-001"),
+            kept(traced_json(), "ITEM-002"),
+            kept(notified.clone(), "ITEM-003"),
+        ],
     });
-    let (provider, _) = published_audit([carried.to_string()]).await;
+    let flagged_answer = json!({
+        "items": [kept(traced_csv(), "ITEM-001"), kept(traced_json(), "ITEM-002"), notified.clone()],
+        "flagged": [{ "id": "ITEM-003", "reason": "REQ-004 now names other work" }],
+    });
+    // the base holds the CSV retirement and the JSON count once built
+    let withdrawn_answer = json!({
+        "items": [kept(notified.clone(), "ITEM-003")],
+        "flagged": [
+            { "id": "ITEM-001", "reason": "The CSV export is retired" },
+            { "id": "ITEM-002", "reason": "The JSON count is delivered" },
+        ],
+    });
+    let cases: [(&str, Value, &[&str]); 3] = [
+        ("kept", kept_answer, &[]),
+        ("flagged", flagged_answer, &["--feedback", CARRY]),
+        ("withdrawn", withdrawn_answer, &[]),
+    ];
+    for (case, answer, flags) in cases {
+        let (verb, standing): (&str, &[&str]) = if case == "withdrawn" {
+            ("Withdraws", &["ITEM-004 published"])
+        } else {
+            ("Adds", &["ITEM-001 published", "ITEM-002 published", "ITEM-004 published"])
+        };
+        let mut renamed = notified.clone();
+        renamed["title"] = json!("Email the operator for each order export");
+        let mut later = answer.clone();
+        for item in later["items"].as_array_mut().expect("items") {
+            if item["title"] == notified["title"] {
+                *item = kept(renamed.clone(), "ITEM-004");
+            }
+        }
+        let (provider, _) = published_audit([answer.to_string(), later.to_string()]).await;
+        if case == "withdrawn" {
+            publish_result_branch(&provider, &audited_spec(NOTIFIED));
+            let (spec, design) = (PROPOSED_SPEC, PROPOSED_DESIGN);
+            stage(&provider.storage, TARGET, PUBLISHED, Some(PUBLISHED), spec, design).await;
+        } else {
+            let spec = audited_spec(NOTIFIED);
+            stage(&provider.storage, TARGET, HEAD, None, &spec, PROPOSED_DESIGN).await;
+        }
+        let resolved = Resolved::default();
+        let original = projection(&provider).await.expect("state")["items"][2].clone();
+
+        let body = notified_body(&notified, "ITEM-004", verb);
+        let mut exchanges = vec![Exchange::resolve(&resolved)];
+        exchanges.extend(opening(false));
+        exchanges.extend(creates(title_of(&notified), &body, NOTIFIED_ISSUE));
+        let first = reviewed(&roadmap(&provider, flags, exchanges).await);
+
+        assert_eq!(first["breakdown"], "reconciled", "{case}");
+        assert_eq!(traced_issue(&first["trace"], "ITEM-003")["action"], "separated", "{case}");
+        let published = &first["published"];
+        assert_eq!(progress(published), standing, "{case}");
+        assert_eq!(published["separated"], audit_separation(), "{case}");
+        assert_eq!(creates_sent(&provider), 4, "{case}: one new issue");
+        assert_eq!(sent(&provider, "Update"), 0, "{case}: nothing is updated");
+        let state = projection(&provider).await.expect("state");
+        assert_eq!(state["items"][2], original, "{case}: the audit binding stands");
+
+        // a bare repeat, as text: the pair, no model turn, nothing written
+        let before = provider.storage.snapshot().await;
+        let mut exchanges = vec![Exchange::resolve(&resolved)];
+        exchanges.extend(opening(false));
+        let resp = roadmap_as(&provider, "text", &[], exchanges).await;
+        assert_eq!(resp.exit, 0, "{}", String::from_utf8_lossy(&resp.stderr));
+        let text = String::from_utf8(resp.stdout).expect("utf-8 text");
+        assert!(text.contains("(resumed)"), "{case}: {text}");
+        assert!(
+            text.contains(&format!(
+                "  REQ-004 names other work now: item `ITEM-003` ({}) left as it is; new work in \
+                 item `ITEM-004` ({})\n",
+                issue_url(AUDIT_ISSUE),
+                issue_url(NOTIFIED_ISSUE)
+            )),
+            "{case}: {text}"
+        );
+        assert_eq!(provider.storage.snapshot().await, before, "{case}: a repeat writes nothing");
+
+        // a later refinement keeping the new work updates its issue alone
+        let renamed_body = notified_body(&renamed, "ITEM-004", verb);
+        let mut exchanges = vec![Exchange::resolve(&resolved)];
+        exchanges.extend(opening(false));
+        exchanges.push(Exchange::issue(NOTIFIED_ISSUE, title_of(&notified), &body, Some(false)));
+        exchanges.extend(updates(
+            NOTIFIED_ISSUE,
+            (title_of(&notified), &body),
+            (title_of(&renamed), &renamed_body),
+        ));
+        let refined = reviewed(&roadmap(&provider, &["--feedback", "Say email."], exchanges).await);
+        assert_eq!(refined["breakdown"], "refined", "{case}");
+        assert_eq!(refined["published"]["separated"], audit_separation(), "{case}");
+        assert_eq!((creates_sent(&provider), sent(&provider, "Update")), (4, 1), "{case}");
+        let state = projection(&provider).await.expect("state");
+        assert_eq!(state["items"][2], original, "{case}: the audit binding still stands");
+        provider.model.assert_exhausted();
+    }
+}
+
+// A publication of separated work stops once its issue is created, before
+// it is on the board. A bare call resumes it with no model turn or second
+// create, puts it on the board, and pairs both URLs.
+#[tokio::test]
+async fn roadmap_resumes_separated_create() {
+    let notified = notified_item();
+    let answer = json!({
+        "items": [
+            kept(traced_csv(), "ITEM-001"),
+            kept(traced_json(), "ITEM-002"),
+            kept(notified.clone(), "ITEM-003"),
+        ],
+    });
+    let (provider, _) = published_audit([answer.to_string()]).await;
     stage(&provider.storage, TARGET, HEAD, None, &audited_spec(NOTIFIED), PROPOSED_DESIGN).await;
     let resolved = Resolved::default();
+    let body = notified_body(&notified, "ITEM-004", "Adds");
+    let mut lost = vec![Exchange::resolve(&resolved)];
+    lost.extend(opening(false));
+    lost.extend([
+        Exchange::resolve(&resolved),
+        Exchange::create_numbered(title_of(&notified), &body, NOTIFIED_ISSUE),
+        Exchange::resolve(&resolved),
+        Exchange::membership_numbered(NOTIFIED_ISSUE).answered(503),
+    ]);
 
-    let mut exchanges = vec![Exchange::resolve(&resolved)];
-    exchanges.extend(opening(false));
-    let resp = roadmap(&provider, &["--feedback", CARRY], exchanges).await;
+    let envelope = roadmap_refused(&roadmap(&provider, &[], lost).await, 4, "bad_gateway");
+    let pending = format!("`ITEM-004` pending-membership ({})", issue_url(NOTIFIED_ISSUE));
+    assert!(message(&envelope).contains(&pending), "{envelope}");
 
-    let envelope = roadmap_refused(&resp, 5, "issue-conflict");
-    let text = message(&envelope);
-    assert!(text.contains(&format!("item `ITEM-003` ({})", issue_url(AUDIT_ISSUE))), "{text}");
-    assert!(text.contains("replacement candidate `REQ-004`"), "{text}");
-    assert!(envelope["hint"].as_str().is_some_and(|hint| hint.contains("--carry")), "{envelope}");
-    assert_eq!(sent(&provider, "Update"), 0);
-    let digest = confirmation_after(text, "which waits for confirmation `").to_owned();
+    let mut resumed = vec![Exchange::resolve(&resolved)];
+    resumed.extend(opening(false));
+    resumed.extend([
+        Exchange::card(NOTIFIED_ISSUE, None),
+        Exchange::resolve(&resolved),
+        Exchange::membership_numbered(NOTIFIED_ISSUE),
+    ]);
+    let published = reviewed(&roadmap(&provider, &[], resumed).await);
 
-    // confirmed: the audit issue is updated across the candidate
-    let audit_body = body(&audit_item(), "ITEM-003", &["Adds `REQ-004`", "Preserves `REQ-003`"]);
-    let original = audit_item();
-    let from = (title_of(&original), audit_body.as_str());
-    let mut exchanges = vec![Exchange::resolve(&resolved)];
-    exchanges.extend(opening(false));
-    exchanges.push(Exchange::issue(AUDIT_ISSUE, from.0, from.1, Some(false)));
-    exchanges.extend(updates(AUDIT_ISSUE, from, (title_of(&audit), &audit_body)));
-    let published = reviewed(&roadmap(&provider, &["--carry", &digest], exchanges).await);
     assert_eq!(published["breakdown"], "resumed");
-    assert_eq!(traced_issue(&published["trace"], "ITEM-003")["action"], "update");
-    assert!(provider.storage.state(&carry_key()).await.is_some(), "the carry is confirmed");
-    assert_eq!(sent(&provider, "Update"), 1);
-
-    // the same call again: the carry stands, and nothing is written
-    let before = provider.storage.snapshot().await;
-    let mut exchanges = vec![Exchange::resolve(&resolved)];
-    exchanges.extend(opening(false));
-    let repeated = reviewed(&roadmap(&provider, &["--carry", &digest], exchanges).await);
-    assert_eq!(repeated["published"], published["published"]);
-    assert_eq!(provider.storage.snapshot().await, before, "a repeat writes nothing");
-    assert_eq!(sent(&provider, "Update"), 1);
+    assert_eq!(
+        progress(&published["published"]),
+        ["ITEM-001 published", "ITEM-002 published", "ITEM-004 published"]
+    );
+    assert_eq!(published["published"]["separated"], audit_separation());
+    assert_eq!((creates_sent(&provider), sent(&provider, "Update")), (4, 0));
     provider.model.assert_exhausted();
 }
 

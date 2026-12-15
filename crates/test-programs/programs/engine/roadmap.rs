@@ -12,26 +12,24 @@ use test_programs::helpers::scenario;
 omnia_sdk::command::export!(run);
 
 // One operation: pin the proposal staged for `target`, recheck `pin`,
-// draft and save its roadmap's breakdown, refine its `revision` from
-// `feedback`, or load a saved `revision`; or, for a `destination`, resolve
-// it, create an issue through it, add issue `issue` to its project, or
-// publish the saved `revision` to it; or trace the saved `revision`
-// against what the roadmap published, or confirm a carry across a
-// replacement with a `confirmation`.
+// draft and save its roadmap's breakdown, refine its `revision`, guided by
+// any `feedback`, or load a saved `revision`; or, for a `destination`,
+// resolve it, create an issue through it, add issue `issue` to its project,
+// or publish the saved `revision` to it; or trace the saved `revision`
+// against what the roadmap published.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "op")]
 enum Scenario {
     Pin { target: TargetRef },
     Recheck { pin: Pin },
     Draft { target: TargetRef },
-    Refine { target: TargetRef, revision: String, feedback: String },
+    Refine { target: TargetRef, revision: String, feedback: Option<String> },
     Load { target: String, revision: String },
     Destination { target: String, destination: Destination },
     Create { target: String, destination: Destination, title: String, body: String },
     Add { target: String, destination: Destination, issue: String },
     Publish { target: TargetRef, revision: String, destination: Destination },
     Trace { target: TargetRef, revision: String },
-    Confirm { target: TargetRef, revision: String, confirmation: String },
 }
 
 #[derive(Serialize)]
@@ -74,9 +72,12 @@ async fn run() -> Response {
             target,
             revision,
             feedback,
-        } => async { roadmap::refine(target, &revision, &feedback.parse()?).await }
-            .await
-            .map(|refined| json_line(&refined)),
+        } => async {
+            let feedback = feedback.as_deref().map(str::parse).transpose()?;
+            roadmap::refine(target, &revision, feedback.as_ref()).await
+        }
+        .await
+        .map(|refined| json_line(&refined)),
         Scenario::Load { target, revision } => {
             roadmap::load(&target, &revision).await.map(|saved| json_line(&saved))
         }
@@ -107,13 +108,6 @@ async fn run() -> Response {
             .map(|published| json_line(&published)),
         Scenario::Trace { target, revision } => {
             roadmap::trace(target, &revision).await.map(|trace| json_line(&trace))
-        }
-        Scenario::Confirm {
-            target,
-            revision,
-            confirmation,
-        } => {
-            roadmap::confirm(target, &revision, &confirmation).await.map(|trace| json_line(&trace))
         }
     };
     match outcome {

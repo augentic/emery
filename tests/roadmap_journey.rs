@@ -20,6 +20,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use emery_adapter::source::SourceInput;
 use omnia::futures::future::BoxFuture;
 use omnia::{HostCtx, Provides};
 use omnia_test::host::{Run, ScriptedModel};
@@ -32,6 +33,7 @@ use reqwest::header::{HeaderValue, USER_AGENT};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::{Value, json};
+use test_programs::script::CombinedScript;
 
 use crate::envelope::envelope_bytes;
 use crate::git::Refs;
@@ -44,6 +46,9 @@ const COMBINE: &str =
 const RENAME: &str = "Say replace the CSV export.";
 const REWORD: &str = "Say the JSON export alone serves orders.";
 const EDITED_TITLE: &str = "Retitled on GitHub by the roadmap journey";
+// The two statements two proposals give the new requirement `REQ-004`, which never becomes current.
+const AUDITED: &str = "Each order export an operator downloads is recorded in the audit log.";
+const NOTIFIED: &str = "Each order export an operator downloads notifies that operator.";
 
 // The authorized disposable destination and the token that writes to it.
 struct Destination {
@@ -537,6 +542,86 @@ impl Review {
             "the edit is not imported"
         );
     }
+
+    // Stages a proposal over the seed from the inline intent alone, adding the requirement
+    // `orders.export-audit` stated as `statement`, which a scenario ending `then` shows.
+    async fn stage_audit(&self, step: &str, statement: &str, then: &str) {
+        let journey = &self.journey;
+        journey.stage(&CombinedScript {
+            source: serde_json::from_value(json!({"evidence": {"intent": {"claims": [
+                {"kind": "requirement", "id": "orders.export-audit", "statement": statement}
+            ]}}}))
+            .expect("inline evidence"),
+            ..CombinedScript::default()
+        });
+        let scenario = json!({
+            "given": ["an operator has export permission"],
+            "when": "the operator downloads an order export",
+            "then": then,
+        });
+        let spec = json!({"requirements": [
+            {"subject": "orders.export-audit", "scenarios": [scenario]}
+        ]});
+        // the claim, then the seed's three requirements, each its own requirement
+        let grouping = json!({"groups": (0..4)
+            .map(|claim| json!({"claims": [claim], "classes": [[claim]]}))
+            .collect::<Vec<_>>()});
+        let model = ScriptedModel::answering([grouping.to_string(), spec.to_string()]);
+        let sources = [("acme:intent".into(), SourceInput::value("intent", statement))];
+        let intent = format!("intent={statement}");
+        let argv = ["specify", "-d", intent.as_str()];
+        let run = journey.propose(step, &argv, &model, &sources, &journey.repo.seed).await;
+        assert!(run.stdout.contains("add REQ-004"), "{step}: {}", run.stdout);
+    }
+
+    // R7: a new proposal adding `REQ-004` is reconciled with no feedback. The earlier issues
+    // are flagged and left alone, the edited one included, and the record gets its own issue.
+    async fn add_record(&self, issues: &Published) -> String {
+        self.stage_audit("R7 propose", AUDITED, "the export is recorded").await;
+        let before = self.footprint().await;
+        let (csv, json) =
+            (self.board.issue(&issues.csv).await, self.board.issue(&issues.json).await);
+        let added = self.roadmap("R7 reconcile", &[], &breakdown("audit.json"), 0).await;
+        let published = added.published();
+        assert_eq!(published["breakdown"], "reconciled");
+        assert_eq!(added.writes, ["Create", "Membership"]);
+        let audit = issue_of(&published, "ITEM-003");
+        assert_eq!(self.board.issue(&issues.csv).await, csv, "the CSV issue is untouched");
+        assert_eq!(self.board.issue(&issues.json).await, json, "the edited issue is untouched");
+        assert_eq!(self.footprint().await, before, "the review leaves Git and the pair alone");
+        evidence("R7 reconcile", &format!("ITEM-003 {audit}"));
+        audit
+    }
+
+    // R8: a proposal giving `REQ-004` other content leaves its issue as it is, publishes the
+    // new work apart, and pairs both links. R9: a bare repeat writes nothing and keeps the pair.
+    async fn reuse_record(&self, audit: &str) {
+        self.stage_audit("R8 propose", NOTIFIED, "the operator is notified").await;
+        let before = self.footprint().await;
+        let original = self.board.issue(audit).await;
+        let reused = self.roadmap("R8 reconcile", &[], &breakdown("notify.json"), 0).await;
+        let published = reused.published();
+        assert_eq!(published["breakdown"], "reconciled");
+        assert_eq!(reused.writes, ["Create", "Membership"]);
+        let notified = issue_of(&published, "ITEM-004");
+        let pair = &published["published"]["separated"];
+        assert_eq!(pair[0]["record"], "REQ-004", "{pair}");
+        assert_eq!(pair[0]["original"]["issue"]["url"], audit, "{pair}");
+        assert_eq!(pair[0]["new"][0]["issue"]["url"], notified.as_str(), "{pair}");
+        assert_eq!(self.board.issue(audit).await, original, "the original is untouched");
+        evidence(
+            "R8 reconcile",
+            &format!("{audit} untouched at {}; new work ITEM-004 {notified}", original.updated_at),
+        );
+
+        let repeat = self.roadmap("R9 repeat", &[], &ScriptedModel::default(), 0).await;
+        let repeated = repeat.published();
+        assert_eq!(repeated["breakdown"], "resumed");
+        assert_eq!(repeat.writes, Vec::<String>::new(), "a clean repeat writes nothing");
+        assert_eq!(repeated["published"]["separated"], *pair, "the same pair");
+        assert_eq!(self.board.issue(audit).await, original, "the original is still untouched");
+        assert_eq!(self.footprint().await, before, "the review leaves Git and the pair alone");
+    }
 }
 
 // A model whose one answer is the breakdown fixture `name`.
@@ -578,8 +663,14 @@ async fn order_export_review() {
         before,
         "the review leaves Git, the pair and builds alone"
     );
+
+    let audit = review.add_record(&issues).await;
+    review.reuse_record(&audit).await;
     evidence(
         "cleanup",
-        &format!("close {} and {} and remove their cards", issues.csv, issues.json),
+        &format!(
+            "close {}, {}, {audit} and the issue R8 created, and remove their cards",
+            issues.csv, issues.json
+        ),
     );
 }

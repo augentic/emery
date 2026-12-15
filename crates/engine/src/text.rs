@@ -120,6 +120,19 @@ impl Render for Review {
                 comma_separated(published.flagged())
             )?;
         }
+        for separation in published.separated() {
+            write!(
+                w,
+                "  {} names other work now: {} left as it is",
+                separation.record(),
+                separation.original()
+            )?;
+            if separation.new_work().is_empty() {
+                writeln!(w, "; no item names it now")?;
+            } else {
+                writeln!(w, "; new work in {}", comma_separated(separation.new_work()))?;
+            }
+        }
         if !published.uncovered().is_empty() {
             writeln!(w, "  uncovered by any item: {}", published.uncovered())?;
         }

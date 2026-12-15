@@ -97,17 +97,21 @@ Run the command again with no flags. It publishes the saved breakdown with no mo
 
 ## 4. After a new proposal
 
-Once `emery specify` stages a new proposal, the saved breakdown was drafted for the earlier one, and a bare `emery roadmap` is refused with `proposal-stale`. Carry it over with feedback:
+Once `emery specify` stages a new proposal, run the same command:
 
 ```bash
-emery roadmap --feedback "Carry the breakdown over to the new proposal."
+emery roadmap
 ```
 
-If an issue was published for a new record whose ID the new proposal gives different content, the call stops with `issue-conflict`, naming the record and a confirmation. If the issue still describes the work, confirm it:
+The saved breakdown was drafted for the earlier proposal, so Emery reconciles it with the new one in one model turn (`reconciled`). Each item whose work continues keeps its issue, updated in place only where its title or body changes. Add `--feedback` if you want the reconciliation grouped a particular way; you never need it. A repeat for the same proposal takes no model turn.
 
-```bash
-emery roadmap --carry 9e41…
+Sometimes the new proposal gives an added record's ID different content before that record was ever built. Emery then leaves the issue published for the old content as it is, publishes the new work as a new issue, and prints both links:
+
+```text
+  REQ-004 names other work now: item `ITEM-003` (https://github.com/acme/orders-roadmap/issues/23) left as it is; new work in item `ITEM-004` (https://github.com/acme/orders-roadmap/issues/24)
 ```
+
+Close the original yourself if it no longer describes any work.
 
 ---
 
@@ -144,11 +148,11 @@ Set every variable, then run the journey:
 cargo test --locked --test roadmap_journey -- --ignored --nocapture
 ```
 
-The journey stages the order-export proposal, checks the repository is private, then publishes two issues, combines them, archives the CSV issue's card, refines again, repeats with no writes, and retitles the surviving issue to see Emery stop with `issue-conflict`. It prints each step's issue links and the GitHub writes Emery sent, and fails at the first unmet expectation. The model's answers are scripted, so the run needs no model credentials.
+The journey stages the order-export proposal, checks the repository is private, then publishes two issues, combines them, archives the CSV issue's card, refines again, repeats with no writes, and retitles the surviving issue to see Emery stop with `issue-conflict`. It then stages a proposal adding a requirement and reconciles with no feedback, which publishes one new issue, then stages one giving that requirement other content: Emery leaves the new issue as it is, publishes the work as another issue, pairs both links, and writes nothing on a repeat. It prints each step's issue links and the GitHub writes Emery sent, and fails at the first unmet expectation. The model's answers are scripted, so the run needs no model credentials.
 
 Each run stages the proposal for a new target named `journey-<milliseconds>`, so you can run it again on the same destination: a run publishes and updates only its own issues, and issues an earlier run left, open or closed, never affect the next.
 
-Cleanup is yours. Each run leaves two open issues, one with an archived card. Close or delete them and remove their cards when you are done.
+Cleanup is yours. Each run leaves four open issues, one with an archived card. Close or delete them and remove their cards when you are done.
 
 ---
 

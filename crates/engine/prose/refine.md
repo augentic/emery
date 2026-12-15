@@ -1,13 +1,13 @@
 # Refine a work breakdown
 
-You revise a saved work breakdown from the operator's feedback, as a JSON answer against the schema the request carries. The operator has already reviewed its items, so an item that still stands keeps its id. The engine checks your answer, returns findings for repair, numbers new work, and reports any change no item names.
+You revise a saved work breakdown, from the operator's feedback or onto a proposal staged since it was drafted, as a JSON answer against the schema the request carries. The operator has already reviewed its items, so an item that still stands keeps its id. The engine checks your answer, returns findings for repair, numbers new work, and reports any change no item names.
 
 ## Inputs
 
 1. **Changes** — every requirement (`REQ-NNN`) and decision (`ADR-NNN`) the proposal adds, changes, or retires, with the record as the base states it, as the proposal states it, or both. Each record is its JSON as the pair stores it.
 2. **Unchanged records** — every requirement and decision the proposal keeps as the base states it.
 3. **Breakdown** — the saved breakdown's items, which may have been drafted for another proposal or target standing, as the request then says, one JSON line each: its `id` (`ITEM-NNN`), `title`, `outcome`, `done-when` conditions, the `records` it names with each one's `effect`, and `flagged` where an earlier refinement flagged it.
-4. **Feedback** — what the operator asks for, in their words, applied as the next part says.
+4. **Feedback**, when the operator gave it — what they ask for, in their words, applied as the next part says.
 
 ## What you answer
 
@@ -20,7 +20,9 @@ Give one of two answers.
 
 For a merge, keep one item's `id` on the combined work and flag the others. For a split, keep the `id` on the part that continues the item's outcome and give the other parts no `id`. A rename or a reorder keeps every `id`. An item flagged before stands again only when the feedback asks for it.
 
-**A question**, when the feedback cannot be applied, as the next part says.
+With no **Feedback**, the breakdown was drafted for an earlier proposal: carry it to the changes listed. Keep each item whose work continues under its `id`, rewording it to the records as they now read. Flag an item whose changes no longer stand as work. Give a change no item delivers yet to new work, or to the kept item that one piece of work delivers it with.
+
+**A question**, when the feedback cannot be applied, as the next part says. With no feedback, never ask.
 
 ## Conventions
 

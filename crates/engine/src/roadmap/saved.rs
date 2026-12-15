@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::breakdown::{Breakdown, VERSION};
-use super::{LINEAGE, Pinned, STALE_BREAKDOWN};
+use super::{LINEAGE, Pinned};
 
 /// The state-store key every target's roadmap head is kept under, as `roadmap.<target>.default`.
 pub const HEAD_KEY: &str = "roadmap";
@@ -113,22 +113,27 @@ impl Stored {
         })
     }
 
-    // Requires the revision to have been drafted for the proposal `pinned`
-    // names, over the same target standing.
+    // Whether the revision was drafted for the proposal `pinned` names, over
+    // the same target standing.
+    pub fn is_for(&self, pinned: &Pinned) -> bool {
+        self.breakdown.pin() == &pinned.pin
+    }
+
+    // Requires the revision to be `is_for` `pinned`.
     //
     // # Errors
     //
     // A bad request with code `proposal-stale` otherwise.
     pub fn drafted_for(&self, pinned: &Pinned) -> Result<(), Error> {
-        let drafted = self.breakdown.pin();
-        if drafted == &pinned.pin {
+        if self.is_for(pinned) {
             return Ok(());
         }
+        let drafted = self.breakdown.pin();
         Err(Error::bad_request(
             "proposal-stale",
             format!(
                 "breakdown revision `{}` was drafted for proposal `{}`, which is no longer staged \
-                 for target `{}` as it was: {STALE_BREAKDOWN} `{}`",
+                 for target `{}` as it was; carry the breakdown to proposal `{}` first",
                 self.id, drafted.proposal, pinned.pin.target.name, pinned.pin.proposal,
             ),
         ))
