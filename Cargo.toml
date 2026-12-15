@@ -163,9 +163,17 @@ lto = true
 opt-level = 2
 strip = true
 
-# Optimise Cranelift debug builds — the unoptimised codegen is ~10x slower.
+# Set for the whole profile, never as a per-package `debug` key. The nested
+# wasm32 builds set `CARGO_PROFILE_DEV_DEBUG=0`, which any per-package key
+# outranks, and every test component would carry megabytes of DWARF.
+[profile.dev]
+debug = "line-tables-only"
+
+# Optimise Cranelift and the component digests (`sha2`) in debug builds: every
+# test compiles and digests components, and unoptimised Cranelift alone is
+# ~10x slower. These keys outrank the nested builds' opt-level too, so `sha2`
+# is built at this level inside the wasm32 guests as well.
 [profile.dev.package]
-"*" = { debug = "line-tables-only" }
 cranelift-assembler-x64 = { opt-level = 2 }
 cranelift-bforest = { opt-level = 2 }
 cranelift-bitset = { opt-level = 2 }
@@ -175,6 +183,7 @@ cranelift-entity = { opt-level = 2 }
 cranelift-frontend = { opt-level = 2 }
 cranelift-native = { opt-level = 2 }
 regalloc2 = { opt-level = 2 }
+sha2 = { opt-level = 2 }
 wasmparser = { opt-level = 2 }
 wasmtime-environ = { opt-level = 2 }
 wasmtime-internal-cranelift = { opt-level = 2 }
