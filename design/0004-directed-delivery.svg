@@ -561,8 +561,8 @@ opened. The complete license is preserved in
           <text x="500" y="453.6" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">Reads show amendment</text>
         </g>
 
-        <g id="node-pin" data-node-id="pin" data-node-label="Check the pin" tabindex="0" role="button" aria-label="Focus Check the pin, Same ID and base?, Approval of one proposal" aria-pressed="false" data-node-kind="security" data-node-sublabel="Same ID and base?" data-node-tag="proposed #522" data-node-context="Approval of one proposal" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
-          <title>Check the pin · Same ID and base? · Approval of one proposal · proposed #522</title>
+        <g id="node-pin" data-node-id="pin" data-node-label="Check the pin" tabindex="0" role="button" aria-label="Focus Check the pin, Same ID and base?, Approval of one proposal" aria-pressed="false" data-node-kind="security" data-node-sublabel="Same ID and base?" data-node-tag="proposed #581" data-node-context="Approval of one proposal" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
+          <title>Check the pin · Same ID and base? · Approval of one proposal · proposed #581</title>
           <rect x="606" y="400" width="92" height="68" rx="8" fill="rgb(255, 255, 255)" stroke="none" stroke-width="1px"/>
           <rect x="606" y="400" width="92" height="68" rx="8" data-animate="node" fill="rgba(251, 113, 133, 0.15)" stroke="rgb(225, 29, 72)" stroke-width="1.25px"/>
           <g aria-hidden="true" data-semantic-sigil="decision" transform="translate(612 406) scale(0.6875)" fill="none" stroke="rgb(225, 29, 72)" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round" opacity="0.76">
@@ -570,7 +570,7 @@ opened. The complete license is preserved in
           </g>
           <text data-node-label="" x="652" y="431.9" fill="rgb(17, 24, 39)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="10.7px" font-weight="600" text-anchor="middle">Check the pin</text>
           <text x="652" y="446.8" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">Same ID and base?</text>
-        <text x="652" y="459.6" fill="rgb(225, 29, 72)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="7px" font-weight="400" text-anchor="middle">proposed #522</text>
+        <text x="652" y="459.6" fill="rgb(225, 29, 72)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="7px" font-weight="400" text-anchor="middle">proposed #581</text>
         </g>
 
         <g id="node-stale" data-node-id="stale" data-node-label="Refuse the build" tabindex="0" role="button" aria-label="Focus Refuse the build, No adapter loads, Approval of one proposal" aria-pressed="false" data-node-kind="external" data-node-sublabel="No adapter loads" data-node-context="Approval of one proposal" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">

@@ -256,3 +256,17 @@ This is a breaking change to the engine, adapter contract, SDK, checks and fixtu
 - When a contract covers several operations and behaviours, what extra information, if any, does a concrete adapter need to match them deterministically? Keep this separate from ADRs.
 - How should a target report conformance to a contract format it cannot check directly? Start with actual consumers, not a universal schema or rules language.
 - How should a reviewed conversion handle code that still reads a bound file at its old path? Never relocate it behind the implementation's back.
+
+## Issues to review
+
+When a rule or example changes, check the corresponding work under [the system specification Goal](https://github.com/augentic/emery/issues/561) and the changes that use it.
+
+| Design change | Issues to check |
+| --- | --- |
+| Shared types and Git documents | [Record types](https://github.com/augentic/emery/issues/567), [three-document reader](https://github.com/augentic/emery/issues/568), [change grammar](https://github.com/augentic/emery/issues/574) |
+| Behaviour and scenario identity | [Authoring](https://github.com/augentic/emery/issues/576), [ID allocation](https://github.com/augentic/emery/issues/578), [adapter checks](https://github.com/augentic/emery/issues/571), [review](https://github.com/augentic/emery/issues/579) |
+| Decisions, evidence and who chooses an interface | [Source adapters](https://github.com/augentic/emery/issues/570), [decisions and contracts](https://github.com/augentic/emery/issues/577), [target adapters](https://github.com/augentic/emery/issues/571) |
+| Contract content and scope | [File integrity](https://github.com/augentic/emery/issues/569), [affected behaviours](https://github.com/augentic/emery/issues/572), [candidate files](https://github.com/augentic/emery/issues/582), [conformance](https://github.com/augentic/emery/issues/583) |
+| Moving from grammar 11 | [Conversion review](https://github.com/augentic/emery/issues/573), [verified conversion](https://github.com/augentic/emery/issues/586), [local examples](https://github.com/augentic/emery/issues/587) |
+
+For changes to how a request carries these records and files between stores, see [the change-driven delivery issues](0005-change-driven-delivery.md#issues-to-review).

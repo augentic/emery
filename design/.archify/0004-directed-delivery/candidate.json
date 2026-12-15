@@ -169,8 +169,8 @@
       "icon": "decision",
       "label": "Check the pin",
       "sublabel": "Same ID and base?",
-      "tag": "proposed #522",
-      "explanation": "A build already refuses a proposal whose base moved. Proposed in #522: the build also names the proposal it was approved for."
+      "tag": "proposed #581",
+      "explanation": "Today a build refuses a proposal whose base moved. With named changes, #581 requires the change number and the approved proposal ID. It does not add a pin to staging."
     },
     {
       "id": "stale",
