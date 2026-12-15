@@ -20,7 +20,8 @@ use clap::{Parser, Subcommand};
 use emery_engine::build::{BuildInput, BuildOutput, STAGED_LEAK, build};
 use emery_engine::is_retryable;
 use emery_engine::roadmap::{
-    DESTINATION_MOVED, NO_CREDENTIAL, Request, Reviewed, STALE_BREAKDOWN, UNCONFIRMED_CARRY, review,
+    DESTINATION_MOVED, FEEDBACK_LEAK, NO_CREDENTIAL, Request, Reviewed, STALE_BREAKDOWN,
+    UNCONFIRMED_CARRY, review,
 };
 use emery_engine::show::{Artifact, PROPOSAL_BASE, ShowInput, ShowOutput, show};
 use emery_engine::specify::{SpecifyInput, SpecifyOutput, specify};
@@ -585,8 +586,11 @@ impl Invoked {
             "bad_request" if description.contains(config::NO_ROADMAP) => {
                 "add a `[roadmap]` table with the issue `repository` (`owner/name`) and the board's `project` number to `emery.toml`"
             }
+            "secret-detected" if description.contains(FEEDBACK_LEAK) => {
+                "remove the credential from `--feedback` and run `emery roadmap` again"
+            }
             "secret-detected" => {
-                "the credential reached the breakdown from the proposal or the feedback; remove it from the sources and run `emery specify` again, or give `--feedback` without it"
+                "the credential came from the proposal into the breakdown; remove it from the sources, run `emery specify` again, then `emery roadmap --feedback <text>`"
             }
             "conflict" if description.contains(DESTINATION_MOVED) => {
                 "restore `repository` and `project` in `[roadmap]` to the repository and board this target published to"

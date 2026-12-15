@@ -70,7 +70,7 @@ Feedback groups and words work; it never changes an obligation, and no item drop
 - Feedback the records cannot ground is explained, with what to clarify. Run the command again with clearer, self-contained feedback.
 - Feedback that would change a requirement or decision names that record. Make the change with `emery specify`; the next call reviews the proposal it stages.
 
-Emery keeps no conversation between calls: each call reads only its own feedback. Blank `--feedback` is refused with `bad_request` before anything is read.
+Emery keeps no conversation between calls: each call reads only its own feedback. Blank `--feedback` is refused with `bad_request`, and `--feedback` carrying a credential with `secret-detected`, before anything is read: such feedback never reaches the model or a saved breakdown.
 
 After a new `emery specify` run, the saved breakdown was drafted for an earlier proposal. A call without feedback is then refused with `proposal-stale`. Pass `--feedback` to carry the breakdown's items to the new proposal; Emery never silently drafts a new breakdown over issues it already published.
 
@@ -150,7 +150,7 @@ See [CLI output shapes](../cli-output-shapes.md#emery-roadmap).
 | `publish-uncertain` | `5` | A create may have landed and no single issue carries its marker, or its card is archived. | Look in the repository, closed issues included, then run the command again. Never delete Emery's state to retry. |
 | `conflict` | `5` | The target's roadmap published to another repository or board than `[roadmap]` names; the repository or board resolved to another node during the call, with nothing sent; or another run changed the target's breakdown, publishing state, or confirmations meanwhile. | Restore `repository` and `project` in `[roadmap]`; otherwise run the command again once the other run finishes. |
 | `projection-missing` | `5` | This workspace holds no publishing state for the target, yet issues carry its markers. | Publish from the workspace that holds the state, or restore it here. |
-| `secret-detected` | `1` | An issue's title or body carries a credential. Nothing is sent. | Remove the credential from the sources and re-run `emery specify`, or give `--feedback` without it; then run this command. |
+| `secret-detected` | `1` | `--feedback` carries a credential, refused before any model turn or write; or an issue's title or body carries one, and nothing is sent. | Remove the credential from `--feedback`; or remove it from the sources, re-run `emery specify`, then this command. |
 | `bad_gateway` | `4` | GitHub or the model failed upstream. A stopped publication names how far each item got. | Run the command again; it resumes. |
 
 ---

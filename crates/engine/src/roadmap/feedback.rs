@@ -14,12 +14,21 @@ use serde::{Deserialize, Serialize};
 
 use super::breakdown::Entry;
 use crate::brief::Review;
+use crate::secrets;
+
+/// The phrase a `secret-detected` refusal of [`Feedback`] carries when the feedback holds a credential.
+pub const FEEDBACK_LEAK: &str = "the feedback carries";
 
 /// The operator's feedback on how a breakdown's work is grouped and described.
 ///
-/// It holds at least one word, without surrounding whitespace. Parse one
-/// with [`str::parse`], which refuses blank text with
-/// [`omnia_sdk::ErrorKind::BadRequest`].
+/// It holds at least one word, without surrounding whitespace, and no
+/// credential. Parse one with [`str::parse`], which refuses with
+/// [`omnia_sdk::ErrorKind::BadRequest`]:
+///
+/// - blank text;
+/// - text carrying a credential, with code `secret-detected` and a
+///   description holding [`FEEDBACK_LEAK`], so it never reaches the model
+///   or a saved breakdown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Feedback(String);
 
@@ -30,6 +39,12 @@ impl FromStr for Feedback {
         let text = text.trim();
         if text.is_empty() {
             return Err(bad_request!("the feedback is blank"));
+        }
+        if let Some(credential) = secrets::carried(text.as_bytes()) {
+            return Err(Error::bad_request(
+                "secret-detected",
+                format!("{FEEDBACK_LEAK} {credential}, so it is not sent to the model or saved"),
+            ));
         }
         Ok(Self(text.to_owned()))
     }

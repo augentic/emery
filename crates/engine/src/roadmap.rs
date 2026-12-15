@@ -52,7 +52,7 @@ pub(crate) use self::breakdown::BreakdownBrief;
 pub use self::breakdown::Coverage;
 pub use self::destination::{Destination, ResolvedDestination};
 use self::feedback::Answered;
-pub use self::feedback::{Ask, Feedback, Question};
+pub use self::feedback::{Ask, FEEDBACK_LEAK, Feedback, Question};
 pub use self::projection::{DESTINATION_MOVED, PROJECTION_KEY};
 use self::publish::Publisher;
 pub use self::publish::{Progress, Publication, Published};

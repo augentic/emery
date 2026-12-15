@@ -3124,7 +3124,9 @@ async fn roadmap_blank_feedback() {
 }
 
 // A credential the guided draft puts in an issue is screened as any other:
-// the call stops before the issue is sent, and never repeats it.
+// the call stops before the issue is sent, and never repeats it. A
+// credential in the feedback itself is refused before it reaches the model
+// or a saved breakdown, so a retry without it starts clean.
 #[tokio::test]
 async fn roadmap_guided_secret() {
     let token = format!("ghp_{}", "a1".repeat(18));
@@ -3141,6 +3143,20 @@ async fn roadmap_guided_secret() {
     let envelope = roadmap_refused(&resp, 1, "secret-detected");
     assert!(message(&envelope).contains("the issue body carries a GitHub token"), "{envelope}");
     assert_eq!(creates_sent(&provider), 0);
+    provider.model.assert_exhausted();
+
+    let (provider, _) = staged_order_export().await;
+    let before = provider.storage.snapshot().await;
+    let leaked = format!("Group the export changes under {token}");
+
+    let resp = roadmap(&provider, &["--feedback", &leaked], []).await;
+
+    assert!(!String::from_utf8_lossy(&resp.stderr).contains(&token), "the value stays out");
+    let envelope = roadmap_refused(&resp, 1, "secret-detected");
+    assert!(message(&envelope).contains("the feedback carries a GitHub token"), "{envelope}");
+    let hint = envelope["hint"].as_str().expect("a hint");
+    assert!(hint.contains("remove the credential from `--feedback`"), "{hint}");
+    assert_eq!(provider.storage.snapshot().await, before, "nothing is written");
     provider.model.assert_exhausted();
 }
 
