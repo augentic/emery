@@ -148,7 +148,8 @@ fn assert_text(envelope: &Value, key: &str, fragment: &str) {
 // verifies a clean copy of that commit against the same assignment. The
 // assignment carries each retirement and change with the record as the
 // base held it, the record no operation names kept so the first
-// verification judges it, and the proposed pair whole.
+// verification judges it, and the proposed pair whole. A rerun reports the
+// published result without loading an adapter.
 #[tokio::test]
 async fn published() {
     let (provider, id) = order_export().await;
@@ -226,6 +227,8 @@ async fn published() {
             &HEAD[..8],
         )
     );
+
+    completed(&provider, &id).await;
 }
 
 #[tokio::test]
@@ -274,14 +277,6 @@ async fn completed(provider: &Provider, proposal: &str) {
     assert_eq!(calls_with(provider, "commit ").len(), 1);
     assert_eq!(provider.target.calls().len(), 1);
     assert_eq!(provider.target.verifies().len(), 1);
-}
-
-#[tokio::test]
-async fn published_rerun() {
-    let (provider, id) = order_export().await;
-    committing(&provider, TREE);
-    cli_ok(&provider, &["emery", "build", "--config", PROJECT_CONFIG]).await;
-    completed(&provider, &id).await;
 }
 
 #[tokio::test]

@@ -130,6 +130,64 @@ Clients consume the orders included in a single export.
 Return a JSON object with an orders array and an integer orderCount alongside it. Set orderCount to the number of entries in that array.
 ";
 
+// The order-export proposal's pair as `show amendment` renders it after its
+// change list.
+const PROPOSED_PAIR: &str = "# Specification
+
+### Requirement: orders.export-json
+
+ID: REQ-002
+Route: GET /orders/export/json
+
+An authorized operator can download their visible orders as JSON and see how many were included.
+
+#### Scenario 1
+
+- **GIVEN** an operator has export permission
+- **WHEN** the operator downloads the JSON export
+- **THEN** they receive their visible orders as JSON
+
+#### Scenario 2
+
+- **GIVEN** an operator has export permission
+- **GIVEN** two orders are visible to them
+- **WHEN** the operator downloads the JSON export
+- **THEN** it contains those two orders and reports a count of 2
+
+#### Scenario 3
+
+- **GIVEN** an operator has export permission
+- **GIVEN** no orders are visible to them
+- **WHEN** the operator downloads the JSON export
+- **THEN** it contains no orders and reports a count of 0
+
+### Requirement: orders.export-permission
+
+ID: REQ-003
+
+Only an operator with export permission may download an order export.
+
+#### Scenario 1
+
+- **GIVEN** an operator does not have export permission
+- **WHEN** the operator requests an order export
+- **THEN** the request is denied without disclosing any orders
+
+# Design
+
+## ADR-001: JSON order export response
+
+Requirements: [REQ-002]
+
+### Context
+
+Clients consume the orders included in a single export.
+
+### Decision
+
+Return a JSON object with an orders array and an integer orderCount alongside it. Set orderCount to the number of entries in that array.
+";
+
 // The files a target's `spec/` holds, by name.
 type Files<'a> = &'a [(&'a str, &'a [u8])];
 
@@ -180,30 +238,150 @@ async fn pair_target() {
 
 // What a target's `spec/` holds beside or in place of a valid pair is
 // refused, by `show` and by `specify` before any source is extracted, under
-// the code that names the recovery: one document alone is incomplete, a
-// record breaking the pair's rules malformed, a document under another
-// grammar unsupported, and a grammar 10 file left beside the pair
+// the code that names the recovery: one document alone is incomplete; a
+// document that is not JSON, holds a field the grammar lacks, or breaks a
+// record rule malformed; stamps that differ, or match as no number this
+// reads, unsupported; and a grammar 10 file left beside the pair
 // ambiguous. No hint says to regenerate or start over.
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one table row per pair refusal")]
 async fn pair_refused() {
+    type Holding = Vec<(&'static str, Vec<u8>)>;
     let malformed = br#"{"emery": 11, "requirements": [{"id": "REQ-001"}]}"#;
     let other = br#"{"emery": 12, "decisions": []}"#;
-    let cases: [(Files, &str, &str); 4] = [
-        (&[("spec.json", PAIR_SPEC)], "spec-incomplete", "`design.json`"),
+    let (spec, design) = (parsed(PROPOSED_SPEC), parsed(PROPOSED_DESIGN));
+    let pair = |spec: &Value, design: &Value| {
+        vec![
+            ("spec.json", spec.to_string().into_bytes()),
+            ("design.json", design.to_string().into_bytes()),
+        ]
+    };
+    let spec_edit = |edit: fn(&mut Value)| {
+        let mut edited = spec.clone();
+        edit(&mut edited);
+        pair(&edited, &design)
+    };
+    let design_edit = |edit: fn(&mut Value)| {
+        let mut edited = design.clone();
+        edit(&mut edited);
+        pair(&spec, &edited)
+    };
+    let stamped = |stamp: Option<Value>| {
+        let (mut spec, mut design) = (spec.clone(), design.clone());
+        for document in [&mut spec, &mut design] {
+            let fields = document.as_object_mut().expect("an object");
+            match &stamp {
+                Some(stamp) => fields.insert("emery".to_owned(), stamp.clone()),
+                None => fields.remove("emery"),
+            };
+        }
+        pair(&spec, &design)
+    };
+    let cases: Vec<(Holding, &str, &str)> = vec![
+        (vec![("spec.json", PAIR_SPEC.to_vec())], "spec-incomplete", "`design.json` is missing"),
+        (vec![("design.json", PAIR_DESIGN.to_vec())], "spec-incomplete", "`spec.json` is missing"),
         (
-            &[("spec.json", malformed), ("design.json", PAIR_DESIGN)],
+            vec![("spec.json", b"{".to_vec()), ("design.json", PAIR_DESIGN.to_vec())],
             "spec-malformed",
-            "`spec.json`",
+            "`spec.json` is not a grammar 11 document",
         ),
-        (&[("spec.json", PAIR_SPEC), ("design.json", other)], "spec-unsupported", "12"),
         (
-            &[("spec.json", PAIR_SPEC), ("design.json", PAIR_DESIGN), ("plan.json", PLAN)],
+            vec![("spec.json", malformed.to_vec()), ("design.json", PAIR_DESIGN.to_vec())],
+            "spec-malformed",
+            "`spec.json` is not a grammar 11 document",
+        ),
+        // grammar 10 names each scenario; grammar 11 does not
+        (
+            spec_edit(|spec| spec["requirements"][0]["scenarios"][0]["name"] = json!("downloads")),
+            "spec-malformed",
+            "unknown field `name`",
+        ),
+        // a trigger field the grammar lacks would be dropped on write
+        (
+            spec_edit(|spec| spec["requirements"][0]["trigger"]["http"]["query"] = json!("all")),
+            "spec-malformed",
+            "unknown field `query`",
+        ),
+        (
+            spec_edit(|spec| spec["requirements"][0]["trigger"]["message"] = json!("x")),
+            "spec-malformed",
+            "`spec.json` is not a grammar 11 document",
+        ),
+        (
+            spec_edit(|spec| {
+                let first = spec["requirements"][0].clone();
+                spec["requirements"].as_array_mut().expect("requirements").push(first);
+            }),
+            "spec-malformed",
+            "`REQ-002` is stated more than once",
+        ),
+        (
+            design_edit(|design| {
+                let first = design["decisions"][0].clone();
+                design["decisions"].as_array_mut().expect("decisions").push(first);
+            }),
+            "spec-malformed",
+            "`ADR-001` is decided more than once",
+        ),
+        (
+            spec_edit(|spec| spec["requirements"][1]["scenarios"] = json!([])),
+            "spec-malformed",
+            "`REQ-003` states no scenario",
+        ),
+        (
+            spec_edit(|spec| spec["requirements"][0]["statement"] = json!("  ")),
+            "spec-malformed",
+            "`REQ-002` has an empty `statement`",
+        ),
+        (
+            design_edit(|design| design["decisions"][0]["context"] = json!("")),
+            "spec-malformed",
+            "`ADR-001` has an empty `context`",
+        ),
+        (
+            design_edit(|design| {
+                design["decisions"][0]["requirements"] = json!(["REQ-001", "REQ-002"]);
+            }),
+            "spec-malformed",
+            "`ADR-001` applies to `REQ-001`, which the specification does not state",
+        ),
+        (
+            spec_edit(|spec| spec["requirements"][0]["trigger"]["http"]["method"] = json!("get")),
+            "spec-malformed",
+            "`REQ-002` has a trigger that `get /orders/export/json` reads as `GET \
+             /orders/export/json`",
+        ),
+        (
+            spec_edit(|spec| spec["requirements"][0]["trigger"]["http"]["method"] = json!("FETCH")),
+            "spec-malformed",
+            "`REQ-002` has a trigger that `FETCH /orders/export/json`",
+        ),
+        (
+            spec_edit(|spec| spec["requirements"][0]["trigger"] = json!({"message": "two words"})),
+            "spec-malformed",
+            "`REQ-002` has a trigger that `two words`",
+        ),
+        (
+            vec![("spec.json", PAIR_SPEC.to_vec()), ("design.json", other.to_vec())],
+            "spec-unsupported",
+            "12",
+        ),
+        (stamped(None), "spec-unsupported", "stamped emery grammar (none)"),
+        (stamped(Some(json!("11"))), "spec-unsupported", "stamped emery grammar \"11\""),
+        (
+            vec![
+                ("spec.json", PAIR_SPEC.to_vec()),
+                ("design.json", PAIR_DESIGN.to_vec()),
+                ("plan.json", PLAN.to_vec()),
+            ],
             "spec-ambiguous",
             "holds `plan.json` beside the grammar 11 pair",
         ),
     ];
     for (files, code, named) in cases {
-        let provider = holding(files);
+        let files: Vec<(&str, &[u8])> =
+            files.iter().map(|(name, body)| (*name, body.as_slice())).collect();
+        let provider = holding(&files);
         for argv in [
             vec!["emery", "show", "spec", "--config", PROJECT_CONFIG],
             vec!["emery", "specify", SOURCE, "--config", PROJECT_CONFIG],
@@ -319,10 +497,9 @@ async fn amendment_changes() {
     let resp = cli_ok(&provider, &["emery", "show", "amendment", "--config", PROJECT_CONFIG]).await;
     let shown = String::from_utf8_lossy(&resp.stdout);
     let expected = format!(
-        "---\nemery: 11\nproposal: {id}\ntarget: {TARGET}\nbase: {HEAD}\n---\n\n{ORDER_CHANGES}\n# Specification\n"
+        "---\nemery: 11\nproposal: {id}\ntarget: {TARGET}\nbase: {HEAD}\n---\n\n{ORDER_CHANGES}\n{PROPOSED_PAIR}"
     );
-    assert!(shown.starts_with(&expected), "expected:\n{expected}\nshown:\n{shown}");
-    assert!(shown.contains("\n# Design\n"), "{shown}");
+    assert_eq!(shown, expected);
     assert_eq!(envelope["body"], *shown, "the JSON body is the text output");
 }
 
