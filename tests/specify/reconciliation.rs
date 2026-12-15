@@ -291,6 +291,7 @@ async fn separate_decision_citations() {
     assert_eq!(spec, PAIR_SPEC);
     assert_eq!(parsed(&design)["decisions"][0]["decision"], "Return orderCount.");
     assert_eq!(parsed(&design)["decisions"][1]["decision"], "Encode events as UTF-8.");
+    assert_eq!(parsed(&design)["decisions"][1]["requirements"], json!([]));
     assert_eq!(citations(&provider, "ADR-001").await, ["docs:-"]);
     assert_eq!(citations(&provider, "ADR-002").await, ["wiki:-"]);
 }

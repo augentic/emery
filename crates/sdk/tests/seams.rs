@@ -101,17 +101,33 @@ fn files(survey: &Survey, index: usize) -> Vec<&str> {
     survey.seams[index].files.iter().map(String::as_str).collect()
 }
 
-// The one survey turn carries what the tree holds — the manifest, the
-// bootstrap, the registration, the registering decorator alone, the entry
-// modules' exports, the packages, and the import nothing answered — and
-// inlines the manifest and the bootstrap first.
+// A tree within the budget is one seam over every module. The one survey
+// turn carries what the tree holds and inlines the manifest and the
+// bootstrap first:
+//
+// - the manifest, the bootstrap, and the registration;
+// - the registering decorator alone;
+// - the entry modules' exports and the packages;
+// - the import nothing answered.
+//
+// The seam takes the surfaces' closures first, its data files and tests
+// among them. Its brief lists the surfaces with the ids and closures the
+// code derived, then what the modules spell. The `type` claims are the
+// exported classes of the modules the seams reach, each anchored and spelled
+// under the dialect's class syntax. A `contract` claim stands for each
+// surface whose registration spells a route, under the surface's own id and
+// at its lines; a decorated surface the recogniser derives no route for, and
+// the bootstrap's `start`, carry none. `join` puts them after the parsed
+// types and drops the model's.
 #[tokio::test]
-async fn facts_laid() {
+#[expect(clippy::too_many_lines, reason = "one survey run, read through each of its outputs")]
+async fn whole_tree() {
     let scenario = service(false, Some(BootstrapSpec::Load));
     let model = ScriptedModel::answering([BOTH]);
 
-    run(&model, &scenario).await.survey();
+    let survey = run(&model, &scenario).await.survey();
 
+    // the survey turn
     let user = &model.seen()[0].messages[0];
     for fact in [
         "The manifest names the package `svc`; `main` is `src/main.ts`.",
@@ -149,20 +165,8 @@ async fn facts_laid() {
         manifest < main && main < ctl && ctl < orders && orders < config,
         "manifest, bootstrap, locating, the rest"
     );
-    model.assert_exhausted();
-}
 
-// A tree within the budget is one seam over every module, the surfaces'
-// closures first, its data files and tests among them; the brief lists the
-// surfaces with the ids and closures the code derived, then what the modules
-// spell; the `type` claims are the reached modules' exports.
-#[tokio::test]
-async fn whole_tree() {
-    let scenario = service(false, Some(BootstrapSpec::Load));
-    let model = ScriptedModel::answering([BOTH]);
-
-    let survey = run(&model, &scenario).await.survey();
-
+    // the seam
     assert_eq!(survey.seams.len(), 1);
     let seam = &survey.seams[0];
     assert_eq!(seam.stems, ["start", "orders", "items"]);
@@ -241,18 +245,8 @@ async fn whole_tree() {
         seam.text
     );
     assert!(!seam.text.contains("The modules after the closure"), "not widened: {}", seam.text);
-    model.assert_exhausted();
-}
 
-// The `type` claims are the exported classes of the modules the seams reach,
-// each anchored and spelled under the dialect's class syntax.
-#[tokio::test]
-async fn types_anchored() {
-    let scenario = service(false, Some(BootstrapSpec::Load));
-    let model = ScriptedModel::answering([BOTH]);
-
-    let survey = run(&model, &scenario).await.survey();
-
+    // the type claims
     let types: Vec<(String, String, String)> = survey
         .types
         .iter()
@@ -281,20 +275,8 @@ async fn types_anchored() {
         "in the files' order, spelled under the dialect's class syntax"
     );
     assert_eq!(survey.types[0].synopsis.as_deref(), Some("exported class"));
-    model.assert_exhausted();
-}
 
-// A `contract` claim stands for each surface whose registration spells a
-// route, under the surface's own id and at its lines; a decorated surface
-// the recogniser derives no route for, and the bootstrap's `start`, carry
-// none. `join` puts them after the parsed types and drops the model's.
-#[tokio::test]
-async fn contracts_routed() {
-    let scenario = service(false, Some(BootstrapSpec::Load));
-    let model = ScriptedModel::answering([BOTH]);
-
-    let survey = run(&model, &scenario).await.survey();
-
+    // the contract claims, and the join
     let contracts: Vec<[Option<&str>; 4]> = survey
         .contracts
         .iter()
