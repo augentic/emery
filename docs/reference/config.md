@@ -144,14 +144,16 @@ See [Revision lifecycle](../explanation/revision-lifecycle.md#target-repository-
 
 ## The `[roadmap]` table
 
-The `[roadmap]` table names the GitHub destination [`emery roadmap`](cli/roadmap.md) publishes a target's work breakdown to. No other command reads it. Every key is required; none is inferred from a remote, a checkout path, or the target's name.
+The `[roadmap]` table names the GitHub destination [`emery roadmap`](cli/roadmap.md) publishes a target's work breakdown to. No other command reads it. Both keys are required; neither is inferred from a remote, a checkout path, or the target's name.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `organization` | `string` | The GitHub organization that owns the Projects v2 board. |
-| `project` | `integer` | The board's number within the organization, as its URL shows it. |
 | `repository` | `string` | The issue repository, `owner/name`. Its issues are public when it is, whatever the board's visibility. |
-| `lineage` | `string` | A kebab-case name for this breakdown. Keep it stable: Emery's saved breakdowns and publishing state are kept under the target and lineage. A lineage that has published never moves to another repository or board; name a new one instead. |
+| `project` | `integer` | The number of a Projects v2 board in the organization that owns `repository`, as the board's URL shows it. |
+
+The repository's owner is the board's organization: `repository = "acme/orders-roadmap"` and `project = 7` name the board at `https://github.com/orgs/acme/projects/7`. A board of another organization or of a user cannot be named.
+
+Each target has one roadmap. Once it has published, it keeps its repository and board: a `[roadmap]` naming another, or one GitHub now resolves to another node, is refused with `conflict`.
 
 `emery roadmap` reads the `[target]` and `[roadmap]` tables of `--config [<path>]`, or of the project-root `emery.toml`. A change file lacking either table inherits the project's.
 
@@ -159,10 +161,8 @@ The GitHub token is never configured here. The runtime reads it from the `GITHUB
 
 ```toml
 [roadmap]
-organization = "acme"
-project = 7
 repository = "acme/orders-roadmap"
-lineage = "orders"
+project = 7
 ```
 
 ---
@@ -183,7 +183,7 @@ Emery parses the entire configuration file strictly (`#[serde(deny_unknown_field
 | Two different versions of the same adapter package in one run, or one package pinned to two different `digest` values | `bad_request` | `1` |
 | `[target] name` is not kebab-case | `bad_request` | `1` |
 | No `[roadmap]` table in the file read or the project-root `emery.toml`, for `roadmap` | `bad_request` | `1` |
-| `[roadmap] lineage` is not kebab-case, `organization` is not a GitHub login, `project` is not a positive number, or `repository` is not `owner/name` | `bad_request` | `1` |
+| `[roadmap] project` is not a positive number, or `repository` is not `owner/name` | `bad_request` | `1` |
 | No `[target]` table in the file read or the project-root `emery.toml`, for `specify`, `show`, or `roadmap`; no target adapter for `build` | `build-target-required` | `1` |
 
 ---
@@ -235,10 +235,8 @@ repository = "."
 
 # Where `emery roadmap` publishes the target's work breakdown.
 [roadmap]
-organization = "acme"
-project = 7
 repository = "acme/orders-roadmap"
-lineage = "orders"
+project = 7
 ```
 
 ---

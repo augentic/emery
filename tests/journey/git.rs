@@ -17,7 +17,8 @@ pub struct Repo {
 }
 
 impl Repo {
-    pub fn new() -> Self {
+    // A seeded project whose `emery.toml` names the target `target`.
+    pub fn new(target: &str) -> Self {
         let project = scratch();
         let current = Path::new(env!("CARGO_MANIFEST_DIR")).join("design/order-export/current");
         for file in ["exports.mjs", "exports.test.mjs", "spec/spec.json", "spec/design.json"] {
@@ -26,8 +27,10 @@ impl Repo {
         project.write(".gitignore", "/.emery/\n/.scratch/\n");
         project.write(
             "emery.toml",
-            "[[source]]\nadapter = \"acme:intent@0.1.0\"\n\n\
-             [target]\nname = \"orders\"\nadapter = \"acme:builder@0.1.0\"\nrepository = \".\"\n",
+            format!(
+                "[[source]]\nadapter = \"acme:intent@0.1.0\"\n\n\
+                 [target]\nname = \"{target}\"\nadapter = \"acme:builder@0.1.0\"\nrepository = \".\"\n"
+            ),
         );
         let git = Git::new();
         let at = project.path();

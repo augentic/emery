@@ -25,8 +25,9 @@ pub struct Journey {
 }
 
 impl Journey {
-    pub async fn new() -> Self {
-        let repo = Repo::new();
+    // The journey over a project whose target is named `target`.
+    pub async fn new(target: &str) -> Self {
+        let repo = Repo::new(target);
         let backends = repo.git.backends().await;
         let store = scratch();
         for (reference, component) in [

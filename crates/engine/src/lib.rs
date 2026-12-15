@@ -8,7 +8,7 @@
 //! the tree the build leaves without changing it. [`roadmap`] pins a
 //! target's staged proposal for roadmap review, rechecks that pin, and
 //! drafts and saves a typed work breakdown of it, and publishes it to the
-//! GitHub destination its lineage names.
+//! GitHub destination the operator names.
 //!
 //! Command-line parsing and presentation are handled outside this crate.
 

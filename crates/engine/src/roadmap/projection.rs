@@ -1,7 +1,7 @@
-//! Keeps each lineage's publishing state: what Emery has written to GitHub for it, and what it is about to.
+//! Keeps each target roadmap's publishing state: what Emery has written to GitHub for it, and what it is about to.
 //!
-//! One state document per target and lineage, keyed
-//! `<PROJECTION_KEY>.<target>.<lineage>`, binds the lineage to one project
+//! One state document per target, keyed
+//! `<PROJECTION_KEY>.<target>.default`, binds the roadmap to one project
 //! and issue repository by node id and holds one [`Binding`] per work item
 //! Emery started to publish. A binding moves through its [`Phase`]s only
 //! forward, and each move is saved before the GitHub write it announces.
@@ -10,7 +10,7 @@
 //!
 //! Every save is conditional on the state as this run last read or wrote
 //! it, so a second writer is caught at its next save. That is no lease
-//! across a GitHub call: publishing stays one writer per lineage.
+//! across a GitHub call: publishing stays one writer per target.
 
 use std::collections::BTreeMap;
 
@@ -19,22 +19,23 @@ use omnia_sdk::{Error, conflict, keyvalue, server_error};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::LINEAGE;
 use super::breakdown::RecordStamp;
 use super::destination::ResolvedDestination;
 use crate::github::Issue;
 use crate::revision::ItemId;
 
-/// The state-store key every lineage's publishing state is kept under, as `roadmap-projection.<target>.<lineage>`.
+/// The state-store key every target roadmap's publishing state is kept under, as `roadmap-projection.<target>.default`.
 pub const PROJECTION_KEY: &str = "roadmap-projection";
 
-/// The phrase the refusal to publish a lineage anywhere but the destination it published to carries.
-pub const LINEAGE_MOVED: &str = "a lineage never moves to another destination";
+/// The phrase the refusal to publish a target's roadmap anywhere but the destination it published to carries.
+pub const DESTINATION_MOVED: &str = "a target's roadmap never moves to another destination";
 
-fn key(target: &str, lineage: &str) -> String {
-    format!("{PROJECTION_KEY}.{target}.{lineage}")
+fn key(target: &str) -> String {
+    format!("{PROJECTION_KEY}.{target}.{LINEAGE}")
 }
 
-// What Emery last applied for a lineage, read without a destination: the
+// What Emery last applied for a target's roadmap, read without a destination: the
 // project its markers name by node id, the revision last published, and
 // each item's binding.
 pub struct Applied {
@@ -44,14 +45,14 @@ pub struct Applied {
 }
 
 impl Applied {
-    // The publishing state of `target`'s `lineage`, if any is stored.
+    // The publishing state of `target`'s roadmap, if any is stored.
     //
     // # Errors
     //
     // A server error when storage fails, or the state is stored under
-    // another version, does not decode, or names another lineage.
-    pub async fn read(target: &str, lineage: &str) -> Result<Option<Self>, Error> {
-        let state = State::read(&key(target, lineage), target, lineage).await?;
+    // another version, does not decode, or names another roadmap.
+    pub async fn read(target: &str) -> Result<Option<Self>, Error> {
+        let state = State::read(target).await?;
         Ok(state.map(|(state, _)| Self {
             project: state.project,
             revision: state.revision,
@@ -126,7 +127,7 @@ impl Binding {
     }
 }
 
-// A lineage's publishing state as stored: the destination it is bound to
+// A target roadmap's publishing state as stored: the destination it is bound to
 // by node id, the breakdown revision whose writes it last saved, and each
 // item's binding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,18 +146,18 @@ impl State {
     // The shape of a stored publishing state.
     const VERSION: u32 = 3;
 
-    // The state stored under `key` for `target`'s `lineage`, if any, and
-    // the version it was read at.
+    // The state stored for `target`'s roadmap, if any, and the version it
+    // was read at.
     //
     // # Errors
     //
     // A server error when storage fails, or the state is stored under
-    // another version, does not decode, or names another lineage.
-    async fn read(key: &str, target: &str, lineage: &str) -> Result<Option<(Self, String)>, Error> {
+    // another version, does not decode, or names another roadmap.
+    async fn read(target: &str) -> Result<Option<(Self, String)>, Error> {
         let entry =
-            keyvalue::default().await?.get_json_entry::<Value>(key).await.map_err(|error| {
-                server_error!("reading the publishing state of `{target}`/`{lineage}`: {error}")
-            })?;
+            keyvalue::default().await?.get_json_entry::<Value>(&key(target)).await.map_err(
+                |error| server_error!("reading the publishing state of `{target}`: {error}"),
+            )?;
         let Some((value, stored_at)) = entry else {
             return Ok(None);
         };
@@ -164,18 +165,17 @@ impl State {
         // the version before the shape, so another version is named as such
         if value["version"] != Self::VERSION {
             return Err(server_error!(
-                "the publishing state of `{target}`/`{lineage}` is stored under version {}; this \
-                 reads {}",
+                "the publishing state of `{target}` is stored under version {}; this reads {}",
                 value["version"],
                 Self::VERSION
             ));
         }
         let state: Self = serde_json::from_value(value).map_err(|error| {
-            server_error!("decoding the publishing state of `{target}`/`{lineage}`: {error}")
+            server_error!("decoding the publishing state of `{target}`: {error}")
         })?;
-        if (state.target.as_str(), state.lineage.as_str()) != (target, lineage) {
+        if (state.target.as_str(), state.lineage.as_str()) != (target, LINEAGE) {
             return Err(server_error!(
-                "the publishing state of `{target}`/`{lineage}` names `{}`/`{}`",
+                "the publishing state of `{target}` names `{}`/`{}`",
                 state.target,
                 state.lineage
             ));
@@ -188,16 +188,15 @@ impl State {
     //
     // # Errors
     //
-    // A `conflict` carrying `LINEAGE_MOVED` otherwise.
+    // A `conflict` carrying `DESTINATION_MOVED` otherwise.
     fn require_destination(&self, project: &str, repository: &str) -> Result<(), Error> {
         if (self.project.as_str(), self.repository.as_str()) == (project, repository) {
             return Ok(());
         }
         Err(conflict!(
-            "target `{}`, lineage `{}`, publishes to project `{}` and repository `{}` by node \
-             id, not to project `{project}` and repository `{repository}`; {LINEAGE_MOVED}",
+            "target `{}` publishes to project `{}` and repository `{}` by node id, not to \
+             project `{project}` and repository `{repository}`; {DESTINATION_MOVED}",
             self.target,
-            self.lineage,
             self.project,
             self.repository
         ))
@@ -216,7 +215,7 @@ impl State {
     }
 }
 
-// A lineage's publishing state as this run last read or saved it, the
+// A target roadmap's publishing state as this run last read or saved it, the
 // revision each of its saves records, and the precondition its next save
 // holds to.
 pub struct Journal {
@@ -226,25 +225,25 @@ pub struct Journal {
     when: Precondition,
 }
 
-// Requires `target`'s `lineage`, where it published before, to have
+// Requires `target`'s roadmap, where it published before, to have
 // published to the project and issue repository with node ids `project`
-// and `repository`. A lineage that never published may go anywhere.
+// and `repository`. A roadmap that never published may go anywhere.
 //
 // # Errors
 //
-// - A `conflict` carrying `LINEAGE_MOVED` otherwise.
+// - A `conflict` carrying `DESTINATION_MOVED` otherwise.
 // - A server error when the state does not read.
 pub async fn require_destination(
-    target: &str, lineage: &str, project: &str, repository: &str,
+    target: &str, project: &str, repository: &str,
 ) -> Result<(), Error> {
-    match State::read(&key(target, lineage), target, lineage).await? {
+    match State::read(target).await? {
         Some((state, _)) => state.require_destination(project, repository),
         None => Ok(()),
     }
 }
 
 impl Journal {
-    // Opens the publishing state of `destination`'s lineage to publish
+    // Opens the publishing state of `destination`'s roadmap to publish
     // breakdown revision `revision`: the state stored, or a new one.
     //
     // # Errors
@@ -252,16 +251,16 @@ impl Journal {
     // - A `conflict` when the state binds another project or issue
     //   repository.
     // - A server error when storage fails, or the state is stored under
-    //   another version, does not decode, or names another lineage.
+    //   another version, does not decode, or names another roadmap.
     pub async fn open(destination: &ResolvedDestination, revision: &str) -> Result<Self, Error> {
-        let (target, lineage) = (destination.target(), destination.lineage());
+        let target = destination.target();
         let (project, repository) = (&destination.project().id, &destination.repository().id);
-        let key = key(target, lineage);
-        let Some((state, stored_at)) = State::read(&key, target, lineage).await? else {
+        let key = key(target);
+        let Some((state, stored_at)) = State::read(target).await? else {
             let state = State {
                 version: State::VERSION,
                 target: target.to_owned(),
-                lineage: lineage.to_owned(),
+                lineage: LINEAGE.to_owned(),
                 project: project.clone(),
                 repository: repository.clone(),
                 revision: revision.to_owned(),
@@ -284,7 +283,7 @@ impl Journal {
         })
     }
 
-    // What the lineage's stored state applied, once one is stored.
+    // What the roadmap's stored state applied, once one is stored.
     pub fn applied(&self) -> Option<Applied> {
         (!self.is_new()).then(|| Applied {
             project: self.state.project.clone(),
@@ -293,7 +292,7 @@ impl Journal {
         })
     }
 
-    // Whether no publishing state is stored for the lineage yet.
+    // Whether no publishing state is stored for the roadmap yet.
     pub const fn is_new(&self) -> bool {
         matches!(self.when, Precondition::Absent)
     }
@@ -348,7 +347,7 @@ impl Journal {
         let stored_at = written.map_err(|_conflict| {
             conflict!(
                 "the publishing state `{}` changed while this run published; another run is \
-                 publishing the same lineage, and only one may",
+                 publishing the same target's roadmap, and only one may",
                 self.key
             )
         })?;

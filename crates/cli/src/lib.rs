@@ -20,7 +20,7 @@ use clap::{Parser, Subcommand};
 use emery_engine::build::{BuildInput, BuildOutput, STAGED_LEAK, build};
 use emery_engine::is_retryable;
 use emery_engine::roadmap::{
-    LINEAGE_MOVED, NO_CREDENTIAL, NOTHING_TO_REFINE, Request, Reviewed, STALE_BREAKDOWN,
+    DESTINATION_MOVED, NO_CREDENTIAL, NOTHING_TO_REFINE, Request, Reviewed, STALE_BREAKDOWN,
     UNCONFIRMED_CARRY, review,
 };
 use emery_engine::show::{Artifact, PROPOSAL_BASE, ShowInput, ShowOutput, show};
@@ -283,13 +283,14 @@ const SHOW_DESC: &str = "Print an artifact of a target's current revision, or th
 const ROADMAP_DESC: &str = "Publish the work breakdown of the proposal staged for a target as GitHub issues on a project board.\n\n\
     The target is the `[target]` table of `--config [<path>]` (default: `emery.toml`), \
     selected as for `emery show amendment`; the destination is its `[roadmap]` table: the \
-    `organization` owning a Projects v2 board, the board's `project` number, the issue \
-    `repository` (`owner/name`), and the `lineage` naming this breakdown. A change file \
-    lacking either table inherits the project's. GitHub is reached with the token in \
+    issue `repository` (`owner/name`) and the `project` number of a Projects v2 board its \
+    owner's organization holds, as the board's URL shows it. Each target has one roadmap, \
+    which keeps that repository and board once it publishes. A change file lacking either \
+    table inherits the project's. GitHub is reached with the token in \
     `GITHUB_TOKEN`, which the runtime reads and no guest sees. The first call publishes: \
     Emery asks for no confirmation of the destination. Issues in a public repository are \
     public whatever the board's visibility.\n\n\
-    With no breakdown saved for the lineage, the call drafts one. With `--feedback`, it \
+    With no breakdown saved for the target, the call drafts one. With `--feedback`, it \
     refines the saved breakdown, keeping each surviving item's issue; a question in place \
     of a revision is printed and nothing is published. With neither, it publishes the \
     saved breakdown again without a model turn, resuming a stopped run; a breakdown drafted \
@@ -536,7 +537,7 @@ impl Invoked {
                 "look in the repository, closed issues included, for the item's issue and for its card on the board; publish the same revision again once that settles, and never delete Emery's state to retry"
             }
             "projection-missing" => {
-                "publish from the workspace that holds this lineage's publishing state, or restore that workspace's saved state here; Emery creates nothing over issues it already published"
+                "publish from the workspace that holds this target's publishing state, or restore that workspace's saved state here; Emery creates nothing over issues it already published"
             }
             "issue-conflict" => {
                 "Emery overwrites no edit made on GitHub: restore the issue's title, body and card as Emery last applied them, or refine the breakdown so the item is flagged, then publish again"
@@ -579,7 +580,7 @@ impl Invoked {
                 "export a GitHub token that can write the repository's issues and the board in `GITHUB_TOKEN`, then re-run"
             }
             "bad_request" if description.contains(config::NO_ROADMAP) => {
-                "add a `[roadmap]` table with `organization`, `project`, `repository` and `lineage` to `emery.toml`"
+                "add a `[roadmap]` table with the issue `repository` (`owner/name`) and the board's `project` number to `emery.toml`"
             }
             "bad_request" if description.contains(NOTHING_TO_REFINE) => {
                 "run `emery roadmap` without `--feedback` to draft and publish the first breakdown"
@@ -587,11 +588,11 @@ impl Invoked {
             "secret-detected" => {
                 "the credential came from the proposal into the breakdown; remove it from the sources, run `emery specify` again, then `emery roadmap --feedback <text>`"
             }
-            "conflict" if description.contains(LINEAGE_MOVED) => {
-                "restore `[roadmap]` to the repository and board this lineage published to, or name a new `lineage` for the new destination"
+            "conflict" if description.contains(DESTINATION_MOVED) => {
+                "restore `repository` and `project` in `[roadmap]` to the repository and board this target published to"
             }
             "conflict" => {
-                "another run changed this lineage's breakdown, publishing state, or confirmations; let it finish, then run `emery roadmap` again"
+                "another run changed this target's breakdown, publishing state, or confirmations; let it finish, then run `emery roadmap` again"
             }
             _ => return None,
         };

@@ -1,9 +1,9 @@
-//! Keeps saved breakdown revisions and each lineage's head in the engine's own storage.
+//! Keeps saved breakdown revisions and each target's roadmap head in the engine's own storage.
 //!
 //! A revision is immutable and content-addressed: the canonical JSON of a
 //! [`Breakdown`] stands in the [`CONTAINER`] container as `<id>.json`, its
-//! id a digest of those bytes. Each lineage of a target has one head, keyed
-//! `<HEAD_KEY>.<target>.<lineage>`, naming the revision that stands for it.
+//! id a digest of those bytes. Each target's roadmap has one head, keyed
+//! `<HEAD_KEY>.<target>.default`, naming the revision that stands for it.
 //!
 //! - [`Head::read`] reads the head a draft will replace, and [`Head::require`]
 //!   holds a refinement to the revision it was asked to refine.
@@ -22,18 +22,18 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::breakdown::{Breakdown, VERSION};
-use super::{Pinned, STALE_BREAKDOWN};
+use super::{LINEAGE, Pinned, STALE_BREAKDOWN};
 
-/// The state-store key every lineage's head is kept under, as `roadmap.<target>.<lineage>`.
+/// The state-store key every target's roadmap head is kept under, as `roadmap.<target>.default`.
 pub const HEAD_KEY: &str = "roadmap";
 
 /// The blob container holding every saved breakdown revision as `<id>.json`.
 pub const CONTAINER: &str = "roadmap";
 
-// Both names are kebab-case, so the key is a portable one and no two
-// scopes share it.
-fn head_key(target: &str, lineage: &str) -> String {
-    format!("{HEAD_KEY}.{target}.{lineage}")
+// The target's name is kebab-case, so the key is a portable one and no two
+// targets share it.
+fn head_key(target: &str) -> String {
+    format!("{HEAD_KEY}.{target}.{LINEAGE}")
 }
 
 fn object(revision: &str) -> String {
@@ -54,7 +54,7 @@ fn is_revision_id(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-// The value at a lineage's head key.
+// The value at a roadmap's head key.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct Pointer {
@@ -69,22 +69,16 @@ pub struct Stored {
 }
 
 impl Stored {
-    // The revision `id` saved for `target`'s roadmap `lineage`, read whole
-    // and held to its id. Refusals are as `roadmap::load` documents.
-    pub async fn load(target: &str, lineage: &str, id: &str) -> Result<Self, Error> {
-        for (what, name) in [("target", target), ("lineage", lineage)] {
-            if !emery_adapter::is_kebab(name) {
-                return Err(bad_request!("{what} `{name}` is not a kebab-case name"));
-            }
+    // The revision `id` saved for `target`'s roadmap, read whole and held
+    // to its id. Refusals are as `roadmap::load` documents.
+    pub async fn load(target: &str, id: &str) -> Result<Self, Error> {
+        if !emery_adapter::is_kebab(target) {
+            return Err(bad_request!("target `{target}` is not a kebab-case name"));
         }
         if !is_revision_id(id) {
             return Err(bad_request!("`{id}` is not a breakdown revision id"));
         }
-        let missing = || {
-            not_found!(
-                "no breakdown revision `{id}` is saved for target `{target}`, lineage `{lineage}`"
-            )
-        };
+        let missing = || not_found!("no breakdown revision `{id}` is saved for target `{target}`");
 
         if !blobstore::exists(CONTAINER).await? {
             return Err(missing());
@@ -110,7 +104,7 @@ impl Stored {
         }
         let breakdown: Breakdown =
             serde_json::from_value(value).context("decoding a breakdown revision")?;
-        if !breakdown.belongs_to(target, lineage) {
+        if !breakdown.belongs_to(target) {
             return Err(missing());
         }
         Ok(Self {
@@ -141,11 +135,10 @@ impl Stored {
     }
 }
 
-// The head of one lineage as a draft read it: the revision standing for
-// it, if any, and the precondition a write over it holds to.
+// The head of a target's roadmap as a draft read it: the revision
+// standing for it, if any, and the precondition a write over it holds to.
 pub struct Head {
     target: String,
-    lineage: String,
     standing: Option<Stored>,
     when: Precondition,
 }
@@ -155,32 +148,27 @@ impl Head {
     //
     // A server error when storage fails, or the head names a revision that
     // does not read back.
-    pub async fn read(target: &str, lineage: &str) -> Result<Self, Error> {
-        let entry = keyvalue::default()
-            .await?
-            .get_json_entry::<Pointer>(&head_key(target, lineage))
-            .await
-            .map_err(|error| {
-                server_error!("reading the breakdown head of `{target}`/`{lineage}`: {error}")
-            })?;
+    pub async fn read(target: &str) -> Result<Self, Error> {
+        let entry =
+            keyvalue::default().await?.get_json_entry::<Pointer>(&head_key(target)).await.map_err(
+                |error| server_error!("reading the breakdown head of `{target}`: {error}"),
+            )?;
         let (standing, when) = match entry {
             None => (None, Precondition::Absent),
             Some((pointer, revision)) => {
-                let stored =
-                    Stored::load(target, lineage, &pointer.revision).await.map_err(|error| {
-                        server_error!(
-                            "the breakdown head of `{target}`/`{lineage}` names revision `{}`, \
-                             which does not read: {}",
-                            pointer.revision,
-                            error.description()
-                        )
-                    })?;
+                let stored = Stored::load(target, &pointer.revision).await.map_err(|error| {
+                    server_error!(
+                        "the breakdown head of `{target}` names revision `{}`, which does not \
+                         read: {}",
+                        pointer.revision,
+                        error.description()
+                    )
+                })?;
                 (Some(stored), Precondition::Matches(revision))
             }
         };
         Ok(Self {
             target: target.to_owned(),
-            lineage: lineage.to_owned(),
             standing,
             when,
         })
@@ -196,20 +184,21 @@ impl Head {
     // # Errors
     //
     // - A bad request when `expected` is not a revision id.
-    // - Not found when the lineage has no head.
+    // - Not found when the target's roadmap has no head.
     // - A `conflict` when the head names another revision.
     pub fn require(&self, expected: &str) -> Result<&Stored, Error> {
         if !is_revision_id(expected) {
             return Err(bad_request!("`{expected}` is not a breakdown revision id"));
         }
-        let (target, lineage) = (&self.target, &self.lineage);
-        let standing = self.standing.as_ref().ok_or_else(|| {
-            not_found!("no breakdown is saved for target `{target}`, lineage `{lineage}`")
-        })?;
+        let target = &self.target;
+        let standing = self
+            .standing
+            .as_ref()
+            .ok_or_else(|| not_found!("no breakdown is saved for target `{target}`"))?;
         if standing.id != expected {
             return Err(conflict!(
-                "the breakdown head of target `{target}`, lineage `{lineage}`, is revision `{}`, \
-                 not revision `{expected}`; refine the revision that stands",
+                "the breakdown head of target `{target}` is revision `{}`, not revision \
+                 `{expected}`; refine the revision that stands",
                 standing.id
             ));
         }
@@ -242,11 +231,11 @@ impl Head {
             container.write(&name, &bytes).await.context("writing a breakdown revision")?;
         }
 
-        let (target, lineage) = (&self.target, &self.lineage);
+        let target = &self.target;
         let written = keyvalue::default()
             .await?
             .set_json_if(
-                &head_key(target, lineage),
+                &head_key(target),
                 &Pointer {
                     revision: revision.clone(),
                 },
@@ -256,7 +245,7 @@ impl Head {
             .await
             .context("moving the breakdown head")?;
         let Err(conflict) = written else {
-            tracing::info!(target, lineage, revision, "breakdown saved");
+            tracing::info!(target, revision, "breakdown saved");
             return Ok(Stored {
                 id: revision,
                 breakdown,
@@ -274,8 +263,8 @@ impl Head {
         let by =
             newer.map_or_else(|| "another draft".to_owned(), |newer| format!("revision `{newer}`"));
         Err(conflict!(
-            "the breakdown head of target `{target}`, lineage `{lineage}`, moved while this draft \
-             was made: {by} stands in its place, and this draft saved nothing"
+            "the breakdown head of target `{target}` moved while this draft was made: {by} stands \
+             in its place, and this draft saved nothing"
         ))
     }
 }

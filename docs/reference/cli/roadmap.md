@@ -43,7 +43,7 @@ emery roadmap --config changes.toml                  # name the target and desti
 Every call is the same one operation, in order:
 
 1. Pin the proposal staged for the target.
-2. Resolve the destination, held to the one the lineage published to.
+2. Resolve the destination, held to the one the target's roadmap published to.
 3. Draft, refine, or resume the breakdown.
 4. Confirm each `--carry`.
 5. Trace the issues the breakdown affects, then publish it.
@@ -52,13 +52,13 @@ Nothing here builds, approves a specification, or moves a branch. GitHub is a de
 
 ### The destination
 
-Every call resolves the repository and the board `[roadmap]` names from GitHub, with the visibility of each. The first call publishes: Emery asks for no confirmation of the destination. Before each write it resolves them again, and a repository or board that now resolves to another node stops the call with `conflict`, with nothing sent.
+`[roadmap]` names the issue `repository` and the `project` number of a board in the organization that owns it, as the board's URL shows it. Every call resolves both from GitHub, with the visibility of each. The first call publishes: Emery asks for no confirmation of the destination. Before each write it resolves them again, and a repository or board that now resolves to another node stops the call with `conflict`, with nothing sent.
 
-A lineage that has published keeps its repository and board. Pointing `[roadmap]` at another one, or at one GitHub now resolves to another node, is refused with `conflict` before anything is drafted or written. Restore the table, or name a new `lineage` for the new destination.
+Each target has one roadmap, and once it has published it keeps its repository and board. Pointing `[roadmap]` at another one, or at one GitHub now resolves to another node, is refused with `conflict` before anything is drafted or written. Restore `repository` and `project` to the destination it published to.
 
 ### Drafting, refining, and resuming
 
-| Saved breakdown for the lineage | `--feedback` | What the call does |
+| Saved breakdown for the target | `--feedback` | What the call does |
 | --- | --- | --- |
 | None | Absent | Asks the model to group the proposal's changes into work items, saves that breakdown, and publishes it. |
 | None | Given | Refused (`bad_request`): there is nothing to refine yet. |
@@ -140,8 +140,8 @@ See [CLI output shapes](../cli-output-shapes.md#emery-roadmap).
 | `proposal-stale` | `1` | The saved breakdown was drafted for an earlier proposal, or the proposal changed while the call ran. | Re-run with `--feedback` to carry the breakdown over. |
 | `issue-conflict` | `5` | An issue to update was edited on GitHub, or an issue waits for a carry across a replacement candidate. Nothing was written. | Restore the issue as Emery last applied it, refine so the item is flagged, or pass `--carry <confirmation>`. |
 | `publish-uncertain` | `5` | A create may have landed and no single issue carries its marker, or its card is archived. | Look in the repository, closed issues included, then run the command again. Never delete Emery's state to retry. |
-| `conflict` | `5` | The lineage published to another repository or board than `[roadmap]` names; the repository or board resolved to another node during the call, with nothing sent; or another run changed the lineage's breakdown, publishing state, or confirmations meanwhile. | Restore `[roadmap]` or name a new `lineage`; otherwise run the command again once the other run finishes. |
-| `projection-missing` | `5` | This workspace holds no publishing state for the lineage, yet issues carry its markers. | Publish from the workspace that holds the state, or restore it here. |
+| `conflict` | `5` | The target's roadmap published to another repository or board than `[roadmap]` names; the repository or board resolved to another node during the call, with nothing sent; or another run changed the target's breakdown, publishing state, or confirmations meanwhile. | Restore `repository` and `project` in `[roadmap]`; otherwise run the command again once the other run finishes. |
+| `projection-missing` | `5` | This workspace holds no publishing state for the target, yet issues carry its markers. | Publish from the workspace that holds the state, or restore it here. |
 | `secret-detected` | `1` | An issue's title or body carries a credential. Nothing is sent. | Remove the credential from the sources, re-run `emery specify`, then this command. |
 | `bad_gateway` | `4` | GitHub or the model failed upstream. A stopped publication names how far each item got. | Run the command again; it resumes. |
 

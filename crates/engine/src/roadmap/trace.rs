@@ -11,12 +11,11 @@
 //! reference needs the operator's confirmation, unless the base now holds
 //! the record exactly as it was published. Each confirmation is a digest
 //! bound to the new proposal, kept under
-//! `<CARRY_KEY>.<target>.<lineage>`.
+//! `<CARRY_KEY>.<target>.default`.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
 
-use emery_adapter::is_kebab;
 use omnia_sdk::keyvalue::Precondition;
 use omnia_sdk::{Error, bad_request, conflict, keyvalue, server_error};
 use serde::{Deserialize, Serialize};
@@ -25,12 +24,12 @@ use super::breakdown::{Effect, Item, Ledger, RecordStamp};
 use super::projection::{Applied, Binding};
 use super::publish::{CONFLICT, described, digest, render};
 use super::saved::{Head, Stored};
-use super::{Pin, Pinned, UNCONFIRMED_CARRY, pin};
+use super::{LINEAGE, Pin, Pinned, UNCONFIRMED_CARRY, pin};
 use crate::github::Issue;
 use crate::revision::ItemId;
 use crate::vcs::TargetRef;
 
-/// The state-store key every lineage's replacement confirmations are kept under, as `roadmap-carry.<target>.<lineage>`.
+/// The state-store key every target roadmap's replacement confirmations are kept under, as `roadmap-carry.<target>.default`.
 pub const CARRY_KEY: &str = "roadmap-carry";
 
 /// The published issues a breakdown revision affects, and the items it would add.
@@ -229,7 +228,7 @@ pub struct Holder {
     issue: Option<Issue>,
 }
 
-// A saved revision, the proposal it was drafted for, and what its lineage
+// A saved revision, the proposal it was drafted for, and what its roadmap
 // last published: everything a trace compares, read once.
 pub struct Tracer {
     pin: Pin,
@@ -243,22 +242,19 @@ pub struct Tracer {
 }
 
 impl Tracer {
-    // Reads what a trace of `target`'s roadmap `lineage` at `revision`
-    // compares. Refusals are as `roadmap::trace` documents.
-    pub async fn open(target: TargetRef, lineage: &str, revision: &str) -> Result<Self, Error> {
-        if !is_kebab(lineage) {
-            return Err(bad_request!("lineage `{lineage}` is not a kebab-case name"));
-        }
+    // Reads what a trace of `target`'s roadmap at `revision` compares.
+    // Refusals are as `roadmap::trace` documents.
+    pub async fn open(target: TargetRef, revision: &str) -> Result<Self, Error> {
         let pinned = pin(target).await?;
         let name = pinned.pin.target.name.clone();
-        let stored = Head::read(&name, lineage).await?.require(revision)?.clone();
+        let stored = Head::read(&name).await?.require(revision)?.clone();
         stored.drafted_for(&pinned)?;
-        let applied = Applied::read(&name, lineage).await?;
+        let applied = Applied::read(&name).await?;
         Self::new(pinned, stored, applied).await
     }
 
     // Compares `revision`, drafted for `pinned`, with `applied`, what its
-    // lineage last published.
+    // roadmap last published.
     //
     // # Errors
     //
@@ -269,8 +265,7 @@ impl Tracer {
     ) -> Result<Self, Error> {
         let ledger = Ledger::of(&pinned);
         let (records, base) = (ledger.records()?, ledger.base_fingerprints()?);
-        let confirmations =
-            Confirmations::read(&pinned.pin.target.name, revision.breakdown.lineage()).await?;
+        let confirmations = Confirmations::read(&pinned.pin.target.name).await?;
         Ok(Self {
             pin: pinned.into_pin(),
             revision,
@@ -337,10 +332,6 @@ impl Tracer {
 
     fn target(&self) -> &str {
         &self.pin.target().name
-    }
-
-    fn lineage(&self) -> &str {
-        self.revision.breakdown.lineage()
     }
 
     fn bindings(&self) -> &[Binding] {
@@ -420,7 +411,7 @@ impl Tracer {
             None => Action::ReportOnly,
             Some(_) if findings.iter().any(Finding::is_unconfirmed) => Action::Confirm,
             Some(item) => {
-                let body = render(item, &applied.project, self.target(), self.lineage());
+                let body = render(item, &applied.project, self.target());
                 if binding.content.reads(item.title(), &body) {
                     Action::Unchanged
                 } else {
@@ -467,7 +458,7 @@ impl Tracer {
                 "replacement",
                 &[
                     self.target(),
-                    self.lineage(),
+                    LINEAGE,
                     &binding.item.to_string(),
                     issue,
                     &binding.content.proposal,
@@ -568,7 +559,7 @@ impl Finding {
     }
 }
 
-// The value at a lineage's carry key: each confirmation, by digest, with
+// The value at a roadmap's carry key: each confirmation, by digest, with
 // the proposal it was given for.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -581,7 +572,7 @@ impl Document {
     const VERSION: u32 = 1;
 }
 
-// A lineage's replacement confirmations as read, by digest with the
+// A roadmap's replacement confirmations as read, by digest with the
 // proposal each was given for, and the precondition a write over them
 // holds to.
 struct Confirmations {
@@ -595,8 +586,8 @@ impl Confirmations {
     //
     // A server error when storage fails, or the confirmations are stored
     // under another version or do not decode.
-    async fn read(target: &str, lineage: &str) -> Result<Self, Error> {
-        let key = format!("{CARRY_KEY}.{target}.{lineage}");
+    async fn read(target: &str) -> Result<Self, Error> {
+        let key = format!("{CARRY_KEY}.{target}.{LINEAGE}");
         let entry = keyvalue::default()
             .await?
             .get_json_entry::<serde_json::Value>(&key)
