@@ -1,6 +1,6 @@
 # `emery:adapter` WIT Contract
 
-This directory contains [`emery.wit`](emery.wit), the WebAssembly Interface Types (WIT) contract between the Emery engine and all source and target adapters, published as the `emery:adapter` package.
+This directory contains [`emery.wit`](emery.wit), the WebAssembly Interface Types (WIT) contract between the Emery engine and all source and target adapters, published as the `emery:adapter` package. [`spec/spec.wit`](spec/spec.wit) holds the `emery:spec` package, the shared grammar 12 record types described [below](#shared-specification-records-emeryspec).
 
 ## Contract structure
 
@@ -28,11 +28,21 @@ Each world (`source-adapter` and `target-adapter`) both imports and exports its 
 
 Because the export types alias the import types, one Rust type represents each WIT record on both sides of the boundary. [augentic/emery-adapters](https://github.com/augentic/emery-adapters) consumes a vendored copy of `emery.wit`.
 
+## Shared specification records (`emery:spec`)
+
+`spec/spec.wit` defines the grammar 12 record types independently of adapter operations. The package is data only: one `types` interface with no function and no world. A consumer imports `emery:spec/types@0.1.0` into its own world and binds no adapter or store operation.
+
+It declares `requirement` (with its `scenario`s), `decision`, `contract` (with its `content` and `file-reference`), and `specification`, which carries all three as ordered lists. The [adapter reference](../docs/reference/adapters.md#shared-specification-records-emeryspec) lists each record's fields.
+
+No adapter world imports the package yet: the source and target worlds keep the grammar 11 records above.
+
+Rust bindings of a data-only interface need `generate_unused_types: true`, since no function of the consumer's world uses the records.
+
 ---
 
 ## Publishing
 
-Publishing is manual. Registry versions are immutable: always bump the `package emery:adapter@<ver>;` declaration in `emery.wit` first, and never overwrite an existing version.
+Publishing is manual. `emery:spec` is not published until a released interface imports it. Registry versions are immutable: always bump the `package emery:adapter@<ver>;` declaration in `emery.wit` first, and never overwrite an existing version.
 
 1. Install [`wkg`](https://github.com/bytecodealliance/wasm-pkg-tools) and configure the `emery` namespace in `~/.config/wasm-pkg/config.toml` with a GitHub token that has `packages: write` permission:
 

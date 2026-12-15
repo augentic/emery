@@ -11,6 +11,7 @@ This page is the reference for how Emery names, stores, resolves, and verifies W
 - [Source adapters vs. target adapters](#source-adapters-vs-target-adapters)
   - [Source adapter contract (`emery:adapter/source`)](#source-adapter-contract-emeryadaptersource)
   - [Target adapter contract (`emery:adapter/target`)](#target-adapter-contract-emeryadaptertarget)
+- [Shared specification records (`emery:spec`)](#shared-specification-records-emeryspec)
 - [W^X separation between store and project](#wx-separation-between-store-and-project)
 - [Refusals at a glance](#refusals-at-a-glance)
 - [See also](#see-also)
@@ -108,6 +109,25 @@ Used by [`emery build`](cli/build.md):
 | `run(..., Task::Init)` | Runs once before a new target's first build, in the working copy the build then runs in, cut at the first commit `emery specify` made with an empty pair. Deterministically scaffolds missing project layout files with `create_new` (no model turn) and returns `Outcome::Initialised`. |
 | `run(..., Task::Build { assignment, failures })` | Runs in a tree the build claims under `.emery/vcs/worktrees/`: a working copy cut at the proposal's base, which `Assignment::base` names for every target, a new one included. `failures` is empty on a first build. After a verdict that does not pass, the engine builds once more in a fresh tree at the base holding every path the failed build changed, and `failures` holds that verdict's failed and skipped checks and each record no check judged (`Failure`). The `Assignment` carries each requirement and decision the proposal adds, changes, or retires — the old record beside each change and retirement — the records a first build keeps, and the proposed pair whole. Implements the assignment, never under `spec/`, and returns `Outcome::Built(Report)` (`covered` record IDs and `written` file paths). |
 | `run(..., Task::Verify(Assignment))` | Runs over a clean working copy of the candidate commit the engine made of the build and the proposed pair, which it may not change. Runs the checks the assignment needs and returns `Outcome::Verified(Verdict)`: one `check` per check, naming the record and scenario it judges and how it ended (`passed`, `failed`, or `skipped`). The engine decides whether it passes. |
+
+---
+
+## Shared specification records (`emery:spec`)
+
+The `emery:spec` WIT package (`wit/spec/spec.wit`) defines the shared grammar 12 record types independently of adapter operations. It is data only: one `types` interface with no function and no world, which a consumer imports into its own world. No adapter world imports it yet, so source and target adapters still exchange the grammar 11 records above.
+
+| Type | Fields |
+| --- | --- |
+| `requirement-id`, `scenario-id`, `decision-id`, `contract-id` | Strings: `REQ-001`, `SCN-001`, `ADR-001`, and `CON-001`. A `scenario-id` is unique within its requirement alone. |
+| `scenario` | `id` (a `scenario-id`), `name`, `given` (zero or more conditions), `when` (one action), `then` (one or more outcomes). |
+| `requirement` | `id` (a `requirement-id`), `subject`, `statement`, `scenarios` (one or more). |
+| `decision` | `id` (a `decision-id`), `title`, `context`, `decision` (the choice), `consequences` (zero or more). |
+| `contract` | `id` (a `contract-id`), `name`, `description`, `requirements` (the `requirement-id`s it applies to; empty means system-wide), `content`. |
+| `content` | Exactly one of `inline` (verbatim UTF-8 text) or `file` (a `file-reference`). |
+| `file-reference` | `path` (under `spec/contracts/`), `bytes` (the length), `sha256` (64 lowercase hex digits). |
+| `specification` | `requirements`, `decisions`, and `contracts`, each an ordered list that may be empty. One type carries a whole specification and the records a change affects. In such a subset, a contract may name a requirement the subset does not carry. |
+
+A requirement carries no trigger and names no contract. A decision names no requirement. Rules WIT cannot express, such as the identifier formats and the lists that need at least one entry, are the consumer's to check.
 
 ---
 
