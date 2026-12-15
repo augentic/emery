@@ -8,6 +8,8 @@ An engineer wants to retire CSV export. A client wants to keep JSON export and s
 
 **Rename `emery specify` to `emery change`, and `/specify` to `/change`.** This is a breaking rename, not an alias. The operator initiates or refines a change; analysis is one way to inform it. `emery build` remains the step that implements it.
 
+**Retire `emery roadmap` when single-proposal staging goes away.** It publishes tasks *from* a staged proposal. Work items now belong to the request *before* Emery resolves a proposal. Remove the publisher without an alias or a publication mode on `emery change`. Leave existing issues and boards untouched. Never use `[roadmap]` to select a change store.
+
 1. **Author.** Reconcile the request with the behaviour the system already promises. Save the affected records before and after the change.
 2. **Resolve.** Apply those records to the current system specification in Git. Review the complete proposal.
 3. **Deliver.** Build and verify the approved proposal. Publish the verified commit, then complete the change.
@@ -154,7 +156,7 @@ emery build --change 142 --proposal "$reviewed_id"
 3. **Deliver.** The [target adapter](0006-system-specification.md#what-the-target-adapter-decides) implements the approved behaviour within the operator's architectural and contractual constraints. It decides the remaining details, deterministically where possible. Commit the pinned specification with the code and tests and verify a clean copy. Only a pass can advance the [local result branch](../docs/glossary.md#result-branch), and only if it still stands where expected. A failed build leaves the change open.
 4. **Complete.** Emery keeps a digest of the typed change it built, including work item membership and contents. After publication it links the verified commit and closes the change only if the digest still matches. A newer request stays open. If the tracker is unavailable or only some children close, report that Git advanced and retry the outstanding updates without rebuilding.
 
-This extends the pin proposed in [#522](https://github.com/augentic/emery/issues/522). Git publication and issue closure are separate operations. Closing an issue never makes a specification current.
+Ship named changes and mandatory approval together. There is no interim optional pin for staged builds. If the proposal ID differs, show both IDs and direct the operator to `emery show change <id>` for fresh review, not to recreate the request. Git publication and issue closure are separate operations. Closing an issue never makes a specification current.
 
 ### If publication is interrupted
 
@@ -197,7 +199,7 @@ store = "github"
 repository = "augentic/orders"
 ```
 
-Omit `[change]` or set `store = "local"` for local storage. If the selected backend is unavailable, fail explicitly. Never fall back to a different store. For a remote write, confirm the resolved destination and visibility as in [`emery roadmap`](../docs/reference/cli/roadmap.md#confirming-the-destination). Confirming where to write does not approve what to build.
+Omit `[change]` or set `store = "local"` for local storage. If the selected backend is unavailable, fail explicitly. Never fall back to a different store. Before writing remotely, ask the operator to confirm the resolved repository and its visibility. Confirm again if either changes. Confirming where to write does not approve what to build.
 
 ### How the backends keep a change
 
@@ -207,7 +209,7 @@ Omit `[change]` or set `store = "local"` for local storage. If the selected back
 
 For change 142, the GitHub parent can hold both record sets and a manifest covering their digests, any file attachments, the expected children and each child's digest. Each child holds one work item with its record references. Journal writes, update children first and write the manifest last. Check the manifest against the assembled change. Refuse missing or unexpected children, mismatched digests or a change in membership or contents during the read. Check for competing edits before writing and verify the result afterwards. These checks do not make GitHub writes atomic.
 
-Reuse `emery roadmap`'s work breakdown: group related records, check the references and show which operations no item covers. Today `roadmap` publishes tracking issues *from* a proposal. Here the work items form part of the *input* to a proposal. Do not reinterpret existing boards as change stores.
+Keep the useful checks from the work breakdown: group related records, validate references and show which operations no item covers. If a create reply is lost, establish whether the issue exists before retrying. If the outcome is uncertain, stop rather than risk a duplicate.
 
 ## WIT data model for review
 
@@ -363,3 +365,21 @@ Start with [grammar 12 and the adapter boundary](0006-system-specification.md#mo
 - **Store failures.** What detail must `incomplete` carry to distinguish an inconsistent read from a resumable write? How should a backend report a change too large for its native records?
 - **Should a work item become a build assignment?** Start with one assignment for the whole change. Smaller model turns may help, but shared records, dependencies and retries need a rule first. Any intermediate work stays private until the complete change passes verification.
 - **Can GitHub refuse a write over a competing edit?** Emery's issue update carries no precondition today, and whether GitHub's API offers one is `[unknown]`. Without one, an edit made between Emery's check and its write can be lost, so decide how a lost edit is found afterwards.
+
+## Issues to review
+
+When a rule or example changes, check the corresponding work under [local changes](https://github.com/augentic/emery/issues/562), [build and verification](https://github.com/augentic/emery/issues/563) and [GitHub Issues](https://github.com/augentic/emery/issues/564).
+
+| Design change | Issues to check |
+| --- | --- |
+| Change grammar, attachments and work items | [Typed change](https://github.com/augentic/emery/issues/574), [shared records](https://github.com/augentic/emery/issues/567), [issue families](https://github.com/augentic/emery/issues/590) |
+| Store selection and the life of a change | [Local store](https://github.com/augentic/emery/issues/575), [commands and skills](https://github.com/augentic/emery/issues/580), [GitHub store](https://github.com/augentic/emery/issues/589) |
+| Retiring staging and roadmap publication | [CLI removal](https://github.com/augentic/emery/issues/580), [review](https://github.com/augentic/emery/issues/579), [mandatory approval](https://github.com/augentic/emery/issues/581), [retry after publication](https://github.com/augentic/emery/issues/585), [store equivalence](https://github.com/augentic/emery/issues/592) |
+| Authoring and refinement | [Behaviour and work items](https://github.com/augentic/emery/issues/576), [decisions and contracts](https://github.com/augentic/emery/issues/577) |
+| Resolving against Git and reviewing intervening changes | [Resolution](https://github.com/augentic/emery/issues/578), [review](https://github.com/augentic/emery/issues/579), [approval](https://github.com/augentic/emery/issues/581) |
+| Building and verifying | [Reviewed files](https://github.com/augentic/emery/issues/582), [conformance](https://github.com/augentic/emery/issues/583), [conversion](https://github.com/augentic/emery/issues/586) |
+| Publication and recovery | [Receipt](https://github.com/augentic/emery/issues/584), [retry](https://github.com/augentic/emery/issues/585), [GitHub completion](https://github.com/augentic/emery/issues/591) |
+| Competing edits, provider limits and interrupted writes | [GitHub guarantees](https://github.com/augentic/emery/issues/588), [single issue](https://github.com/augentic/emery/issues/589), [parent and children](https://github.com/augentic/emery/issues/590) |
+| Order exports and tariff examples | [Local journeys](https://github.com/augentic/emery/issues/587), [equivalence across stores](https://github.com/augentic/emery/issues/592) |
+
+For changes to the records themselves, see [the system specification issues](0006-system-specification.md#issues-to-review).

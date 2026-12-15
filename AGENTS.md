@@ -25,6 +25,8 @@ Use [`/define`](.agents/skills/define/SKILL.md) and the [Emery glossary](https:/
 - Plan breaking, cross-repository, security and multi-area changes with the maintainer, whether labelled or not. No label is required to request a local plan.
 - Follow the [Augentic security policy](https://github.com/augentic/.github/blob/main/SECURITY.md). Report suspected vulnerabilities privately; do not put advisory details in an issue.
 - If evidence changes the agreed fix or an acceptance criterion, stop and ask the maintainer. If the decision must wait, record the blocker on the issue (in the private advisory for an embargoed finding). For incidental drift that changes neither, note it in the handoff and continue.
+- When changing RFC 0005 or 0006, including its diagrams or examples, follow the RFC's **Issues to review** links. Check the affected Goals and sub-issues against the diff in the same task. Use `/define` to reconcile scope, acceptance tests, open decisions and dependencies. Report which issues changed, why none needed an update, or what still needs approval. Keep the links in the RFC, not in the sub-issues: each issue must stand on its own after the RFC is removed.
+- **Planned CLI transition, not current behaviour.** Retire `emery roadmap` with single-proposal staging (#580). Do not extend the publisher or treat its issues or `[roadmap]` settings as change inputs. Ship named changes with mandatory proposal approval (#581), not an optional pin for staged builds. Until then, keep the current CLI and its tests accurate.
 
 ## Vocabulary
 
