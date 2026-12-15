@@ -1,6 +1,6 @@
 # `emery roadmap`
 
-This page is the CLI reference for `emery roadmap`, which publishes the work breakdown of the proposal staged for a target as GitHub issues on a Projects v2 board, drafting or refining the breakdown on the way. It is for operators reviewing a proposal's work on GitHub and for scripts driving that review.
+This page is the CLI reference for `emery roadmap`, which publishes the work breakdown of the proposal staged for a target as GitHub issues on a Projects v2 board, drafting, reconciling, refining, or resuming the breakdown on the way. It is for operators reviewing a proposal's work on GitHub and for scripts driving that review.
 
 > [!WARNING]
 > **Run one writer per target.** `emery roadmap` and `emery specify` for the same target must not overlap, from this workspace, another process, or another workspace. Emery rechecks the staged proposal before each item and stops on a change it sees, but it does not make concurrent use safe.

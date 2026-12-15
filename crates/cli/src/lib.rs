@@ -320,7 +320,7 @@ enum Verb {
 
 #[derive(Debug, clap::Args)]
 #[command(
-    about = "Publish the breakdown of the proposal staged for a target as GitHub issues, drafting or refining it",
+    about = "Publish the breakdown of the proposal staged for a target as GitHub issues, drafting, reconciling, refining, or resuming it",
     long_about = ROADMAP_DESC
 )]
 struct RoadmapArgs {

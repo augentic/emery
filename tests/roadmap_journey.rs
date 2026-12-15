@@ -46,7 +46,7 @@ const COMBINE: &str =
 const RENAME: &str = "Say replace the CSV export.";
 const REWORD: &str = "Say the JSON export alone serves orders.";
 const EDITED_TITLE: &str = "Retitled on GitHub by the roadmap journey";
-// Two statements two proposals give the new requirement `REQ-004`, which never becomes current.
+// The two statements two proposals give the new requirement `REQ-004`, which never becomes current.
 const AUDITED: &str = "Each order export an operator downloads is recorded in the audit log.";
 const NOTIFIED: &str = "Each order export an operator downloads notifies that operator.";
 
