@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::LINEAGE;
-use super::breakdown::RecordStamp;
+use super::breakdown::{Effect, RecordStamp, Stamps};
 use super::destination::ResolvedDestination;
 use crate::github::Issue;
 use crate::revision::ItemId;
@@ -58,6 +58,16 @@ impl Applied {
             revision: state.revision,
             items: state.items,
         }))
+    }
+
+    // Each item's binding in the publishing state of `target`'s roadmap,
+    // none before it published.
+    //
+    // # Errors
+    //
+    // As `read`.
+    pub async fn bindings(target: &str) -> Result<Vec<Binding>, Error> {
+        Ok(Self::read(target).await?.map_or_else(Vec::new, |applied| applied.items))
     }
 }
 
@@ -124,6 +134,34 @@ impl Binding {
     pub fn apply(&mut self, content: Content) {
         self.content = content;
         self.update = None;
+    }
+
+    // The records, in id order, whose id now names other work than this
+    // binding's issue was published with. Each was published as an addition
+    // under another proposal than `now`'s, which gives it other content or
+    // withdraws it, while `now`'s base does not hold it as published. A
+    // staged or built candidate is no evidence that the work continues, so
+    // such an issue is left as it is and the new work is published apart.
+    pub fn replaced<'a>(&'a self, now: &'a Stamps) -> impl Iterator<Item = &'a str> {
+        let provisional = self.content.proposal != now.proposal();
+        self.content
+            .records
+            .iter()
+            .filter(move |(id, published)| {
+                provisional
+                    && published.effect == Effect::Add
+                    && now
+                        .record(id)
+                        .is_some_and(|stamp| stamp.fingerprint != published.fingerprint)
+                    && !now.base_holds(id, &published.fingerprint)
+            })
+            .map(|(id, _)| id.as_str())
+    }
+
+    // Whether a record id this binding's issue was published with now names
+    // other work; see `replaced`.
+    pub fn is_separated(&self, now: &Stamps) -> bool {
+        self.replaced(now).next().is_some()
     }
 }
 

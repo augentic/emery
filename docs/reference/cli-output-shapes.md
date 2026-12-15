@@ -69,7 +69,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `adapter-reference` | `1` | `specify`, `build` | Adapter string is not an exact `namespace:name@version` package reference, or a `specify` source given by name matches no configured `[[source]]`. |
 | `unsupported-version` | `1` | `specify`, `build` | Adapter component requires a newer `emery-version` than this binary supports. |
 | `proposal-unresolved` | `1` | `specify` | Top-ranked sources disagree (including on bound data), a claim could revise or withdraw two records, a scenario lacks an evidenced outcome, or the record's data cannot be supplied. Correct the sources or ranks, inline a smaller range, or supply the referenced file in the target base. Nothing is staged. |
-| `proposal-stale` | `1` | `build`, `roadmap` | The staged proposal no longer matches the target. If the branch moved during a build, the refusal names the observed standing and the candidate it did not publish. An already-published proposal succeeds for `build` but is stale for `roadmap`. Under `roadmap`, also: the saved breakdown was drafted for an earlier proposal and the call gave no `--feedback` to carry it over, or the proposal changed while the call ran; nothing more is written. |
+| `proposal-stale` | `1` | `build`, `roadmap` | The staged proposal no longer matches the target. If the branch moved during a build, the refusal names the observed standing and the candidate it did not publish. An already-published proposal succeeds for `build` but is stale for `roadmap`. Under `roadmap`, also: another proposal was staged in place of the one the call pinned while it ran; nothing more is saved or written. A breakdown saved for an earlier proposal is not stale: the call reconciles it. |
 | `checkout-ahead` | `1` | `specify`, `build` | The repository's head (`HEAD`, or `origin/HEAD` for a clone) holds commits the result branch `emery/<target>` lacks, the tip among its ancestors. The message names both refs and both commits. |
 | `checkout-diverged` | `1` | `specify`, `build` | The repository's head and the result branch each hold commits the other lacks. The message names both refs and both commits. |
 | `target-unmanaged` | `1` | `specify`, `build`, `show` | The commit the target resolves to holds code and no `spec/`, so the target is neither new nor holds a specification. |
@@ -87,7 +87,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `spec-rewritten` | `1` | `build` | What the build or the initialisation wrote touches root-level `spec/`. |
 | `spec-not-generated` | `2` | `show` | The target's repository is absent or has no commit, as before `emery specify` first runs for a new target. The message names a proposal staged for it. |
 | `nothing-staged` | `2` | `show amendment`, `build`, `roadmap` | No proposal is staged for the target. Where a run of `specify` claimed the target last, the message names it: one that has not finished or stopped early, or one whose sources change nothing. |
-| `issue-conflict` | `5` | `roadmap` | An issue Emery would update no longer stands as it last applied it (title, body, repository, or card), or an issue is carried across a replacement candidate the operator has not confirmed; the message names each issue and, for a candidate, its confirmation. Nothing was written to GitHub. |
+| `issue-conflict` | `5` | `roadmap` | An issue Emery would update no longer stands as it last applied it (title, body, repository, or card); the message names each issue. Nothing was written to GitHub. |
 | `publish-uncertain` | `5` | `roadmap` | An issue whose create may have landed is carried by no issue, by several, or cannot be searched for, or its card on the board is archived. The message names how far each item got. |
 | `projection-missing` | `5` | `roadmap` | This workspace holds no publishing state for the target, yet issues of the repository carry its markers, or more match than one search reads. Nothing was written. |
 | `proposal-superseded` | `5` | `specify` | A later run of `specify` for the same target claimed it before this run finished. This run staged nothing, and the later run's claim and documents stand. |
@@ -349,6 +349,7 @@ A published breakdown (`"outcome": "published"`):
       }
     ],
     "flagged": ["ITEM-001"],
+    "separated": [],
     "uncovered": []
   }
 }
@@ -357,16 +358,17 @@ A published breakdown (`"outcome": "published"`):
 | Field | Type | Presence | Description |
 | --- | --- | --- | --- |
 | `outcome` | `string` | Always | `published`, or `asked` for feedback Emery could not apply. |
-| `breakdown` | `string` | `published` | How the published revision was reached: `drafted`, `refined`, or `resumed` (published again with no model turn). |
+| `breakdown` | `string` | `published` | How the published revision was reached: `drafted`, `reconciled` (carried to a newly staged proposal), `refined`, or `resumed` (published again with no model turn). |
 | `trace` | `object` | `published` | The trace taken before publishing: the `revision` traced, the `proposal` it was drafted for, the revision last `published` where one was, one entry per item Emery started to publish in `issues`, and the standing items it never started to publish in `create`. |
-| `trace.issues[].action` | `string` | `published` | `update`, `unchanged`, `confirm` (waits for `--carry`), `report-only` (flagged or dropped; left as it is), or `pending` (a create that may have landed). |
-| `trace.issues[].findings` | `object[]` | `published` | Why the issue needs attention, each with `kind`: `dropped`, `flagged` (`reason`), `changed`, `withdrawn`, `absent`, `unlinked` (each `record`), `replacement` (`record`, `confirmation` where the item still names it, `confirmed`), `moved` (`record`, `to`), or `linked` (`record`, `from`), where `to` and `from` are `{ item, issue? }[]`. |
+| `trace.issues[].action` | `string` | `published` | `update`, `unchanged`, `separated` (a record ID it was published with now names other work; left as it is), `report-only` (flagged or dropped; left as it is), or `pending` (a create that may have landed). |
+| `trace.issues[].findings` | `object[]` | `published` | Why the issue needs attention, each with `kind`: `dropped`, `flagged` (`reason`), `changed`, `withdrawn`, `absent`, `unlinked` (each `record`), `replacement` (`record`), `moved` (`record`, `to`), or `linked` (`record`, `from`), where `to` and `from` are `{ item, issue? }[]`. |
 | `published.revision` | `string` | `published` | The breakdown revision published. |
 | `published.project` | `string` | `published` | The board's URL. |
 | `published.repository` | `string` | `published` | The issue repository, `owner/name`. |
 | `published.public-issues` | `boolean` | `published` | `true` when the issue repository is public, so anyone can read the issues, whatever the board's visibility. |
 | `published.items` | `object[]` | `published` | One per item that stands as work, in the breakdown's order: `id`, `title`, `progress` (`published`, `pending-create`, `pending-membership`, `pending-update`, or `unattempted`), and `issue` (`id`, `url`) and `project-item` where known. |
 | `published.flagged` | `string[]` | `published` | The flagged items, whose issues are left as they are. |
+| `published.separated` | `object[]` | `published` | One per issue left as it is because a reused record ID names other work, and per such record: the `record`, the `original` item with its `issue`, and the `new` items that name the record now, each `{ item, issue? }`. |
 | `published.uncovered` | `{ operation, id }[]` | `published` | Changes of the proposal no item names. |
 
 Feedback Emery could not apply, on a first draft or a refinement (`"outcome": "asked"`), saves and publishes nothing and exits `0`:

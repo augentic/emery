@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use super::feedback::{Answered, Feedback, Question};
+use super::projection::Binding;
 use super::saved::Stored;
 use super::{LINEAGE, Pin, Pinned};
 use crate::brief::{Brief, Review};
@@ -59,6 +60,43 @@ impl Effect {
 pub struct RecordStamp {
     pub effect: Effect,
     pub fingerprint: String,
+}
+
+// What a pinned proposal stands on: its id, every record a breakdown may
+// name as the proposal states it, and the digest of every record its base
+// states. A published issue is compared against it.
+pub struct Stamps {
+    proposal: String,
+    records: BTreeMap<String, RecordStamp>,
+    base: BTreeMap<String, String>,
+}
+
+impl Stamps {
+    // # Errors
+    //
+    // A server error when a record does not serialise.
+    pub fn of(pinned: &Pinned) -> Result<Self, Error> {
+        let ledger = Ledger::of(pinned);
+        Ok(Self {
+            proposal: pinned.pin.proposal().to_owned(),
+            records: ledger.records()?,
+            base: ledger.base_fingerprints()?,
+        })
+    }
+
+    pub fn proposal(&self) -> &str {
+        &self.proposal
+    }
+
+    // The record `id` as the proposal stands on it.
+    pub fn record(&self, id: &str) -> Option<&RecordStamp> {
+        self.records.get(id)
+    }
+
+    // Whether the base states the record `id` with the digest `fingerprint`.
+    pub fn base_holds(&self, id: &str, fingerprint: &str) -> bool {
+        self.base.get(id).is_some_and(|held| held == fingerprint)
+    }
 }
 
 impl From<Operation> for Effect {
@@ -223,23 +261,34 @@ impl Coverage {
 }
 
 impl Breakdown {
-    // The breakdown the `entries` make of `pinned`, in their order. New
-    // work is numbered above every item `parent` held, so no id names two
-    // outcomes.
+    // The breakdown the `entries` make of `pinned`, in their order, given
+    // the `bindings` of the issues its roadmap published.
+    //
+    // New work is numbered above every item `parent` held and every item
+    // with a binding, so no id names two outcomes or another item's issue.
+    // A kept item whose issue a reused record id separates is new work
+    // too, so that issue is never written again.
     pub fn new(
-        pinned: &Pinned, parent: Option<&Stored>, entries: Vec<Entry>,
+        pinned: &Pinned, parent: Option<&Stored>, entries: Vec<Entry>, bindings: &[Binding],
     ) -> Result<Self, Error> {
-        let used = parent.into_iter().flat_map(|prior| prior.breakdown.items.iter().map(Item::id));
-        let mut free = ItemId::free_after(used);
+        let stamps = Stamps::of(pinned)?;
+        let separated: BTreeSet<ItemId> = bindings
+            .iter()
+            .filter(|binding| binding.is_separated(&stamps))
+            .map(|binding| binding.item)
+            .collect();
+
+        let held = parent.into_iter().flat_map(|prior| prior.breakdown.items.iter().map(Item::id));
+        let mut free = ItemId::free_after(held.chain(bindings.iter().map(|binding| binding.item)));
         let items = entries
             .into_iter()
             .map(|entry| match entry {
-                Entry::New(accepted) => {
+                Entry::Kept(id, accepted) if !separated.contains(&id) => Ok(accepted.numbered(id)),
+                Entry::New(accepted) | Entry::Kept(_, accepted) => {
                     let id =
                         free.next().ok_or_else(|| server_error!("the item ids are exhausted"))?;
                     Ok(accepted.numbered(id))
                 }
-                Entry::Kept(id, accepted) => Ok(accepted.numbered(id)),
                 Entry::Flagged(item) => Ok(item),
             })
             .collect::<Result<_, Error>>()?;
@@ -378,7 +427,7 @@ impl<'a> Ledger<'a> {
 
     // Every record a breakdown may name, by id, with what the proposal does
     // to it and its digest.
-    pub fn records(&self) -> Result<BTreeMap<String, RecordStamp>, Error> {
+    fn records(&self) -> Result<BTreeMap<String, RecordStamp>, Error> {
         self.facts
             .iter()
             .filter_map(|fact| fact.new.or(fact.old).map(|record| (fact, record)))
@@ -393,7 +442,7 @@ impl<'a> Ledger<'a> {
     }
 
     // The digest of every record the base states, by id.
-    pub fn base_fingerprints(&self) -> Result<BTreeMap<String, String>, Error> {
+    fn base_fingerprints(&self) -> Result<BTreeMap<String, String>, Error> {
         self.facts
             .iter()
             .filter_map(|fact| fact.old.map(|record| (&fact.id, record)))

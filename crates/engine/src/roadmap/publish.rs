@@ -10,9 +10,9 @@
 //! same title, same body, a card on the project and not archived. The
 //! preflight reads every issue to update before any write, and each is
 //! read again just before its update. An issue standing
-//! otherwise stops the run with `issue-conflict`, and so does an issue
-//! waiting for the operator's confirmation. Flagged and dropped items'
-//! issues are neither read nor written.
+//! otherwise stops the run with `issue-conflict`. Flagged and dropped
+//! items' issues are neither read nor written, and neither is an issue a
+//! reused record id separates from the work now published under that id.
 //!
 //! Before each write, the [`Journal`] saves what is about to happen. A run
 //! that stopped resumes from what it saved:
@@ -29,7 +29,7 @@
 //! A roadmap this workspace holds no state for is checked for issues already
 //! carrying its markers before anything is written (`projection-missing`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
 
 use omnia_sdk::{Error, ErrorKind, server_error};
@@ -40,7 +40,7 @@ use super::breakdown::{Breakdown, Effect, Item};
 use super::destination::{CreateFailure, ResolvedDestination};
 use super::projection::{Binding, Content, Journal, Phase};
 use super::saved::{Head, Stored};
-use super::trace::{Action, Trace, Tracer};
+use super::trace::{Action, Holder, Trace, Tracer};
 use super::{LINEAGE, Pinned};
 use crate::github::{Found, Issue, Observed, Repository};
 use crate::pair::Summary;
@@ -54,8 +54,8 @@ const UNCERTAIN: &str = "publish-uncertain";
 const MISSING: &str = "projection-missing";
 
 // The code of a stop over an issue that does not stand as Emery last
-// applied it, or waits for the operator's confirmation.
-pub const CONFLICT: &str = "issue-conflict";
+// applied it.
+const CONFLICT: &str = "issue-conflict";
 
 // How the operator settles an issue conflict, since Emery overwrites no edit.
 const RECONCILE: &str = "Emery never overwrites an edit made on GitHub or restores a card. \
@@ -68,8 +68,9 @@ const RECONCILE: &str = "Emery never overwrites an edit made on GitHub or restor
 /// Serialises as the `revision` published, the `project` board's address,
 /// the issue `repository`, `public-issues` when that repository is public
 /// whatever the board's visibility, one entry per item that stands as work
-/// in `items`, the `flagged` items left unpublished, and the `uncovered`
-/// changes no item names.
+/// in `items`, the `flagged` items left unpublished, the issues left as
+/// they are because a reused record id names other work now in
+/// `separated`, and the `uncovered` changes no item names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Published {
@@ -79,6 +80,7 @@ pub struct Published {
     public_issues: bool,
     items: Vec<Publication>,
     flagged: Vec<ItemId>,
+    separated: Vec<Separation>,
     uncovered: Summary,
 }
 
@@ -119,10 +121,50 @@ impl Published {
         &self.flagged
     }
 
+    /// Returns each issue left as it is because a reused record id names other work, beside the items that publish that work.
+    #[must_use]
+    pub fn separated(&self) -> &[Separation] {
+        &self.separated
+    }
+
     /// Returns the changes of the proposal that no item names.
     #[must_use]
     pub const fn uncovered(&self) -> &Summary {
         &self.uncovered
+    }
+}
+
+/// An issue Emery leaves as it is because a record id it was published with now names other work, beside the items that publish that work.
+///
+/// Serialises as the reused `record` id, the `original` item with its
+/// issue, and the `new` items that name the record now, each with its
+/// issue where known.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Separation {
+    record: String,
+    original: Holder,
+    #[serde(rename = "new")]
+    new_work: Vec<Holder>,
+}
+
+impl Separation {
+    /// Returns the reused record id.
+    #[must_use]
+    pub fn record(&self) -> &str {
+        &self.record
+    }
+
+    /// Returns the item whose issue is left as it is, with that issue.
+    #[must_use]
+    pub const fn original(&self) -> &Holder {
+        &self.original
+    }
+
+    /// Returns the items that name the record now, each with its issue where known.
+    #[must_use]
+    pub fn new_work(&self) -> &[Holder] {
+        &self.new_work
     }
 }
 
@@ -208,7 +250,7 @@ impl Marker {
 }
 
 // A digest over `parts`, scoped to `kind`.
-pub fn digest(kind: &str, parts: &[&str]) -> String {
+fn digest(kind: &str, parts: &[&str]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(format!("emery roadmap {kind}\n").as_bytes());
     for part in parts {
@@ -324,7 +366,7 @@ impl Publisher {
         pinned: Pinned, revision: Stored, destination: ResolvedDestination,
     ) -> Result<Self, Error> {
         let journal = Journal::open(&destination, &revision.id).await?;
-        let tracer = Tracer::new(pinned, revision, journal.applied()).await?;
+        let tracer = Tracer::new(pinned, revision, journal.applied())?;
         Ok(Self {
             tracer,
             destination,
@@ -335,17 +377,19 @@ impl Publisher {
     // Publishes every item that stands as work, in the breakdown's order,
     // once every issue to update stands as Emery last left it, then resumes
     // the creates and adds a stopped run left pending for items that no
-    // longer stand. A stop names how far each item got.
+    // longer stand. An item whose issue is separated is skipped, so a
+    // revision saved before it was separated never writes to it. A stop
+    // names how far each item got.
     pub async fn run(mut self) -> Result<Published, Error> {
         if self.journal.is_new() {
             self.require_unclaimed().await?;
         }
         let trace = self.tracer.trace();
-        trace.require_confirmed()?;
         let plan = self.preflight(&trace).await?;
 
+        let separated: BTreeSet<ItemId> = trace.separated().collect();
         let items: Vec<Item> = self.standing().cloned().collect();
-        for item in &items {
+        for item in items.iter().filter(|item| !separated.contains(&item.id())) {
             let step = match plan.get(&item.id()) {
                 Some(&matched) => self.update(item, matched).await,
                 None => self.publish_item(item).await,
@@ -429,7 +473,7 @@ impl Publisher {
             let read = match traced.action() {
                 Action::Update => true,
                 Action::Unchanged => binding.update.is_some(),
-                Action::Confirm | Action::ReportOnly | Action::Pending => false,
+                Action::Separated | Action::ReportOnly | Action::Pending => false,
             };
             if !read {
                 continue;
@@ -611,7 +655,7 @@ impl Publisher {
             .iter()
             .map(|reference| {
                 let id = reference.id();
-                let stamp = self.tracer.stamp(id).cloned().ok_or_else(|| {
+                let stamp = self.tracer.stamps().record(id).cloned().ok_or_else(|| {
                     server_error!(
                         "item `{}` names record `{id}`, which the proposal lacks",
                         item.id()
@@ -837,8 +881,33 @@ impl Publisher {
             public_issues: self.destination.public_issues(),
             items,
             flagged: flagged.into_iter().map(Item::id).collect(),
+            separated: self.separations(),
             uncovered: self.breakdown().coverage().uncovered().clone(),
         }
+    }
+
+    // Each separated issue with a known address, by reused record, beside
+    // the standing items that name the record now, as published so far.
+    fn separations(&self) -> Vec<Separation> {
+        let holder = |item: ItemId| {
+            Holder::new(item, self.journal.binding(item).and_then(|binding| binding.issue.clone()))
+        };
+        self.journal
+            .bindings()
+            .iter()
+            .filter(|binding| binding.issue.is_some())
+            .flat_map(|binding| {
+                binding.replaced(self.tracer.stamps()).map(move |record| Separation {
+                    record: record.to_owned(),
+                    original: holder(binding.item),
+                    new_work: self
+                        .standing()
+                        .filter(|item| item.id() != binding.item && item.names(record))
+                        .map(|item| holder(item.id()))
+                        .collect(),
+                })
+            })
+            .collect()
     }
 }
 

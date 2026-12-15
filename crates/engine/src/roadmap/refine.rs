@@ -1,9 +1,9 @@
-//! Refines a saved breakdown from the operator's feedback, keeping the id of every item that survives.
+//! Refines a saved breakdown, from the operator's feedback or onto a newly staged proposal, keeping the id of every item that survives.
 //!
 //! The [`RefineBrief`] gives the model the pinned proposal's records, the
-//! breakdown that stands, and the feedback. The model keeps, revises,
-//! splits, merges, or flags the items, or asks the operator a
-//! [`Question`] instead. The
+//! breakdown that stands, and any feedback. The model keeps, revises,
+//! splits, merges, or flags the items, or, given feedback, asks the
+//! operator a [`Question`] instead. The
 //! engine holds every item of the breakdown to exactly one account, numbers
 //! only new work, and refuses an id moved to an outcome that shares none of
 //! its changes. A breakdown drafted for another proposal of the target is
@@ -25,24 +25,25 @@ use super::saved::Stored;
 use crate::brief::{Brief, Review};
 use crate::revision::ItemId;
 
-// The typed question for a refinement of the breakdown `prior` from the
-// operator's `feedback`.
+// The typed question for a refinement of the breakdown `prior`, guided by
+// the operator's `feedback` when given. Only guided work may be answered
+// with a question.
 pub struct RefineBrief<'a> {
     ledger: Ledger<'a>,
     prior: &'a Stored,
-    feedback: &'a Feedback,
+    feedback: Option<&'a Feedback>,
     // whether `prior` was drafted for another proposal, or over another
     // target standing, than the one pinned, which the brief tells the model
     carried: bool,
 }
 
 impl<'a> RefineBrief<'a> {
-    pub fn new(pinned: &'a Pinned, prior: &'a Stored, feedback: &'a Feedback) -> Self {
+    pub fn new(pinned: &'a Pinned, prior: &'a Stored, feedback: Option<&'a Feedback>) -> Self {
         Self {
             ledger: Ledger::of(pinned),
             prior,
             feedback,
-            carried: prior.breakdown.pin() != pinned.pin(),
+            carried: !prior.is_for(pinned),
         }
     }
 
@@ -59,6 +60,9 @@ impl Brief for RefineBrief<'_> {
     const PROSE: &'static [&'static str] = &["refine.md", "feedback.md"];
 
     fn tighten(&self, schema: &mut Value) -> Result<(), Error> {
+        if self.feedback.is_none() {
+            Self::at(schema, "/properties")?.remove("question");
+        }
         let ids = self.prior_ids();
         let kept = ids.iter().map(|id| json!(id)).chain([Value::Null]).collect();
         Self::at(schema, "/$defs/ItemDraft/properties/id")?
@@ -74,6 +78,9 @@ impl Brief for RefineBrief<'_> {
 
     fn verify(&self, answer: &RefineAnswer, review: &mut Review) {
         if let Some(question) = &answer.question {
+            if self.feedback.is_none() {
+                review.note("the request carries no feedback to ask about; give `items`");
+            }
             question.check(!answer.items.is_empty() || !answer.flagged.is_empty(), review);
             return;
         }
@@ -167,7 +174,7 @@ impl Brief for RefineBrief<'_> {
 }
 
 // The records as a draft sees them, then the breakdown that stands, one
-// item per JSON line, then the feedback as the operator gave it.
+// item per JSON line, then the feedback as the operator gave it, if any.
 impl Display for RefineBrief<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         self.ledger.fmt(f)?;
@@ -185,7 +192,10 @@ impl Display for RefineBrief<'_> {
             let json = serde_json::to_string(item).map_err(|_unserialisable| fmt::Error)?;
             write!(f, "\n- {json}")?;
         }
-        write!(f, "\n\n## Feedback\n\n{}", self.feedback)
+        if let Some(feedback) = self.feedback {
+            write!(f, "\n\n## Feedback\n\n{feedback}")?;
+        }
+        Ok(())
     }
 }
 
