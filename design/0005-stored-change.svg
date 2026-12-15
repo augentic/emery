@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="584" viewBox="0 0 900 584" role="img" aria-labelledby="title desc">
+  <title id="title">Change store entry · RFC 0005</title>
+  <desc id="desc">Entry 142 contains a change with two work items. Only the base specification holds REQ-001. The proposed specification updates REQ-002 and its response contract CON-003 to report the count. Neither side contains REQ-003, so the permission check remains unchanged in the complete proposal.</desc>
+  <rect width="900" height="584" rx="14" fill="#f5f7fa"/>
+  <g stroke-width="1.6">
+    <rect x="24" y="22" width="852" height="502" rx="14" fill="#eeeafe" stroke="#7453bb"/>
+    <rect x="48" y="90" width="804" height="410" rx="11" fill="#ffffff" stroke="#b4a3de"/>
+    <rect x="72" y="169" width="366" height="202" rx="11" fill="#f5f7fa" stroke="#7b8da4"/>
+    <rect x="462" y="169" width="366" height="202" rx="11" fill="#e1f6ef" stroke="#168161"/>
+  </g>
+  <g font-family="Helvetica, Arial, sans-serif" fill="#162339" font-size="18" font-weight="bold">
+    <g fill="none" stroke="#6140a4" stroke-width="1.8">
+      <ellipse cx="60" cy="49" rx="10" ry="4"/>
+      <path d="M50 49V63C50 69 70 69 70 63V49M50 56C50 62 70 62 70 56"/>
+    </g>
+    <text x="82" y="64" font-size="22" fill="#6140a4">Change store entry</text>
+    <text x="828" y="63" text-anchor="end" fill="#6140a4">Change 142 · Open · Version 2</text>
+    <text x="72" y="127" font-size="21">Change</text>
+    <text x="828" y="126" text-anchor="end" font-size="16" font-weight="normal" fill="#394b62">Grammar 12 · Inline contract · No ADR changes</text>
+    <path d="M72 150H828" stroke="#dae1eb" stroke-width="1.5"/>
+    <text x="94" y="199" fill="#394b62">Base specification</text>
+    <text x="484" y="199" fill="#10654c">Proposed specification</text>
+    <g font-size="12" letter-spacing="1.4" fill="#52657d">
+      <text x="94" y="227">REQUIREMENTS</text>
+      <text x="484" y="227" fill="#10654c">REQUIREMENTS</text>
+      <text x="94" y="319">CONTRACTS</text>
+      <text x="484" y="319" fill="#10654c">CONTRACTS</text>
+      <text x="74" y="406">WORK ITEMS</text>
+      <text x="486" y="406">RECORD REFERENCES</text>
+    </g>
+    <path d="M94 296H416M484 296H806M72 417H828" stroke="#bac9d2"/>
+    <g font-size="16">
+      <text x="94" y="253">REQ-001</text>
+      <text x="94" y="280">REQ-002</text>
+      <text x="484" y="280">REQ-002</text>
+      <text x="94" y="347">CON-003</text>
+      <text x="484" y="347">CON-003</text>
+      <text x="74" y="446">Retire CSV export</text>
+      <text x="74" y="476">Count exported orders</text>
+      <g font-weight="normal" fill="#394b62">
+        <text x="186" y="253">CSV export</text>
+        <text x="484" y="253" fill="#60778a">—</text>
+        <text x="186" y="280">JSON export · 1 scenario</text>
+        <text x="576" y="280">JSON export · 3 scenarios</text>
+        <text x="186" y="347">Return orders</text>
+        <text x="576" y="347">Return orders and orderCount</text>
+        <text x="486" y="446">REQ-001</text>
+        <text x="486" y="476">REQ-002, CON-003</text>
+        <text x="450" y="559" text-anchor="middle">Neither side includes REQ-003. The permission check stays in the system unchanged.</text>
+      </g>
+    </g>
+  </g>
+</svg>

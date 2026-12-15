@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="632" viewBox="0 0 900 632" role="img" aria-labelledby="title desc">
+  <title id="title">The change store interface · RFC 0005</title>
+  <desc id="desc">The CLI reads the project’s choice of store. The engine guest imports Emery’s typed emery:change/store interface. The native Omnia host WasiChange routes through ChangeClient to a backend the runtime provides. Local uses native blobstore and keyvalue clients. GitHub uses a native API client. Linear is deferred.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 8 4 0 8Z" fill="#52657d"/>
+    </marker>
+  </defs>
+  <rect width="900" height="632" rx="14" fill="#f5f7fa"/>
+  <path d="M20 226H880" stroke="#7453bb" stroke-width="1.6" stroke-dasharray="6 5"/>
+  <g fill="none" stroke="#52657d" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M260 47H314"/>
+    <path d="M450 72V101"/>
+    <path d="M315 130H261"/>
+    <path d="M585 130H639"/>
+    <path d="M450 158V187"/>
+    <path d="M450 264V295"/>
+    <path d="M260 331H299"/>
+    <path d="M340 366V380Q340 390 330 390H155Q145 390 145 400V413"/>
+    <path d="M450 366V413"/>
+    <path d="M560 366V380Q560 390 570 390H745Q755 390 755 400V413" stroke-dasharray="6 5"/>
+    <path d="M145 496V545"/>
+    <path d="M450 496V545"/>
+    <path d="M755 496V545" stroke-dasharray="6 5"/>
+  </g>
+  <g fill="#ffffff" stroke="#7b8da4" stroke-width="1.6">
+    <rect x="30" y="22" width="230" height="50" rx="11"/>
+    <rect x="315" y="22" width="270" height="50" rx="11"/>
+    <rect x="315" y="102" width="270" height="56" rx="11"/>
+    <rect x="30" y="105" width="230" height="50" rx="11"/>
+    <rect x="640" y="105" width="230" height="50" rx="11"/>
+    <rect x="220" y="188" width="460" height="76" rx="11" fill="#eeeafe" stroke="#7453bb"/>
+    <rect x="30" y="296" width="230" height="70" rx="11"/>
+    <rect x="300" y="296" width="300" height="70" rx="11"/>
+    <rect x="20" y="414" width="250" height="82" rx="11"/>
+    <rect x="325" y="414" width="250" height="82" rx="11"/>
+    <g fill="#e1f6ef" stroke="#168161">
+      <rect x="20" y="546" width="250" height="60" rx="11"/>
+      <rect x="325" y="546" width="250" height="60" rx="11"/>
+    </g>
+    <g stroke-dasharray="6 5">
+      <rect x="630" y="414" width="250" height="82" rx="11"/>
+      <rect x="630" y="546" width="250" height="60" rx="11"/>
+    </g>
+  </g>
+  <g text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="18" font-weight="bold" fill="#162339">
+    <text x="145" y="53">emery.toml</text>
+    <text x="450" y="53">Emery CLI and skills</text>
+    <text x="145" y="136">Source adapters</text>
+    <text x="450" y="137" font-size="21">Emery engine</text>
+    <text x="755" y="136">Target adapters</text>
+    <g font-size="13" letter-spacing="1.5" fill="#6140a4">
+      <text x="116" y="212">WASM GUEST</text>
+      <text x="116" y="251">NATIVE HOST</text>
+    </g>
+    <text x="450" y="218" font-size="21" fill="#6140a4">emery:change/store · WIT</text>
+    <text x="450" y="245" font-size="16" font-weight="normal" fill="#394b62">Open · Create · Read · List · Update · Abandon · Complete</text>
+    <text x="145" y="325">Omnia runtime</text>
+    <text x="450" y="325" font-size="21">WasiChange</text>
+    <text x="145" y="448">Local backend</text>
+    <text x="450" y="448">GitHub backend</text>
+    <text x="755" y="448" fill="#52657d">Linear backend</text>
+    <g font-size="16" font-weight="normal" fill="#394b62">
+      <text x="145" y="349">Available backends</text>
+      <text x="450" y="349">ChangeClient</text>
+      <text x="145" y="474">Blobstore and keyvalue</text>
+      <text x="450" y="474">GitHub API client</text>
+      <text x="755" y="474">Deferred</text>
+    </g>
+    <text x="145" y="582">Filesystem</text>
+    <text x="450" y="582">GitHub Issues</text>
+    <text x="755" y="582" fill="#52657d">Linear tickets</text>
+  </g>
+</svg>

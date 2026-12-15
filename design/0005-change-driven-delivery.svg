@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="704" viewBox="0 0 940 704" role="img" aria-labelledby="title desc">
+  <title id="title">Change-driven delivery · RFC 0005</title>
+  <desc id="desc">Git holds the full system specification. Change 142 holds base and proposed specifications for affected records only. Emery resolves the difference by ID, preserving untouched records, then checks the approved proposal ID before building. Only a pass publishes one commit. The change closes only if its digest still matches.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto">
+      <path d="M0 0 7 3.5 0 7Z" fill="#586c86"/>
+    </marker>
+  </defs>
+  <rect width="940" height="704" rx="14" fill="#f3f5f8"/>
+  <g fill="#fbfcfe" stroke="#c6d3e4" stroke-width="1.4">
+    <rect x="20" y="20" width="900" height="266" rx="14"/>
+    <rect x="20" y="310" width="900" height="174" rx="14"/>
+    <rect x="20" y="508" width="900" height="176" rx="14"/>
+  </g>
+  <g font-family="Menlo, Consolas, monospace" font-weight="bold" fill="#475972" font-size="15">
+    <text x="44" y="51">01 / Resolve the change</text>
+    <text x="44" y="344">02 / Review and build</text>
+    <text x="44" y="542">03 / Publish and complete</text>
+  </g>
+  <g stroke-width="1.6">
+    <g fill="#e1f6ef" stroke="#168161">
+      <rect x="44" y="70" width="360" height="82" rx="11"/>
+      <rect x="44" y="560" width="360" height="102" rx="11"/>
+    </g>
+    <g fill="#eeeafe" stroke="#7453bb">
+      <rect x="44" y="168" width="360" height="96" rx="11"/>
+      <rect x="536" y="560" width="360" height="102" rx="11"/>
+    </g>
+    <rect x="536" y="108" width="360" height="118" rx="11" fill="#e5f5fc" stroke="#2685a7"/>
+    <rect x="536" y="362" width="360" height="100" rx="11" fill="#eef1f6" stroke="#71839d"/>
+    <rect x="44" y="362" width="360" height="100" rx="11" fill="#fff0f3" stroke="#c84365"/>
+  </g>
+  <g fill="none" stroke="#586c86" stroke-width="2">
+    <path d="M404 111H458Q470 111 470 123V204Q470 216 458 216H404"/>
+    <path d="M470 167H534" marker-end="url(#arrow)"/>
+    <path d="M716 226V360" marker-end="url(#arrow)"/>
+    <path d="M536 412H406" marker-end="url(#arrow)"/>
+    <path d="M340 462V558" marker-end="url(#arrow)"/>
+    <path d="M404 611H534" marker-end="url(#arrow)"/>
+  </g>
+  <g font-family="Menlo, Consolas, monospace" text-anchor="middle" font-size="14" fill="#475972">
+    <rect x="544" y="284" width="344" height="28" rx="6" fill="#fff" stroke="#c6d3e4"/>
+    <text x="716" y="303">Complete proposed system specification</text>
+    <text x="470" y="398">Approved ID</text>
+    <rect x="273" y="482" width="134" height="28" rx="6" fill="#fff" stroke="#c6d3e4"/>
+    <text x="340" y="501" fill="#10654c">Only on a pass</text>
+    <text x="470" y="597">Commit ID</text>
+  </g>
+  <g fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke="#10654c">
+      <path d="M67 93V106M67 101Q80 101 80 94"/>
+      <circle cx="67" cy="90" r="3"/><circle cx="67" cy="109" r="3"/><circle cx="80" cy="91" r="3"/>
+      <path d="M63 591H69M79 591H85"/><circle cx="74" cy="591" r="5"/>
+    </g>
+    <g stroke="#6140a4">
+      <ellipse cx="74" cy="189" rx="10" ry="4"/>
+      <path d="M64 189V203C64 209 84 209 84 203V189M64 196C64 202 84 202 84 196"/>
+      <circle cx="566" cy="591" r="10"/><path d="M561 591L565 595L572 587"/>
+    </g>
+    <path d="M556 129H559Q566 129 566 138T573 147H576M556 147H559Q566 147 566 138T573 129H576" stroke="#227a99"/>
+    <path d="M554 392Q566 375 578 392Q566 409 554 392Z M570 392A4 4 0 1 1 562 392A4 4 0 1 1 570 392" stroke="#536781"/>
+    <path d="M74 381L84 385V392Q84 399 74 404Q64 399 64 392V385Z M69 392L73 396L79 389" stroke="#ba3055"/>
+  </g>
+  <g font-family="Helvetica, Arial, sans-serif" fill="#394b62" font-size="16">
+    <g font-size="20" font-weight="bold" fill="#162339">
+      <text x="96" y="106">System specification in Git</text>
+      <text x="96" y="203">Change 142</text>
+      <text x="588" y="145">Resolve by record ID</text>
+      <text x="588" y="399">Review one proposal</text>
+      <text x="96" y="399">Build and verify</text>
+      <text x="96" y="598">Publish one Git commit</text>
+      <text x="588" y="598">Complete change 142</text>
+    </g>
+    <text x="64" y="134">All records at the current commit</text>
+    <text x="64" y="229">Base and proposed specifications</text>
+    <text x="64" y="250">Affected records, including scenarios</text>
+    <text x="556" y="171">Check originals against Git.</text>
+    <text x="556" y="192">Apply the difference. Keep untouched</text>
+    <text x="556" y="213">records, including REQ-003.</text>
+    <text x="556" y="426">The ID covers the target, base commit</text>
+    <text x="556" y="447">and all documents, including file pins.</text>
+    <text x="64" y="426">Recheck the approved ID before building.</text>
+    <text x="64" y="447">Stop if the proposal has changed.</text>
+    <text x="64" y="625">Publish the verified code, tests and</text>
+    <text x="64" y="646">full specification together.</text>
+    <text x="556" y="625">Link the commit and close only if the</text>
+    <text x="556" y="646">change digest still matches.</text>
+  </g>
+</svg>

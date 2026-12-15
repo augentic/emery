@@ -38,7 +38,7 @@
     },
     {
       "id": "specify",
-      "label": "Analysis adapter · emery specify"
+      "label": "emery specify · One bounded extraction turn per seam"
     },
     {
       "id": "review",
@@ -52,19 +52,6 @@
       "id": "proof",
       "label": "Verification and the local result branch"
     }
-  ],
-  "mainPath": [
-    "caller",
-    "survey",
-    "extract",
-    "gate",
-    "proposal",
-    "approve",
-    "pin",
-    "skeleton",
-    "fill",
-    "verify",
-    "result"
   ],
   "nodes": [
     {
@@ -92,8 +79,8 @@
       "col": 0,
       "type": "backend",
       "label": "Survey the source",
-      "sublabel": "Registrations, triggers",
-      "explanation": "The adapter's code parses the source and reads its manifest, bootstrap and every registration. The model names the surfaces among them; code derives each stem, trigger and reach."
+      "sublabel": "Identify seams 1 … N",
+      "explanation": "The source adapter reads the manifest, bootstrap and registrations. It groups the surfaces it finds into seams and bounds each seam's files, stems and lines."
     },
     {
       "id": "extract",
@@ -101,26 +88,58 @@
       "col": 1,
       "type": "cloud",
       "icon": "none",
-      "label": "Extract one seam",
-      "sublabel": "Claims cite its lines",
-      "explanation": "One model turn per seam: the files its surfaces reach, the stems it may emit and the lines its claims may cite."
+      "label": "Extract seam 1",
+      "sublabel": "One model turn",
+      "explanation": "The adapter runs one extraction turn for every seam the survey identifies. Each turn cites evidence from its own seam.",
+      "yOffset": -40
+    },
+    {
+      "id": "extract-n",
+      "lane": "specify",
+      "col": 1,
+      "type": "cloud",
+      "icon": "none",
+      "label": "Extract seam N",
+      "sublabel": "One model turn",
+      "explanation": "Seams 1 and N stand for the first and last of any number of seams. The adapter can process several at once.",
+      "yOffset": 40
     },
     {
       "id": "gate",
       "lane": "specify",
       "col": 2,
       "type": "security",
-      "label": "Claim gate",
-      "sublabel": "Lines, stems, digests",
-      "explanation": "Cited lines must stand in the seam's files, stems and technology names are checked, and bound data is held to its digest. Claims are then matched to records by ID under authority rank."
+      "label": "Check claims",
+      "sublabel": "Against seam 1",
+      "explanation": "The adapter checks cited lines, stems and technology names against this seam before combining accepted claims.",
+      "yOffset": -40
+    },
+    {
+      "id": "gate-n",
+      "lane": "specify",
+      "col": 2,
+      "type": "security",
+      "label": "Check claims",
+      "sublabel": "Against seam N",
+      "explanation": "The same checks apply independently to every seam.",
+      "yOffset": 40
+    },
+    {
+      "id": "reconcile",
+      "lane": "specify",
+      "col": 3,
+      "type": "security",
+      "label": "Reconcile evidence",
+      "sublabel": "By record ID and rank",
+      "explanation": "Each adapter combines accepted claims from all its seams. The engine matches claims from all sources to records by ID and resolves them by authority rank."
     },
     {
       "id": "proposal",
       "lane": "specify",
-      "col": 3,
+      "col": 4,
       "type": "database",
-      "label": "Staged proposal",
-      "sublabel": "Pair by ID and rank",
+      "label": "Stage one proposal",
+      "sublabel": "If the pair changes",
       "explanation": "spec.json and design.json staged whole for one target, bound to the base commit and result branch the run read."
     },
     {
@@ -222,20 +241,41 @@
     {
       "from": "survey",
       "to": "extract",
-      "label": "seam"
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "from": "survey",
+      "to": "extract-n",
+      "fromSide": "right",
+      "toSide": "left"
     },
     {
       "from": "extract",
-      "to": "gate",
-      "label": "claims"
+      "to": "gate"
+    },
+    {
+      "from": "extract-n",
+      "to": "gate-n"
     },
     {
       "from": "gate",
-      "to": "proposal",
-      "label": "held"
+      "to": "reconcile",
+      "fromSide": "right",
+      "toSide": "left"
     },
     {
-      "from": "gate",
+      "from": "gate-n",
+      "to": "reconcile",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "from": "reconcile",
+      "to": "proposal"
+    },
+    {
+      "from": "reconcile",
       "to": "unresolved",
       "label": "conflict",
       "role": "error",
@@ -301,7 +341,8 @@
       "fromSide": "right",
       "toSide": "right",
       "route": "outside-right",
-      "labelSegment": 1
+      "labelSegment": 1,
+      "labelDy": 32
     }
   ],
   "cards": [

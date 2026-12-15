@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="720" viewBox="0 0 940 720" role="img" aria-labelledby="title desc">
+  <title id="title">The system specification · RFC 0006</title>
+  <desc id="desc">The tariff and response schema both name the quotation requirement. An independent ADR calls for synchronous HTTP. The target adapter chooses an unspecified route by convention. When the carrier raises a rate, check the file integrity and verify every affected behaviour.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto">
+      <path d="M0 0 7 3.5 0 7Z" fill="#586c86"/>
+    </marker>
+  </defs>
+  <rect width="940" height="720" rx="14" fill="#f3f5f8"/>
+  <g fill="#fbfcfe" stroke="#c6d3e4" stroke-width="1.4">
+    <rect x="20" y="20" width="900" height="424" rx="14"/>
+    <rect x="20" y="468" width="900" height="232" rx="14"/>
+  </g>
+  <g font-family="Menlo, Consolas, monospace" font-size="15" font-weight="bold" fill="#475972">
+    <text x="44" y="52">01 / How the specification guides the build</text>
+    <text x="896" y="52" text-anchor="end">Grammar 12</text>
+    <text x="44" y="502">02 / Change 151 · One edited contract, three affected behaviours</text>
+  </g>
+  <g stroke-width="1.6">
+    <rect x="44" y="74" width="366" height="132" rx="11" fill="#e1f6ef" stroke="#168161"/>
+    <rect x="530" y="74" width="366" height="132" rx="11" fill="#e5f5fc" stroke="#2685a7"/>
+    <rect x="44" y="270" width="366" height="150" rx="11" fill="#eeeafe" stroke="#7453bb"/>
+    <rect x="530" y="270" width="366" height="150" rx="11" fill="#eef1f6" stroke="#71839d"/>
+    <rect x="44" y="526" width="366" height="150" rx="11" fill="#fff" stroke="#7453bb"/>
+    <rect x="530" y="526" width="366" height="150" rx="11" fill="#fff0f3" stroke="#c84365"/>
+  </g>
+  <g fill="none" stroke="#586c86" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M227 270V208"/>
+    <path d="M410 140H458Q470 140 470 152V302Q470 314 482 314H528"/>
+    <path d="M713 206V268"/>
+    <path d="M410 375H528"/>
+    <path d="M410 601H528"/>
+  </g>
+  <g font-family="Menlo, Consolas, monospace" font-size="14" fill="#475972" text-anchor="middle">
+    <text x="470" y="589">Affects</text>
+    <rect x="125" y="224" width="204" height="28" rx="6" fill="#fff" stroke="#c6d3e4"/>
+    <text x="227" y="243">Both apply to REQ-006</text>
+  </g>
+  <g stroke-width="1.8" fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M64 98H67L70 101L75 95M78 98H85M64 107H67L70 110L75 104M78 107H85" stroke="#10654c"/>
+    <g stroke="#227a99">
+      <rect x="557" y="92" width="8" height="7" rx="1"/><rect x="550" y="107" width="8" height="7" rx="1"/>
+      <rect x="564" y="107" width="8" height="7" rx="1"/><path d="M561 99V103M554 107V103H568V107"/>
+    </g>
+    <g stroke="#6140a4">
+      <rect x="68" y="289" width="16" height="19" rx="2"/>
+      <path d="M63 294V311Q63 313 65 313H79M72 295H80M72 300H77"/>
+      <path d="M64 548H84V565H64ZM64 554H84M64 560H84M71 554V565M78 554V565"/>
+    </g>
+    <path d="M556 293L549 301L556 309M566 293L573 301L566 309M563 290L559 312" stroke="#536781"/>
+    <path d="M561 544L571 548V555Q571 562 561 567Q551 562 551 555V548Z M556 555L560 559L566 552" stroke="#ba3055"/>
+  </g>
+  <g font-family="Helvetica, Arial, sans-serif" fill="#394b62" font-size="16">
+    <g font-weight="bold" font-size="20">
+      <text x="96" y="110" fill="#10654c">spec.json</text>
+      <text x="584" y="110" fill="#227a99">design.json</text>
+      <text x="96" y="308" fill="#6140a4">contracts.json</text>
+      <text x="584" y="308" fill="#394b62">Target adapter</text>
+      <text x="96" y="563" fill="#6140a4">Check the binding</text>
+      <text x="584" y="563" fill="#ba3055">Verify conformance</text>
+    </g>
+    <g font-weight="bold" font-size="17" fill="#162339">
+      <text x="64" y="141">REQ-006 · Quote a delivery</text>
+      <text x="550" y="141">ADR-002 · Synchronous HTTP</text>
+      <text x="64" y="336">CON-001 · Delivery tariffs</text>
+      <text x="64" y="382">CON-002 · Quotation schema</text>
+      <text x="550" y="336">Choose the implementation</text>
+    </g>
+    <text x="64" y="166">SCN-001 · Parcel at the weight limit</text>
+    <text x="64" y="187">Check both the charge and currency.</text>
+    <text x="550" y="166">Clients need an immediate answer.</text>
+    <text x="550" y="187">No callback service is required.</text>
+    <text x="64" y="357">File · delivery-tariffs.csv</text>
+    <text x="64" y="403">Inline · JSON Schema</text>
+    <text x="550" y="359">Honour the tariff, schema and HTTP</text>
+    <text x="550" y="380">decision. No route is prescribed, so</text>
+    <text x="550" y="401">choose one by convention.</text>
+    <text x="64" y="593">CON-001 · Zone A, up to 2 kg</text>
+    <g font-family="Menlo, Consolas, monospace" font-size="15">
+      <text x="64" y="620" fill="#ba3055">− A,2,500,GBP</text>
+      <text x="64" y="643" fill="#10654c">+ A,2,525,GBP</text>
+    </g>
+    <text x="550" y="593">If quotes, charges and refunds use</text>
+    <text x="550" y="615">this tariff, check all three against £5.25.</text>
+    <text x="550" y="650" font-weight="bold" fill="#162339">Matching bytes alone is not a pass.</text>
+  </g>
+</svg>
