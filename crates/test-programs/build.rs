@@ -10,6 +10,7 @@ fn main() {
             "crates/test-programs/src",
             "crates/test-programs/Cargo.toml",
             "wit/github",
+            "wit/spec",
         ])
         .build()
         .write_gen("gen.rs");

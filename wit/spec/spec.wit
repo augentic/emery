@@ -1,0 +1,120 @@
+/// The `emery:spec` records: requirements, decisions, and contracts.
+///
+/// The package is data only. It declares no function and no world, so a
+/// consumer imports `types` into its own world and binds no operation of
+/// another package. The same records carry a whole specification and an
+/// affected subset of one.
+package emery:spec@0.1.0;
+
+/// The grammar 12 record types every consumer of a specification shares.
+///
+/// WIT cannot express every rule a specification keeps. A consumer checks
+/// the rules each record's docs state.
+interface types {
+  /// A requirement identifier, `REQ-001`.
+  type requirement-id = string;
+
+  /// A scenario identifier, `SCN-001`, unique within its requirement alone.
+  ///
+  /// It is kept when the example is reworded or reordered.
+  type scenario-id = string;
+
+  /// A decision identifier, `ADR-001`.
+  type decision-id = string;
+
+  /// A contract identifier, `CON-001`.
+  type contract-id = string;
+
+  /// One named, observable example of a requirement.
+  record scenario {
+    /// The scenario's identifier.
+    id: scenario-id,
+    /// A descriptive name, for a person to read.
+    name: string,
+    /// The `GIVEN` conditions, one each; may be empty.
+    given: list<string>,
+    /// The `WHEN` action or event.
+    when: string,
+    /// The `THEN` outcomes, one or more, all of which must hold.
+    then: list<string>,
+  }
+
+  /// One requirement: behaviour a caller can rely on, stated by role.
+  ///
+  /// It carries no surface that reaches it and names no contract. A
+  /// contract names the requirements it applies to.
+  record requirement {
+    /// The requirement's stable identifier.
+    id: requirement-id,
+    /// The dotted subject, `delivery.quote`.
+    subject: string,
+    /// The statement.
+    statement: string,
+    /// The scenarios, one or more, in the specification's order.
+    scenarios: list<scenario>,
+  }
+
+  /// One architectural decision in force: a choice the build respects.
+  ///
+  /// It stands alone and names no requirement.
+  record decision {
+    /// The decision's stable identifier.
+    id: decision-id,
+    /// The decision's title.
+    title: string,
+    /// The problem and the reasons for the choice.
+    context: string,
+    /// The choice.
+    decision: string,
+    /// The benefits and costs the operator identified; may be empty. A
+    /// consequence is not an acceptance criterion.
+    consequences: list<string>,
+  }
+
+  /// A file a contract pins by its exact bytes.
+  record file-reference {
+    /// The `/`-separated path from the repository root, under
+    /// `spec/contracts/`.
+    path: string,
+    /// The file's length in bytes.
+    bytes: u64,
+    /// The SHA-256 digest of the file's bytes, as 64 lowercase hex digits.
+    sha256: string,
+  }
+
+  /// A contract's definition: inline text or a pinned file.
+  variant content {
+    /// The definition itself, verbatim UTF-8 text.
+    inline(string),
+    /// The file holding the definition.
+    file(file-reference),
+  }
+
+  /// One contract: an exact definition the implementation must honour.
+  record contract {
+    /// The contract's stable identifier.
+    id: contract-id,
+    /// The contract's name, `Delivery tariffs`.
+    name: string,
+    /// What the definition defines, for a person to read.
+    description: string,
+    /// The distinct requirements the contract applies to. Empty means
+    /// system-wide, never unknown.
+    requirements: list<requirement-id>,
+    /// The definition.
+    content: content,
+  }
+
+  /// A specification: a whole one, or the records a change affects.
+  ///
+  /// Each list keeps its order. Any list may be empty. In a subset, a
+  /// contract may name a requirement the subset does not carry.
+  record specification {
+    /// The requirements.
+    requirements: list<requirement>,
+    /// The decisions.
+    decisions: list<decision>,
+    /// The contracts.
+    contracts: list<contract>,
+  }
+}
