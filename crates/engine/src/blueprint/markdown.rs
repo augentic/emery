@@ -5,30 +5,40 @@ use std::fmt::{self, Display, Formatter};
 use super::{Decision, Design, Requirement, Requirements, Scenario};
 use crate::document::{self, HEADING, ID};
 
+// One shared record projected as a Markdown block. The records are
+// `emery_adapter`'s, so the engine projects them through its own type.
+struct Block<'a, T>(&'a T);
+
 impl Display for Requirements {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        document::write(f, "Specification", &[], &self.requirements)
+        document::write(f, "Specification", &[], self.requirements.iter().map(Block))
     }
 }
 
-impl Display for Requirement {
+impl Display for Block<'_, Requirement> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{HEADING} {}\n\n{ID} {}\n\n{}", self.subject, self.id, self.statement)?;
-        for scenario in &self.scenarios {
-            write!(f, "\n\n{scenario}")?;
+        let Self(requirement) = self;
+        write!(
+            f,
+            "{HEADING} {}\n\n{ID} {}\n\n{}",
+            requirement.subject, requirement.id, requirement.statement
+        )?;
+        for scenario in &requirement.scenarios {
+            write!(f, "\n\n{}", Block(scenario))?;
         }
         Ok(())
     }
 }
 
-impl Display for Scenario {
+impl Display for Block<'_, Scenario> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        writeln!(f, "#### {}: {}", self.id, self.name)?;
-        for condition in &self.given {
+        let Self(scenario) = self;
+        writeln!(f, "#### {}: {}", scenario.id, scenario.name)?;
+        for condition in &scenario.given {
             write!(f, "\n- **GIVEN** {condition}")?;
         }
-        write!(f, "\n- **WHEN** {}", self.when)?;
-        for outcome in &self.then {
+        write!(f, "\n- **WHEN** {}", scenario.when)?;
+        for outcome in &scenario.then {
             write!(f, "\n- **THEN** {outcome}")?;
         }
         Ok(())
@@ -37,20 +47,21 @@ impl Display for Scenario {
 
 impl Display for Design {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        document::write(f, "Design", &[], &self.decisions)
+        document::write(f, "Design", &[], self.decisions.iter().map(Block))
     }
 }
 
-impl Display for Decision {
+impl Display for Block<'_, Decision> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let Self(decision) = self;
         write!(
             f,
             "## {}: {}\n\n### Context\n\n{}\n\n### Decision\n\n{}",
-            self.id, self.title, self.context, self.decision
+            decision.id, decision.title, decision.context, decision.decision
         )?;
-        if !self.consequences.is_empty() {
+        if !decision.consequences.is_empty() {
             write!(f, "\n\n### Consequences\n")?;
-            for line in &self.consequences {
+            for line in &decision.consequences {
                 write!(f, "\n- {line}")?;
             }
         }

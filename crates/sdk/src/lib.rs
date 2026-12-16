@@ -9,9 +9,9 @@
 //! handling each [`target::Task`] through [`target::build`] and
 //! [`target::verify`].
 //!
-//! Contract types, [`Doc`] / [`prose!`] prompt helpers, [`Error`],
-//! [`serde_json`], and [`tracing`] are re-exported so an adapter can depend on
-//! this crate alone.
+//! Contract types, the shared specification records in [`spec`], [`Doc`] /
+//! [`prose!`] prompt helpers, [`Error`], [`serde_json`], and [`tracing`] are
+//! re-exported so an adapter can depend on this crate alone.
 //!
 //! # Examples
 //!
@@ -83,7 +83,7 @@ pub use emery_adapter::source::{
 };
 pub use emery_adapter::{
     BadMessage, BadPath, BadRoute, BadTrigger, METHODS, NoFollow, Route, Standing, Trigger,
-    beneath, is_kebab, make_dirs, standing, write_whole,
+    beneath, is_kebab, make_dirs, spec, standing, write_whole,
 };
 pub use emery_lexicon::{Lexicon, words};
 pub use emery_prose::{Doc, body, check, find, prose};

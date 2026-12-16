@@ -36,7 +36,7 @@ It declares `requirement` (with its `scenario`s), `decision`, `contract` (its de
 
 No adapter world imports the package yet: the source and target worlds keep the grammar 11 records above.
 
-Rust bindings of a data-only interface need `generate_unused_types: true`, since no function of the consumer's world uses the records.
+Rust bindings of a data-only interface need `generate_unused_types: true`, since no function of the consumer's world uses the records. The `emery-adapter` crate generates them once as `emery_adapter::spec`, which `emery-sdk` re-exports as `emery_sdk::spec`. Each record's JSON fields carry its WIT field names, and an unknown field is refused.
 
 ---
 

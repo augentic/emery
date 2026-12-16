@@ -127,6 +127,8 @@ The `emery:spec` WIT package (`wit/spec/spec.wit`) defines the shared grammar 12
 
 A requirement carries no trigger and names no contract. A decision names no requirement. Rules WIT cannot express, such as the identifier formats and the lists that need at least one entry, are the consumer's to check.
 
+In Rust, the records are `emery_sdk::spec` (from `emery_adapter::spec`). In JSON, each field carries its WIT name, and a record with an unknown field is refused.
+
 ---
 
 ## W^X separation between store and project

@@ -6,7 +6,8 @@
 //! `emery:adapter` WIT package: [`source`] for claim extraction and
 //! [`target`] for workspace initialisation, the build of an assignment, and
 //! its read-only verification. [`bound`] reads and writes the data block a
-//! record carries for the source data it binds.
+//! record carries for the source data it binds. [`spec`] binds the shared
+//! `emery:spec` records of a system specification.
 //!
 //! # Examples
 //!
@@ -51,6 +52,7 @@ pub mod bound;
 mod path;
 mod route;
 pub mod source;
+pub mod spec;
 pub mod target;
 mod trigger;
 

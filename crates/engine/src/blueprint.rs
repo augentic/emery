@@ -3,7 +3,6 @@
 //! A [`Blueprint`] resolves every contract reference against its own requirements.
 //! Unlike a subset of the shared records, it cannot refer to an absent requirement.
 
-mod generated;
 mod markdown;
 #[cfg(test)]
 mod tests;
@@ -12,11 +11,11 @@ use std::collections::BTreeSet;
 use std::error::Error as StdError;
 use std::fmt::{self, Display, Formatter};
 
+use emery_adapter::spec::{Contract, Decision, Requirement, Scenario};
 use serde::de::{self, DeserializeOwned, Deserializer};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
-use self::generated::emery::spec::types::{Contract, Decision, Requirement, Scenario};
 use crate::id::{BadId, numbered_id};
 
 pub const EMERY: u32 = 12;
@@ -146,7 +145,7 @@ impl Blueprint {
         let mut requirements = Ids::new("REQ-", None);
         for requirement in &self.requirements.requirements {
             requirements.add(&requirement.id)?;
-            requirement.validate()?;
+            validate_requirement(requirement)?;
         }
 
         let mut decisions = Ids::new("ADR-", None);
@@ -163,7 +162,7 @@ impl Blueprint {
         let mut contracts = Ids::new("CON-", None);
         for contract in &self.contracts.contracts {
             contracts.add(&contract.id)?;
-            contract.validate(&requirements)?;
+            validate_contract(contract, &requirements)?;
         }
         Ok(())
     }
@@ -177,74 +176,6 @@ impl<T> Documents<T> {
             design: read(Design::NAME)?,
             contracts: read(Contracts::NAME)?,
         })
-    }
-}
-
-impl Requirement {
-    fn validate(&self) -> Result<(), Refusal> {
-        filled(&self.id, "subject", &self.subject)?;
-        filled(&self.id, "statement", &self.statement)?;
-        if self.scenarios.is_empty() {
-            return Err(Refusal::NoScenario(self.id.clone()));
-        }
-        let mut scenarios = Ids::new("SCN-", Some(&self.id));
-        for scenario in &self.scenarios {
-            scenarios.add(&scenario.id)?;
-            scenario.validate(&self.id)?;
-        }
-        Ok(())
-    }
-}
-
-impl Scenario {
-    fn validate(&self, requirement: &str) -> Result<(), Refusal> {
-        let record = || format!("{requirement}/{}", self.id);
-        let filled = |field, text: &str| {
-            if text.trim().is_empty() {
-                return Err(Refusal::Empty {
-                    record: record(),
-                    field,
-                });
-            }
-            Ok(())
-        };
-        filled("name", &self.name)?;
-        for condition in &self.given {
-            filled("given", condition)?;
-        }
-        filled("when", &self.when)?;
-        if self.then.is_empty() {
-            return Err(Refusal::NoOutcome(record()));
-        }
-        for outcome in &self.then {
-            filled("then", outcome)?;
-        }
-        Ok(())
-    }
-}
-
-impl Contract {
-    fn validate(&self, requirements: &Ids<'_>) -> Result<(), Refusal> {
-        filled(&self.id, "name", &self.name)?;
-        filled(&self.id, "description", &self.description)?;
-        filled(&self.id, "content", &self.content)?;
-        let mut seen = BTreeSet::new();
-        for id in &self.requirements {
-            let (contract, requirement) = (self.id.clone(), id.clone());
-            if !requirements.contains(id) {
-                return Err(Refusal::UnknownRequirement {
-                    contract,
-                    requirement,
-                });
-            }
-            if !seen.insert(id) {
-                return Err(Refusal::RepeatedRequirement {
-                    contract,
-                    requirement,
-                });
-            }
-        }
-        Ok(())
     }
 }
 
@@ -387,6 +318,67 @@ fn part<T: Part>(bytes: Option<&[u8]>) -> Result<T, Refusal> {
         return Err(malformed("every record must be a JSON object of named fields".to_owned()));
     }
     Ok(typed)
+}
+
+fn validate_requirement(requirement: &Requirement) -> Result<(), Refusal> {
+    filled(&requirement.id, "subject", &requirement.subject)?;
+    filled(&requirement.id, "statement", &requirement.statement)?;
+    if requirement.scenarios.is_empty() {
+        return Err(Refusal::NoScenario(requirement.id.clone()));
+    }
+    let mut scenarios = Ids::new("SCN-", Some(&requirement.id));
+    for scenario in &requirement.scenarios {
+        scenarios.add(&scenario.id)?;
+        validate_scenario(scenario, &requirement.id)?;
+    }
+    Ok(())
+}
+
+fn validate_scenario(scenario: &Scenario, requirement: &str) -> Result<(), Refusal> {
+    let record = || format!("{requirement}/{}", scenario.id);
+    let filled = |field, text: &str| {
+        if text.trim().is_empty() {
+            return Err(Refusal::Empty {
+                record: record(),
+                field,
+            });
+        }
+        Ok(())
+    };
+    filled("name", &scenario.name)?;
+    for condition in &scenario.given {
+        filled("given", condition)?;
+    }
+    filled("when", &scenario.when)?;
+    if scenario.then.is_empty() {
+        return Err(Refusal::NoOutcome(record()));
+    }
+    for outcome in &scenario.then {
+        filled("then", outcome)?;
+    }
+    Ok(())
+}
+
+fn validate_contract(contract: &Contract, requirements: &Ids<'_>) -> Result<(), Refusal> {
+    filled(&contract.id, "name", &contract.name)?;
+    filled(&contract.id, "description", &contract.description)?;
+    filled(&contract.id, "content", &contract.content)?;
+    let mut seen = BTreeSet::new();
+    for id in &contract.requirements {
+        if !requirements.contains(id) {
+            return Err(Refusal::UnknownRequirement {
+                contract: contract.id.clone(),
+                requirement: id.clone(),
+            });
+        }
+        if !seen.insert(id) {
+            return Err(Refusal::RepeatedRequirement {
+                contract: contract.id.clone(),
+                requirement: id.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn filled(record: &str, field: &'static str, text: &str) -> Result<(), Refusal> {
