@@ -32,7 +32,7 @@ Because the export types alias the import types, one Rust type represents each W
 
 `spec/spec.wit` defines the grammar 12 record types independently of adapter operations. The package is data only: one `types` interface with no function and no world. A consumer imports `emery:spec/types@0.1.0` into its own world and binds no adapter or store operation.
 
-It declares `requirement` (with its `scenario`s), `decision`, `contract` (with its `content` and `file-reference`), and `specification`, which carries all three as ordered lists. The [adapter reference](../docs/reference/adapters.md#shared-specification-records-emeryspec) lists each record's fields.
+It declares `requirement` (with its `scenario`s), `decision`, `contract` (its definition held inline as Markdown text), and `specification`, which carries all three as ordered lists. The [adapter reference](../docs/reference/adapters.md#shared-specification-records-emeryspec) lists each record's fields.
 
 No adapter world imports the package yet: the source and target worlds keep the grammar 11 records above.
 
