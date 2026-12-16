@@ -61,7 +61,7 @@ The CLI and its `--format json` contract are sufficient on their own: an enginee
 
 Inside Delta, Claude Code, Cursor or Codex, the thin skills in [`plugins/emery`](../plugins/emery/README.md) run those same commands and relay their results verbatim. Emery builds no `acp` editor server, no chat loop and no host-agent-as-builder mode. One risk is known and cheap to test: a host agent's sandbox refusing the sandbox Emery starts its worker in ([#521](https://github.com/augentic/emery/issues/521)).
 
-Retire `emery roadmap` with staging ([#580](https://github.com/augentic/emery/issues/580)). Teams can keep requests locally or choose [GitHub Issues as a change store](0005-change-driven-delivery.md#how-the-backends-keep-a-change). Neither path publishes a board of tasks from an approved proposal.
+Retire `emery roadmap` ([#602](https://github.com/augentic/emery/issues/602)) before defining change requests ([#574](https://github.com/augentic/emery/issues/574)). Keep staging until the named commands replace it ([#580](https://github.com/augentic/emery/issues/580)). Teams can keep requests locally or choose [GitHub Issues as a change store](0005-change-driven-delivery.md#how-the-backends-keep-a-change). Neither path publishes a board of tasks from an approved proposal.
 
 ## Next steps
 
