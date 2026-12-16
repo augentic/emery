@@ -35,8 +35,9 @@ pub fn write_list<T: Display>(f: &mut Formatter<'_>, key: &str, items: &[T]) -> 
 
 // A `# title` document: the preamble paragraphs, then each block, with one
 // trailing newline.
-pub fn write<T: Display>(
-    f: &mut Formatter<'_>, title: &str, preamble: &[String], blocks: &[T],
+pub fn write(
+    f: &mut Formatter<'_>, title: &str, preamble: &[String],
+    blocks: impl IntoIterator<Item = impl Display>,
 ) -> fmt::Result {
     write!(f, "# {title}")?;
     for paragraph in preamble {
