@@ -8,7 +8,7 @@ An engineer wants to retire CSV export. A client wants to keep JSON export and s
 
 **Rename `emery specify` to `emery change`, and `/specify` to `/change`.** This is a breaking rename, not an alias. The operator initiates or refines a change; analysis is one way to inform it. `emery build` remains the step that implements it.
 
-**Retire `emery roadmap` when single-proposal staging goes away.** It publishes tasks *from* a staged proposal. Work items now belong to the request *before* Emery resolves a proposal. Remove the publisher without an alias or a publication mode on `emery change`. Leave existing issues and boards untouched. Never use `[roadmap]` to select a change store.
+**Retire `emery roadmap` before defining change requests.** It publishes tasks *from* a staged proposal. Work items belong to the request *before* Emery resolves a proposal. Define grouping, references and coverage on the request itself. Remove the publisher without an alias or a publication mode on `emery change`. Leave existing issues, boards and saved breakdowns untouched. Never use `[roadmap]` to select a change store. Keep single-proposal staging until the named commands and mandatory approval ship together.
 
 1. **Author.** Reconcile the request with the behaviour the system already promises. Save the affected records before and after the change.
 2. **Resolve.** Apply those records to the current system specification in Git. Review the complete proposal.
@@ -368,7 +368,8 @@ When a rule or example changes, check the corresponding work under [local change
 | --- | --- |
 | Change grammar and work items | [Typed change](https://github.com/augentic/emery/issues/574), [shared records](https://github.com/augentic/emery/issues/567), [issue families](https://github.com/augentic/emery/issues/590) |
 | Store selection and the life of a change | [Local store](https://github.com/augentic/emery/issues/575), [commands and skills](https://github.com/augentic/emery/issues/580), [GitHub store](https://github.com/augentic/emery/issues/589) |
-| Retiring staging and roadmap publication | [CLI removal](https://github.com/augentic/emery/issues/580), [review](https://github.com/augentic/emery/issues/579), [mandatory approval](https://github.com/augentic/emery/issues/581), [retry after publication](https://github.com/augentic/emery/issues/585), [store equivalence](https://github.com/augentic/emery/issues/592) |
+| Retiring roadmap publication | [Publisher removal](https://github.com/augentic/emery/issues/602), [typed requests](https://github.com/augentic/emery/issues/574), [refinement](https://github.com/augentic/emery/issues/576), [store equivalence](https://github.com/augentic/emery/issues/592) |
+| Replacing single-proposal staging | [Review](https://github.com/augentic/emery/issues/579), [named commands](https://github.com/augentic/emery/issues/580), [mandatory approval](https://github.com/augentic/emery/issues/581), [retry after publication](https://github.com/augentic/emery/issues/585) |
 | Authoring and refinement | [Behaviour and work items](https://github.com/augentic/emery/issues/576), [decisions and contracts](https://github.com/augentic/emery/issues/577) |
 | Resolving against Git and reviewing intervening changes | [Resolution](https://github.com/augentic/emery/issues/578), [review](https://github.com/augentic/emery/issues/579), [approval](https://github.com/augentic/emery/issues/581) |
 | Building and verifying | [Building the reviewed change](https://github.com/augentic/emery/issues/581), [conformance](https://github.com/augentic/emery/issues/583), [conversion](https://github.com/augentic/emery/issues/586) |
