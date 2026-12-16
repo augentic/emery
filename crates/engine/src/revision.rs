@@ -2,18 +2,16 @@
 //!
 //! A [`Revision`] stores a typed specification, design, and plan as canonical
 //! JSON. Its content digest is the revision identifier. Markdown is rendered
-//! on demand and is never parsed back into revision data. The record ids and
-//! the helpers that render them serve the grammar 11 pair as well.
+//! on demand and is never parsed back into revision data.
 //!
 //! [`Document`] defines shared serialisation and rendering behaviour.
 
 mod design;
-mod id;
 mod plan;
 mod spec;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::{self, Display, Formatter};
+use std::fmt::Display;
 
 use anyhow::Context;
 use omnia_sdk::{Error, bad_request, server_error};
@@ -23,10 +21,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub use self::design::{Design, TYPE};
-pub use self::id::{AdrId, BadId, ItemId, PartId, ReqId, leads, stem};
 pub use self::plan::{DEPENDS_ON, Plan, REQUIREMENTS, TYPES, USES};
-pub use self::spec::{Cited, HEADING, ID, MESSAGE, ROUTE, Spec, Status};
+pub use self::spec::{Cited, MESSAGE, ROUTE, Spec, Status};
 use self::spec::{NOTE, SOURCES, STATUS};
+use crate::document::ID;
+use crate::id::{PartId, ReqId};
 
 // The revision grammar written and accepted by this engine.
 //
@@ -152,31 +151,4 @@ fn digest(bodies: &[&[u8]]) -> String {
         hasher.update(body);
     }
     hex::encode(hasher.finalize())
-}
-
-// A `Key: [a, b]` line with no trailing newline.
-pub fn write_list<T: Display>(f: &mut Formatter<'_>, key: &str, items: &[T]) -> fmt::Result {
-    write!(f, "{key} [")?;
-    for (position, item) in items.iter().enumerate() {
-        if position > 0 {
-            f.write_str(", ")?;
-        }
-        write!(f, "{item}")?;
-    }
-    f.write_str("]")
-}
-
-// A `# title` document: the preamble paragraphs, then each block, with one
-// trailing newline.
-pub fn write<T: Display>(
-    f: &mut Formatter<'_>, title: &str, preamble: &[String], blocks: &[T],
-) -> fmt::Result {
-    write!(f, "# {title}")?;
-    for paragraph in preamble {
-        write!(f, "\n\n{paragraph}")?;
-    }
-    for block in blocks {
-        write!(f, "\n\n{block}")?;
-    }
-    f.write_str("\n")
 }

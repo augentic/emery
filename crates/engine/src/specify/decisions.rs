@@ -11,8 +11,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::brief::{Brief, Review};
+use crate::id::{AdrId, ReqId};
 use crate::pair::{Decision, Design};
-use crate::revision::{AdrId, Cited, ReqId};
+use crate::revision::Cited;
 use crate::specify::Extract;
 use crate::specify::facts::Fact;
 use crate::store::Citations;

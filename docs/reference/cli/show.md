@@ -31,13 +31,17 @@ emery show amendment                 # read the proposal emery specify staged fo
 
 `emery show` renders a read-only Markdown projection of one of three artifacts for the target the `[target]` table of `--config [<path>]` (or the project-root `emery.toml`) names. A run naming no target is refused with `build-target-required`.
 
-- **`spec`:** Current behavioural requirements: their IDs, subjects, statements, known triggers and scenarios. A grammar 10 revision also carries requirement status and source notes.
-- **`design`:** Current design decisions and their requirement links for a grammar 11 pair, or the design sections of a grammar 10 revision.
+- **`spec`:** Current behavioural requirements and scenarios. Grammar 12 shows each scenario's ID, name, conditions, action and outcomes. Earlier grammars can include triggers. Grammar 10 also carries requirement status and source notes.
+- **`design`:** Current architectural decisions with their context, choice and consequences in grammar 12. Grammar 11 shows decisions with requirement links. Grammar 10 shows design sections.
 - **`amendment`:** The proposal [`emery specify`](specify.md) staged for the target.
 
 ### Reading what is current
 
-`spec` and `design` read what is current for the target: the tip of its result branch `emery/<target>` where the branch exists, else the commit the repository stands at, whatever the checkout holds beyond it. Nothing in `.emery/storage/` decides it, so a fresh clone reads the same. A grammar 11 pair there is read by `spec` and `design`, under front matter naming the grammar and the commit.
+`spec` and `design` read the tip of the target's result branch `emery/<target>` if it exists. Otherwise they read the commit the repository stands at. Nothing in `.emery/storage/` decides it.
+
+For a grammar 12 [system specification](../../glossary.md#system-specification), both commands validate `spec.json`, `design.json` and `contracts.json` together under `spec/`. A missing `contracts.json` is an error, not an empty list of contracts. A contract referencing an unknown requirement prevents either view. Neither command renders contract content or rewrites the files.
+
+Grammar 12 is read-only. `specify`, `build` and `roadmap` still require a grammar 11 [pair](../../glossary.md#pair). For grammars 11 and 12, the Markdown front matter names the grammar (`emery`) and the Git commit (`commit`).
 
 ### Reviewing a proposal (`emery show amendment`)
 
@@ -82,9 +86,9 @@ For the current `spec` or `design`, `--format json` writes a single JSON object 
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `revision` | `string` | The SHA-256 ID of a grammar 10 revision or the commit a grammar 11 pair was read at. |
+| `revision` | `string` | The commit read for grammar 11 or 12, or the SHA-256 ID of a grammar 10 revision. |
 | `body` | `string` | Complete Markdown projection (identical to `text` mode output). |
-| `document` | `object` | The underlying typed JSON document (`Spec` or `Design`). |
+| `document` | `object` | The selected requirements or design document as typed JSON. |
 
 For `amendment`, `revision` is the proposal ID and `document` holds `target`, `base` (`{ commit, result }`), `changes`, the complete proposed `spec` and `design`, and `citations`, the source claims behind each record in `changes`. Each entry of `changes` is `{ operation, id, old, new }`: `old` is the record as the base commit holds it (absent for an `add`), and `new` the record as proposed (absent for a `retire`). Requirements come first, then decisions, each in ID order.
 
@@ -100,7 +104,7 @@ For `amendment`, `revision` is the proposal ID and `document` holds `target`, `b
 | `nothing-staged` | `2` | `emery show amendment` was run with no proposal staged for the target. | Run `emery specify` first. |
 | `revision-not-found` | `2` | `emery show amendment`: the target repository no longer holds the commit the proposal was drafted over, which the message names. Otherwise, the target `repository` URL could not be found. | Run `emery specify` again to propose against what is current; otherwise check `repository` in `emery.toml`. |
 | `spec-mismatch` | `1` | Grammar 10 documents at the target's commit were edited by hand or have unresolved merge conflicts. | Keep one line's `spec/` whole (`git checkout <branch> -- spec/`) on a branch you own, then select that commit. |
-| `spec-incomplete` / `spec-malformed` / `spec-unsupported` / `spec-ambiguous` | `1` | The target's `spec/` holds one pair document alone, a broken record, another grammar, or something beside the pair. | Fix what the message names on a branch you own, then select that commit. |
+| `spec-incomplete` / `spec-malformed` / `spec-unsupported` / `spec-ambiguous` | `1` | A missing document, invalid record or link, unsupported or mixed stamps, or unexpected entry in `spec/`. | Restore a complete set of documents of one grammar on a branch you own, then select that commit. |
 | `server_error` | `3` | A staged proposal's documents are missing, corrupted, or fail their ID. | Run `emery specify` again. |
 
 ---
@@ -109,4 +113,4 @@ For `amendment`, `revision` is the proposal ID and `document` holds `target`, `b
 
 - [`emery specify`](specify.md) — stage the proposal `emery show amendment` reads.
 - [`emery build`](build.md) — build and verify the proposal staged for the target.
-- [CLI output shapes](../cli-output-shapes.md#emery-show-specdesignamendment) — the documents read from the current revision or pair.
+- [CLI output shapes](../cli-output-shapes.md#emery-show-specdesignamendment) — the current documents and the staged proposal.

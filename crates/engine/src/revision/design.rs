@@ -10,7 +10,7 @@ use std::fmt::{self, Display, Formatter};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::revision;
+use crate::{document, revision};
 
 pub const TYPE: &str = "Type:";
 
@@ -53,7 +53,7 @@ impl revision::Document for Design {
 
 impl Display for Design {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        revision::write(f, "Design", &self.preamble, &self.sections)
+        document::write(f, "Design", &self.preamble, &self.sections)
     }
 }
 

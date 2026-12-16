@@ -16,8 +16,9 @@ use serde_json::{Value, json};
 
 use crate::Rank;
 use crate::brief::{Brief, Review};
+use crate::id::{self, ReqId};
 use crate::pair::{Scenario, Spec};
-use crate::revision::{self, Cited, ReqId, Status};
+use crate::revision::{Cited, Status};
 use crate::specify::facts::{Data, Fact};
 use crate::specify::{Extract, reconcile};
 
@@ -469,7 +470,7 @@ impl<'a> Criterion<'a> {
         let subject = contributors
             .iter()
             .map(|c| c.id)
-            .filter(|id| revision::leads(id, &cited.claim))
+            .filter(|id| id::leads(id, &cited.claim))
             .max_by_key(|id| id.len())?;
         Some(Self { subject, cited })
     }
@@ -488,7 +489,7 @@ struct Contract<'a> {
 impl Contract<'_> {
     // Whether `id` is this contract's id or a dotted child of it.
     fn leads(&self, id: &str) -> bool {
-        self.id.is_some_and(|own| revision::leads(own, id))
+        self.id.is_some_and(|own| id::leads(own, id))
     }
 }
 
@@ -856,7 +857,7 @@ impl<'a> Basis<'a> {
     // Returns the stem of the subject: the first segment of its dotted id.
     #[must_use]
     pub fn stem(&self) -> &'a str {
-        revision::stem(self.subject)
+        id::stem(self.subject)
     }
 
     // Returns contributors by descending authority and then source order.
@@ -965,7 +966,7 @@ pub struct Contributor<'a> {
 impl<'a> Contributor<'a> {
     #[must_use]
     pub fn stem(&self) -> &'a str {
-        revision::stem(self.id)
+        id::stem(self.id)
     }
 
     // Where the contributor stands: every claim of the run above every

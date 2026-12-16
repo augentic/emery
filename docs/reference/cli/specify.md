@@ -67,6 +67,7 @@ Emery reads `spec/` at the tip of the target's result branch `emery/<target>` wh
 | Nothing: a target with no `repository` key whose managed repository is absent or has no commit | Emery creates the repository and makes a first commit, `Start target <name>`, holding a pair with no requirement and no decision, before any source is read. It then reads that pair, a **new target**. |
 | The empty pair of a new target's first commit, with no result branch | A **new target**. Every requirement and decision is new, and the sources must state at least one requirement. |
 | A grammar 11 pair | The pair is the base the proposal changes. |
+| A grammar 12 [system specification](../../glossary.md#system-specification) | Refused `spec-unsupported`. Use [`emery show spec` or `emery show design`](show.md) to inspect it without changing it. |
 | Code and no `spec/` | Refused `target-unmanaged`. |
 | A grammar 10 revision | Refused `spec-legacy`: a grammar 10 revision is never amended in place. Name a new target. |
 | One pair document alone, a record breaking the pair's rules, another grammar, or something beside the pair | Refused `spec-incomplete`, `spec-malformed`, `spec-unsupported`, or `spec-ambiguous`. |
@@ -192,7 +193,7 @@ A target with no result branch yet, a new target included, reads `  base <commit
 | `retire-unmatched` | `1` | A `retire` withdraws a requirement or decision the target does not hold. | Compare the claim against `emery show spec` and `emery show design`, then reword or drop the withdrawal. |
 | `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
 | `spec-legacy` | `1` | The target holds a grammar 10 revision. | Name a new `[target]` with no `repository` key. |
-| `spec-incomplete` / `spec-malformed` / `spec-unsupported` / `spec-ambiguous` | `1` | The target's `spec/` holds one pair document alone, a broken record, another grammar, or something beside the pair. | Fix what the message names on a branch you own, then select that commit. |
+| `spec-incomplete` / `spec-malformed` / `spec-unsupported` / `spec-ambiguous` | `1` | Missing documents, broken records, an unsupported grammar or unexpected entries in `spec/`. | Grammar 12 is read-only. For damaged documents, restore a complete set on a branch you own, then select that commit. |
 | `spec-mismatch` | `1` | Grammar 10 documents at the target's commit were edited or merged by hand. | Restore one side's three files whole on a branch you own. |
 | `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |
 | `bad_request` | `1` | In the repository Emery keeps, the result branch stands at its first commit, holding the empty pair: Git named the repository's initial branch `emery/<target>` (`init.defaultBranch`), so the first commit made the result branch. | Rename the branch with the `git -C <repository> branch -m emery/<target> main` the message names, then run again. |

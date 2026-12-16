@@ -1,4 +1,4 @@
-//! Defines the identifiers a revision's records carry.
+//! Defines the numbered identifiers specification records and roadmap items carry.
 //!
 //! [`ReqId`] numbers requirements, [`PartId`] grammar 10 plan parts,
 //! [`AdrId`] design decisions, and [`ItemId`] the items of a roadmap
@@ -28,6 +28,17 @@ impl Display for BadId {
 }
 
 impl Error for BadId {}
+
+// Git holds only assigned identifiers, in the spelling their issuer uses.
+pub fn numbered_id(text: &str, prefix: &str) -> Result<NonZeroU32, BadId> {
+    let malformed = || BadId(text.to_owned());
+    let digits = text.strip_prefix(prefix).ok_or_else(malformed)?;
+    let number: NonZeroU32 = digits.parse().ok().ok_or_else(malformed)?;
+    if format!("{number:03}") != digits {
+        return Err(malformed());
+    }
+    Ok(number)
+}
 
 // One identifier type over a `NonZeroU32` behind a fixed prefix: rendered
 // padded to three digits, parsed only from that rendering, and stored as the
@@ -76,14 +87,7 @@ macro_rules! numbered {
             type Err = BadId;
 
             fn from_str(text: &str) -> Result<Self, BadId> {
-                let malformed = || BadId(text.to_owned());
-                let digits = text.strip_prefix(Self::PREFIX).ok_or_else(malformed)?;
-                let number: NonZeroU32 = digits.parse().ok().ok_or_else(malformed)?;
-                let id = Self(number);
-                if id.to_string() != text {
-                    return Err(malformed());
-                }
-                Ok(id)
+                numbered_id(text, Self::PREFIX).map(Self)
             }
         }
 

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use emery_adapter::source::{ClaimKind, Evidence};
 
-use crate::revision;
+use crate::id;
 
 // How many claims of each kind, as `requirement=41 type=12`, in taxonomy
 // order.
@@ -27,7 +27,7 @@ pub fn stems(evidence: &Evidence) -> String {
         let Some(id) = claim.id.as_deref() else {
             continue;
         };
-        *counts.entry(revision::stem(id)).or_default() += 1;
+        *counts.entry(id::stem(id)).or_default() += 1;
     }
 
     let mut stems: Vec<(&str, usize)> = counts.into_iter().collect();

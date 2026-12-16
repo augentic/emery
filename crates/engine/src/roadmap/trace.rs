@@ -22,7 +22,7 @@ use super::publish::{described, render};
 use super::saved::{Head, Stored};
 use super::{Pin, Pinned, pin};
 use crate::github::Issue;
-use crate::revision::ItemId;
+use crate::id::ItemId;
 use crate::vcs::TargetRef;
 
 /// The published issues a breakdown revision affects, and the items it would add.

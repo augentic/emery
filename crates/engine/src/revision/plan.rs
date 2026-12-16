@@ -8,7 +8,9 @@ use std::fmt::{self, Display, Formatter};
 
 use serde::{Deserialize, Serialize};
 
-use crate::revision::{self, ID, PartId, ReqId};
+use crate::document::{self, ID};
+use crate::id::{PartId, ReqId};
+use crate::revision;
 
 pub const REQUIREMENTS: &str = "Requirements:";
 pub const TYPES: &str = "Types:";
@@ -31,7 +33,7 @@ impl revision::Document for Plan {
 
 impl Display for Plan {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        revision::write(f, "Plan", &self.preamble, &self.parts)
+        document::write(f, "Plan", &self.preamble, &self.parts)
     }
 }
 
@@ -58,20 +60,20 @@ impl Part {
     // no trailing newline, so a projection under another heading renders
     // the part as `plan.md` does.
     pub fn write_lists(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        revision::write_list(f, REQUIREMENTS, &self.requirements)?;
+        document::write_list(f, REQUIREMENTS, &self.requirements)?;
 
         // ownership, uses, and order, where there is any
         if !self.types.is_empty() {
             f.write_str("\n")?;
-            revision::write_list(f, TYPES, &self.types)?;
+            document::write_list(f, TYPES, &self.types)?;
         }
         if !self.uses.is_empty() {
             f.write_str("\n")?;
-            revision::write_list(f, USES, &self.uses)?;
+            document::write_list(f, USES, &self.uses)?;
         }
         if !self.depends_on.is_empty() {
             f.write_str("\n")?;
-            revision::write_list(f, DEPENDS_ON, &self.depends_on)?;
+            document::write_list(f, DEPENDS_ON, &self.depends_on)?;
         }
 
         // brief

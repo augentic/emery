@@ -17,8 +17,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::brief::{Brief, Review};
+use crate::id::{self, ReqId};
 use crate::pair::Scenario;
-use crate::revision::{self, ReqId};
 use crate::specify::basis::{Basis, Contributor};
 use crate::specify::sections::{self, BasesSection};
 use crate::specify::{Extract, shape};
@@ -214,16 +214,14 @@ impl<'a> Scope<'a> {
             .flat_map(|basis| {
                 std::iter::once(basis.stem())
                     .chain(basis.classes.iter().flatten().map(Contributor::stem))
-                    .chain(basis.criteria.iter().map(|criterion| revision::stem(&criterion.claim)))
+                    .chain(basis.criteria.iter().map(|criterion| id::stem(&criterion.claim)))
             })
             .collect();
         let files = extracts
             .iter()
             .flat_map(|extract| &extract.evidence.claims)
             .filter(|claim| claim.kind == ClaimKind::Requirement)
-            .filter(|claim| {
-                claim.id.as_deref().is_some_and(|id| stems.contains(revision::stem(id)))
-            })
+            .filter(|claim| claim.id.as_deref().is_some_and(|id| stems.contains(id::stem(id))))
             .filter_map(|claim| claim.path.as_deref())
             .map(shape::file)
             .collect();
@@ -233,7 +231,7 @@ impl<'a> Scope<'a> {
     fn keeps(&self, claim: &Claim) -> bool {
         claim.id.as_deref().map_or_else(
             || claim.path.as_deref().is_none_or(|path| self.files.contains(shape::file(path))),
-            |id| self.stems.contains(revision::stem(id)),
+            |id| self.stems.contains(id::stem(id)),
         )
     }
 }

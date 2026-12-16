@@ -17,7 +17,7 @@ use serde::ser::{SerializeSeq as _, Serializer};
 use serde::{Deserialize, Serialize};
 
 use super::{Decision, Pair, Requirement};
-use crate::revision::{AdrId, ReqId};
+use crate::id::{AdrId, ReqId};
 
 /// What a proposal does to one requirement or decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::Display)]

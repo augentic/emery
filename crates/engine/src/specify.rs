@@ -41,10 +41,10 @@ pub(crate) use self::spec::SpecBrief;
 use crate::adapter::{AdapterRef, Loaded, SourceAdapters};
 use crate::brief::Brief;
 use crate::current::Current;
+pub use crate::id::{BadId, ReqId};
 use crate::pair::{self, Changes, Pair, Requirement, Scenario, Spec};
 pub use crate::pair::{Change, Operation, Summary};
 use crate::revision::Cited;
-pub use crate::revision::{BadId, ReqId};
 use crate::store::{self, Binding, Citations};
 use crate::vcs::{SourceClone, TargetRef, Used, WorkingCopy};
 use crate::{Rank, preopen_path, vcs};
@@ -101,12 +101,13 @@ use crate::{Rank, preopen_path, vcs};
 ///     `checkout-diverged`;
 ///   - a result branch Git made at a new target's first commit, its
 ///     repository's initial branch spelled `emery/<target>`;
-///   - code with no `spec/` pair, with code `target-unmanaged`; grammar 10
-///     documents, with code `spec-legacy`; one document of the pair alone,
-///     with code `spec-incomplete`; a pair under another grammar or two,
-///     with code `spec-unsupported`; a pair that does not read or whose
-///     records or links break its rules, with code `spec-malformed`; and
-///     anything beside the pair under `spec/`, with code `spec-ambiguous`;
+///   - code with no `spec/`, with code `target-unmanaged`;
+///   - a grammar 10 revision, with code `spec-legacy`;
+///   - a missing document, with code `spec-incomplete`;
+///   - a read-only grammar 12 system specification, mixed stamps or an
+///     unknown grammar, with code `spec-unsupported`;
+///   - an invalid document, record or link, with code `spec-malformed`;
+///   - unexpected entries under `spec/`, with code `spec-ambiguous`;
 ///   - a `retire` matching no standing requirement or decision, with code
 ///     `retire-unmatched`;
 ///   - sources tied at the top rank that disagree, a claim that could revise

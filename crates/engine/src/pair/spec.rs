@@ -10,7 +10,9 @@ use emery_adapter::Trigger;
 use serde::{Deserialize, Serialize};
 
 use super::{Refusal, filled, trigger_reason};
-use crate::revision::{self, HEADING, ID, MESSAGE, ROUTE, ReqId};
+use crate::document::{self, HEADING, ID};
+use crate::id::ReqId;
+use crate::revision::{MESSAGE, ROUTE};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,7 +23,7 @@ pub struct Spec {
 
 impl Display for Spec {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        revision::write(f, "Specification", &[], &self.requirements)
+        document::write(f, "Specification", &[], &self.requirements)
     }
 }
 

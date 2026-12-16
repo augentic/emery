@@ -5,6 +5,7 @@ This glossary defines the core concepts and terminology used across the `emery` 
 ## Contents
 
 - [Specifications and revisions](#specifications-and-revisions)
+  - [System specification](#system-specification)
   - [Pair](#pair)
   - [Revision](#revision)
   - [Proposal](#proposal)
@@ -28,6 +29,16 @@ This glossary defines the core concepts and terminology used across the `emery` 
 ---
 
 ## Specifications and revisions
+
+### System specification
+
+A target's complete grammar 12 specification. All three JSON documents under `spec/` carry `emery: 12` and must be present, even when a list is empty.
+
+- `spec.json`: Behavioural requirements (`REQ-001`), each illustrated by named scenarios. A scenario ID (`SCN-001`) is unique within its requirement.
+- `design.json`: Architectural decisions (`ADR-001`), each with its context, choice and consequences. Decisions stand independently of requirements.
+- `contracts.json`: Exact definitions (`CON-001`), such as a tariff table, held as verbatim Markdown strings. Each contract names the distinct requirements it covers. An empty list means the contract applies system-wide.
+
+[`emery show spec` and `emery show design`](reference/cli/show.md#reading-what-is-current) validate the whole system specification before showing either document. Grammar 12 is read-only. Emery does not convert a [pair](#pair) into a system specification.
 
 ### Pair
 

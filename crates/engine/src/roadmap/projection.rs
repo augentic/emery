@@ -23,7 +23,7 @@ use super::LINEAGE;
 use super::breakdown::{Effect, RecordStamp, Stamps};
 use super::destination::ResolvedDestination;
 use crate::github::Issue;
-use crate::revision::ItemId;
+use crate::id::ItemId;
 
 /// The state-store key every target roadmap's publishing state is kept under, as `roadmap-projection.<target>.default`.
 pub const PROJECTION_KEY: &str = "roadmap-projection";

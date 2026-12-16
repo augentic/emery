@@ -26,8 +26,9 @@ use emery_adapter::source::{ClaimKind, SourceKind};
 use omnia_sdk::{Error, server_error};
 
 use crate::Rank;
+use crate::id::{self, ReqId};
 use crate::pair::{Requirement, Spec};
-use crate::revision::{self, Cited, ReqId};
+use crate::revision::Cited;
 use crate::specify::basis::{BASELINE, Basis, Contributor};
 use crate::specify::{Extract, Scope};
 
@@ -159,12 +160,12 @@ impl<'a> ChangeSet<'a> {
                 .iter()
                 .filter(|claim| claim.kind == ClaimKind::Requirement)
                 .filter_map(|claim| claim.id.as_deref())
-                .map(revision::stem)
+                .map(id::stem)
                 .collect();
             for change in &mut self.changes {
                 let Some(base) = change.base else { continue };
                 let untouched = change.class == Class::Kept && change.sources.is_empty();
-                if !untouched || !covered.contains(revision::stem(&base.subject)) {
+                if !untouched || !covered.contains(id::stem(&base.subject)) {
                     continue;
                 }
                 tracing::info!(

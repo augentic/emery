@@ -74,10 +74,10 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `checkout-diverged` | `1` | `specify`, `build` | The repository's head and the result branch each hold commits the other lacks. The message names both refs and both commits. |
 | `target-unmanaged` | `1` | `specify`, `build`, `show` | The commit the target resolves to holds code and no `spec/`, so the target is neither new nor holds a specification. |
 | `spec-legacy` | `1` | `specify`, `build` | The commit holds grammar 10 documents, which are never amended in place or adopted as a grammar 11 pair, however they were sealed or built. |
-| `spec-incomplete` | `1` | All verbs reading the target | `spec/` holds one document of the grammar 11 pair without its companion. |
-| `spec-malformed` | `1` | All verbs reading the target | A pair document does not read, or a record or link breaks the pair's rules. |
-| `spec-unsupported` | `1` | All verbs reading the target | A pair document carries a grammar this binary does not read, or the two carry different grammars. |
-| `spec-ambiguous` | `1` | All verbs reading the target | `spec/` holds something beside the pair (a grammar 10 file left over, any other file), holds files and no pair, or `spec` or a document is not a regular file. |
+| `spec-incomplete` | `1` | All verbs reading the target | A required document is missing from the grammar 11 pair or grammar 12 system specification. |
+| `spec-malformed` | `1` | All verbs reading the target | Invalid JSON, an unknown field, or a broken record or link in the specification. |
+| `spec-unsupported` | `1` | All verbs reading the target | Unsupported or mixed grammar stamps. Also returned by `specify`, `build` and `roadmap` on a valid grammar 12 system specification, which is read-only. |
+| `spec-ambiguous` | `1` | All verbs reading the target | Unexpected entries in `spec/`, a non-directory at `spec`, or a document that is not a regular file. |
 | `retire-unmatched` | `1` | `specify` | A `retire` claim matches no standing requirement, or names a decision the current design does not hold. |
 | `spec-mismatch` | `1` | All verbs reading the target | Grammar 10 documents at the target's commit read as no one revision: tampered JSON, or hand-merged conflict state. |
 | `repository-required` | `1` | `specify`, `build`, `show` | `[target] repository = "."` is set, but the project directory is not a Git repository. |
@@ -298,9 +298,18 @@ The following schemas describe **current** documents, not the proposal review.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `revision` | `string` | SHA-256 ID of a grammar 10 revision; for the `spec` or `design` of a grammar 11 pair, the commit the pair was read at. |
+| `revision` | `string` | The Git commit read for grammar 11 or 12, or the SHA-256 ID of a grammar 10 revision. |
 | `body` | `string` | Rendered Markdown projection (identical to `text` mode output). |
-| `document` | `Spec` \| `Design` | For a grammar 11 pair, the pair's `spec.json` or `design.json` as committed. For grammar 10, see below. |
+| `document` | `object` | For grammar 11 or 12, the typed `spec.json` or `design.json`. For grammar 10, see below. |
+
+#### Grammar 12 `document` schema by artifact
+
+Both views require a complete [system specification](../glossary.md#system-specification). The contracts document is validated but not included in either view. See [shared specification records](adapters.md#shared-specification-records-emeryspec) for the record fields.
+
+| Artifact | Top-level `document` fields |
+| --- | --- |
+| `spec` | `emery: 12`, `requirements` (ordered requirements with named scenarios) |
+| `design` | `emery: 12`, `decisions` (ordered architectural decisions) |
 
 #### Grammar 10 `document` schema by artifact
 

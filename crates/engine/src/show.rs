@@ -1,9 +1,8 @@
 //! Reads documents from what is current for a target, or from the proposal staged for it.
 //!
 //! [`show`] returns the selected document as Markdown and structured JSON,
-//! together with the identifier of what it was read from. What is current
-//! is read from the target's result branch, a grammar 11 pair or a grammar
-//! 10 revision; the proposal from the engine's own storage, by target.
+//! together with the identifier of what it was read from. Current documents
+//! come from Git. The staged proposal comes from the engine's storage.
 
 use std::fmt::Display;
 
@@ -13,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use strum::{AsRefStr, EnumString, VariantArray};
 
+use crate::blueprint::{self, Blueprint};
 use crate::current::{Base, Current};
 use crate::pair::{self, Changes, Pair};
 use crate::revision::{Document, Revision};
@@ -23,8 +23,8 @@ use crate::vcs::TargetRef;
 ///
 /// What is current for [`ShowInput::target`] is the tip of the target's
 /// result branch where it exists, else the commit the repository stands at,
-/// whatever the checkout holds beyond it. The spec and design of a grammar
-/// 11 pair are shown as well as a grammar 10 revision's. The
+/// whatever the checkout holds beyond it. Both views of a grammar 12 system
+/// specification require its contracts document to be valid. The
 /// [`Amendment`](Artifact::Amendment) reads
 /// the proposal `specify` staged for the target and compares it by record id
 /// with the pair at the commit it was drafted over, however the result branch
@@ -54,11 +54,17 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
         }
         Artifact::Spec => match input.read().await? {
             Read::Revision(id, revision) => ShowOutput::new(&revision.spec, id),
-            Read::Pair(commit, pair) => ShowOutput::pair(&pair.spec, commit),
+            Read::Pair(commit, pair) => ShowOutput::at(&pair.spec, pair::EMERY, commit),
+            Read::Blueprint(commit, blueprint) => {
+                ShowOutput::at(blueprint.requirements(), blueprint::EMERY, commit)
+            }
         },
         Artifact::Design => match input.read().await? {
             Read::Revision(id, revision) => ShowOutput::new(&revision.design, id),
-            Read::Pair(commit, pair) => ShowOutput::pair(&pair.design, commit),
+            Read::Pair(commit, pair) => ShowOutput::at(&pair.design, pair::EMERY, commit),
+            Read::Blueprint(commit, blueprint) => {
+                ShowOutput::at(blueprint.design(), blueprint::EMERY, commit)
+            }
         },
     }
 }
@@ -89,10 +95,11 @@ impl ShowInput {
     async fn read(&self) -> Result<Read, Error> {
         let repo = self.required_target()?.repo()?;
         let current = Current::resolve(&repo, &self.required_target()?.name).await?;
-        let read = match &current.base {
-            Base::Legacy(legacy) => Read::Revision(legacy.id.clone(), legacy.revision.clone()),
-            Base::Pair { pair, .. } => {
-                Read::Pair(current.commit.clone().unwrap_or_default(), pair.clone())
+        let read = match current.base {
+            Base::Legacy(legacy) => Read::Revision(legacy.id, legacy.revision),
+            Base::Pair { pair, .. } => Read::Pair(current.commit.unwrap_or_default(), pair),
+            Base::Blueprint(blueprint) => {
+                Read::Blueprint(current.commit.unwrap_or_default(), blueprint)
             }
             Base::Unmanaged => return Err(current.unmanaged()),
             Base::New => return Err(store::not_generated(&current).await),
@@ -125,18 +132,18 @@ async fn baseline(target: &TargetRef, proposal: &Proposal) -> Result<Pair, Error
         .map_err(|error| crate::describe(&error, unread))?
     {
         Base::Pair { pair, .. } => Ok(pair),
-        Base::New | Base::Unmanaged | Base::Legacy(_) => Err(server_error!(
+        Base::New | Base::Unmanaged | Base::Legacy(_) | Base::Blueprint(_) => Err(server_error!(
             "proposal `{}` {PROPOSAL_BASE} `{commit}`, which holds no grammar 11 pair",
             proposal.id
         )),
     }
 }
 
-// What `show` reads documents from: a grammar 10 revision with its id, or a
-// grammar 11 pair with the commit it was read at.
+// Grammar 10 identifies a revision by digest. Later grammars use the commit.
 enum Read {
     Revision(String, Revision),
     Pair(String, Pair),
+    Blueprint(String, Blueprint),
 }
 
 /// A document available from a specification revision, or the staged amendment.
@@ -173,8 +180,7 @@ pub enum Artifact {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct ShowOutput {
-    /// The identifier of what was read: the current grammar 10 revision, the
-    /// commit a grammar 11 pair was read at, or the staged proposal.
+    /// The commit read, the grammar 10 revision digest or the staged proposal ID.
     pub revision: String,
     /// The Markdown projection, including revision front matter.
     pub body: String,
@@ -224,11 +230,12 @@ impl ShowOutput {
         })
     }
 
-    // A document of a grammar 11 pair, read at `commit`.
-    fn pair<D: Serialize + Display>(document: &D, commit: String) -> Result<Self, Error> {
-        let value = serde_json::to_value(document).context("a pair document does not serialise")?;
+    fn at<D: Serialize + Display>(
+        document: &D, grammar: u32, commit: String,
+    ) -> Result<Self, Error> {
+        let value = serde_json::to_value(document).context("a document does not serialise")?;
         Ok(Self {
-            body: format!("---\nemery: {}\ncommit: {commit}\n---\n\n{document}", pair::EMERY),
+            body: format!("---\nemery: {grammar}\ncommit: {commit}\n---\n\n{document}"),
             revision: commit,
             document: value,
         })

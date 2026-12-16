@@ -43,8 +43,8 @@ use super::saved::{Head, Stored};
 use super::trace::{Action, Holder, Trace, Tracer};
 use super::{LINEAGE, Pinned};
 use crate::github::{Found, Issue, Observed, Repository};
+use crate::id::ItemId;
 use crate::pair::Summary;
-use crate::revision::ItemId;
 
 // The code of a stop whose outcome on GitHub is not known.
 const UNCERTAIN: &str = "publish-uncertain";
