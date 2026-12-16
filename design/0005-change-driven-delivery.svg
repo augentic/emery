@@ -78,7 +78,7 @@
     <text x="556" y="192">Apply the difference. Keep untouched</text>
     <text x="556" y="213">records, including REQ-003.</text>
     <text x="556" y="426">The ID covers the target, base commit</text>
-    <text x="556" y="447">and all documents, including file pins.</text>
+    <text x="556" y="447">and all three documents.</text>
     <text x="64" y="426">Recheck the approved ID before building.</text>
     <text x="64" y="447">Stop if the proposal has changed.</text>
     <text x="64" y="625">Publish the verified code, tests and</text>
