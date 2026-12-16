@@ -35,7 +35,7 @@ pub struct Verdict {
 pub struct Check {
     /// What the check is, for a person to read.
     pub name: String,
-    /// The id of the record it judges, `REQ-NNN` or `ADR-NNN`.
+    /// The id of the record it judges, `REQ-NNN`, `ADR-NNN`, or `CON-NNN`.
     pub obligation: String,
     /// The 1-based scenario of that requirement it exercises, absent when it
     /// exercises none in particular. A retired requirement's scenarios are
@@ -61,7 +61,7 @@ pub enum Failure {
     Check(Check),
     /// A record the assignment needs judged, or one scenario of it, that no check judged.
     Unjudged {
-        /// The id of the record, `REQ-NNN` or `ADR-NNN`.
+        /// The id of the record, `REQ-NNN`, `ADR-NNN`, or `CON-NNN`.
         obligation: String,
         /// The 1-based scenario of that requirement, absent for the record as a whole.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -124,6 +124,7 @@ impl Verdict {
     /// # Examples
     ///
     /// ```
+    /// use emery_adapter::spec::Specification;
     /// use emery_adapter::target::{Assignment, Operation, Verdict};
     ///
     /// let assignment = Assignment {
@@ -131,8 +132,7 @@ impl Verdict {
     ///     base: "1a2b3c4d".into(),
     ///     operations: vec![Operation::Add { id: "ADR-001".into() }],
     ///     keep: Vec::new(),
-    ///     requirements: Vec::new(),
-    ///     decisions: Vec::new(),
+    ///     specification: Specification::default(),
     /// };
     /// let verdict: Verdict = serde_json::from_str(
     ///     r#"{ "checks": [{ "name": "count", "obligation": "REQ-009", "command": "npm test",
@@ -171,7 +171,7 @@ impl Verdict {
             let Some(scenario) = check.scenario else { continue };
             match assignment.scenarios(&check.obligation) {
                 None => findings.push(format!(
-                    "- {label} names scenario {scenario}, but `{}` is a decision and has none",
+                    "- {label} names scenario {scenario}, but `{}` is no requirement and has none",
                     check.obligation
                 )),
                 Some(scenarios)
@@ -204,21 +204,24 @@ impl Verdict {
     /// # Examples
     ///
     /// ```
-    /// use emery_adapter::target::{Assignment, Decision, Operation, Verdict};
+    /// use emery_adapter::spec::{Decision, Specification};
+    /// use emery_adapter::target::{Assignment, Operation, Verdict};
     ///
     /// let assignment = Assignment {
     ///     proposal: "5e1f".into(),
     ///     base: "1a2b3c4d".into(),
     ///     operations: vec![Operation::Add { id: "ADR-001".into() }],
     ///     keep: Vec::new(),
-    ///     requirements: Vec::new(),
-    ///     decisions: vec![Decision {
-    ///         id: "ADR-001".into(),
-    ///         title: "Count as an integer".into(),
-    ///         requirements: Vec::new(),
-    ///         context: "The export reports how many orders it holds.".into(),
-    ///         decision: "Return an integer `orderCount` beside `orders`.".into(),
-    ///     }],
+    ///     specification: Specification {
+    ///         decisions: vec![Decision {
+    ///             id: "ADR-001".into(),
+    ///             title: "Count as an integer".into(),
+    ///             context: "The export reports how many orders it holds.".into(),
+    ///             decision: "Return an integer `orderCount` beside `orders`.".into(),
+    ///             consequences: Vec::new(),
+    ///         }],
+    ///         ..Specification::default()
+    ///     },
     /// };
     ///
     /// // No check judges the decision the proposal adds.

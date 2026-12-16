@@ -7,8 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
 
-use emery_adapter::Trigger;
 use emery_adapter::source::{Claim, ClaimKind, SourceKind};
+use emery_adapter::spec::{Requirement, Scenario};
 use omnia_sdk::{Error, bad_request, server_error};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -17,15 +17,14 @@ use serde_json::{Value, json};
 use crate::Rank;
 use crate::brief::{Brief, Review};
 use crate::id::{self, ReqId};
-use crate::pair::{Scenario, Spec};
-use crate::revision::{Cited, Status};
-use crate::specify::facts::{Data, Fact};
 use crate::specify::{Extract, reconcile};
+use crate::store::Cited;
 
-// The reserved source name the current pair's requirements contribute under.
+// The reserved source name the current specification's requirements
+// contribute under.
 //
-// A run over an existing pair reconciles its sources against the
-// requirements the pair holds, each a `Contributor` from this source, so no
+// A run over an existing specification reconciles its sources against the
+// requirements it holds, each a `Contributor` from this source, so no
 // operator source may take the name.
 pub const BASELINE: &str = "baseline";
 
@@ -33,12 +32,11 @@ pub const BASELINE: &str = "baseline";
 //
 // The brief contains requirement claims in source order and every acceptance
 // criterion identifier. Source authority is withheld from the model. A run
-// over an existing pair carries its requirements after the claims, as the
-// standing requirements the claims are matched against.
+// over an existing specification carries its requirements after the claims,
+// as the standing requirements the claims are matched against.
 pub struct GroupingBrief<'a> {
     contributors: Vec<Contributor<'a>>,
     criteria: Vec<Criterion<'a>>,
-    contracts: Vec<Contract<'a>>,
     sources: usize,
     bootstrap: bool,
     baseline: Grouping,
@@ -48,11 +46,10 @@ pub struct GroupingBrief<'a> {
 }
 
 impl<'a> GroupingBrief<'a> {
-    pub fn new(extracts: &'a [Extract], base: Option<&'a Spec>) -> Result<Self, Error> {
-        let standing = base.map_or_else(Vec::new, reconcile::standing);
+    pub fn new(extracts: &'a [Extract], base: Option<&'a [Requirement]>) -> Result<Self, Error> {
+        let standing = base.map_or_else(|| Ok(Vec::new()), reconcile::standing)?;
         let mut contributors: Vec<Contributor<'a>> = Vec::new();
         let mut criteria = Vec::new();
-        let mut contracts = Vec::new();
 
         // the ids each source states a requirement under, so a withdrawal
         // of one of its own is passed over: a source cannot conflict with
@@ -70,22 +67,7 @@ impl<'a> GroupingBrief<'a> {
             .collect();
 
         for extract in extracts {
-            for (position, claim) in extract.evidence.claims.iter().enumerate() {
-                // a contract binds by its id or its anchor, so it needs no id
-                if claim.kind == ClaimKind::Contract {
-                    if let Some(Ok(trigger)) = claim.trigger() {
-                        contracts.push(Contract {
-                            cited: Cited {
-                                source: extract.source.clone(),
-                                claim: claim.id.clone().unwrap_or_default(),
-                                path: claim.path.clone(),
-                            },
-                            id: claim.id.as_deref(),
-                            trigger,
-                        });
-                    }
-                    continue;
-                }
+            for claim in &extract.evidence.claims {
                 let Some(id) = claim.id.as_deref() else { continue };
 
                 let mut target = None;
@@ -129,7 +111,6 @@ impl<'a> GroupingBrief<'a> {
                     withdraws,
                     target,
                     record: None,
-                    fact: extract.facts.get(&position),
                     index: contributors.len(),
                 });
             }
@@ -151,7 +132,6 @@ impl<'a> GroupingBrief<'a> {
         Ok(Self {
             contributors,
             criteria,
-            contracts,
             sources,
             bootstrap: base.is_none(),
             baseline,
@@ -170,7 +150,7 @@ impl<'a> GroupingBrief<'a> {
         }
 
         if self.settled() {
-            self.baseline.bases(self.contributors, &self.criteria, &self.contracts)
+            self.baseline.bases(self.contributors, &self.criteria)
         } else {
             self.judge().await
         }
@@ -325,7 +305,7 @@ impl<'a> Brief for GroupingBrief<'a> {
     }
 
     fn into_output(self, answer: Grouping) -> Result<Vec<Basis<'a>>, Error> {
-        answer.split(&self.contributors).bases(self.contributors, &self.criteria, &self.contracts)
+        answer.split(&self.contributors).bases(self.contributors, &self.criteria)
     }
 }
 
@@ -420,7 +400,9 @@ enum Withdrawal {
     Requirement(Option<ReqId>),
 }
 
-fn withdrawal(extract: &Extract, claim: &Claim, base: Option<&Spec>) -> Result<Withdrawal, Error> {
+fn withdrawal(
+    extract: &Extract, claim: &Claim, base: Option<&[Requirement]>,
+) -> Result<Withdrawal, Error> {
     let source = &extract.source;
     let id = claim.id.as_deref().unwrap_or("-");
     let records = claim.withdrawn_records().map_err(|name| {
@@ -429,6 +411,14 @@ fn withdrawal(extract: &Extract, claim: &Claim, base: Option<&Spec>) -> Result<W
             claim.statement()
         )])
     })?;
+    // a run edits no contract, so a withdrawal naming one is never read as
+    // the behavioural withdrawal its id would otherwise make it
+    if let Some(contract) = records.iter().find(|name| name.starts_with("CON-")) {
+        return Err(super::unresolved_refusal(&[format!(
+            "`{id}` from `{source}` withdraws contract `{contract}`, and `emery specify` edits \
+             no contract; leave the withdrawal out of the source"
+        )]));
+    }
     if records.iter().any(|name| name.starts_with("ADR-")) {
         return Ok(Withdrawal::Decision);
     }
@@ -441,14 +431,12 @@ fn withdrawal(extract: &Extract, claim: &Claim, base: Option<&Spec>) -> Result<W
             ),
         )
     };
-    let spec = base.ok_or_else(unmatched)?;
+    let requirements = base.ok_or_else(unmatched)?;
     match records.as_slice() {
         [] => Ok(Withdrawal::Requirement(None)),
         [name] => {
-            let target = name
-                .parse::<ReqId>()
-                .ok()
-                .filter(|id| spec.requirements.iter().any(|r| r.id == *id));
+            let target =
+                name.parse::<ReqId>().ok().filter(|_| requirements.iter().any(|r| r.id == *name));
             Ok(Withdrawal::Requirement(Some(target.ok_or_else(unmatched)?)))
         }
         _ => Err(super::unresolved_refusal(&[format!(
@@ -473,23 +461,6 @@ impl<'a> Criterion<'a> {
             .filter(|id| id::leads(id, &cited.claim))
             .max_by_key(|id| id.len())?;
         Some(Self { subject, cited })
-    }
-}
-
-// A `contract` claim carrying a trigger: what binds it to a requirement is
-// its id, which the requirement's subject leads with, or its anchor, which a
-// contributor's citation meets.
-#[derive(Debug)]
-struct Contract<'a> {
-    cited: Cited,
-    id: Option<&'a str>,
-    trigger: Trigger,
-}
-
-impl Contract<'_> {
-    // Whether `id` is this contract's id or a dotted child of it.
-    fn leads(&self, id: &str) -> bool {
-        self.id.is_some_and(|own| id::leads(own, id))
     }
 }
 
@@ -603,7 +574,6 @@ impl Grouping {
     // once, so an index it misses or repeats is the engine's own defect.
     fn bases<'a>(
         &self, contributors: Vec<Contributor<'a>>, criteria: &[Criterion<'a>],
-        contracts: &[Contract<'a>],
     ) -> Result<Vec<Basis<'a>>, Error> {
         let mut contributors: Vec<Option<Contributor<'a>>> =
             contributors.into_iter().map(Some).collect();
@@ -632,7 +602,7 @@ impl Grouping {
         groups
             .into_iter()
             .zip(ReqId::sequence())
-            .map(|((_, classes), id)| Basis::of(id, classes, criteria, contracts))
+            .map(|((_, classes), id)| Basis::of(id, classes, criteria))
             .collect()
     }
 }
@@ -645,6 +615,20 @@ struct Group {
     claims: Vec<usize>,
     /// Partitions of [`Group::claims`] that express equivalent statements.
     classes: Vec<Vec<usize>>,
+}
+
+// The reconciliation status of a requirement.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, strum::Display)]
+#[strum(serialize_all = "kebab-case")]
+pub enum Status {
+    // All contributors agree and acceptance criteria provide coverage.
+    Agreed,
+    // All contributors agree but no acceptance criterion provides coverage.
+    Unknown,
+    // Highest-authority contributors disagree and require reconciliation.
+    Conflict,
+    // A higher-authority contributor resolves the disagreement.
+    Divergence,
 }
 
 // Reconciled facts used to construct one requirement.
@@ -660,24 +644,15 @@ pub struct Basis<'a> {
     pub status: Status,
     // The criterion claims that cover the requirement, in source order.
     pub criteria: Vec<Cited>,
-    // What reaches the requirement, where a `contract` claim binds it.
-    pub trigger: Option<Trigger>,
-    // What a registration binds where the claims only say what the standing
-    // requirement states: one from a source whose own claim restates it,
-    // through that claim's id or anchor.
-    standing_trigger: Option<Trigger>,
     // Agreement classes, with the winning class first.
     pub classes: Vec<Vec<Contributor<'a>>>,
+    // The standing scenarios a draft revises or adds to.
     pub scenarios: &'a [Scenario],
-    // The data the winning claims bind, which the record states after the
-    // statement; kept apart so drafting checks the statement alone.
-    pub bound: Option<&'a Data>,
 }
 
 impl<'a> Basis<'a> {
     fn of(
         id: ReqId, mut classes: Vec<Vec<Contributor<'a>>>, criteria: &[Criterion<'a>],
-        contracts: &[Contract<'a>],
     ) -> Result<Self, Error> {
         // refuse an empty class, so every class below has a lead
         if classes.is_empty() || classes.iter().any(Vec::is_empty) {
@@ -698,28 +673,13 @@ impl<'a> Basis<'a> {
             .collect();
 
         let status = Self::settle(&classes, !criteria.is_empty());
-        let members: Vec<&Contributor<'a>> = classes.iter().flatten().collect();
-        let trigger = Self::trigger_of(&members, &contracts.iter().collect::<Vec<_>>());
-        let restating: Vec<&Contributor<'a>> =
-            classes[0].iter().filter(|member| member.record.is_none()).collect();
-        let theirs: Vec<&Contract<'a>> = contracts
-            .iter()
-            .filter(|contract| {
-                restating.iter().any(|member| member.source == contract.cited.source)
-            })
-            .collect();
-        let standing_trigger = Self::trigger_of(&restating, &theirs);
-
         Ok(Self {
             id,
             subject: classes[0][0].id,
             status,
             criteria,
-            trigger,
-            standing_trigger,
             classes,
             scenarios: &[],
-            bound: None,
         })
     }
 
@@ -745,16 +705,14 @@ impl<'a> Basis<'a> {
 
     // Returns the basis as a change drafts its requirement from it.
     //
-    // The requirement takes `id` and `trigger`, and keeps the subject, the
+    // The requirement takes `id`, and keeps the subject, the
     // change's since the base is ranked below it. The `BASELINE`
     // contributors are left out, since the standing requirement is what the
     // change revises and not a source of it. Status is settled over the
     // change sources alone, while coverage stands as the grouping settled
     // it. Returns `None` when only the baseline contributed.
     #[must_use]
-    pub fn amended(
-        mut self, id: ReqId, trigger: Option<Trigger>, scenarios: &'a [Scenario],
-    ) -> Option<Self> {
+    pub fn amended(mut self, id: ReqId, scenarios: &'a [Scenario]) -> Option<Self> {
         for class in &mut self.classes {
             class.retain(|member| member.record.is_none());
         }
@@ -767,22 +725,18 @@ impl<'a> Basis<'a> {
             subject: self.subject,
             status: Self::settle(&self.classes, self.covered()),
             criteria: self.criteria,
-            trigger,
-            standing_trigger: None,
             classes: self.classes,
             scenarios,
-            bound: self.bound,
         })
     }
 
     // Returns the basis of a standing requirement only a criterion of the
-    // change touched, drafted anew under its own id and trigger: its
-    // statement is the standing one, and its scenarios the criterion's.
+    // change touched, drafted anew under its own id: its statement is the
+    // standing one, and its scenarios the criterion's.
     #[must_use]
-    pub fn redrafted(self, id: ReqId, trigger: Option<Trigger>, scenarios: &'a [Scenario]) -> Self {
+    pub fn redrafted(self, id: ReqId, scenarios: &'a [Scenario]) -> Self {
         Self {
             id,
-            trigger,
             scenarios,
             ..self
         }
@@ -807,16 +761,13 @@ impl<'a> Basis<'a> {
     }
 
     // Defers to the standing requirement `id` where the winning class holds
-    // it and the claims bind no data, and returns whether it did.
+    // it, and returns whether it did.
     //
     // Claims in a requirement's class say what it states, or only that it
     // stays. They are left out, so the basis states the requirement as it
-    // stands: its statement, its subject, and only a trigger registered by a
-    // source whose own claim restates it. Call it once `bind` has settled
-    // the data.
+    // stands: its statement and its subject.
     pub fn defer_to(&mut self, id: ReqId) -> bool {
         let defers = self.status != Status::Conflict
-            && self.bound.is_none()
             && self.classes[0].iter().any(|member| member.record == Some(id));
         if !defers {
             return false;
@@ -827,31 +778,7 @@ impl<'a> Basis<'a> {
         self.classes.retain(|class| !class.is_empty());
         self.subject = self.classes[0][0].id;
         self.status = Self::settle(&self.classes, self.covered());
-        self.trigger = self.standing_trigger.take();
         true
-    }
-
-    // The trigger a contract binds to the requirement `members` state: by
-    // id first, the contract whose id the member's leads with, the longest
-    // such id for the member highest in authority; else by anchor, the
-    // contract whose citation the member's meets, in the same order.
-    fn trigger_of(members: &[&Contributor<'a>], contracts: &[&Contract<'a>]) -> Option<Trigger> {
-        let mut members = members.to_vec();
-        members.sort_by_key(|member| member.order());
-        let by_id = members.iter().find_map(|member| {
-            contracts
-                .iter()
-                .filter(|contract| contract.leads(member.id))
-                .max_by_key(|contract| contract.id.map_or(0, str::len))
-        });
-        by_id
-            .or_else(|| {
-                members.iter().find_map(|member| {
-                    let cited = Cited::from(*member);
-                    contracts.iter().find(|contract| cited.overlaps(&contract.cited))
-                })
-            })
-            .map(|contract| contract.trigger.clone())
     }
 
     // Returns the stem of the subject: the first segment of its dotted id.
@@ -878,30 +805,6 @@ impl<'a> Basis<'a> {
                 (!lead.withdraws).then_some(lead.statement.as_str())
             }
         }
-    }
-
-    // The classes are in authority order. Only a settled winning class may
-    // bind data, a reference only to a file the target base `target` holds.
-    pub fn bind(&mut self, target: Option<&str>) -> Result<(), String> {
-        let class = &self.classes[0];
-        let top = class[0].authority();
-        let winners = class
-            .iter()
-            .take_while(|m| m.authority() == top)
-            .filter_map(|m| Some((m.source, m.fact?)));
-        self.bound = Fact::resolve(winners, target)?;
-        Ok(())
-    }
-
-    // Returns the requirement's statement as its record states it: the
-    // winning statement, then any data it binds.
-    #[must_use]
-    pub fn stated(&self) -> Option<String> {
-        let mut statement = self.statement()?.to_owned();
-        if let Some(data) = self.bound {
-            data.append_to(&mut statement);
-        }
-        Some(statement)
     }
 
     // Returns whether the winning claim withdraws the requirement.
@@ -958,7 +861,6 @@ pub struct Contributor<'a> {
     // The standing requirement this contributor is, from `BASELINE`; `None`
     // for a claim of the run's sources.
     pub record: Option<ReqId>,
-    pub fact: Option<&'a Fact>,
     // Position in source order, used to break authority ties.
     pub index: usize,
 }

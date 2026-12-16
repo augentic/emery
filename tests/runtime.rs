@@ -40,8 +40,8 @@ const GREETING: &str = include_str!("../examples/docs/greeting.md");
 const EXTRACT_ANSWER: &str = r#"{"claims": [{"kind": "requirement", "id": "greeting.behaviour",
     "path": "docs/greeting.md#L3", "statement": "GET /greeting returns the static string 'hello'."}]}"#;
 const SCENARIOS: &str = r#"{"requirements": [{"subject": "greeting.behaviour", "scenarios": [
-    {"given": ["the greeting surface is bound"], "when": "`/greeting` is requested",
-     "then": "the response is `hello`"}]}]}"#;
+    {"name": "Greet the caller", "given": ["the greeting surface is bound"],
+     "when": "`/greeting` is requested", "then": ["the response is `hello`"]}]}]}"#;
 // The new target's build of the greeting: the index and the requirement's
 // file through `write_files`, then a verification of its one scenario.
 const WRITE_GREETING: &str = r##"{"files": [
@@ -51,7 +51,7 @@ const REPORT_GREETING: &str =
     r#"{"covered": ["REQ-001"], "written": ["build/index.md", "build/REQ-001.md"]}"#;
 const VERDICT_GREETING: &str = r#"{"checks": [{"name": "greeting answers", "obligation": "REQ-001",
     "scenario": 1, "command": "grep -q hello build/REQ-001.md", "status": "passed", "output": ""}]}"#;
-// The welcome a proposal adds over the greeting pair, built on first use:
+// The welcome a proposal adds over the greeting specification, built on first use:
 // its file, then a verification of its scenario and of the kept greeting.
 const WRITE_WELCOME: &str = r##"{"files": [
     {"path": "build/REQ-002.md", "content": "# REQ-002\n\nWHEN `/welcome` is requested THEN the response is `welcome`\n"}]}"##;
@@ -83,7 +83,7 @@ const REPORT_IGNORED: &str = r#"{"covered": ["REQ-002", "REQ-001"],
 const EXTRACT_REWORD: &str = r#"{"claims": [{"kind": "requirement", "id": "greeting.behaviour",
     "statement": "GET /greeting.behaviour returns one fixed string."}]}"#;
 const SCENARIOS_REWORD: &str = r#"{"requirements": [{"subject": "greeting.behaviour", "scenarios": [
-    {"given": [], "when": "it is requested", "then": "it answers"}]}]}"#;
+    {"name": "Answer a request", "given": [], "when": "it is requested", "then": ["it answers"]}]}]}"#;
 const REPORT_REWORD: &str = r#"{"covered": ["REQ-001"], "written": []}"#;
 const VERDICT_REWORD: &str = r#"{"checks": [{"name": "greeting answers", "obligation": "REQ-001",
     "scenario": 1, "command": "test -f spec/spec.json", "status": "passed", "output": ""}]}"#;
@@ -92,31 +92,34 @@ const TOKEN: &str = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
 // A two-stem proposal: a greeting and a farewell, grouped apart and drafted
 // in one chunk.
-const EXTRACT_PAIR: &str = r#"{"claims": [
+const EXTRACT_TWO: &str = r#"{"claims": [
     {"kind": "requirement", "id": "greeting.behaviour", "path": "docs/greeting.md#L3",
      "statement": "GET /greeting returns the static string 'hello'."},
     {"kind": "requirement", "id": "farewell.behaviour", "path": "docs/greeting.md#L7",
      "statement": "GET /farewell returns the static string 'bye'."}]}"#;
-const GROUPING_PAIR: &str =
+const GROUPING_TWO: &str =
     r#"{"groups": [{"claims": [0], "classes": [[0]]}, {"claims": [1], "classes": [[1]]}]}"#;
-const SCENARIOS_PAIR: &str = r#"{"requirements": [
-    {"subject": "greeting.behaviour", "scenarios": [{"given": ["the greeting surface is bound"],
-     "when": "`/greeting` is requested", "then": "the response is `hello`"}]},
-    {"subject": "farewell.behaviour", "scenarios": [{"given": ["the farewell surface is bound"],
-     "when": "`/farewell` is requested", "then": "the response is `bye`"}]}]}"#;
-// A proposal over a pair holding the greeting: one new requirement, under a
+const SCENARIOS_TWO: &str = r#"{"requirements": [
+    {"subject": "greeting.behaviour", "scenarios": [{"name": "Greet the caller",
+     "given": ["the greeting surface is bound"], "when": "`/greeting` is requested",
+     "then": ["the response is `hello`"]}]},
+    {"subject": "farewell.behaviour", "scenarios": [{"name": "Bid the caller farewell",
+     "given": ["the farewell surface is bound"], "when": "`/farewell` is requested",
+     "then": ["the response is `bye`"]}]}]}"#;
+// A proposal over a specification holding the greeting: one new requirement, under a
 // stem no standing requirement holds, so the grouping is put.
 const EXTRACT_WELCOME: &str = r#"{"claims": [{"kind": "requirement", "id": "welcome.behaviour",
     "statement": "GET /welcome returns the static string 'welcome'."}]}"#;
 const GROUPING_WELCOME: &str =
     r#"{"groups": [{"claims": [0], "classes": [[0]]}, {"claims": [1], "classes": [[1]]}]}"#;
 const SCENARIOS_WELCOME: &str = r#"{"requirements": [{"subject": "welcome.behaviour", "scenarios": [
-    {"when": "`/welcome` is requested", "then": "the response is `welcome`"}]}]}"#;
-const PAIR_DESIGN: &str = "{\n  \"emery\": 11,\n  \"decisions\": []\n}\n";
+    {"name": "Welcome the caller", "when": "`/welcome` is requested",
+     "then": ["the response is `welcome`"]}]}]}"#;
+const EMPTY_DESIGN: &str = "{\n  \"decisions\": []\n}\n";
+const EMPTY_CONTRACTS: &str = "{\n  \"contracts\": []\n}\n";
 
-// A grammar 11 specification holding a greeting-shaped requirement per
-// `(number, subject)`.
-fn pair_spec(requirements: &[(u32, &str)]) -> String {
+// A `spec.json` holding a greeting-shaped requirement per `(number, subject)`.
+fn spec_of(requirements: &[(u32, &str)]) -> String {
     let requirements: Vec<Value> = requirements
         .iter()
         .map(|(number, subject)| {
@@ -124,12 +127,12 @@ fn pair_spec(requirements: &[(u32, &str)]) -> String {
                 "id": format!("REQ-{number:03}"),
                 "subject": subject,
                 "statement": format!("GET /{subject} returns a static string."),
-                "scenarios": [{"given": [], "when": "it is requested", "then": "it answers"}],
+                "scenarios": [{"id": "SCN-001", "name": "Answer a request", "given": [],
+                               "when": "it is requested", "then": ["it answers"]}],
             })
         })
         .collect();
     let mut text = serde_json::to_string_pretty(&serde_json::json!({
-        "emery": 11,
         "requirements": requirements,
     }))
     .expect("JSON");
@@ -144,20 +147,6 @@ impl Git {
         self.run(at, &["add", path]);
         self.run(at, &["commit", "--quiet", "--message", message]);
         self.run(at, &["rev-parse", "HEAD"])
-    }
-
-    // `branch` moved onto a commit rewriting `path` to `content` over it, as
-    // an operator who checked the branch out, edited a document, and
-    // committed would leave it; returns that commit.
-    fn edited(&self, at: &Path, branch: &str, path: &str, content: &str) -> String {
-        let work = self.root.path().join("edit");
-        let work_path = work.to_str().expect("scratch path is UTF-8");
-        self.run(at, &["worktree", "add", "--quiet", "--detach", work_path, branch]);
-        fs::write(work.join(path), content).expect("editing the document");
-        let commit = self.seal(&work, "hand edit");
-        self.run(at, &["branch", "--force", branch, &commit]);
-        self.run(at, &["worktree", "remove", "--force", work_path]);
-        commit
     }
 
     // A repository under `name` holding `files` at one commit, tagged `tag`,
@@ -224,15 +213,6 @@ impl Git {
             self.run(at, &["status", "--porcelain"]),
             self.run(at, &["remote", "-v"]),
         ]
-    }
-
-    // The revision id the `Revision <id>` commit at `commit` sealed.
-    fn revision_at(&self, at: &Path, commit: &str) -> String {
-        let subject = self.subject(at, commit);
-        subject
-            .strip_prefix("Revision ")
-            .unwrap_or_else(|| panic!("`{commit}` seals no revision: {subject}"))
-            .to_owned()
     }
 
     // The commit the target's result branch stands at, the one `emery/`
@@ -308,26 +288,6 @@ impl Roots {
         run
     }
 
-    // The created repository holding `fixture`'s grammar 10 revision, as a
-    // seal left it: its root commit under the revision's message, with the
-    // result branch on it. Returns the revision and that commit.
-    fn sealed(&self, fixture: &str) -> (String, String) {
-        let repo = self.repo();
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/runtime").join(fixture);
-        let mut bodies = Vec::new();
-        for name in ["spec.json", "design.json", "plan.json"] {
-            let body = fs::read(fixtures.join(name)).expect("the sealed fixture");
-            let path = repo.join("spec").join(name);
-            fs::create_dir_all(path.parent().expect("a parent")).expect("creating `spec/`");
-            fs::write(path, &body).expect("writing the document");
-            bodies.push(body);
-        }
-        let revision = revision_id(&bodies);
-        let commit = self.git.seal(&repo, &format!("Revision {revision}\n\nRevision: {revision}"));
-        self.git.run(&repo, &["branch", BRANCH, &commit]);
-        (revision, commit)
-    }
-
     fn deployment(&self, args: &[&str]) -> Deployment {
         self.unrouted(args).registries(local_registry_toml(self.registry.path()))
     }
@@ -399,17 +359,6 @@ fn proposal_of(run: &Run) -> String {
         .to_owned()
 }
 
-// The id of a grammar 10 revision of `bodies`, as the engine derives it.
-fn revision_id(bodies: &[Vec<u8>]) -> String {
-    use sha2::Digest as _;
-    let mut hasher = sha2::Sha256::new();
-    for body in bodies {
-        hasher.update((body.len() as u64).to_be_bytes());
-        hasher.update(body);
-    }
-    hex::encode(hasher.finalize())
-}
-
 fn assert_ok(run: &Run) {
     assert_eq!(run.status, ExitStatus::SUCCESS, "stdout: {}\nstderr: {}", run.stdout, run.stderr);
 }
@@ -470,7 +419,7 @@ fn bootstrapping() -> ScriptedModel {
         .calling(0, [("write_files", WRITE_GREETING)])
 }
 
-// The build script over the greeting pair: the welcome written, then a
+// The build script over the greeting specification: the welcome written, then a
 // verification of it and of the kept greeting.
 fn welcoming() -> ScriptedModel {
     ScriptedModel::answering([REPORT_WELCOME, VERDICT_WELCOME])
@@ -487,21 +436,8 @@ fn shelled(copy: PathBuf, shell: impl Fn(&Path) + Send + Sync + 'static) -> Scri
     })
 }
 
-// The one-slice grammar 10 journey: both mocks stored, and the greeting
-// revision sealed as the root commit of the repository the engine keeps for
-// the target. Returns the roots, the backends, and that commit.
-async fn specified() -> (Roots, Bundle, String) {
-    let roots = Roots::new();
-    roots.stored(SOURCE, MOCK_SOURCE);
-    roots.stored(TARGET, MOCK_TARGET);
-    let backends = roots.backends().await;
-    roots.targeted();
-    let (_, base) = roots.sealed("greeting");
-    (roots, backends, base)
-}
-
 // A new target with the greeting proposal staged for it: both mocks stored,
-// the source's turns spent, and its repository started with an empty pair.
+// the source's turns spent, and its repository started with an empty specification.
 // Returns the proposal.
 async fn staged() -> (Roots, Bundle, String) {
     let roots = Roots::new();
@@ -517,9 +453,9 @@ async fn staged() -> (Roots, Bundle, String) {
     (roots, backends, proposal)
 }
 
-// The repository the engine keeps for the target holding the greeting pair
-// at its root commit, with no result branch: a target on first use.
-async fn paired() -> (Roots, Bundle, String) {
+// The repository the engine keeps for the target holding the greeting
+// specification at its root commit, with no result branch: a target on first use.
+async fn greeted() -> (Roots, Bundle, String) {
     let roots = Roots::new();
     roots.stored(SOURCE, MOCK_SOURCE);
     roots.stored(TARGET, MOCK_TARGET);
@@ -527,17 +463,18 @@ async fn paired() -> (Roots, Bundle, String) {
     roots.targeted();
     let repo = roots.repo();
     fs::create_dir_all(repo.join("spec")).expect("creating `spec/`");
-    fs::write(repo.join("spec/spec.json"), pair_spec(&[(1, "greeting.behaviour")]))
+    fs::write(repo.join("spec/spec.json"), spec_of(&[(1, "greeting.behaviour")]))
         .expect("writing the specification");
-    fs::write(repo.join("spec/design.json"), PAIR_DESIGN).expect("writing the design");
-    let base = roots.git.seal(&repo, "the pair");
+    fs::write(repo.join("spec/design.json"), EMPTY_DESIGN).expect("writing the design");
+    fs::write(repo.join("spec/contracts.json"), EMPTY_CONTRACTS).expect("writing the contracts");
+    let base = roots.git.seal(&repo, "the specification");
     (roots, backends, base)
 }
 
-// The greeting pair on first use with the welcome proposed over it.
+// The greeting specification on first use with the welcome proposed over it.
 // Returns the roots, the backends, the base, and the proposal.
 async fn welcomed() -> (Roots, Bundle, String, String) {
-    let (roots, backends, base) = paired().await;
+    let (roots, backends, base) = greeted().await;
     let model = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
     let run = roots.run(&["specify", SOURCE, "--config"], &backends, &model).await;
     assert_ok(&run);
@@ -546,11 +483,11 @@ async fn welcomed() -> (Roots, Bundle, String, String) {
     (roots, backends, base, proposal)
 }
 
-// The greeting pair published as the result: the branch over the root,
+// The greeting specification published as the result: the branch over the root,
 // holding a build of it the operator verified and moved the branch onto.
 // Returns the roots, the backends, the root, and the branch's tip.
 async fn published() -> (Roots, Bundle, String, String) {
-    let (roots, backends, root) = paired().await;
+    let (roots, backends, root) = greeted().await;
     let repo = roots.repo();
     fs::create_dir_all(repo.join("build")).expect("creating `build/`");
     fs::write(repo.join("build/REQ-001.md"), "# REQ-001\n").expect("writing the build");
@@ -561,7 +498,7 @@ async fn published() -> (Roots, Bundle, String, String) {
 }
 
 // The first commit `specify` gave the target's repository: the repository's
-// one commit, under its message, holding the empty pair and nothing else.
+// one commit, under its message, holding the empty specification and nothing else.
 fn first_commit(roots: &Roots) -> String {
     let repo = roots.repo();
     assert_eq!(roots.git.run(&repo, &["rev-list", "--all", "--count"]), "1", "one commit");
@@ -569,13 +506,15 @@ fn first_commit(roots: &Roots) -> String {
     assert_eq!(roots.git.subject(&repo, &first), "Start target target");
     assert_eq!(
         roots.git.run(&repo, &["ls-tree", "-r", "--name-only", &first]),
-        "spec/design.json\nspec/spec.json",
-        "the first commit holds the pair alone"
+        "spec/contracts.json\nspec/design.json\nspec/spec.json",
+        "the first commit holds the empty specification alone"
     );
-    for (name, records) in [("spec", "requirements"), ("design", "decisions")] {
+    for (name, records) in
+        [("spec", "requirements"), ("design", "decisions"), ("contracts", "contracts")]
+    {
         let shown = roots.git.run(&repo, &["show", &format!("{first}:spec/{name}.json")]);
         let document: Value = serde_json::from_str(&shown).expect("a document");
-        assert_eq!(document, serde_json::json!({"emery": 11, records: []}), "{shown}");
+        assert_eq!(document, serde_json::json!({records: []}), "{shown}");
     }
     first
 }
@@ -597,7 +536,7 @@ fn component_size() {
 // A release the store holds is the adapter: nothing is fetched, the file is
 // read, and the run proceeds through every turn to a proposal staged for the
 // new target, which `show amendment` reads. The target's repository is
-// started with one commit of an empty pair, which `show spec` reads.
+// started with one commit of an empty specification, which `show spec` reads.
 #[tokio::test]
 async fn specify_stored() {
     let roots = Roots::new();
@@ -659,9 +598,9 @@ async fn new_target_started() {
 
 // --- the specification in the repository ---
 
-// A repository Emery keeps whose first commit would not hold the empty pair
-// alone is not started: an ignore rule leaving one document out, a file
-// standing beside the pair, and a document already standing there with
+// A repository Emery keeps whose first commit would not hold the empty
+// specification alone is not started: an ignore rule leaving one document
+// out, a file standing beside it, and a document already standing there with
 // other bytes, which is never overwritten, each refuse the run naming the
 // path, with no commit made. Once the operator clears it, the next run
 // starts it.
@@ -669,8 +608,8 @@ async fn new_target_started() {
 async fn new_target_unclean() {
     for (blocker, named) in [
         ("info/exclude", "`spec/design.json` is left out"),
-        ("notes.txt", "`notes.txt` stands beside the pair"),
-        ("spec/design.json", "`spec/design.json` holds other bytes than the empty pair"),
+        ("notes.txt", "`notes.txt` stands beside the specification"),
+        ("spec/design.json", "`spec/design.json` holds other bytes than the empty specification"),
     ] {
         let roots = Roots::new();
         roots.stored(SOURCE, MOCK_SOURCE);
@@ -747,7 +686,7 @@ async fn new_target_initial_branch() {
 }
 
 // A proposal stands staged for its target: `show spec` reads the repository
-// alone, the empty pair its first commit holds, a second `specify` replaces
+// alone, the empty specification its first commit holds, a second `specify` replaces
 // the proposal, and no further commit is made.
 #[tokio::test]
 async fn specify_staged() {
@@ -770,12 +709,12 @@ async fn specify_staged() {
     assert!(!run.stdout.contains("greeting.behaviour"), "{}", run.stdout);
 
     // a second run replaces the proposal
-    let model = ScriptedModel::answering([EXTRACT_PAIR, GROUPING_PAIR, SCENARIOS_PAIR]);
+    let model = ScriptedModel::answering([EXTRACT_TWO, GROUPING_TWO, SCENARIOS_TWO]);
     let run = roots.run(&["specify", SOURCE, "--config"], &backends, &model).await;
     assert_ok(&run);
     model.assert_exhausted();
     let second = proposal_of(&run);
-    assert_ne!(second, first, "two requirements propose another pair");
+    assert_ne!(second, first, "two requirements propose another specification");
     let shown = roots.run_idle(&["show", "amendment"], &backends).await;
     assert_ok(&shown);
     assert!(shown.stdout.contains("farewell.behaviour"), "{}", shown.stdout);
@@ -802,30 +741,30 @@ async fn specify_target_required() {
     assert_hint(&envelope, "add a `[target]` table");
 }
 
-// A pair on the project checkout, read on first use, is proposed over with
+// A specification on the project checkout, read on first use, is proposed over with
 // what no claim touches carried through byte for byte. A new requirement
 // takes an id above every id the history reachable from the base held,
 // through every parent: here one a side line held and the merge dropped.
 // Nothing is committed, and the working copies the history was read in are
 // gone.
 #[tokio::test]
-async fn propose_over_pair() {
+async fn propose_over_current() {
     let roots = Roots::new();
     roots.stored(SOURCE, MOCK_SOURCE);
     let backends = roots.backends().await;
     roots.checkout_targeted();
     let project = roots.project.path();
     roots.project.write(".gitignore", ".emery/\n");
-    roots.project.write("spec/spec.json", pair_spec(&[(1, "greeting.behaviour")]));
-    roots.project.write("spec/design.json", PAIR_DESIGN);
-    let root = roots.git.seal(project, "the pair");
+    roots.project.write("spec/spec.json", spec_of(&[(1, "greeting.behaviour")]));
+    roots.project.write("spec/design.json", EMPTY_DESIGN);
+    roots.project.write("spec/contracts.json", EMPTY_CONTRACTS);
+    let root = roots.git.seal(project, "the specification");
 
     // a side line that held REQ-005, merged with the main line's tree kept
     roots.git.run(project, &["switch", "--quiet", "--create", "side"]);
-    roots.project.write(
-        "spec/spec.json",
-        pair_spec(&[(1, "greeting.behaviour"), (5, "farewell.behaviour")]),
-    );
+    roots
+        .project
+        .write("spec/spec.json", spec_of(&[(1, "greeting.behaviour"), (5, "farewell.behaviour")]));
     roots.git.seal(project, "a farewell, later dropped");
     roots.git.run(project, &["switch", "--quiet", "main"]);
     roots.project.write("notes.md", "notes\n");
@@ -847,7 +786,7 @@ async fn propose_over_pair() {
     let proposal = summary["proposal"].as_str().expect("staged proposal");
     let bytes = staged_document(&backends, proposal, "spec.json").await;
     let staged: Value = serde_json::from_slice(&bytes).unwrap();
-    let base: Value = serde_json::from_str(&pair_spec(&[(1, "greeting.behaviour")])).expect("JSON");
+    let base: Value = serde_json::from_str(&spec_of(&[(1, "greeting.behaviour")])).expect("JSON");
     assert_eq!(staged["requirements"][0], base["requirements"][0], "the current greeting stands");
     assert_eq!(staged["requirements"][1]["id"], "REQ-006", "{staged}");
     assert_eq!(staged["requirements"][1]["subject"], "welcome.behaviour");
@@ -868,10 +807,11 @@ async fn specify_overlapping() {
     roots.targeted();
     let repo = roots.repo();
     fs::create_dir_all(repo.join("spec")).expect("creating `spec/`");
-    fs::write(repo.join("spec/spec.json"), pair_spec(&[(1, "greeting.behaviour")]))
+    fs::write(repo.join("spec/spec.json"), spec_of(&[(1, "greeting.behaviour")]))
         .expect("writing the specification");
-    fs::write(repo.join("spec/design.json"), PAIR_DESIGN).expect("writing the design");
-    roots.git.seal(&repo, "the pair");
+    fs::write(repo.join("spec/design.json"), EMPTY_DESIGN).expect("writing the design");
+    fs::write(repo.join("spec/contracts.json"), EMPTY_CONTRACTS).expect("writing the contracts");
+    roots.git.seal(&repo, "the specification");
 
     // hold the first history read after the claim; the wrapper lives on the
     // read-only git mount and signals through the writable project mount
@@ -927,7 +867,7 @@ async fn specify_overlapping() {
 }
 
 // A proposal is reviewed against the commit it was drafted over. Moving the
-// result branch onto another pair changes nothing the review lists; once
+// result branch onto another specification changes nothing the review lists; once
 // that commit is pruned from the repository, the review is refused naming
 // it, and never compared with the branch's tip instead.
 #[tokio::test]
@@ -937,13 +877,14 @@ async fn amendment_pinned_base() {
     let backends = roots.backends().await;
     roots.checkout_targeted();
     let project = roots.project.path();
-    let pair = |requirements: &[(u32, &str)]| {
+    let specified = |requirements: &[(u32, &str)]| {
         roots.project.write(".gitignore", ".emery/\n");
-        roots.project.write("spec/spec.json", pair_spec(requirements));
-        roots.project.write("spec/design.json", PAIR_DESIGN);
+        roots.project.write("spec/spec.json", spec_of(requirements));
+        roots.project.write("spec/design.json", EMPTY_DESIGN);
+        roots.project.write("spec/contracts.json", EMPTY_CONTRACTS);
     };
-    pair(&[(1, "greeting.behaviour")]);
-    let base = roots.git.seal(project, "the pair");
+    specified(&[(1, "greeting.behaviour")]);
+    let base = roots.git.seal(project, "the specification");
 
     let model = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
     let run =
@@ -954,8 +895,8 @@ async fn amendment_pinned_base() {
     assert_eq!(summary["changes"], serde_json::json!([{"operation": "add", "id": "REQ-002"}]));
     let proposal = summary["proposal"].as_str().expect("staged proposal").to_owned();
 
-    // the result branch moves onto a pair that also states a farewell
-    pair(&[(1, "greeting.behaviour"), (3, "farewell.behaviour")]);
+    // the result branch moves onto a specification that also states a farewell
+    specified(&[(1, "greeting.behaviour"), (3, "farewell.behaviour")]);
     let moved = roots.git.seal(project, "a farewell");
     roots.git.run(project, &["branch", BRANCH, &moved]);
     let review = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
@@ -973,7 +914,7 @@ async fn amendment_pinned_base() {
     // the base commit is rewritten away and pruned
     roots.git.run(project, &["switch", "--quiet", "--orphan", "rewritten"]);
     roots.checkout_targeted();
-    pair(&[(1, "greeting.behaviour"), (3, "farewell.behaviour")]);
+    specified(&[(1, "greeting.behaviour"), (3, "farewell.behaviour")]);
     let tip = roots.git.seal(project, "rewritten");
     roots.git.run(project, &["branch", "--force", BRANCH, &tip]);
     roots.git.run(project, &["branch", "--delete", "--force", "main"]);
@@ -1094,66 +1035,6 @@ async fn orphan_with_result() {
     assert_eq!(roots.git.run(&repo, &["symbolic-ref", "HEAD"]), "refs/heads/empty");
 }
 
-// A target holding a grammar 10 revision is not new: its seal is no
-// evidence of a grammar 11 pair, so `specify` and `build` are refused
-// `spec-legacy` before any adapter loads, naming the revision, and the hint
-// names a new target.
-#[tokio::test]
-async fn specify_over_legacy() {
-    let (roots, backends, sealed) = specified().await;
-    let repo = roots.repo();
-    let revision = roots.git.revision_at(&repo, &sealed);
-    let reflog = roots.git.reflog(&repo);
-
-    for argv in
-        [vec!["--format", "json", "specify", SOURCE, "--config"], vec!["--format", "json", "build"]]
-    {
-        let run = roots.run_idle(&argv, &backends).await;
-        let envelope = refused(&run, 1, "spec-legacy");
-        assert_message(
-            &envelope,
-            &format!(
-                "result branch `{BRANCH}` at `{sealed}` holds grammar 10 revision `{revision}`"
-            ),
-        );
-        assert_hint(&envelope, "name a new target");
-    }
-    assert_eq!(roots.git.result(&repo), sealed, "the branch stands");
-    assert_eq!(roots.git.reflog(&repo), reflog, "`HEAD` never moves");
-    let run = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
-    refused(&run, 2, "nothing-staged");
-}
-
-// A document edited by hand on the result branch reads as no revision: the
-// operator's commit moved the branch onto it, so `show` and `build` are
-// refused naming that commit before any turn, and the branch pointed back
-// at the sealed commit reads again.
-#[tokio::test]
-async fn show_spec_mismatch() {
-    let (roots, backends, sealed) = specified().await;
-    let repo = roots.repo();
-    let revision = roots.git.revision_at(&repo, &sealed);
-    let edited = roots.git.edited(&repo, BRANCH, "spec/spec.json", "{}\n");
-
-    let run = roots.run_idle(&["--format", "json", "show", "spec"], &backends).await;
-
-    let envelope = refused(&run, 1, "spec-mismatch");
-    assert_message(
-        &envelope,
-        &format!("`spec/` at commit `{edited}` holds documents that read as no revision ("),
-    );
-    assert_message(&envelope, "edited or merged by hand");
-    assert_hint(&envelope, "git restore --source=<good-commit>");
-    let run = roots.run_idle(&["--format", "json", "build"], &backends).await;
-    refused(&run, 1, "spec-mismatch");
-
-    // the branch back at the sealed commit, the revision reads again
-    roots.git.run(&repo, &["branch", "--force", BRANCH, &sealed]);
-    let shown = roots.run_idle(&["show", "spec"], &backends).await;
-    assert_ok(&shown);
-    assert!(shown.stdout.contains(&format!("revision: {revision}\n")), "{}", shown.stdout);
-}
-
 // An unborn project checkout is no target to propose for or to build: both
 // verbs are refused `base-not-sealed` before any adapter loads, hinted to a
 // new target, and the checkout is left as it was.
@@ -1177,7 +1058,7 @@ async fn checkout_unborn() {
     assert!(!project.join("spec").exists(), "nothing was written to the checkout");
 }
 
-// A project checkout holding code and no pair is no target to propose
+// A project checkout holding code and no specification is no target to propose
 // for: `specify` naming it is refused `target-unmanaged` before any adapter
 // loads, and a `spec/` of the operator's own there is refused
 // `spec-ambiguous`, naming what it holds. Nothing is staged or committed.
@@ -1196,7 +1077,7 @@ async fn checkout_unmanaged() {
         &envelope,
         &format!(
             "commit `{base}`, `HEAD` of `.` (result branch `{BRANCH}` absent), holds code and no \
-             `spec/` pair"
+             `spec/` specification"
         ),
     );
     assert_hint(&envelope, "name a new target");
@@ -1209,7 +1090,7 @@ async fn checkout_unmanaged() {
     let envelope = refused(&run, 1, "spec-ambiguous");
     assert_message(
         &envelope,
-        &format!("`spec/` at commit `{base}` holds `notes.md` and no specification pair"),
+        &format!("`spec/` at commit `{base}` holds `notes.md` and no system specification"),
     );
     assert_eq!(roots.git.branches(project), ["main"], "nothing is committed");
     let run = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
@@ -1243,7 +1124,7 @@ async fn staged_document(backends: &Bundle, proposal: &str, name: &str) -> Vec<u
 // A new target's staged proposal is built in a working copy of its
 // repository cut at the first commit `specify` gave it: the mock target
 // initialises it with its layout, and the build turn writes the greeting.
-// The candidate is a child of that first commit holding the staged pair
+// The candidate is a child of that first commit holding the staged specification
 // byte for byte, which the verify turn checks in a clean copy cut at it.
 // Nothing lands in the project, and no working copy remains.
 #[tokio::test]
@@ -1356,11 +1237,11 @@ async fn repair_scaffolded() {
     assert!(roots.git.subject(&roots.repo(), candidate).starts_with("Build proposal "));
 }
 
-// An ignore rule a build writes over the pair cannot leave it out of a new
-// target's candidate: the first commit tracks both documents, and Git
+// An ignore rule a build writes over the specification cannot leave it out of a new
+// target's candidate: the first commit tracks the three documents, and Git
 // commits a change to a tracked file whatever is ignored.
 #[tokio::test]
-async fn build_bootstrap_ignored_pair() {
+async fn build_bootstrap_ignored_spec() {
     let (roots, backends, _) = staged().await;
     let repo = roots.repo();
     let model = ScriptedModel::answering([REPORT_GREETING, VERDICT_GREETING]).calling(
@@ -1380,8 +1261,8 @@ async fn build_bootstrap_ignored_pair() {
     let candidate = receipt["candidate"].as_str().expect("the candidate");
     assert_eq!(
         roots.git.run(&repo, &["ls-tree", "-r", "--name-only", candidate, "spec/"]),
-        "spec/design.json\nspec/spec.json",
-        "the candidate carries both documents"
+        "spec/contracts.json\nspec/design.json\nspec/spec.json",
+        "the candidate carries the three documents"
     );
 }
 
@@ -1427,13 +1308,13 @@ async fn build_bootstrap_hook() {
     assert!(!marker.exists(), "no hook ran when the candidate was committed");
 }
 
-// A pair on first use is built in a working copy of its repository cut at
+// A specification on first use is built in a working copy of its repository cut at
 // the proposal's base: the welcome added, the greeting kept and judged, and
 // a tag spelled as the result branch never read as one. The candidate is a
-// child of the base holding the welcome and the proposed pair. Only the
+// child of the base holding the welcome and the proposed specification. Only the
 // local branch of that name moves, not the tag.
 #[tokio::test]
-async fn build_over_pair() {
+async fn build_over_current() {
     let (roots, backends, base, proposal) = welcomed().await;
     let repo = roots.repo();
     let mount = roots.project.path();
@@ -1451,7 +1332,10 @@ async fn build_over_pair() {
     assert_eq!(receipt["result"], receipt["candidate"]);
     assert_eq!(roots.git.run(&repo, &["rev-parse", &format!("refs/tags/{BRANCH}")]), base);
     assert_eq!(receipt["keep"], serde_json::json!(["REQ-001"]), "{receipt}");
-    assert!(receipt.get("initialised").is_none(), "an existing pair is not scaffolded: {receipt}");
+    assert!(
+        receipt.get("initialised").is_none(),
+        "an existing specification is not scaffolded: {receipt}"
+    );
     assert_eq!(receipt["written"], serde_json::json!(["build/REQ-002.md"]), "{receipt}");
     assert_eq!(receipt["checks"].as_array().map(Vec::len), Some(2), "{receipt}");
     assert_eq!(lent(&model)[0], TREE, "the build runs in a working copy");
@@ -1484,7 +1368,7 @@ async fn build_repaired() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    let (roots, backends, _) = paired().await;
+    let (roots, backends, _) = greeted().await;
     let repo = roots.repo();
     fs::write(repo.join("NOTES.md"), "notes the build retires\n").expect("writing the notes");
     let base = roots.git.committed(&repo, "NOTES.md", "the notes");
@@ -1570,7 +1454,7 @@ async fn build_repaired() {
 }
 
 #[tokio::test]
-async fn publish_over_pair() {
+async fn publish_over_current() {
     let (roots, backends, base, _) = welcomed().await;
     let repo = roots.repo();
     let before = roots.git.checkout(&repo);
@@ -1595,7 +1479,7 @@ async fn publish_over_pair() {
 
 #[tokio::test]
 async fn publish_checked_out() {
-    let (roots, backends, base) = paired().await;
+    let (roots, backends, base) = greeted().await;
     let repo = roots.repo();
     roots.git.run(&repo, &["switch", "-c", BRANCH]);
     let before = roots.git.checkout(&repo);
@@ -1747,7 +1631,7 @@ async fn build_candidate_checkout_changes_design() {
 // alone.
 #[tokio::test]
 async fn editorial_candidate() {
-    let (roots, backends, base) = paired().await;
+    let (roots, backends, base) = greeted().await;
     let repo = roots.repo();
     let model = ScriptedModel::answering([EXTRACT_REWORD, SCENARIOS_REWORD]);
     let run = roots.run(&["specify", SOURCE, "--config"], &backends, &model).await;
@@ -2045,7 +1929,7 @@ async fn build_unborn_named() {
     assert!(roots.git.branches(project).is_empty(), "the project still has no commit");
 }
 
-// A project checkout holding a pair is read at its head on first use, and a
+// A project checkout holding a specification is read at its head on first use, and a
 // change the operator has not committed there is no base: the path is named,
 // the engine's own `.emery/` is not, and nothing is built.
 #[tokio::test]
@@ -2057,9 +1941,10 @@ async fn build_dirty_checkout() {
     roots.checkout_targeted();
     let project = roots.project.path();
     roots.project.write(".gitignore", ".emery/\n");
-    roots.project.write("spec/spec.json", pair_spec(&[(1, "greeting.behaviour")]));
-    roots.project.write("spec/design.json", PAIR_DESIGN);
-    roots.git.seal(project, "the pair");
+    roots.project.write("spec/spec.json", spec_of(&[(1, "greeting.behaviour")]));
+    roots.project.write("spec/design.json", EMPTY_DESIGN);
+    roots.project.write("spec/contracts.json", EMPTY_CONTRACTS);
+    roots.git.seal(project, "the specification");
     let model = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
     assert_ok(&roots.run(&["specify", SOURCE, "--config"], &backends, &model).await);
     roots.project.write("notes.md", "later\n");
@@ -2085,7 +1970,7 @@ async fn build_dirty_checkout() {
 }
 
 // A `[target] repository` is cloned under the target's name and read from
-// its default branch as the origin holds it, here code beside a pair on
+// its default branch as the origin holds it, here code beside a specification on
 // first use: the build is cut in the clone at `main`, a branch the origin
 // holds under the result branch's name is the origin's and never read,
 // nothing is pushed, and the project directory need not be a repository.
@@ -2095,10 +1980,15 @@ async fn build_cloned() {
     roots.stored(SOURCE, MOCK_SOURCE);
     roots.stored(TARGET, MOCK_TARGET);
     let backends = roots.backends().await;
-    let spec = pair_spec(&[(1, "greeting.behaviour")]);
+    let spec = spec_of(&[(1, "greeting.behaviour")]);
     let (origin, url) = roots.git.bare(
         "shop.git",
-        &[("README.md", "# Shop\n"), ("spec/spec.json", &spec), ("spec/design.json", PAIR_DESIGN)],
+        &[
+            ("README.md", "# Shop\n"),
+            ("spec/spec.json", &spec),
+            ("spec/design.json", EMPTY_DESIGN),
+            ("spec/contracts.json", EMPTY_CONTRACTS),
+        ],
     );
     let main = roots.git.run(&origin, &["rev-parse", "main"]);
     let forged = roots.git.forged(&origin, Some(&main), "built elsewhere");
@@ -2264,7 +2154,7 @@ async fn specify_fetched() {
     let model = specifying();
     let run = emery(roots.deployment(&["specify", SOURCE]), &backends, &model).await;
     assert_ok(&run);
-    assert_eq!(proposal_of(&run), candidate, "the same release proposes the same pair");
+    assert_eq!(proposal_of(&run), candidate, "the same release proposes the same specification");
     model.assert_exhausted();
 }
 
@@ -2486,456 +2376,6 @@ async fn build_source_only() {
     model.assert_exhausted();
 }
 
-// --- bound data ---
-
-const ZONES_SOURCE: &str = "acme:zones@0.1.0";
-const ZONE_TARGET: &str = "acme:zone-target@0.1.0";
-const ZONE_POLICY: &str = include_str!("runtime/zones/policy.md");
-const ZONES_A: &str = include_str!("runtime/zones/zones-a.csv");
-const ZONES_B: &str = include_str!("runtime/zones/zones-b.csv");
-const ZONE_GROUPING: &str =
-    r#"{"groups": [{"claims": [0], "classes": [[0]]}, {"claims": [1], "classes": [[1]]}]}"#;
-const ZONE_SCENARIOS: &str = r#"{"requirements": [{"subject": "delivery.zone", "scenarios": [
-    {"given": ["a postcode the bound table lists"], "when": "a delivery to that postcode is priced",
-     "then": "it is charged the zone the bound table assigns to that postcode"}]}]}"#;
-
-// The statement of the `delivery.zone` requirement `spec` holds.
-fn zone_statement(spec: &Value) -> String {
-    spec["requirements"]
-        .as_array()
-        .expect("the proposed requirements")
-        .iter()
-        .find(|requirement| requirement["subject"] == "delivery.zone")
-        .and_then(|requirement| requirement["statement"].as_str())
-        .unwrap_or_else(|| panic!("no delivery.zone requirement: {spec}"))
-        .to_owned()
-}
-
-// The zone the candidate `commit` of `repo` answers for `postcode`.
-fn answered(git: &Git, repo: &Path, commit: &str, postcode: &str) -> String {
-    let lookup = git.run(repo, &["show", &format!("{commit}:{}", test_programs::script::LOOKUP)]);
-    let zones: Value = serde_json::from_str(&lookup).expect("the candidate's lookup");
-    zones[postcode].as_str().unwrap_or_else(|| panic!("no zone for {postcode}: {zones}")).to_owned()
-}
-
-// The greeting pair on first use, with a repository source `upstream` whose
-// `main` holds the zone policy and table A under `delivery/`, bound at
-// `path = "delivery"`, and the zone target. The scripted source answers one
-// requirement anchored at the policy that binds `zones.csv`. Returns the
-// roots, the backends, the base, the source's checkout and URL, and the
-// commit `main` holds.
-async fn zoned() -> (Roots, Bundle, String, PathBuf, String, String) {
-    use test_programs::script::{CALLS_DIR, FAILURES_DIR, MOUNT, STATE, VERIFIES_DIR};
-
-    let (roots, backends, base) = paired().await;
-    roots.stored(ZONES_SOURCE, test_programs::ADAPTER_SCRIPT_SOURCE);
-    roots.stored(ZONE_TARGET, test_programs::ADAPTER_POSTCODE_TARGET);
-    let (upstream, url) = roots.git.published(
-        "upstream",
-        &[("delivery/policy.md", ZONE_POLICY), ("delivery/zones.csv", ZONES_A)],
-        "v1",
-    );
-    let first = roots.git.head(&upstream);
-    roots.project.write(
-        "emery.toml",
-        format!(
-            "[[source]]\nname = \"delivery\"\nadapter = \"{ZONES_SOURCE}\"\nrepository = \"{url}\"\n\
-             revision = \"main\"\npath = \"delivery\"\n\n[target]\nname = \"target\"\n\
-             adapter = \"{ZONE_TARGET}\"\n"
-        ),
-    );
-    for dir in [CALLS_DIR, FAILURES_DIR, VERIFIES_DIR] {
-        fs::create_dir_all(roots.project.path().join(MOUNT).join(dir)).expect("the call logs");
-    }
-    roots.project.write(
-        &format!("{MOUNT}/{STATE}"),
-        serde_json::json!({"source": {"evidence": {"delivery": {"claims": [{
-            "kind": "requirement",
-            "id": "delivery.zone",
-            "path": "policy.md#L3",
-            "backing": {"path": "zones.csv"},
-            "statement": "A delivery is charged the zone the published postcode table assigns to its postcode.",
-            "binding": true,
-        }]}}}, "target": {}})
-        .to_string(),
-    );
-    (roots, backends, base, upstream, url, first)
-}
-
-// The candidate a failed build's message names.
-fn named_candidate(message: &str) -> String {
-    message.split_once("candidate `").and_then(|(_, rest)| rest.split_once('`')).map_or_else(
-        || panic!("the failure names its candidate: {message}"),
-        |(commit, _)| commit.to_owned(),
-    )
-}
-
-// A requirement bound to a postcode table in a repository source: the
-// directive in `delivery/policy.md`, the rows in `delivery/zones.csv`, the
-// source bound at `path = "delivery"`. The source branch then moves so
-// EC1A's zone changes from A to B. The reviewer, a correct build and its
-// verification all hold A, and a candidate answering B fails verification
-// on EC1A. The scripted target reads the table only from the record it is
-// assigned, and checks the candidate by executing its lookup, never by a
-// scripted verdict.
-#[tokio::test]
-async fn binding_table_after_branch_move() {
-    use test_programs::script::{MOUNT, ZONES, bound_data, zone_rows};
-
-    let (roots, backends, base, upstream, url, first) = zoned().await;
-
-    // the proposal, drafted while main holds table A
-    let model = ScriptedModel::answering([ZONE_GROUPING, ZONE_SCENARIOS]);
-    let run = roots.run(&["specify"], &backends, &model).await;
-    assert_ok(&run);
-    model.assert_exhausted();
-    assert!(run.stdout.contains("1 change: add REQ-002"), "{}", run.stdout);
-
-    // the source branch moves: EC1A is rezoned from A to B
-    fs::write(upstream.join("delivery/zones.csv"), ZONES_B).expect("rezoning EC1A");
-    let moved = roots.git.committed(&upstream, "delivery/zones.csv", "rezone EC1A");
-    assert_ne!(moved, first);
-    assert_eq!(roots.git.run(&upstream, &["rev-parse", "main"]), moved, "main has moved");
-
-    // the reviewer reads table A, named by the commit it was read at
-    let review = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
-    assert_ok(&review);
-    let reviewed: Value = serde_json::from_str(&review.stdout).expect("the review");
-    let statement = zone_statement(&reviewed["document"]["spec"]);
-    let digest = {
-        use sha2::Digest as _;
-        hex::encode(sha2::Sha256::digest(ZONES_A.as_bytes()))
-    };
-    assert!(
-        statement.contains(&format!(
-            "Bound data (v1): `delivery/zones.csv` at commit `{first}` of `{url}`, {} bytes, \
-             sha256 `{digest}`:",
-            ZONES_A.len()
-        )),
-        "the engine names the table by repository, commit, and repository path: {statement}"
-    );
-    let pinned = roots.git.output(&upstream, &["show", &format!("{first}:delivery/zones.csv")]);
-    assert_eq!(
-        bound_data(&statement).map(str::as_bytes),
-        Some(pinned.stdout.as_slice()),
-        "the record holds the bytes its reference names"
-    );
-    assert_eq!(zone_rows(bound_data(&statement).unwrap_or(""))["EC1A"], "A");
-    assert!(!statement.contains(ZONES_B), "the moved branch's table is not the record's");
-
-    // a candidate answering B for EC1A fails its verification on EC1A
-    roots.project.write(&format!("{MOUNT}/{ZONES}"), r#"{"overrides": {"EC1A": "B"}}"#);
-    let control = roots.run_idle(&["--format", "json", "build"], &backends).await;
-    let envelope = refused(&control, 1, "verify-failed");
-    assert_message(&envelope, "postcode EC1A: the record binds zone A, the candidate answers B");
-    let message = envelope["message"].as_str().unwrap_or("");
-    assert!(!message.contains("postcode N1"), "only EC1A disagrees: {message}");
-    let wrong = named_candidate(message);
-    assert_eq!(answered(&roots.git, &roots.repo(), &wrong, "EC1A"), "B");
-
-    // the correct candidate answers A for EC1A, and its verification passes
-    fs::remove_file(roots.project.path().join(MOUNT).join(ZONES)).expect("no overrides");
-    let built = roots.run_idle(&["--format", "json", "build"], &backends).await;
-    assert_ok(&built);
-    let output: Value = serde_json::from_str(&built.stdout).expect("the build envelope");
-    let candidate = output["candidate"].as_str().expect("the candidate").to_owned();
-    let checks = output["checks"].as_array().expect("the checks");
-    assert!(
-        checks.iter().any(|check| check["obligation"] == "REQ-002"
-            && check["command"] == "zone lookup"
-            && check["status"] == "passed"),
-        "the bound requirement was checked by its lookup: {output}"
-    );
-    assert_eq!(answered(&roots.git, &roots.repo(), &candidate, "EC1A"), "A");
-    let parent = roots.git.run(&roots.repo(), &["rev-parse", &format!("{candidate}^")]);
-    assert_eq!(parent, base, "the candidate is a child of the base");
-    let committed: Value = serde_json::from_str(
-        &roots.git.run(&roots.repo(), &["show", &format!("{candidate}:spec/spec.json")]),
-    )
-    .expect("the candidate's specification");
-    assert_eq!(
-        zone_statement(&committed),
-        statement,
-        "the builder and verifier held the review's record"
-    );
-}
-
-// Even a candidate that changes both the lookup and its input cannot
-// replace the digest in the assignment.
-#[tokio::test]
-async fn binding_table_target_copy() {
-    use std::fmt::Write as _;
-
-    use sha2::Digest as _;
-    use test_programs::script::{MOUNT, ZONES};
-
-    const PATH: &str = "delivery/zones.csv";
-    let (roots, backends, _, upstream, url, _) = zoned().await;
-    let mut table = ZONES_A.to_owned();
-    for n in 0..3000 {
-        writeln!(table, "EX{n:04},A").expect("a postcode row");
-    }
-    assert!(table.len() > emery_engine::specify::BOUND_BYTES);
-    fs::write(upstream.join(PATH), &table).expect("source table");
-    let first = roots.git.committed(&upstream, PATH, "publish full table");
-    let repo = roots.repo();
-    fs::create_dir_all(repo.join("delivery")).expect("target data");
-    fs::write(repo.join(PATH), table.replace("EC1A,A", "EC1A,B"))
-        .expect("different bytes, same size");
-    roots.git.committed(&repo, PATH, "different target table");
-
-    // the reference is refused as it is chosen, so no scenario is drafted
-    let model = ScriptedModel::answering([ZONE_GROUPING]);
-    let refused_pin = roots.run(&["--format", "json", "specify"], &backends, &model).await;
-    let envelope = refused(&refused_pin, 1, "proposal-unresolved");
-    assert_message(&envelope, "the target base cannot supply `delivery/zones.csv`");
-    assert_message(
-        &envelope,
-        &format!("does not match the reviewed digest: it holds {} bytes", table.len()),
-    );
-    model.assert_exhausted();
-    fs::write(repo.join(PATH), &table).expect("target table");
-    let base = roots.git.committed(&repo, PATH, "adopt published table");
-    let model = ScriptedModel::answering([ZONE_GROUPING, ZONE_SCENARIOS]);
-    assert_ok(&roots.run(&["specify"], &backends, &model).await);
-    model.assert_exhausted();
-    fs::write(upstream.join(PATH), table.replace("EC1A,A", "EC1A,B")).expect("rezone source");
-    roots.git.committed(&upstream, PATH, "rezone EC1A");
-
-    let review = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
-    assert_ok(&review);
-    let reviewed: Value = serde_json::from_str(&review.stdout).expect("the review");
-    let statement = zone_statement(&reviewed["document"]["spec"]);
-    let bytes = roots.git.output(&repo, &["show", &format!("{base}:{PATH}")]).stdout;
-    assert_eq!(bytes, roots.git.output(&upstream, &["show", &format!("{first}:{PATH}")]).stdout);
-    let digest = hex::encode(sha2::Sha256::digest(&bytes));
-    assert!(
-        statement.contains(&format!(
-            "`{PATH}` in the target tree, {} bytes, sha256 `{digest}`",
-            bytes.len()
-        )),
-        "{statement}"
-    );
-    assert!(statement.contains(&format!("`{PATH}` at commit `{first}` of `{url}`")));
-    assert!(!statement.contains("EC1A,A"), "the reference has no inline fallback");
-
-    roots
-        .project
-        .write(&format!("{MOUNT}/{ZONES}"), r#"{"overrides":{"EC1A":"B"},"replace_table":true}"#);
-    let wrong = roots.run_idle(&["--format", "json", "build"], &backends).await;
-    let envelope = refused(&wrong, 1, "verify-failed");
-    assert_message(&envelope, "`delivery/zones.csv` does not match the reviewed digest");
-    let commit = named_candidate(envelope["message"].as_str().unwrap_or(""));
-    assert_eq!(answered(&roots.git, &repo, &commit, "EC1A"), "B");
-
-    fs::remove_file(roots.project.path().join(MOUNT).join(ZONES)).expect("no overrides");
-    let built = roots.run_idle(&["--format", "json", "build"], &backends).await;
-    assert_ok(&built);
-    let output: Value = serde_json::from_str(&built.stdout).expect("the build");
-    assert_eq!(
-        answered(&roots.git, &repo, output["candidate"].as_str().expect("a commit"), "EC1A"),
-        "A"
-    );
-}
-
-#[tokio::test]
-async fn binding_table_target_conversion() {
-    use test_programs::script::{MOUNT, ZONES};
-
-    const PATH: &str = "delivery/zones.csv";
-    let lf = format!("{ZONES_A}{}", "EX00,A\n".repeat(3000));
-    let crlf = lf.replace('\n', "\r\n");
-    for converting_base in [true, false] {
-        let (roots, backends, _, upstream, _, _) = zoned().await;
-        fs::write(upstream.join(PATH), &crlf).expect("the reviewed CRLF source");
-        roots.git.committed(&upstream, PATH, "publish the CRLF table");
-        assert_eq!(
-            roots.git.output(&upstream, &["show", &format!("HEAD:{PATH}")]).stdout,
-            crlf.as_bytes()
-        );
-
-        let repo = roots.repo();
-        fs::create_dir_all(repo.join("delivery")).expect("target data");
-        if converting_base {
-            fs::write(repo.join(".gitattributes"), "*.csv text eol=crlf\n")
-                .expect("target attributes");
-            roots.git.committed(&repo, ".gitattributes", "check out CRLF");
-        }
-        fs::write(repo.join(PATH), &crlf).expect("the identical checkout bytes");
-        let base = roots.git.committed(&repo, PATH, "adopt postcode table");
-        let (refusal, commit) = if converting_base {
-            let model = ScriptedModel::answering([ZONE_GROUPING]);
-            let run = roots.run(&["--format", "json", "specify"], &backends, &model).await;
-            let refusal = refused(&run, 1, "proposal-unresolved");
-            assert_message(&refusal, "the target base cannot supply");
-            model.assert_exhausted();
-            (refusal, base)
-        } else {
-            let model = ScriptedModel::answering([ZONE_GROUPING, ZONE_SCENARIOS]);
-            assert_ok(&roots.run(&["specify"], &backends, &model).await);
-            model.assert_exhausted();
-            roots.project.write(&format!("{MOUNT}/{ZONES}"), r#"{"convert_table":true}"#);
-            let run = roots.run_idle(&["--format", "json", "build"], &backends).await;
-            let refusal = refused(&run, 1, "verify-failed");
-            assert_message(&refusal, "verification was not run");
-            let candidate = named_candidate(refusal["message"].as_str().expect("the refusal"));
-            (refusal, candidate)
-        };
-        assert_message(&refusal, "`delivery/zones.csv` cannot be bound exactly");
-        assert_message(&refusal, "the attribute `eol=crlf`");
-        assert_eq!(
-            roots.git.output(&repo, &["show", &format!("{commit}:{PATH}")]).stdout,
-            lf.as_bytes()
-        );
-    }
-}
-
-// A record's bytes are the ones `git show` reads at the commit it names. A
-// `.gitattributes` that converts the bound file at checkout refuses the
-// proposal, since the bytes Emery reads would not be the committed ones;
-// one whose pattern cannot match the file binds it as committed.
-#[tokio::test]
-async fn binding_table_checkout_conversion() {
-    use test_programs::script::bound_data;
-
-    for (attributes, converts) in [
-        ("*.csv text eol=crlf\n", true),
-        ("*.psd filter=lfs diff=lfs merge=lfs -text\n", false),
-        ("*.csv text eol=lf\n", false),
-    ] {
-        let (roots, backends, _, upstream, _, _) = zoned().await;
-        if attributes.contains("eol=lf") {
-            // commit CRLF before introducing the clean-side normalization rule
-            fs::write(upstream.join("delivery/zones.csv"), ZONES_A.replace('\n', "\r\n"))
-                .expect("the CRLF table");
-            roots.git.committed(&upstream, "delivery/zones.csv", "publish CRLF rows");
-        }
-        fs::write(upstream.join(".gitattributes"), attributes).expect("the attributes");
-        let commit = roots.git.committed(&upstream, ".gitattributes", "set checkout attributes");
-        if converts {
-            let model = ScriptedModel::answering([ZONE_GROUPING]);
-            let run = roots.run(&["--format", "json", "specify"], &backends, &model).await;
-            let envelope = refused(&run, 1, "proposal-unresolved");
-            assert_message(
-                &envelope,
-                &format!(
-                    "`delivery/zones.csv` at commit `{commit}` cannot be bound exactly: \
-                     `.gitattributes` line 1 gives `*.csv` the attribute `eol=crlf`"
-                ),
-            );
-            model.assert_exhausted();
-            continue;
-        }
-        let model = ScriptedModel::answering([ZONE_GROUPING, ZONE_SCENARIOS]);
-        assert_ok(&roots.run(&["specify"], &backends, &model).await);
-        model.assert_exhausted();
-        let review = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
-        assert_ok(&review);
-        let reviewed: Value = serde_json::from_str(&review.stdout).expect("the review");
-        let statement = zone_statement(&reviewed["document"]["spec"]);
-        let committed =
-            roots.git.output(&upstream, &["show", &format!("{commit}:delivery/zones.csv")]);
-        if attributes.contains("eol=lf") {
-            assert_eq!(committed.stdout, ZONES_A.replace('\n', "\r\n").as_bytes());
-        }
-        assert_eq!(bound_data(&statement).map(str::as_bytes), Some(committed.stdout.as_slice()));
-    }
-}
-
-#[tokio::test]
-async fn binding_table_byte_glob() {
-    converting_pattern("é.csv", "??.csv").await;
-}
-
-#[tokio::test]
-async fn binding_table_literal_nbsp() {
-    let name = "zone\u{a0}table.csv";
-    converting_pattern(name, name).await;
-}
-
-#[tokio::test]
-async fn binding_table_attributes_bom() {
-    converting_attributes("bom.csv", "*.csv", "\u{feff}").await;
-}
-
-async fn converting_pattern(name: &str, pattern: &str) {
-    converting_attributes(name, pattern, "").await;
-}
-
-async fn converting_attributes(name: &str, pattern: &str, prefix: &str) {
-    use test_programs::script::{MOUNT, STATE};
-
-    let (roots, backends, _, upstream, _, _) = zoned().await;
-    let path = format!("delivery/{name}");
-    fs::write(upstream.join(&path), ZONES_A).expect("the postcode table");
-    roots.git.committed(&upstream, &path, "publish the table");
-    fs::write(upstream.join(".gitattributes"), format!("{prefix}{pattern} text eol=crlf\n"))
-        .expect("the attributes");
-    roots.git.committed(&upstream, ".gitattributes", "convert the table on checkout");
-    let object = format!("HEAD:{path}");
-    assert_eq!(roots.git.output(&upstream, &["show", &object]).stdout, ZONES_A.as_bytes());
-    assert_eq!(
-        roots.git.output(&upstream, &["cat-file", "--filters", &object]).stdout,
-        ZONES_A.replace('\n', "\r\n").as_bytes()
-    );
-    let state = roots.project.path().join(MOUNT).join(STATE);
-    let mut script: Value =
-        serde_json::from_slice(&fs::read(&state).expect("the script")).expect("JSON");
-    script["source"]["evidence"]["delivery"]["claims"][0]["backing"]["path"] = name.into();
-    fs::write(state, script.to_string()).expect("the script");
-    let model = ScriptedModel::answering([ZONE_GROUPING]);
-    let run = roots.run(&["--format", "json", "specify"], &backends, &model).await;
-    let refusal = refused(&run, 1, "proposal-unresolved");
-    assert_message(&refusal, &format!("gives `{pattern}` the attribute `eol=crlf`"));
-    model.assert_exhausted();
-}
-
-// Two equal-ranked claims bind identical tables at different paths, and
-// the target base holds only the second: the record references the one
-// the target can supply rather than refusing the first.
-#[tokio::test]
-async fn binding_table_equal_paths() {
-    use test_programs::script::{MOUNT, STATE};
-
-    let (roots, backends, _, upstream, _, _) = zoned().await;
-    let table = format!("{ZONES_A}{}", "EX00,A\n".repeat(3000));
-    assert!(table.len() > emery_engine::specify::BOUND_BYTES);
-    let repo = roots.repo();
-    fs::create_dir_all(repo.join("delivery")).expect("the target's data");
-    for (tree, path) in [
-        (&upstream, "delivery/archive.csv"),
-        (&upstream, "delivery/zones.csv"),
-        (&repo, "delivery/zones.csv"),
-    ] {
-        fs::write(tree.join(path), &table).expect("the table");
-        roots.git.committed(tree, path, "publish the table");
-    }
-    let state = roots.project.path().join(MOUNT).join(STATE);
-    let mut script: Value =
-        serde_json::from_slice(&fs::read(&state).expect("the script")).expect("JSON");
-    let claims = script["source"]["evidence"]["delivery"]["claims"]
-        .as_array_mut()
-        .expect("the scripted claims");
-    let mut archived = claims[0].clone();
-    archived["backing"]["path"] = "archive.csv".into();
-    claims.push(archived);
-    fs::write(&state, script.to_string()).expect("the script");
-
-    let grouping = r#"{"groups": [{"claims": [0, 1], "classes": [[0, 1]]}, {"claims": [2], "classes": [[2]]}]}"#;
-    let model = ScriptedModel::answering([grouping, ZONE_SCENARIOS]);
-    assert_ok(&roots.run(&["specify"], &backends, &model).await);
-    model.assert_exhausted();
-    let review = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
-    assert_ok(&review);
-    let reviewed: Value = serde_json::from_str(&review.stdout).expect("the review");
-    let statement = zone_statement(&reviewed["document"]["spec"]);
-    assert!(
-        statement.contains("Bound file (v1): `delivery/zones.csv` in the target tree"),
-        "{statement}"
-    );
-    assert!(!statement.contains("archive.csv"), "{statement}");
-}
-
 // A store beneath the writable project mount is refused at assembly, present
 // or absent: a guest could rewrite what the deployment loads.
 #[tokio::test]
@@ -2969,8 +2409,8 @@ async fn store_beneath_writable() {
 // conditions, a decision with no consequences, contracts holding a Markdown
 // table, a fenced block and a list, and a system-wide contract.
 //
-// It is spelled as the consumer's generated records serialise. The grammar 12
-// documents in Git have their own JSON, which is not this.
+// It is spelled as the consumer's generated records serialise, one object
+// of the three lists the documents in Git hold one apiece.
 fn whole_specification() -> Value {
     serde_json::json!({
         "requirements": [

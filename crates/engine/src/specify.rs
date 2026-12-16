@@ -1,15 +1,15 @@
 //! Proposes the next specification and design for a target from configured sources.
 //!
 //! [`specify`] resolves what is current for the target, extracts claims from
-//! each source adapter, and reconciles them against the target's grammar 11
-//! pair record by record under authority rank. It drafts only what the
-//! sources touch, carries every other requirement and decision through
-//! byte for byte, and stages both complete documents for the target. A new
-//! target's repository is started with a first commit holding an empty pair.
+//! each source adapter, and reconciles them against the target's system
+//! specification record by record under authority rank. It drafts only what
+//! the sources touch, carries every other requirement, decision and contract
+//! through byte for byte, and stages the three complete documents for the
+//! target. A new target's repository is started with a first commit holding
+//! an empty specification.
 
 mod basis;
 mod decisions;
-mod facts;
 mod reconcile;
 mod sections;
 mod shape;
@@ -23,6 +23,7 @@ pub use emery_adapter::source::SourceContent;
 use emery_adapter::source::{
     self as source_adapter, Evidence, SourceInput, SourceKind, SourceMetadata,
 };
+use emery_adapter::spec::{Contract, Requirement, Scenario};
 use futures::future;
 use omnia_sdk::{Error, bad_request, server_error};
 use serde::{Deserialize, Serialize};
@@ -31,33 +32,29 @@ use self::basis::BASELINE;
 pub(crate) use self::basis::GroupingBrief;
 #[cfg(test)]
 pub(crate) use self::decisions::DecisionBrief;
-use self::decisions::{Intents, Listed};
-pub use self::facts::BOUND_BYTES;
-pub(crate) use self::facts::Fact;
-use self::facts::{Origin, Pinned, TargetBase};
+use self::decisions::Intents;
 use self::reconcile::{ChangeSet, Class};
 pub use self::spec::SPEC_CHUNK;
 pub(crate) use self::spec::SpecBrief;
 use crate::adapter::{AdapterRef, Loaded, SourceAdapters};
+use crate::blueprint::{Blueprint, Changes};
+pub use crate::blueprint::{Change, Operation, Summary};
 use crate::brief::Brief;
 use crate::current::Current;
 pub use crate::id::{BadId, ReqId};
-use crate::pair::{self, Changes, Pair, Requirement, Scenario, Spec};
-pub use crate::pair::{Change, Operation, Summary};
-use crate::revision::Cited;
-use crate::store::{self, Binding, Citations};
+use crate::store::{self, Binding, Citations, Cited};
 use crate::vcs::{SourceClone, TargetRef, Used, WorkingCopy};
 use crate::{Rank, preopen_path, vcs};
 
-/// Proposes the next specification and design for the target `input` names, staging them for it.
+/// Proposes the next system specification for the target `input` names, staging it for that target.
 ///
 /// The source list is checked first, then the target, before any adapter
 /// loads. What is current for the target is the tip of its result branch,
 /// `emery/<target>`, where it exists, else the commit the repository stands
-/// at: a grammar 11 pair. A new target, one whose engine-managed repository
-/// is absent or has no commit, is first given its repository and a first
-/// commit holding an empty pair, which a run that then fails leaves
-/// standing. The target's earlier proposal is then cleared, so a run that
+/// at: a system specification. A new target, one whose engine-managed
+/// repository is absent or has no commit, is first given its repository and
+/// a first commit holding an empty specification, which a run that then
+/// fails leaves standing. The target's earlier proposal is then cleared, so a run that
 /// fails, stops, or changes nothing leaves none eligible; another target's
 /// proposal is untouched.
 ///
@@ -67,28 +64,30 @@ use crate::{Rank, preopen_path, vcs};
 /// answered. Sources are extracted concurrently, and the first failure
 /// among them ends the run.
 ///
-/// Claims are matched to the requirements and decisions of the pair by
-/// record, every source ranked above the pair:
+/// Claims are matched to the requirements and decisions of the specification
+/// by record, every source ranked above it:
 ///
-/// - a requirement or decision no claim touches is carried through byte for
-///   byte;
+/// - a requirement, decision, or contract no claim touches is carried
+///   through byte for byte, and every contract is;
 /// - a requirement whose claims say what it states keeps its subject and
 ///   statement byte for byte;
-/// - any other matched requirement keeps its id, its statement, trigger,
-///   and subject taken from the claims and its scenarios drafted anew;
+/// - any other matched requirement keeps its id, its statement and subject
+///   taken from the claims and its scenarios drafted anew, a revised
+///   scenario keeping its id;
 /// - a claim matching none is added under an id above every id the target's
 ///   history ever held;
 /// - a `retire` withdraws the requirement it matches, or the decision its
-///   statement names (`ADR-NNN`), and a decision whose last requirement
-///   retires is retired with it.
+///   statement names (`ADR-NNN`). Decisions name no requirement, so none
+///   retires with one.
 ///
 /// Silence retires nothing, except under a behaviour source configured with
 /// `scope = "whole"`, for the stems its requirement claims cover. The
-/// proposed pair is validated and compared with the base by record id. When
-/// it adds, changes, or retires a record, it is staged whole, both documents
-/// written even when one is unchanged, bound to the target and the commit it
-/// was drafted over. Otherwise nothing is staged: reordering records alone is
-/// no change. [`SpecifyOutput::changes`] names each operation either way.
+/// proposed specification is validated and compared with the base by
+/// record id. When it adds, changes, or retires a record, it is staged
+/// whole, all three documents written even when one is unchanged, bound to
+/// the target and the commit it was drafted over. Otherwise nothing is
+/// staged: reordering records alone is no change. [`SpecifyOutput::changes`]
+/// names each operation either way.
 ///
 /// # Errors
 ///
@@ -102,18 +101,16 @@ use crate::{Rank, preopen_path, vcs};
 ///   - a result branch Git made at a new target's first commit, its
 ///     repository's initial branch spelled `emery/<target>`;
 ///   - code with no `spec/`, with code `target-unmanaged`;
-///   - a grammar 10 revision, with code `spec-legacy`;
 ///   - a missing document, with code `spec-incomplete`;
-///   - a read-only grammar 12 system specification, mixed stamps or an
-///     unknown grammar, with code `spec-unsupported`;
-///   - an invalid document, record or link, with code `spec-malformed`;
+///   - an invalid document, record or link, an unknown field among them,
+///     with code `spec-malformed`;
 ///   - unexpected entries under `spec/`, with code `spec-ambiguous`;
 ///   - a `retire` matching no standing requirement or decision, with code
 ///     `retire-unmatched`;
 ///   - sources tied at the top rank that disagree, a claim that could revise
 ///     or withdraw two standing records, a scenario no claim evidences an
-///     outcome for, or a winning claim binding data no record can state
-///     (unreadable, empty, or over [`BOUND_BYTES`] without a matching target file), each named, with code
+///     outcome for, a retirement of a requirement a contract names, or a
+///     withdrawal naming a contract, each named, with code
 ///     `proposal-unresolved`;
 ///   - a target whose name is not kebab-case;
 ///   - a malformed or repeated source name, or one named `baseline`;
@@ -136,7 +133,7 @@ use crate::{Rank, preopen_path, vcs};
 ///   or serialisation, storage, or version control fails, the target's
 ///   earlier proposal among them: nothing is drafted when it cannot be
 ///   cleared. A new target's first commit that Git refuses, that holds
-///   nothing, or that would hold anything but the two documents is one,
+///   nothing, or that would hold anything but the three documents is one,
 ///   naming the repository and each path before any adapter loads.
 /// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when an adapter, its acquisition, the
 ///   model, or a repository's remote fails upstream.
@@ -158,7 +155,7 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
     // proposal may start from is refused unspent
     let repo = target.repo()?;
     let current = Current::start(&repo, &target.name).await?;
-    let (Some(base), Some(binding)) = (current.pair()?, Binding::of(&current)) else {
+    let (Some(base), Some(binding)) = (current.blueprint()?, Binding::of(&current)) else {
         return Err(server_error!("`{}` has no commit after it was started", repo.path()));
     };
 
@@ -171,30 +168,23 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
         repositories,
     } = Bound::extract_all(&bound, adapters).await?;
 
-    // the proposal, held to the target base its references name, which is
-    // removed whether or not drafting succeeds
+    // the proposal
     let bootstrap = current.is_new(&repo);
-    let target_base = TargetBase::open(&repo, binding.commit(), base, &extracts).await?;
-    let drafted = async {
-        let drafted = draft(base, bootstrap, &extracts, used, target_base.root()).await?;
-        target_base.check(&drafted.pair)?;
-        Ok::<_, Error>(drafted)
-    }
-    .await;
-    let closed = target_base.close().await;
-    let Drafted { pair, mut citations } = drafted?;
-    closed?;
+    let Drafted {
+        blueprint,
+        mut citations,
+    } = draft(base, bootstrap, &extracts, used).await?;
 
     // a citation explains a record the proposal changes, and no other: a
     // redraft can reproduce its base
-    let changes = Changes::between(base, &pair).summary();
+    let changes = Changes::between(base, &blueprint).summary();
     citations.retain(|id, _| changes.names(id));
     let proposal = if changes.0.is_empty() {
         tracing::info!(target = %target.name, "the sources change nothing; nothing is staged");
         claim.unchanged().await?;
         None
     } else {
-        Some(claim.stage(binding.clone(), &pair, &citations).await?)
+        Some(claim.stage(binding.clone(), &blueprint, &citations).await?)
     };
     Ok(SpecifyOutput {
         target: target.name,
@@ -207,25 +197,24 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
     })
 }
 
-// The proposed pair and what explains each record it touched.
+// The proposed specification and what explains each record it touched.
 struct Drafted {
-    pair: Pair,
+    blueprint: Blueprint,
     citations: Citations,
 }
 
-// Drafts the pair `extracts` propose over `base`, `used` holding the
-// highest ids the target's history held and `target` the checkout of the
-// target base a reference must find its file in. The scenario and decision
+// Drafts the specification `extracts` propose over `base`, `used` holding
+// the highest ids the target's history held. The scenario and decision
 // turns run together; a refusal names everything unresolved at once.
 async fn draft(
-    base: &Pair, bootstrap: bool, extracts: &[Extract], used: Used, target: Option<&str>,
+    base: &Blueprint, bootstrap: bool, extracts: &[Extract], used: Used,
 ) -> Result<Drafted, Error> {
-    let mut intents = Intents::of(extracts, &base.design)?;
+    let mut intents = Intents::of(extracts, base.decisions())?;
 
     // the requirements, each claim matched to what it lands on
-    let grouping = GroupingBrief::new(extracts, (!bootstrap).then_some(&base.spec))?;
+    let grouping = GroupingBrief::new(extracts, (!bootstrap).then_some(base.requirements()))?;
     let bases = grouping.derive().await?;
-    let mut change_set = ChangeSet::derive(&base.spec, bases, used.requirement, target)?;
+    let mut change_set = ChangeSet::derive(base.requirements(), bases, used.requirement)?;
     change_set.retire_by_scope(extracts);
     let ChangeSet {
         changes,
@@ -237,9 +226,8 @@ async fn draft(
     // the scenarios and the decisions, drafted together
     let drafted_by_id: BTreeMap<ReqId, &basis::Basis<'_>> =
         drafted.iter().map(|basis| (basis.id, basis)).collect();
-    let listed = listed(&changes, &drafted_by_id);
     let chunks = SpecBrief::chunked(extracts, &drafted, bootstrap);
-    let brief = intents.brief(&base.design, &listed);
+    let brief = intents.brief(base.decisions());
     let (drafts, edits) =
         future::try_join(future::try_join_all(chunks.into_iter().map(Brief::judge)), async {
             match brief {
@@ -259,57 +247,53 @@ async fn draft(
         &mut unresolved,
     )?;
 
-    // the design, its links held to what the specification still states
-    let design = intents.assemble(
-        &base.design,
+    // the design, then the contracts as they stand, none naming a
+    // requirement the change retires
+    let decisions = intents.assemble(
+        base.decisions(),
         edits,
-        &retired,
         used.decision,
-        target,
         &mut citations,
         &mut unresolved,
     )?;
+    unresolved.extend(orphaned(base.contracts(), &retired)?);
     if !unresolved.is_empty() {
         return Err(unresolved_refusal(&unresolved));
     }
 
-    let pair = Pair::new(
-        Spec {
-            emery: pair::EMERY,
-            requirements,
-        },
-        design,
-    )
-    .map_err(|refusal| server_error!("the proposed pair breaks grammar 11: {refusal}"))?;
-    Ok(Drafted { pair, citations })
+    let blueprint = Blueprint::new(requirements, decisions, base.contracts().to_vec())
+        .map_err(|refusal| server_error!("the proposed specification is invalid: {refusal}"))?;
+    Ok(Drafted { blueprint, citations })
 }
 
-// The requirements the proposed specification states, which a decision
-// may govern: each kept one as the base states it, each drafted one as the
-// claims do.
-fn listed(
-    changes: &[reconcile::Change<'_>], drafted: &BTreeMap<ReqId, &basis::Basis<'_>>,
-) -> Vec<Listed> {
-    changes
-        .iter()
-        .filter_map(|change| match change.class {
-            Class::Retired => None,
-            Class::Kept => change.base.map(|requirement| Listed {
-                id: requirement.id,
-                subject: requirement.subject.clone(),
-                statement: requirement.statement.clone(),
-            }),
-            Class::Added | Class::Changed => drafted.get(&change.id).map(|basis| Listed {
-                id: basis.id,
-                subject: basis.subject.to_owned(),
-                statement: basis.statement().unwrap_or_default().to_owned(),
-            }),
-        })
-        .collect()
+// A contract names the requirements it applies to, and a run edits no
+// contract, so a requirement a contract names cannot retire: dropping the
+// link would widen the contract unseen. Each such retirement is a gap the
+// operator resolves.
+fn orphaned(
+    contracts: &[Contract], retired: &BTreeMap<ReqId, Vec<Cited>>,
+) -> Result<Vec<String>, Error> {
+    let mut gaps = Vec::new();
+    for contract in contracts {
+        for id in &contract.requirements {
+            let Some(cited) = retired.get(&crate::id::held(id)?) else {
+                continue;
+            };
+            let by: Vec<String> = cited.iter().map(ToString::to_string).collect();
+            gaps.push(format!(
+                "`{}` ({}) names `{id}`, which {} retires; amend or retire the contract first",
+                contract.id,
+                contract.name,
+                by.join(", ")
+            ));
+        }
+    }
+    Ok(gaps)
 }
 
-// The proposed specification's requirements in document order, the requirements
-// the change retires, and what explains each record it touched.
+// The proposed specification's requirements in document order, the
+// requirements the change retires, and what explains each record it
+// touched.
 struct Proposed {
     requirements: Vec<Requirement>,
     retired: BTreeMap<ReqId, Vec<Cited>>,
@@ -348,23 +332,22 @@ impl Proposed {
                     let scenarios = drafts.remove(&change.id).ok_or_else(|| {
                         server_error!("requirement {} has no scenarios", change.id)
                     })?;
-                    for (number, scenario) in (1..).zip(&scenarios) {
-                        if spec::unknown(&scenario.then) {
+                    for scenario in &scenarios {
+                        if scenario.then.iter().any(|outcome| spec::unknown(outcome)) {
                             unresolved.push(format!(
-                                "`{}` ({}): scenario {number} states no outcome a source \
+                                "`{}` ({}): scenario `{}` states no outcome a source \
                                  evidences; bind a source that states it",
-                                basis.subject, change.id
+                                basis.subject, change.id, scenario.id
                             ));
                         }
                     }
-                    let statement = basis.stated().ok_or_else(|| {
+                    let statement = basis.statement().ok_or_else(|| {
                         server_error!("requirement {} was drafted with no statement", change.id)
                     })?;
                     proposed.requirements.push(Requirement {
-                        id: change.id,
+                        id: change.id.to_string(),
                         subject: basis.subject.to_owned(),
-                        statement,
-                        trigger: basis.trigger.clone(),
+                        statement: statement.to_owned(),
                         scenarios,
                     });
                     proposed.citations.insert(change.id.to_string(), change.sources.clone());
@@ -470,18 +453,11 @@ impl SourceConfig {
         }
 
         // spell a lent root beneath the `.` mount: the project root or the
-        // source's working copy itself, or `<root>/<path>`, and the lend's
-        // path within the project or the repository
-        let mut within = String::new();
+        // source's working copy itself, or `<root>/<path>`
         let content = match (content, &repository) {
             (SourceContent::Workspace(relative), None) => {
                 let relative = preopen_path(&relative)?.display().to_string();
-                let root = if relative == "." {
-                    relative
-                } else {
-                    within.clone_from(&relative);
-                    format!("./{relative}")
-                };
+                let root = if relative == "." { relative } else { format!("./{relative}") };
                 SourceContent::Workspace(root)
             }
             (SourceContent::Workspace(relative), Some(_)) => {
@@ -494,8 +470,7 @@ impl SourceConfig {
                 let root = if within_repository == Path::new(".") {
                     checkout
                 } else {
-                    within = within_repository.display().to_string();
-                    format!("{checkout}/{within}")
+                    format!("{checkout}/{}", within_repository.display())
                 };
                 SourceContent::Workspace(root)
             }
@@ -514,7 +489,6 @@ impl SourceConfig {
             repository,
             rank,
             scope,
-            within,
             input: SourceInput { name, content },
         })
     }
@@ -522,7 +496,7 @@ impl SourceConfig {
 
 /// How much of its subject a [`SourceConfig`] states.
 ///
-/// Read against an existing pair alone: a new target is drafted from what its
+/// Read against an existing specification alone: a new target is drafted from what its
 /// sources state whatever their scope.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -630,8 +604,6 @@ pub(crate) struct Bound {
     repository: Option<SourceRepository>,
     rank: Option<Rank>,
     scope: Scope,
-    // The lend's path within the project or the repository, empty at its root.
-    within: String,
     input: SourceInput,
 }
 
@@ -669,21 +641,8 @@ impl Bound {
         let extracted =
             future::try_join_all(bound.iter().map(|source| source.extract(&loaded))).await;
         let removed = checkouts.remove().await;
-        let mut extracts = extracted?;
+        let extracts = extracted?;
         let repositories = removed?;
-        for (source, extract) in bound.iter().zip(&mut extracts) {
-            let pinned = repositories.iter().find(|r| r.source == extract.source).map(|r| Pinned {
-                url: &r.repository,
-                commit: &r.commit,
-            });
-            let origin = Origin {
-                source: source.name(),
-                content: &source.input.content,
-                within: &source.within,
-                pinned,
-            };
-            extract.facts = origin.capture(&extract.evidence).await?;
-        }
         Ok(Extracted {
             extracts,
             repositories,
@@ -725,7 +684,6 @@ impl Bound {
             rank,
             scope: self.scope,
             evidence,
-            facts: BTreeMap::new(),
         })
     }
 }
@@ -746,9 +704,6 @@ pub(crate) struct Extract {
     pub(crate) rank: Rank,
     pub(crate) scope: Scope,
     pub(crate) evidence: Evidence,
-    // What a record holds of the data each binding claim binds, by the
-    // claim's index in `evidence`.
-    pub(crate) facts: BTreeMap<usize, Fact>,
 }
 
 // The working copies the repository sources are read in, one per source,

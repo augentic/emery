@@ -96,8 +96,8 @@ use std::path::Path;
 #[doc(inline)]
 pub use emery_adapter::target::export;
 pub use emery_adapter::target::{
-    Action, Assignment, Check, Decision, Failure, Item, Operation, Outcome, Report, Requirement,
-    Scenario, Status, TargetMetadata, Verdict,
+    Action, Assignment, Check, Failure, Item, Operation, Outcome, Report, Status, TargetMetadata,
+    Verdict,
 };
 use emery_prose::Doc;
 use omnia_sdk::model::{Question, WorkerGrant};
@@ -584,7 +584,7 @@ pub fn metadata() -> TargetMetadata {
 ///
 /// `docs` must contain `build.md`, which becomes the system prompt. The brief
 /// carries the assignment's operations, each with the record as the base
-/// held it, the records to keep, the proposed pair as reference, any
+/// held it, the records to keep, the proposed specification as reference, any
 /// [`Scaffold`] set on `ctx`, and on a repair each of `ctx`'s
 /// [`failures`](BuildContext::failures). The workspace is lent with the [`Grant::union`]
 /// of `ctx`'s [`grants`](BuildContext::grants).

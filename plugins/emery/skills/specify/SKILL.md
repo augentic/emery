@@ -11,11 +11,11 @@ description: Propose a target's next specification and design by invoking `emery
 - a matched requirement keeps its ID, and a new one takes an ID the target never held;
 - a `retire` claim withdraws the requirement it matches, or the decision its statement names (`ADR-NNN`).
 
-Both documents are staged whole for the target in `.emery/storage`, outside its repository, replacing the target's earlier proposal. The proposal itself is not committed.
+The three documents (`spec.json`, `design.json` and `contracts.json`) are staged whole for the target in `.emery/storage`, outside its repository, replacing the target's earlier proposal. The proposal itself is not committed.
 
 What is current for a target is the tip of its local result branch, `emery/<target>`, once the branch exists; before then it is `HEAD` for a project or managed repository and `origin/HEAD` for a clone. A checkout holding commits the tip lacks is refused before anything changes.
 
-For a new target, omit `[target] repository`: `emery specify` creates the repository Emery keeps and gives it a first commit holding an empty pair. A target holding grammar 10 documents, code with no `spec/` pair, or a `spec/` that is incomplete, malformed, or ambiguous is refused before any source is extracted.
+For a new target, omit `[target] repository`: `emery specify` creates the repository Emery keeps and gives it a first commit holding an empty specification. A target holding code with no `spec/`, or a `spec/` that is incomplete, malformed, or ambiguous, is refused before any source is extracted.
 
 ## Invocation
 
@@ -52,7 +52,7 @@ Specify dispatches model judgment and can take a while on large workspaces.
 - On non-zero exit, surface the structured error and stop — never hand-roll spec documents:
   - `proposal-unresolved` lists everything the sources leave open: each conflict between sources tied at the top rank, with their statements and ranks; each claim that could revise or withdraw two records; and each scenario no source evidences an outcome for. Relay the list and the hint — correct a source, or change a source's `rank` — and let the operator decide. Nothing is staged, the earlier proposal included.
   - `retire-unmatched` names a withdrawal of a requirement or decision the target does not hold: relay it.
-  - `target-unmanaged`, `spec-legacy`, `spec-incomplete`, `spec-malformed`, `spec-unsupported`, `spec-ambiguous`, or `spec-mismatch` means the target cannot be proposed for as it stands: relay the hint and let the operator decide, never editing, moving, or deleting `spec/` through this skill.
+  - `target-unmanaged`, `spec-incomplete`, `spec-malformed`, or `spec-ambiguous` means the target cannot be proposed for as it stands: relay the hint and let the operator decide, never editing, moving, or deleting `spec/` through this skill.
   - `checkout-ahead` or `checkout-diverged` means the target's checkout holds commits its result branch lacks: relay the hint, which names both commits and the conditional `git update-ref` the operator runs once they have verified the commit, and never run it for them.
   - `proposal-superseded` means a later `emery specify` for the same target claimed it before this run finished, and this run staged nothing: offer `emery show amendment` once the later run finishes.
   - `refused` means the loader rejected the adapter; relay the hint and let the operator decide. `unavailable` means the registry fetch for a release the store lacks failed: relay it and ask the operator to check connectivity and the exact version.

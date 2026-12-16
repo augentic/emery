@@ -1,6 +1,6 @@
-//! Reconciles a run's requirement claims against the current pair, record by record.
+//! Reconciles a run's requirement claims against the current specification, record by record.
 //!
-//! The pair's requirements stand in the grouping as contributors from
+//! The specification's requirements stand in the grouping as contributors from
 //! [`BASELINE`], each carrying its own id, below every source of the run. A
 //! [`ChangeSet`] reads each group the grouping settled:
 //!
@@ -10,8 +10,7 @@
 //!   the requirement's id and is unchanged, changed, or retired by what the
 //!   claims say. Claims in the requirement's own class leave its subject
 //!   and statement byte for byte. Beside them, a criterion redrafts only its
-//!   scenarios, and only a source whose own claim restates the requirement
-//!   moves its trigger by a registration;
+//!   scenarios;
 //! - a group of claims alone is added under the next free id;
 //! - a group whose claims could revise two standing requirements, or whose
 //!   top-ranked claims disagree, is unresolved, and a `retire` no standing
@@ -20,39 +19,40 @@
 //! A behaviour source read whole then retires what it falls silent on under
 //! the stems it covers.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use emery_adapter::source::{ClaimKind, SourceKind};
+use emery_adapter::spec::Requirement;
 use omnia_sdk::{Error, server_error};
 
 use crate::Rank;
 use crate::id::{self, ReqId};
-use crate::pair::{Requirement, Spec};
-use crate::revision::Cited;
 use crate::specify::basis::{BASELINE, Basis, Contributor};
 use crate::specify::{Extract, Scope};
+use crate::store::Cited;
 
-// The standing requirements of `spec` as the grouping reads them: one
-// contributor per requirement, under its subject, carrying its id. The
-// kind and rank are nominal, since no adapter extracted them and every
-// claim of the run stands above them whatever its rank.
-pub fn standing(spec: &Spec) -> Vec<Contributor<'_>> {
-    spec.requirements
+// The standing requirements as the grouping reads them: one contributor per
+// requirement, under its subject, carrying its id. The kind and rank are
+// nominal, since no adapter extracted them and every claim of the run
+// stands above them whatever its rank.
+pub fn standing(requirements: &[Requirement]) -> Result<Vec<Contributor<'_>>, Error> {
+    requirements
         .iter()
         .enumerate()
-        .map(|(index, requirement)| Contributor {
-            source: BASELINE,
-            kind: SourceKind::Documentation,
-            rank: Rank::from(SourceKind::Behaviour),
-            id: &requirement.subject,
-            path: None,
-            statement: requirement.statement.clone(),
-            synopsis: None,
-            withdraws: false,
-            target: None,
-            record: Some(requirement.id),
-            fact: None,
-            index,
+        .map(|(index, requirement)| {
+            Ok(Contributor {
+                source: BASELINE,
+                kind: SourceKind::Documentation,
+                rank: Rank::from(SourceKind::Behaviour),
+                id: &requirement.subject,
+                path: None,
+                statement: requirement.statement.clone(),
+                synopsis: None,
+                withdraws: false,
+                target: None,
+                record: Some(id::held(&requirement.id)?),
+                index,
+            })
         })
         .collect()
 }
@@ -87,14 +87,14 @@ pub struct ChangeSet<'a> {
 }
 
 impl<'a> ChangeSet<'a> {
-    // New requirements take ids above every id `spec` and the target's
-    // history (`used`) hold, so a retired id is never reused.
+    // New requirements take ids above every id `requirements` and the
+    // target's history (`used`) hold, so a retired id is never reused.
     //
     // # Errors
     //
     // `retire-unmatched` when a `retire` matches no standing requirement.
     pub fn derive(
-        spec: &'a Spec, bases: Vec<Basis<'a>>, used: Option<ReqId>, target: Option<&'a str>,
+        requirements: &'a [Requirement], bases: Vec<Basis<'a>>, used: Option<ReqId>,
     ) -> Result<Self, Error> {
         let unmatched: Vec<&Contributor<'_>> = bases
             .iter()
@@ -105,12 +105,13 @@ impl<'a> ChangeSet<'a> {
             return Err(retire_unmatched(&unmatched));
         }
 
+        let held: Vec<ReqId> = requirements
+            .iter()
+            .map(|requirement| id::held(&requirement.id))
+            .collect::<Result<_, _>>()?;
         let mut placing = Placing {
-            spec,
-            target,
-            free: Box::new(ReqId::free_after(
-                spec.requirements.iter().map(|requirement| requirement.id).chain(used),
-            )),
+            requirements,
+            free: Box::new(ReqId::free_after(held.clone().into_iter().chain(used))),
             set: Self {
                 changes: Vec::with_capacity(bases.len()),
                 drafted: Vec::new(),
@@ -127,8 +128,8 @@ impl<'a> ChangeSet<'a> {
             }
         }
         let mut set = placing.set;
-        let order: std::collections::BTreeMap<_, _> =
-            spec.requirements.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
+        let order: BTreeMap<ReqId, usize> =
+            held.into_iter().enumerate().map(|(position, id)| (id, position)).collect();
         set.changes.sort_by_key(|change| {
             (order.get(&change.id).copied().unwrap_or(usize::MAX), change.id)
         });
@@ -187,16 +188,15 @@ impl<'a> ChangeSet<'a> {
 
 // A change set as `derive` places each group of the grouping into it.
 struct Placing<'a> {
-    spec: &'a Spec,
-    // The target base's checkout, where a reference must find its file.
-    target: Option<&'a str>,
+    requirements: &'a [Requirement],
     free: Box<dyn Iterator<Item = ReqId> + 'a>,
     set: ChangeSet<'a>,
 }
 
 impl<'a> Placing<'a> {
     fn base(&self, id: ReqId) -> Result<&'a Requirement, Error> {
-        self.spec.requirements.iter().find(|requirement| requirement.id == id).ok_or_else(|| {
+        let id = id.to_string();
+        self.requirements.iter().find(|requirement| requirement.id == id).ok_or_else(|| {
             server_error!("standing requirement {id} is not in the current specification")
         })
     }
@@ -216,7 +216,7 @@ impl<'a> Placing<'a> {
             ([id], true) => {
                 let base = self.base(*id)?;
                 let sources = sources(&basis);
-                self.set.drafted.push(basis.redrafted(*id, base.trigger.clone(), &base.scenarios));
+                self.set.drafted.push(basis.redrafted(*id, &base.scenarios));
                 self.set.changes.push(Change {
                     id: *id,
                     class: Class::Changed,
@@ -238,21 +238,16 @@ impl<'a> Placing<'a> {
     }
 
     // Claims standing alone: a requirement added under the next free id.
-    fn added(&mut self, mut basis: Basis<'a>) -> Result<(), Error> {
+    fn added(&mut self, basis: Basis<'a>) -> Result<(), Error> {
         if basis.statement().is_none() {
             self.set.unresolved.push(conflict(&basis, None));
-            return Ok(());
-        }
-        if let Err(reason) = basis.bind(self.target) {
-            self.set.unresolved.push(unbound(&basis, None, &reason));
             return Ok(());
         }
         let id =
             self.free.next().ok_or_else(|| server_error!("the requirement ids are exhausted"))?;
         let sources = sources(&basis);
-        let trigger = basis.trigger.take();
         let amended = basis
-            .amended(id, trigger, &[])
+            .amended(id, &[])
             .ok_or_else(|| server_error!("requirement {id} has no claim to draft from"))?;
         self.set.drafted.push(amended);
         self.set.changes.push(Change {
@@ -283,11 +278,6 @@ impl<'a> Placing<'a> {
             self.set.changes.push(kept(id, base));
             return Ok(());
         }
-        if let Err(reason) = basis.bind(self.target) {
-            self.set.unresolved.push(unbound(&basis, Some(id), &reason));
-            self.set.changes.push(kept(id, base));
-            return Ok(());
-        }
 
         // compare what the claims state with what stands
         let (restating, outranked): (Vec<Cited>, Vec<Cited>) = {
@@ -301,10 +291,8 @@ impl<'a> Placing<'a> {
             (restating, outranked)
         };
         let deferred = basis.defer_to(id);
-        let trigger = basis.trigger.take().or_else(|| base.trigger.clone());
-        let same = basis.stated().as_ref() == Some(&base.statement)
+        let same = basis.statement() == Some(base.statement.as_str())
             && basis.subject == base.subject
-            && trigger == base.trigger
             && !basis.covered();
 
         let class = if same {
@@ -327,10 +315,10 @@ impl<'a> Placing<'a> {
             Class::Kept
         } else {
             let drafted = if deferred {
-                basis.redrafted(id, trigger, &base.scenarios)
+                basis.redrafted(id, &base.scenarios)
             } else {
                 basis
-                    .amended(id, trigger, &base.scenarios)
+                    .amended(id, &base.scenarios)
                     .ok_or_else(|| server_error!("requirement {id} has no claim to draft from"))?
             };
             self.set.drafted.push(drafted);
@@ -396,13 +384,6 @@ fn conflict(basis: &Basis<'_>, record: Option<ReqId>) -> String {
         basis.subject,
         basis.competing().join(" | ")
     )
-}
-
-// A gap in bound data as the operator supplies it: the subject, the record
-// where one stands, and why its winning claim's data cannot be stated.
-fn unbound(basis: &Basis<'_>, record: Option<ReqId>, reason: &str) -> String {
-    let at = record.map_or_else(|| "a new requirement".to_owned(), |id| id.to_string());
-    format!("`{}` ({at}) binds data its readers cannot be given: {reason}", basis.subject)
 }
 
 // The `retire-unmatched` refusal: `retires` withdraw behaviours no

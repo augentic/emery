@@ -1,9 +1,8 @@
-//! Defines what reaches a requirement: the surface the source registered it at.
+//! Defines the surface a source registered a behaviour at.
 //!
 //! A [`Trigger`] is the one typed answer every side holds a surface to: the
-//! `route` or `message` extra of a `contract` claim, the `Route:` or
-//! `Message:` line of a requirement, and the typed trigger an assignment's
-//! requirement carries to a target.
+//! `route` or `message` extra of a `contract` claim, as a source's survey
+//! derives it.
 
 use std::fmt::{self, Display, Formatter};
 
@@ -11,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{BadRoute, Route};
 
-/// What reaches a requirement: the surface the source registered its behaviour at.
+/// The surface a source registered a behaviour at.
 ///
 /// The variant is closed: a case is added when a recogniser derives it at a
 /// registration and a target reads it, so a target matches it whole. Which

@@ -18,10 +18,7 @@ mod verdict;
 
 #[cfg(target_arch = "wasm32")]
 pub use bindings::export;
-pub use capability::{
-    Action, Assignment, Decision, Item, Judged, Operation, Outcome, Requirement, Scenario,
-    TargetMetadata, Task,
-};
+pub use capability::{Action, Assignment, Item, Judged, Operation, Outcome, TargetMetadata, Task};
 use omnia_sdk::Error;
 pub use report::Report;
 pub use verdict::{Check, Failure, Status, Verdict};

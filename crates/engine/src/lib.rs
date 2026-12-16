@@ -1,8 +1,8 @@
-//! Provides transport-independent operations for creating, reading, and building Emery revisions.
+//! Provides transport-independent operations for proposing, reading, and building a target's system specification.
 //!
 //! [`specify`] extracts source claims, reconciles them against the target's
-//! current specification and design under authority rank, and stages the
-//! proposed pair for that target. [`show`] renders current requirements or
+//! current specification under authority rank, and stages the proposed
+//! specification for that target. [`show`] renders current requirements or
 //! decisions, or the proposal staged for the target. [`build`] builds
 //! the proposal staged for a target through a target adapter, and verifies
 //! the tree the build leaves without changing it. [`roadmap`] pins a
@@ -22,8 +22,6 @@ mod document;
 pub mod files;
 mod github;
 mod id;
-mod pair;
-mod revision;
 pub mod roadmap;
 mod secrets;
 pub mod show;

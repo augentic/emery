@@ -39,6 +39,7 @@ impl Report {
     /// # Examples
     ///
     /// ```
+    /// use emery_adapter::spec::Specification;
     /// use emery_adapter::target::{Assignment, Operation, Report};
     ///
     /// let assignment = Assignment {
@@ -46,8 +47,7 @@ impl Report {
     ///     base: "1a2b3c4d".into(),
     ///     operations: vec![Operation::Add { id: "REQ-001".into() }],
     ///     keep: Vec::new(),
-    ///     requirements: Vec::new(),
-    ///     decisions: Vec::new(),
+    ///     specification: Specification::default(),
     /// };
     /// let report: Report = serde_json::from_str(
     ///     r#"{ "covered": ["REQ-001", "REQ-002"], "written": ["src/orders.rs", "../x"] }"#,

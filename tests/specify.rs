@@ -4,8 +4,6 @@
 
 mod support;
 
-#[path = "specify/binding.rs"]
-mod binding;
 #[path = "specify/drafting.rs"]
 mod drafting;
 #[path = "specify/reconciliation.rs"]
@@ -20,7 +18,7 @@ use omnia_wasi_vcs::Error;
 use serde_json::{Value, json};
 use support::provider::{Provider, Rendezvous, claim, digest, evidence, requirement, retire};
 use support::storage::{container_empty, project_staged, staged, staged_document};
-use support::store::{self as staging, drafting, ready, record, seed, slot};
+use support::store::{self as staging, EMPTY_CONTRACTS, drafting, ready, record, slot};
 use support::vcs::{HEAD, entry};
 use support::{cli, cli_ok, envelope_bytes, fail, fail_claimed};
 
@@ -39,24 +37,23 @@ const TARGET_TABLE: &str = "\n[target]\nadapter = \"acme:builder@2.1.0\"\n";
 // The working copy each commit of a target's history is read in.
 const HISTORY: &str = "./.emery/vcs/history";
 
-// The grammar 11 pair the order-export fixture starts from, and
-// the one it proposes.
-const PAIR_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
-const PAIR_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/design.json");
+// The specification the order-export fixture starts from, and the one it
+// proposes.
+const CURRENT_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
+const CURRENT_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/design.json");
 const PROPOSED_SPEC: &[u8] = include_bytes!("../design/order-export/proposed/spec.json");
 const PROPOSED_DESIGN: &[u8] = include_bytes!("../design/order-export/proposed/design.json");
-// The journey's scripted evidence and turns, which draft the proposed pair.
+// The journey's scripted evidence and turns, which draft the proposed specification.
 const ORDER_EVIDENCE: &str = include_str!("journey/changes/evidence.json");
 const ORDER_SCENARIOS: &str = include_str!("journey/changes/spec-turn.json");
 const ORDER_DECISION: &str = include_str!("journey/changes/design-turn.json");
 
 // The scenario draft of the scripted source's one default requirement.
 const GREETING_DRAFT: &str = r#"{"requirements": [{"subject": "greeting.behaviour", "scenarios": [
-    {"given": ["the greeting surface is bound"], "when": "`/greeting` is requested",
-     "then": "the response is `hello`"}]}]}"#;
+    {"name": "Greet the caller", "given": ["the greeting surface is bound"],
+     "when": "`/greeting` is requested", "then": ["the response is `hello`"]}]}]}"#;
 // The specification that draft proposes for a new target, as staged.
 const GREETING_SPEC: &str = r#"{
-  "emery": 11,
   "requirements": [
     {
       "id": "REQ-001",
@@ -64,18 +61,38 @@ const GREETING_SPEC: &str = r#"{
       "statement": "GET /greeting returns the static string 'hello'.",
       "scenarios": [
         {
+          "id": "SCN-001",
+          "name": "Greet the caller",
           "given": [
             "the greeting surface is bound"
           ],
           "when": "`/greeting` is requested",
-          "then": "the response is `hello`"
+          "then": [
+            "the response is `hello`"
+          ]
         }
       ]
     }
   ]
 }
 "#;
-const EMPTY_DESIGN: &str = "{\n  \"emery\": 11,\n  \"decisions\": []\n}\n";
+const EMPTY_DESIGN: &str = "{\n  \"decisions\": []\n}\n";
+// A canonical contracts document whose one contract applies to the
+// permission rule.
+const PERMISSION_CONTRACT: &str = r#"{
+  "contracts": [
+    {
+      "id": "CON-001",
+      "name": "Export roles",
+      "description": "The roles that hold export permission.",
+      "requirements": [
+        "REQ-003"
+      ],
+      "content": "| Role | Export |\n| --- | --- |\n| operator | yes |\n"
+    }
+  ]
+}
+"#;
 
 // The reference an adapter `name` is named by, and the source it binds.
 fn reference(name: &str) -> String {
@@ -105,8 +122,9 @@ fn scenarios(subjects: &[&str]) -> String {
         .iter()
         .map(|subject| {
             json!({"subject": subject, "scenarios": [{
+                "name": format!("Exercise {subject}"),
                 "when": format!("{subject} is exercised"),
-                "then": format!("{subject} is observed"),
+                "then": [format!("{subject} is observed")],
             }]})
         })
         .collect();
@@ -123,12 +141,19 @@ fn criterion(id: &str, text: &str) -> Claim {
     claim(ClaimKind::Criterion, id, ("criterion", text))
 }
 
-// A provider over the project checkout, whose head holds `spec` and
-// `design` under `spec/` and no result branch.
+// A provider over the project checkout, whose head holds `spec`, `design`,
+// and no contract under `spec/`, and no result branch.
 fn holding(answers: &[&str], spec: &[u8], design: &[u8]) -> Provider {
+    holding_contracts(answers, [spec, design, EMPTY_CONTRACTS])
+}
+
+// A provider over the project checkout, whose head holds the three
+// documents under `spec/`, and no result branch.
+fn holding_contracts(answers: &[&str], [spec, design, contracts]: [&[u8]; 3]) -> Provider {
     let provider = Provider::answering(answers.iter().copied());
     provider.files.holds_bytes(REVISION, &format!("{SPECIFICATION}/spec.json"), spec);
     provider.files.holds_bytes(REVISION, &format!("{SPECIFICATION}/design.json"), design);
+    provider.files.holds_bytes(REVISION, &format!("{SPECIFICATION}/contracts.json"), contracts);
     provider
 }
 
@@ -141,8 +166,8 @@ fn order_sources(provider: &mut Provider) {
     }
 }
 
-// The argv of a run over `sources` against the project checkout's pair.
-fn over_pair(sources: &[&str]) -> Vec<String> {
+// The argv of a run over `sources` against the project checkout's specification.
+fn over_current(sources: &[&str]) -> Vec<String> {
     let mut argv = vec!["emery".to_owned(), "specify".to_owned()];
     argv.extend(sources.iter().map(|name| reference(name)));
     argv.extend(["--config".to_owned(), PROJECT_CONFIG.to_owned()]);
@@ -157,7 +182,7 @@ fn parsed(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).expect("JSON")
 }
 
-// The proposal staged for the target, by its record, with both documents.
+// The proposal staged for the target, by its record, with its requirements and decisions.
 async fn proposal(provider: &Provider) -> (Value, Vec<u8>, Vec<u8>) {
     let record = staged(&provider.storage, TARGET).await.expect("a proposal is staged");
     let id = record["id"].as_str().expect("a proposal id").to_owned();
@@ -222,9 +247,9 @@ async fn refused(provider: &Provider, argv: &[&str], exit: u8, code: &str) -> Va
 // --- a new target ---
 
 // A new target is bootstrapped with additions alone. Its repository is
-// created with a first commit holding an empty pair, and both documents are
-// staged whole outside it, bound to that commit and read back by `show
-// amendment`. Nothing else is committed.
+// created with a first commit holding an empty specification, and the three
+// documents are staged whole outside it, bound to that commit and read back
+// by `show amendment`. Nothing else is committed.
 #[tokio::test]
 async fn bootstrap() {
     let provider = Provider::answering([GREETING_DRAFT]);
@@ -240,6 +265,8 @@ async fn bootstrap() {
     assert_eq!(id, staging::proposal(TARGET, FIRST, &spec, &design), "the id names the documents");
     assert_eq!(String::from_utf8_lossy(&spec), GREETING_SPEC, "spec.json is canonical");
     assert_eq!(String::from_utf8_lossy(&design), EMPTY_DESIGN, "no decision is stated");
+    let contracts = staged_document(&provider.storage, id, "contracts.json").await;
+    assert_eq!(contracts, EMPTY_CONTRACTS, "no contract is stated");
     let summary = String::from_utf8_lossy(&resp.stdout);
     let quoted: Vec<_> = summary.split('`').skip(1).step_by(2).collect();
     let [build, review] = quoted[..] else { panic!("a build and a review command: {summary}") };
@@ -265,7 +292,7 @@ async fn bootstrap() {
     );
     assert_eq!(citations(&provider, "REQ-001").await, ["source:greeting.behaviour"]);
 
-    // the repository, started once with the empty pair
+    // the repository, started once with the empty specification
     provider.vcs.assert_subsequence(
         &[format!("init {CREATED_REPO}"), format!("commit {CREATED_REPO} Start target {TARGET}")],
         "the repository is created, then given its first commit",
@@ -273,6 +300,7 @@ async fn bootstrap() {
     assert_eq!(provider.vcs.messages(), [format!("Start target {TARGET}")], "one commit");
     assert_eq!(provider.files.read_at(CREATED_REPO, "spec/spec.json"), staging::EMPTY_SPEC);
     assert_eq!(provider.files.read_at(CREATED_REPO, "spec/design.json"), staging::EMPTY_DESIGN);
+    assert_eq!(provider.files.read_at(CREATED_REPO, "spec/contracts.json"), EMPTY_CONTRACTS);
     provider.model.assert_exhausted();
 }
 
@@ -297,7 +325,7 @@ async fn first_commit_empty() {
 }
 
 // A first commit that would carry one document alone, as an ignore rule
-// covering the other leaves it, is not made: the repository and the
+// covering the others leaves it, is not made: the repository and each
 // missing document are named, and no source is read.
 #[tokio::test]
 async fn first_commit_partial() {
@@ -316,8 +344,12 @@ async fn first_commit_partial() {
     )
     .await;
 
-    assert_message(&envelope, "`./.emery/vcs/repos/builder` would not hold the empty pair alone");
+    assert_message(
+        &envelope,
+        "`./.emery/vcs/repos/builder` would not hold the empty specification alone",
+    );
     assert_message(&envelope, "`spec/design.json` is left out");
+    assert_message(&envelope, "`spec/contracts.json` is left out");
     assert!(provider.vcs.messages().is_empty(), "nothing is committed");
     assert!(provider.source.calls().is_empty(), "no source is dispatched");
 }
@@ -399,7 +431,7 @@ async fn target_inherited() {
     }
 }
 
-// --- against a current pair ---
+// --- against a current specification ---
 
 // The order-export amendment: CSV retired, JSON and its decision changed,
 // the permission rule carried through byte for byte. Both proposed
@@ -408,10 +440,10 @@ async fn target_inherited() {
 // requirement.
 #[tokio::test]
 async fn order_export() {
-    let mut provider = holding(&[ORDER_SCENARIOS, ORDER_DECISION], PAIR_SPEC, PAIR_DESIGN);
+    let mut provider = holding(&[ORDER_SCENARIOS, ORDER_DECISION], CURRENT_SPEC, CURRENT_DESIGN);
     order_sources(&mut provider);
 
-    let resp = cli_ok(&provider, &argv(&over_pair(&["intent", "design-note"]))).await;
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent", "design-note"]))).await;
 
     let (record, spec, design) = proposal(&provider).await;
     assert_eq!(record["binding"], json!({"target": TARGET, "commit": HEAD}), "{record}");
@@ -444,7 +476,7 @@ async fn order_export() {
 // specification byte for byte as it stands.
 #[tokio::test]
 async fn decision_only() {
-    let mut provider = holding(&[ORDER_DECISION], PAIR_SPEC, PAIR_DESIGN);
+    let mut provider = holding(&[ORDER_DECISION], CURRENT_SPEC, CURRENT_DESIGN);
     provider.source.evidence.insert(
         "design-note".to_owned(),
         Ok(evidence(vec![decision(
@@ -452,40 +484,21 @@ async fn decision_only() {
         )])),
     );
 
-    let resp = cli_ok(&provider, &argv(&over_pair(&["design-note"]))).await;
+    let resp = cli_ok(&provider, &argv(&over_current(&["design-note"]))).await;
 
     let (_, spec, design) = proposal(&provider).await;
-    assert_eq!(spec, PAIR_SPEC, "the specification is the base's");
+    assert_eq!(spec, CURRENT_SPEC, "the specification is the base's");
     assert_eq!(design, PROPOSED_DESIGN, "the decision is revised under ADR-001");
     assert_changes(&resp.stdout, "1 change: change ADR-001");
     provider.model.assert_exhausted();
 }
 
-// A decision whose last requirement retires is retired with it, and a
-// change retiring every requirement stages an empty specification, which
-// is still a proposal to verify.
+// A decision names no requirement, so it stands when every requirement
+// retires, and a change retiring every requirement stages an empty
+// specification, which is still a proposal to verify.
 #[tokio::test]
 async fn retired_to_empty() {
-    let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
-    provider.source.evidence.insert(
-        "intent".to_owned(),
-        Ok(evidence(vec![retire("orders.export-json", "Retire JSON order export.")])),
-    );
-    cli_ok(&provider, &argv(&over_pair(&["intent"]))).await;
-    let (_, spec, design) = proposal(&provider).await;
-    let spec = parsed(&spec);
-    let ids: Vec<&str> = spec["requirements"]
-        .as_array()
-        .expect("requirements")
-        .iter()
-        .map(|r| r["id"].as_str().unwrap_or(""))
-        .collect();
-    assert_eq!(ids, ["REQ-001", "REQ-003"], "{spec}");
-    assert_eq!(String::from_utf8_lossy(&design), EMPTY_DESIGN, "ADR-001 retires with REQ-002");
-    let citations = citations(&provider, "ADR-001").await;
-    assert_eq!(citations, ["intent:orders.export-json"], "cited by what retired its requirement");
-
-    let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+    let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
     provider.source.evidence.insert(
         "intent".to_owned(),
         Ok(evidence(vec![
@@ -494,16 +507,13 @@ async fn retired_to_empty() {
             retire("orders.export-permission", "Retire the export permission."),
         ])),
     );
-    let resp = cli_ok(&provider, &argv(&over_pair(&["intent"]))).await;
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
     let (_, spec, design) = proposal(&provider).await;
-    assert_eq!(String::from_utf8_lossy(&spec), "{\n  \"emery\": 11,\n  \"requirements\": []\n}\n");
-    assert_eq!(String::from_utf8_lossy(&design), EMPTY_DESIGN);
-    assert_changes(
-        &resp.stdout,
-        "4 changes: retire REQ-001, retire REQ-002, retire REQ-003, retire ADR-001",
-    );
+    assert_eq!(String::from_utf8_lossy(&spec), "{\n  \"requirements\": []\n}\n");
+    assert_eq!(design, CURRENT_DESIGN, "ADR-001 stands without the requirements");
+    assert_changes(&resp.stdout, "3 changes: retire REQ-001, retire REQ-002, retire REQ-003");
     let changes = reviewed(&provider).await;
-    let base = parsed(PAIR_SPEC);
+    let base = parsed(CURRENT_SPEC);
     assert_eq!(
         changes[2],
         json!({"operation": "retire", "id": "REQ-003", "old": base["requirements"][2]})
@@ -511,13 +521,71 @@ async fn retired_to_empty() {
     provider.model.assert_exhausted();
 }
 
+// A requirement a contract names cannot retire while `specify` edits no
+// contract: the run is unresolved, naming the contract and the withdrawal,
+// and stages nothing. Nor can a contract be withdrawn, and a withdrawal
+// naming one never retires the requirement its claim id would match. A
+// requirement no contract names retires as before, and the contract is
+// carried byte for byte.
+#[tokio::test]
+async fn retire_under_contract() {
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, PERMISSION_CONTRACT.as_bytes()];
+    let mut provider = holding_contracts(&[], documents);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![retire("orders.export-permission", "Retire the export permission.")])),
+    );
+    let envelope = fail_claimed(
+        &provider,
+        &argv(&over_current(&["intent"])),
+        1,
+        "proposal-unresolved",
+        TARGET,
+    )
+    .await;
+    assert_message(
+        &envelope,
+        "`CON-001` (Export roles) names `REQ-003`, which intent:orders.export-permission retires",
+    );
+    assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is staged");
+
+    let mut provider = holding_contracts(&[], documents);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![retire("orders.export-csv", "Withdraw the contract CON-001.")])),
+    );
+    let envelope = fail_claimed(
+        &provider,
+        &argv(&over_current(&["intent"])),
+        1,
+        "proposal-unresolved",
+        TARGET,
+    )
+    .await;
+    assert_message(&envelope, "`orders.export-csv` from `intent` withdraws contract `CON-001`");
+    assert!(staged(&provider.storage, TARGET).await.is_none(), "REQ-001 is not retired");
+
+    let mut provider = holding_contracts(&[], documents);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![retire("orders.export-csv", "Retire CSV order export.")])),
+    );
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
+    assert_changes(&resp.stdout, "1 change: retire REQ-001");
+    let (record, _, _) = proposal(&provider).await;
+    let id = record["id"].as_str().expect("a proposal id");
+    let contracts = staged_document(&provider.storage, id, "contracts.json").await;
+    assert_eq!(contracts, PERMISSION_CONTRACT.as_bytes(), "carried byte for byte");
+    provider.model.assert_exhausted();
+}
+
 // A `retire` whose statement names a decision withdraws that decision and
 // no behaviour, with no turn spent; one naming a decision or a behaviour
-// the pair does not hold is `retire-unmatched`, and one naming two
+// the specification does not hold is `retire-unmatched`, and one naming two
 // decisions is unresolved.
 #[tokio::test]
 async fn decision_withdrawn() {
-    let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+    let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
     provider.source.evidence.insert(
         "intent".to_owned(),
         Ok(evidence(vec![retire(
@@ -525,9 +593,9 @@ async fn decision_withdrawn() {
             "Withdraw ADR-001, the JSON order export response decision.",
         )])),
     );
-    cli_ok(&provider, &argv(&over_pair(&["intent"]))).await;
+    cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
     let (_, spec, design) = proposal(&provider).await;
-    assert_eq!(spec, PAIR_SPEC, "JSON export stands");
+    assert_eq!(spec, CURRENT_SPEC, "JSON export stands");
     assert_eq!(String::from_utf8_lossy(&design), EMPTY_DESIGN);
     assert_eq!(citations(&provider, "ADR-001").await, ["intent:orders.export-response"]);
     provider.model.assert_exhausted();
@@ -549,39 +617,52 @@ async fn decision_withdrawn() {
              current specification states",
         ),
     ] {
-        let mut provider = holding(answers, PAIR_SPEC, PAIR_DESIGN);
+        let mut provider = holding(answers, CURRENT_SPEC, CURRENT_DESIGN);
         provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![claim])));
-        let envelope =
-            fail_claimed(&provider, &argv(&over_pair(&["intent"])), 1, "retire-unmatched", TARGET)
-                .await;
+        let envelope = fail_claimed(
+            &provider,
+            &argv(&over_current(&["intent"])),
+            1,
+            "retire-unmatched",
+            TARGET,
+        )
+        .await;
         assert_message(&envelope, fragment);
         provider.model.assert_exhausted();
     }
 
-    let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+    let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
     provider.source.evidence.insert(
         "intent".to_owned(),
         Ok(evidence(vec![retire("orders.export-response", "Withdraw ADR-001 and ADR-002.")])),
     );
-    let envelope =
-        fail_claimed(&provider, &argv(&over_pair(&["intent"])), 1, "proposal-unresolved", TARGET)
-            .await;
+    let envelope = fail_claimed(
+        &provider,
+        &argv(&over_current(&["intent"])),
+        1,
+        "proposal-unresolved",
+        TARGET,
+    )
+    .await;
     assert_message(&envelope, "withdraws ADR-001, ADR-002; one withdrawal names one decision");
 }
 
 // A criterion alone redrafts the scenarios of the requirement it covers,
-// which keeps its id, statement, and subject.
+// which keeps its id, statement, and subject; the replaced scenario keeps
+// its id.
 #[tokio::test]
 async fn criterion_only() {
     let answer = r#"{"requirements": [{"subject": "orders.export-permission", "scenarios": [
-        {"replaces": {"scenario":1,"source":"docs","claim":"orders.export-permission.denied"},
+        {"replaces": {"scenario":"SCN-001","source":"docs","claim":"orders.export-permission.denied"},
+         "name": "Deny an operator without permission",
          "given": ["an operator does not have export permission"],
          "when": "the operator requests an order export",
-         "then": "the request is denied with a 403 response and no orders"}]}]}"#;
+         "then": ["the request is denied with a 403 response", "no orders are disclosed"]}]}]}"#;
     let unsupported = answer.replace("orders.export-permission.denied", "orders.other");
-    let mut base = parsed(PAIR_SPEC);
+    let mut base = parsed(CURRENT_SPEC);
     base["requirements"][0]["subject"] = json!("orders");
-    let mut provider = holding(&[&unsupported, answer], base.to_string().as_bytes(), PAIR_DESIGN);
+    let mut provider =
+        holding(&[&unsupported, answer], base.to_string().as_bytes(), CURRENT_DESIGN);
     provider.source.evidence.insert(
         "docs".to_owned(),
         Ok(evidence(vec![criterion(
@@ -590,7 +671,7 @@ async fn criterion_only() {
         )])),
     );
 
-    let resp = cli_ok(&provider, &argv(&over_pair(&["docs"]))).await;
+    let resp = cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
 
     let (_, spec, design) = proposal(&provider).await;
     let spec = parsed(&spec);
@@ -607,11 +688,12 @@ async fn criterion_only() {
     assert_eq!(changed["id"], "REQ-003");
     assert_eq!(changed["statement"], base["requirements"][2]["statement"]);
     assert_eq!(changed["scenarios"].as_array().unwrap().len(), 1, "the old outcome was replaced");
+    assert_eq!(changed["scenarios"][0]["id"], "SCN-001", "a replacement keeps its id");
     assert_eq!(
         changed["scenarios"][0]["then"],
-        "the request is denied with a 403 response and no orders"
+        json!(["the request is denied with a 403 response", "no orders are disclosed"])
     );
-    assert_eq!(design, PAIR_DESIGN);
+    assert_eq!(design, CURRENT_DESIGN);
     assert_eq!(
         citations(&provider, "REQ-003").await,
         ["docs:orders.export-permission.denied"],
@@ -620,25 +702,86 @@ async fn criterion_only() {
     provider.model.assert_exhausted();
 }
 
+// The engine numbers scenarios: a replaced one keeps its id and name as
+// drafted, wherever the answer lists it; a new one takes the next id above
+// the highest its requirement holds, whatever gap lies below; and a draft
+// repeating an example the requirement states, standing or replaced, adds
+// nothing.
+#[tokio::test]
+async fn scenario_ids_kept() {
+    let answer = r#"{"requirements": [{"subject": "orders.export-json", "scenarios": [
+        {"name": "Download all visible orders", "given": ["an operator has export permission"],
+         "when": "the operator downloads the JSON export",
+         "then": ["they receive every visible order as JSON"]},
+        {"replaces": {"scenario": "SCN-009", "source": "docs", "claim": "orders.export-json"},
+         "name": "Download every visible order", "given": ["an operator has export permission"],
+         "when": "the operator downloads the JSON export",
+         "then": ["they receive every visible order as JSON"]},
+        {"name": "Download the JSON export", "given": ["an operator has export permission"],
+         "when": "the operator downloads the JSON export",
+         "then": ["they receive their visible orders as JSON"]},
+        {"name": "Download with no visible orders",
+         "given": ["an operator has export permission", "no orders are visible to them"],
+         "when": "the operator downloads the JSON export", "then": ["they receive no orders"]}]}]}"#;
+    let mut base = parsed(CURRENT_SPEC);
+    let standing = base["requirements"][1]["scenarios"][0].clone();
+    let mut second = standing.clone();
+    second["id"] = json!("SCN-009");
+    second["name"] = json!("Download the visible orders");
+    second["then"] = json!(["they receive the visible orders"]);
+    base["requirements"][1]["scenarios"] = json!([standing, second]);
+    let mut provider = holding(&[answer], base.to_string().as_bytes(), CURRENT_DESIGN);
+    provider.source.evidence.insert(
+        "docs".to_owned(),
+        Ok(evidence(vec![requirement(
+            "orders.export-json",
+            "An authorized operator can download every visible order as JSON.",
+        )])),
+    );
+
+    cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
+
+    let (_, spec, _) = proposal(&provider).await;
+    let scenarios = &parsed(&spec)["requirements"][1]["scenarios"];
+    let named: Vec<(&str, &str)> = scenarios
+        .as_array()
+        .expect("scenarios")
+        .iter()
+        .map(|s| (s["id"].as_str().unwrap_or(""), s["name"].as_str().unwrap_or("")))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("SCN-001", "Download the JSON export"),
+            ("SCN-009", "Download every visible order"),
+            ("SCN-010", "Download with no visible orders"),
+        ],
+        "{scenarios}"
+    );
+    assert_eq!(scenarios[1]["then"], json!(["they receive every visible order as JSON"]));
+    provider.model.assert_exhausted();
+}
+
 // A reworded statement whose scenarios stand as they were is still a
 // change, listed with the record whole on both sides.
 #[tokio::test]
 async fn editorial_statement() {
     let answer = r#"{"requirements": [{"subject": "orders.export-permission", "scenarios": [
-        {"given": ["an operator does not have export permission"],
+        {"name": "Deny an operator without permission",
+         "given": ["an operator does not have export permission"],
          "when": "the operator requests an order export",
-         "then": "the request is denied without disclosing any orders"}]}]}"#;
+         "then": ["the request is denied without disclosing any orders"]}]}]}"#;
     let reworded = "Only an operator holding export permission may download an order export.";
-    let mut provider = holding(&[answer], PAIR_SPEC, PAIR_DESIGN);
+    let mut provider = holding(&[answer], CURRENT_SPEC, CURRENT_DESIGN);
     provider.source.evidence.insert(
         "docs".to_owned(),
         Ok(evidence(vec![requirement("orders.export-permission", reworded)])),
     );
 
-    let resp = cli_ok(&provider, &argv(&over_pair(&["docs"]))).await;
+    let resp = cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
 
     assert_changes(&resp.stdout, "1 change: change REQ-003");
-    let base = parsed(PAIR_SPEC)["requirements"][2].clone();
+    let base = parsed(CURRENT_SPEC)["requirements"][2].clone();
     let mut new = base.clone();
     new["statement"] = json!(reworded);
     assert_eq!(
@@ -654,13 +797,14 @@ async fn editorial_statement() {
 #[tokio::test]
 async fn citations_follow_changes() {
     let restated = r#"{"requirements": [{"subject": "orders.export-permission", "scenarios": [
-        {"given": ["an operator does not have export permission"],
+        {"name": "Deny an operator without permission",
+         "given": ["an operator does not have export permission"],
          "when": "the operator requests an order export",
-         "then": "the request is denied without disclosing any orders"}]}]}"#;
-    let mut base = parsed(PAIR_SPEC);
+         "then": ["the request is denied without disclosing any orders"]}]}]}"#;
+    let mut base = parsed(CURRENT_SPEC);
     base["requirements"][0]["subject"] = json!("orders");
     let mut provider =
-        holding(&[restated, ORDER_DECISION], base.to_string().as_bytes(), PAIR_DESIGN);
+        holding(&[restated, ORDER_DECISION], base.to_string().as_bytes(), CURRENT_DESIGN);
     provider.source.evidence.insert(
         "docs".to_owned(),
         Ok(evidence(vec![criterion(
@@ -675,7 +819,7 @@ async fn citations_follow_changes() {
         )])),
     );
 
-    let resp = cli_ok(&provider, &argv(&over_pair(&["docs", "design-note"]))).await;
+    let resp = cli_ok(&provider, &argv(&over_current(&["docs", "design-note"]))).await;
 
     assert_changes(&resp.stdout, "1 change: change ADR-001");
     let (record, spec, _) = proposal(&provider).await;
@@ -708,20 +852,20 @@ async fn whole_scope() {
         "An authorized operator can download their visible orders as JSON.",
     );
 
-    let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+    let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
     provider.source.evidence.insert("code".to_owned(), Ok(evidence(vec![json_export.clone()])));
     let path = provider.write_project("whole.toml", config("code"));
     cli_ok(&provider, &["emery", "specify", "--config", &path]).await;
     let (_, spec, design) = proposal(&provider).await;
     let spec = parsed(&spec);
     assert_eq!(spec["requirements"].as_array().map(Vec::len), Some(1), "{spec}");
-    assert_eq!(spec["requirements"][0], parsed(PAIR_SPEC)["requirements"][1]);
-    assert_eq!(design, PAIR_DESIGN, "ADR-001's requirement stands");
+    assert_eq!(spec["requirements"][0], parsed(CURRENT_SPEC)["requirements"][1]);
+    assert_eq!(design, CURRENT_DESIGN, "ADR-001 stands");
     assert_eq!(citations(&provider, "REQ-001").await, ["code:orders.export-csv"]);
 
     let grouping = r#"{"groups": [{"claims": [2], "classes": [[2]]},
         {"claims": [0, 3], "classes": [[0, 3]]}, {"claims": [1, 4], "classes": [[1, 4]]}]}"#;
-    let mut provider = holding(&[grouping], PAIR_SPEC, PAIR_DESIGN);
+    let mut provider = holding(&[grouping], CURRENT_SPEC, CURRENT_DESIGN);
     provider.source.evidence.insert("code".to_owned(), Ok(evidence(vec![json_export.clone()])));
     provider.source.evidence.insert(
         "intent".to_owned(),
@@ -741,12 +885,12 @@ async fn whole_scope() {
     let (_, spec, _) = proposal(&provider).await;
     assert_eq!(
         parsed(&spec)["requirements"],
-        json!(parsed(PAIR_SPEC)["requirements"].as_array().expect("requirements")[1..]),
+        json!(parsed(CURRENT_SPEC)["requirements"].as_array().expect("requirements")[1..]),
         "the keep holds REQ-003 against the code's silence"
     );
     provider.model.assert_exhausted();
 
-    let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+    let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
     staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![json_export])));
     let path = provider.write_project("whole.toml", config("intent"));
@@ -779,18 +923,18 @@ async fn keep_claim() {
         {"claims": [3], "classes": [[3]]}, {"claims": [1, 4], "classes": [[1], [4]]}]}"#;
     const AUTHORIZATION: &str = "orders.export-json.authorization";
     let scripted = |answers: &[&str], claim: Claim| {
-        let mut provider = holding(answers, PAIR_SPEC, PAIR_DESIGN);
+        let mut provider = holding(answers, CURRENT_SPEC, CURRENT_DESIGN);
         provider.source.evidence.insert(
             "intent".to_owned(),
             Ok(evidence(vec![retire("orders.export-csv", "Retire CSV order export."), claim])),
         );
         provider
     };
-    let base = parsed(PAIR_SPEC);
+    let base = parsed(CURRENT_SPEC);
 
     let kept = requirement(AUTHORIZATION, "The JSON order export's authorization is kept.");
     let provider = scripted(&[KEPT], kept);
-    let resp = cli_ok(&provider, &argv(&over_pair(&["intent"]))).await;
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
     assert_changes(&resp.stdout, "1 change: retire REQ-001");
     let (_, spec, _) = proposal(&provider).await;
     assert_eq!(parsed(&spec)["requirements"][1], base["requirements"][2], "REQ-003 stands");
@@ -799,16 +943,17 @@ async fn keep_claim() {
     let logged = "Only operators with export permission may download, and the download is logged.";
     let draft = scenarios(&[AUTHORIZATION]);
     let provider = scripted(&[APART, &draft], requirement(AUTHORIZATION, logged));
-    let resp = cli_ok(&provider, &argv(&over_pair(&["intent"]))).await;
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
     assert_changes(&resp.stdout, "2 changes: retire REQ-001, change REQ-003");
     let (_, spec, _) = proposal(&provider).await;
     assert_eq!(parsed(&spec)["requirements"][1]["statement"], logged);
     provider.model.assert_exhausted();
 
     let redraft = r#"{"requirements": [{"subject": "orders.export-permission", "scenarios": [
-        {"given": ["an operator does not have export permission"],
+        {"name": "Deny with a 403 response",
+         "given": ["an operator does not have export permission"],
          "when": "the operator requests an order export",
-         "then": "the request is denied with a 403 response and no orders"}]}]}"#;
+         "then": ["the request is denied with a 403 response and no orders"]}]}]}"#;
     let denied = "A denied request is answered 403 with no orders.";
     let kept = requirement("export.authorization", "The export's authorization is kept.");
     let mut provider = scripted(&[KEPT, redraft], kept);
@@ -816,7 +961,7 @@ async fn keep_claim() {
         "docs".to_owned(),
         Ok(evidence(vec![criterion("export.authorization.denied", denied)])),
     );
-    let resp = cli_ok(&provider, &argv(&over_pair(&["intent", "docs"]))).await;
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent", "docs"]))).await;
     assert_changes(&resp.stdout, "2 changes: retire REQ-001, change REQ-003");
     let (_, spec, _) = proposal(&provider).await;
     let changed = &parsed(&spec)["requirements"][1];
@@ -827,85 +972,27 @@ async fn keep_claim() {
     provider.model.assert_exhausted();
 }
 
-// A requirement whose claims only say what it states takes a route from a
-// source whose own claim restates it, never from another source's
-// registration, even one under the requirement's own subject or its stem.
-#[tokio::test]
-async fn keep_claim_contract() {
-    let route = |id: &str, path: &str| claim(ClaimKind::Contract, id, ("route", path));
-    let base = parsed(PAIR_SPEC);
-
-    let kept = r#"{"groups": [{"claims": [0, 3], "classes": [[0], [3]]},
-        {"claims": [1, 4], "classes": [[1, 4]]}, {"claims": [2, 5], "classes": [[2, 5]]}]}"#;
-    let mut provider = holding(&[kept], PAIR_SPEC, PAIR_DESIGN);
-    provider.source.evidence.insert(
-        "intent".to_owned(),
-        Ok(evidence(vec![
-            retire("orders.export-csv", "Retire CSV order export."),
-            requirement("orders.export-json", "The JSON order export is kept."),
-            requirement(
-                "orders.export-json.authorization",
-                "The JSON order export's authorization is kept.",
-            ),
-        ])),
-    );
-    provider.source.evidence.insert(
-        "code".to_owned(),
-        Ok(evidence(vec![
-            route("orders.export-json", "GET /v2/orders/export/json"),
-            route("orders", "GET /orders"),
-        ])),
-    );
-    let resp = cli_ok(&provider, &argv(&over_pair(&["intent", "code"]))).await;
-    assert_changes(&resp.stdout, "1 change: retire REQ-001");
-    let (_, spec, _) = proposal(&provider).await;
-    assert_eq!(
-        parsed(&spec)["requirements"],
-        json!(base["requirements"].as_array().expect("requirements")[1..]),
-        "neither kept requirement takes a route the code registers"
-    );
-    provider.model.assert_exhausted();
-
-    let moved = r#"{"groups": [{"claims": [1], "classes": [[1]]},
-        {"claims": [0, 2], "classes": [[0, 2]]}, {"claims": [3], "classes": [[3]]}]}"#;
-    let draft = scenarios(&["orders.export-json"]);
-    let mut provider = holding(&[moved, &draft], PAIR_SPEC, PAIR_DESIGN);
-    provider.source.evidence.insert(
-        "code".to_owned(),
-        Ok(evidence(vec![
-            requirement("orders.json-download", "Operators download their visible orders as JSON."),
-            route("orders.json-download", "GET /v2/orders/export/json"),
-        ])),
-    );
-    let resp = cli_ok(&provider, &argv(&over_pair(&["code"]))).await;
-    assert_changes(&resp.stdout, "1 change: change REQ-002");
-    let (_, spec, _) = proposal(&provider).await;
-    let changed = &parsed(&spec)["requirements"][1];
-    assert_eq!(
-        changed["trigger"],
-        json!({"http": {"method": "GET", "path": "/v2/orders/export/json"}})
-    );
-    assert_eq!(changed["subject"], base["requirements"][1]["subject"]);
-    assert_eq!(changed["statement"], base["requirements"][1]["statement"]);
-    provider.model.assert_exhausted();
-}
-
 // A claim at a subject two standing requirements share cannot be told for
 // either: nothing is staged, and both are named.
 #[tokio::test]
 async fn ambiguous_subject() {
     let shared =
-        String::from_utf8_lossy(PAIR_SPEC).replace("orders.export-json", "orders.export-csv");
-    let design = String::from_utf8_lossy(PAIR_DESIGN).to_string();
+        String::from_utf8_lossy(CURRENT_SPEC).replace("orders.export-json", "orders.export-csv");
+    let design = String::from_utf8_lossy(CURRENT_DESIGN).to_string();
     let mut provider = holding(&[], shared.as_bytes(), design.as_bytes());
     provider.source.evidence.insert(
         "intent".to_owned(),
         Ok(evidence(vec![retire("orders.export-csv", "Retire CSV order export.")])),
     );
 
-    let envelope =
-        fail_claimed(&provider, &argv(&over_pair(&["intent"])), 1, "proposal-unresolved", TARGET)
-            .await;
+    let envelope = fail_claimed(
+        &provider,
+        &argv(&over_current(&["intent"])),
+        1,
+        "proposal-unresolved",
+        TARGET,
+    )
+    .await;
 
     assert_message(
         &envelope,
@@ -921,10 +1008,11 @@ async fn ambiguous_subject() {
 #[tokio::test]
 async fn unresolved_together() {
     let unknown = r#"{"requirements": [{"subject": "orders.export-csv", "scenarios": [
-        {"when": "the operator downloads the CSV export", "then": "[unknown]"}]}]}"#;
+        {"name": "Download with a header row", "when": "the operator downloads the CSV export",
+         "then": ["[unknown]"]}]}]}"#;
     let grouping = r#"{"groups":[{"claims":[0,5],"classes":[[0],[5]]},
         {"claims":[1,3,6],"classes":[[1],[3],[6]]},{"claims":[2,4,7],"classes":[[2],[4],[7]]}]}"#;
-    let mut provider = holding(&[grouping, unknown], PAIR_SPEC, PAIR_DESIGN);
+    let mut provider = holding(&[grouping, unknown], CURRENT_SPEC, CURRENT_DESIGN);
     staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     staging::stage(&provider.storage, "other", HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     provider.source.evidence.insert(
@@ -947,7 +1035,7 @@ async fn unresolved_together() {
     );
 
     let envelope =
-        refused(&provider, &argv(&over_pair(&["docs", "wiki"])), 1, "proposal-unresolved").await;
+        refused(&provider, &argv(&over_current(&["docs", "wiki"])), 1, "proposal-unresolved").await;
 
     assert_message(
         &envelope,
@@ -958,7 +1046,7 @@ async fn unresolved_together() {
     assert_message(&envelope, "`orders.export-permission` (REQ-003) is in conflict");
     assert_message(
         &envelope,
-        "`orders.export-csv` (REQ-001): scenario 2 states no outcome a source evidences",
+        "`orders.export-csv` (REQ-001): scenario `SCN-002` states no outcome a source evidences",
     );
     assert!(
         envelope["hint"].as_str().is_some_and(|hint| hint.contains("change a source's `rank`")),
@@ -975,7 +1063,7 @@ async fn unresolved_together() {
 #[tokio::test]
 async fn lowest_rank_wins() {
     let answer = scenarios(&["orders.export-json"]);
-    let mut provider = holding(&[&answer], PAIR_SPEC, PAIR_DESIGN);
+    let mut provider = holding(&[&answer], CURRENT_SPEC, CURRENT_DESIGN);
     provider.source.evidence.insert(
         "docs".to_owned(),
         Ok(evidence(vec![requirement("orders.export-json", "JSON export lists visible orders.")])),
@@ -1006,20 +1094,19 @@ async fn retired_ids_held() {
         {"claims": [2], "classes": [[2]]}, {"claims": [3], "classes": [[3]]}]}"#;
     let draft = scenarios(&["orders.export-xml"]);
     let decided = r#"{"decisions": [{"title": "XML order export encoding",
-        "context": "Clients parse XML exports.", "decision": "Encode XML exports as UTF-8.",
-        "requirements": ["REQ-008"]}]}"#;
-    let mut provider = holding(&[grouping, &draft, decided], PAIR_SPEC, PAIR_DESIGN);
-    provider.vcs.commit_with_parents(".", &entry(HEAD, "the pair"), &[EARLIER]);
-    provider.vcs.commit_with_parents(".", &entry(EARLIER, "an earlier pair"), &[]);
+        "context": "Clients parse XML exports.", "decision": "Encode XML exports as UTF-8."}]}"#;
+    let mut provider = holding(&[grouping, &draft, decided], CURRENT_SPEC, CURRENT_DESIGN);
+    provider.vcs.commit_with_parents(".", &entry(HEAD, "the specification"), &[EARLIER]);
+    provider.vcs.commit_with_parents(".", &entry(EARLIER, "an earlier specification"), &[]);
     provider.files.holds_bytes(
         HISTORY,
         &format!("{SPECIFICATION}/spec.json"),
-        br#"{"emery": 11, "requirements": [{"id": "REQ-007"}]}"#,
+        br#"{"requirements": [{"id": "REQ-007"}]}"#,
     );
     provider.files.holds_bytes(
         HISTORY,
         &format!("{SPECIFICATION}/design.json"),
-        br#"{"emery": 11, "decisions": [{"id": "ADR-004"}]}"#,
+        br#"{"decisions": [{"id": "ADR-004"}]}"#,
     );
     provider.source.evidence.insert(
         "intent".to_owned(),
@@ -1033,13 +1120,13 @@ async fn retired_ids_held() {
         .evidence
         .insert("design-note".to_owned(), Ok(evidence(vec![decision("Encode XML as UTF-8.")])));
 
-    cli_ok(&provider, &argv(&over_pair(&["intent", "design-note"]))).await;
+    cli_ok(&provider, &argv(&over_current(&["intent", "design-note"]))).await;
 
     let (_, spec, design) = proposal(&provider).await;
     let (spec, design) = (parsed(&spec), parsed(&design));
     assert_eq!(spec["requirements"][3]["id"], "REQ-008", "above REQ-007, retired since: {spec}");
     assert_eq!(design["decisions"][1]["id"], "ADR-005", "above ADR-004, retired since: {design}");
-    assert_eq!(design["decisions"][1]["requirements"], json!(["REQ-008"]));
+    assert_eq!(design["decisions"][1]["consequences"], json!([]), "a new decision states none");
     provider.vcs.assert_subsequence(
         &[format!("add . {HISTORY} {EARLIER}"), format!("remove {HISTORY}")],
         "the earlier commit is read in a working copy of its own",
@@ -1056,7 +1143,7 @@ async fn retired_ids_held() {
 #[tokio::test]
 async fn replaced_per_target() {
     let fresh = || async {
-        let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+        let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
         let id =
             staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN)
                 .await;
@@ -1071,7 +1158,7 @@ async fn replaced_per_target() {
 
     // a failure after the target resolves: nothing eligible, the documents pruned
     let (provider, id) = fresh().await;
-    refused(&provider, &argv(&over_pair(&["docs"])), 4, "bad_gateway").await;
+    refused(&provider, &argv(&over_current(&["docs"])), 4, "bad_gateway").await;
     assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is eligible");
     assert_eq!(record(&provider.storage, TARGET).await, Some(parsed(drafting(2).as_bytes())));
     assert!(
@@ -1097,38 +1184,34 @@ async fn replaced_per_target() {
         Ok(evidence(vec![requirement("orders.export-json", "JSON export lists visible orders.")])),
     );
     let provider = provider.upstream_failing("the model is down");
-    refused(&provider, &argv(&over_pair(&["docs"])), 4, "unavailable").await;
+    refused(&provider, &argv(&over_current(&["docs"])), 4, "unavailable").await;
     assert!(staged(&provider.storage, TARGET).await.is_none(), "an interrupted run stages nothing");
 
     // refused before the target resolves: nothing changes
     let (provider, id) = fresh().await;
-    let mut duplicate = over_pair(&["docs"]);
+    let mut duplicate = over_current(&["docs"]);
     duplicate.insert(2, reference("docs"));
     fail(&provider, &argv(&duplicate), 1, "bad_request").await;
-    let legacy = Provider::idle();
-    seed(
-        &legacy.files,
-        include_bytes!("build/spec.json"),
-        include_bytes!("build/design.json"),
-        include_bytes!("build/plan.json"),
-    );
-    staging::stage(&legacy.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
-    fail(&legacy, &argv(&over_pair(&["docs"])), 1, "spec-legacy").await;
+    let stamped = String::from_utf8_lossy(CURRENT_SPEC).replacen('{', "{\n  \"emery\": 12,", 1);
+    let malformed = holding(&[], stamped.as_bytes(), CURRENT_DESIGN);
+    staging::stage(&malformed.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    fail(&malformed, &argv(&over_current(&["docs"])), 1, "spec-malformed").await;
     assert_eq!(staged(&provider.storage, TARGET).await.expect("intact")["id"], id);
-    assert!(staged(&legacy.storage, TARGET).await.is_some(), "a refused target's is intact");
+    assert!(staged(&malformed.storage, TARGET).await.is_some(), "a refused target's is intact");
 }
 
 #[tokio::test]
 async fn ancestor_checkout_failed() {
     const ANCESTOR: &str = "c0ffee0000000000000000000000000000000000";
-    let provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+    let provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
     staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     let other =
-        staging::stage(&provider.storage, "other", HEAD, None, PAIR_SPEC, PAIR_DESIGN).await;
-    provider.vcs.commit_with_parents(".", &entry(HEAD, "the pair"), &[ANCESTOR]);
+        staging::stage(&provider.storage, "other", HEAD, None, CURRENT_SPEC, CURRENT_DESIGN).await;
+    provider.vcs.commit_with_parents(".", &entry(HEAD, "the specification"), &[ANCESTOR]);
     provider.vcs.adds.script(HISTORY, Err(Error::NotFound(ANCESTOR.to_owned())));
 
-    let envelope = refused(&provider, &argv(&over_pair(&["docs"])), 2, "revision-not-found").await;
+    let envelope =
+        refused(&provider, &argv(&over_current(&["docs"])), 2, "revision-not-found").await;
 
     assert_message(&envelope, HISTORY);
     provider.vcs.assert_subsequence(&[format!("add . {HISTORY} {ANCESTOR}")], "ancestor checkout");
@@ -1144,7 +1227,7 @@ async fn ancestor_checkout_failed() {
 #[tokio::test]
 async fn invalidation_failed() {
     for read in [true, false] {
-        let provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+        let provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
         staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
         if read {
             provider.faults.fail_read(&slot(TARGET));
@@ -1152,7 +1235,7 @@ async fn invalidation_failed() {
             provider.faults.reject_write(&slot(TARGET));
         }
 
-        let envelope = refused(&provider, &argv(&over_pair(&["docs"])), 3, "server_error").await;
+        let envelope = refused(&provider, &argv(&over_current(&["docs"])), 3, "server_error").await;
 
         let fragment = if read {
             "reading the staged proposal of target `builder`"
@@ -1168,7 +1251,7 @@ async fn invalidation_failed() {
 // A run a later one overtakes stages nothing, whether it would have
 // proposed or found nothing to change: the later claim and its documents
 // stand, this run's documents are pruned, and another target's proposal is
-// untouched. The two runs propose the same pair, so they share an id.
+// untouched. The two runs propose the same specification, so they share an id.
 #[tokio::test]
 async fn superseded_after_claim() {
     let retiring = |provider: &mut Provider| {
@@ -1178,32 +1261,33 @@ async fn superseded_after_claim() {
         );
     };
 
-    // the pair this run proposes, as an undisturbed run stages it
-    let mut alone = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+    // the specification this run proposes, as an undisturbed run stages it
+    let mut alone = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
     retiring(&mut alone);
-    cli_ok(&alone, &argv(&over_pair(&["intent"]))).await;
+    cli_ok(&alone, &argv(&over_current(&["intent"]))).await;
     let (record_alone, spec, design) = proposal(&alone).await;
     let id = record_alone["id"].as_str().expect("an id").to_owned();
 
     for changes in [true, false] {
-        let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+        let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
         let monday =
             staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN)
                 .await;
         let other =
-            staging::stage(&provider.storage, "other", HEAD, None, PAIR_SPEC, PAIR_DESIGN).await;
+            staging::stage(&provider.storage, "other", HEAD, None, CURRENT_SPEC, CURRENT_DESIGN)
+                .await;
         if changes {
             retiring(&mut provider);
         } else {
             provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![])));
         }
-        // run 3 claims the target just after run 2 does, and stages the same pair
+        // run 3 claims the target just after run 2 does, and stages the same specification
         let later = ready(3, &id, TARGET, HEAD, None);
         staging::documents(&provider.storage, &id, 3, &spec, &design, b"{\"later\": []}").await;
         provider.faults.after_write(&slot(TARGET), later.clone());
 
         let envelope =
-            refused(&provider, &argv(&over_pair(&["intent"])), 5, "proposal-superseded").await;
+            refused(&provider, &argv(&over_current(&["intent"])), 5, "proposal-superseded").await;
 
         assert_message(
             &envelope,
@@ -1236,11 +1320,12 @@ async fn superseded_after_claim() {
 // and its claim refuses this run before any source is extracted.
 #[tokio::test]
 async fn superseded_before_claim() {
-    let provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+    let provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
     staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     provider.faults.after_read(&slot(TARGET), drafting(3));
 
-    let envelope = refused(&provider, &argv(&over_pair(&["docs"])), 5, "proposal-superseded").await;
+    let envelope =
+        refused(&provider, &argv(&over_current(&["docs"])), 5, "proposal-superseded").await;
 
     assert_message(
         &envelope,
@@ -1252,11 +1337,8 @@ async fn superseded_before_claim() {
 
 #[tokio::test]
 async fn ineligible_slot() {
-    for record in [
-        json!({"state": "drafting", "run": 1}),
-        json!({"state": "unchanged", "run": 1}),
-        json!({"id": "a".repeat(64), "binding": {"target": TARGET}}),
-    ] {
+    for record in [json!({"state": "drafting", "run": 1}), json!({"state": "unchanged", "run": 1})]
+    {
         let provider = Provider::idle();
         provider.storage.insert_state(&slot(TARGET), record.to_string().as_bytes()).await;
         for argv in [
@@ -1270,7 +1352,9 @@ async fn ineligible_slot() {
 }
 
 // A slot whose record does not decode is cleared as any record is, so the
-// run stages over it; `show amendment` refuses to serve it.
+// run stages over it; `show amendment` refuses to serve it. A record with a
+// field its state lacks, or a binding spelled as an array, is one: neither
+// names the run that claimed the target.
 #[tokio::test]
 async fn corrupt_slot() {
     for bytes in [
@@ -1278,6 +1362,9 @@ async fn corrupt_slot() {
         &b"\xff\xfe"[..],
         br#"{"state":"unknown","id":"old","binding":{"target":"builder"}}"#,
         br#"{"id":"old","binding":{}}"#,
+        br#"{"id":"old","binding":{"target":"builder","commit":"c0ffee"}}"#,
+        br#"{"state":"drafting","run":1,"id":"old"}"#,
+        br#"{"state":"ready","run":1,"id":"old","binding":["builder","c0ffee"]}"#,
     ] {
         let provider = Provider::answering([GREETING_DRAFT]);
         provider.storage.insert_state(&slot(TARGET), bytes).await;
@@ -1746,9 +1833,10 @@ async fn version_too_new() {
 #[tokio::test]
 async fn invalid_draft() {
     let restated = r#"{"requirements": [{"subject": "greeting.behaviour", "scenarios": [
-        {"when": "get /greeting returns the static string 'hello'", "then": "hello"}]}]}"#;
+        {"name": "Greet", "when": "get /greeting returns the static string 'hello'",
+         "then": ["hello"]}]}]}"#;
     let named = r#"{"requirements": [{"subject": "greeting.behaviour", "scenarios": [
-        {"when": "the greeting is requested over Kafka", "then": "hello"}]}]}"#;
+        {"name": "Greet", "when": "the greeting is requested over Kafka", "then": ["hello"]}]}]}"#;
     for (bad, fragment) in [
         (r#"{"requirements": []}"#, "requirement `greeting.behaviour` is not drafted"),
         (restated, "scenario `when` restates the requirement"),
@@ -1780,12 +1868,8 @@ async fn invalid_decision() {
             r#"{"decisions": [{"decision": "Serve XML."}]}"#,
             "new decision 0 needs a `title` and a `context`",
         ),
-        (
-            r#"{"decisions": [{"id": "ADR-001", "decision": "Serve XML.", "requirements": ["REQ-001"]}]}"#,
-            "governs `REQ-001`, which the proposed specification does not state",
-        ),
     ] {
-        let mut provider = holding(&[bad, bad, bad, bad], PAIR_SPEC, PAIR_DESIGN);
+        let mut provider = holding(&[bad, bad, bad, bad], CURRENT_SPEC, CURRENT_DESIGN);
         provider.source.evidence.insert(
             "intent".to_owned(),
             Ok(evidence(vec![
@@ -1793,7 +1877,7 @@ async fn invalid_decision() {
                 decision("Serve XML."),
             ])),
         );
-        let resp = cli(&provider, &argv(&over_pair(&["intent"]))).await;
+        let resp = cli(&provider, &argv(&over_current(&["intent"]))).await;
         assert_ne!(resp.exit, 0, "{bad}");
         let stderr = String::from_utf8_lossy(&resp.stderr);
         assert!(stderr.contains(fragment), "expected `{fragment}`: {stderr}");
@@ -1802,23 +1886,7 @@ async fn invalid_decision() {
 
 // --- what the target holds ---
 
-// A revision the result branch holds whose documents were edited by hand
-// reads as no revision and is refused rather than proposed over.
-#[tokio::test]
-async fn tampered_revision() {
-    const SPEC: &[u8] = include_bytes!("build/spec.json");
-    const DESIGN: &[u8] = include_bytes!("build/design.json");
-    const PLAN: &[u8] = include_bytes!("build/plan.json");
-    let provider = Provider::idle();
-    seed(&provider.files, SPEC, DESIGN, PLAN);
-    provider.write_project(&format!("{REVISION}/{SPECIFICATION}/spec.json"), "{}\n");
-
-    fail(&provider, &["emery", "specify", SOURCE, "--config", PROJECT_CONFIG], 1, "spec-mismatch")
-        .await;
-    assert!(provider.source.calls().is_empty(), "no source is extracted over it");
-}
-
-// A `spec/` of the operator's own, holding no pair, is no target to start
+// A `spec/` of the operator's own, holding no specification, is no target to start
 // from: refused `spec-ambiguous`, nothing written.
 #[tokio::test]
 async fn spec_occupied() {
@@ -1833,62 +1901,8 @@ async fn spec_occupied() {
     )
     .await;
 
-    assert_message(&envelope, "holds `openapi.yaml` and no specification pair");
+    assert_message(&envelope, "holds `openapi.yaml` and no system specification");
     assert!(provider.files.writes().is_empty(), "nothing is written");
-}
-
-// Documents under a grammar this engine reads neither as a pair nor as
-// grammar 10 are refused `spec-unsupported`, and the hint never says to
-// regenerate them.
-#[tokio::test]
-async fn spec_unsupported() {
-    let provider = Provider::idle();
-    seed(
-        &provider.files,
-        br#"{"emery": 1, "requirements": []}"#,
-        br#"{"emery": 1, "sections": []}"#,
-        br#"{"emery": 1, "slices": []}"#,
-    );
-
-    let envelope = fail(
-        &provider,
-        &["emery", "specify", SOURCE, "--config", PROJECT_CONFIG],
-        1,
-        "spec-unsupported",
-    )
-    .await;
-
-    assert_message(&envelope, "stamped emery grammar 1; this reads 11");
-    let hint = envelope["hint"].as_str().unwrap_or("");
-    assert!(hint.contains("update emery") && !hint.contains("emery specify"), "{envelope}");
-    assert!(provider.source.calls().is_empty(), "no source is extracted");
-}
-
-// A target holding a grammar 10 revision is never amended in place: refused
-// `spec-legacy` before any source is extracted, the hint naming a new
-// target.
-#[tokio::test]
-async fn legacy_revision() {
-    const SPEC: &[u8] = include_bytes!("build/spec.json");
-    const DESIGN: &[u8] = include_bytes!("build/design.json");
-    const PLAN: &[u8] = include_bytes!("build/plan.json");
-    let provider = Provider::idle();
-    let held = seed(&provider.files, SPEC, DESIGN, PLAN);
-
-    let envelope = fail(
-        &provider,
-        &["emery", "specify", SOURCE, "--config", PROJECT_CONFIG],
-        1,
-        "spec-legacy",
-    )
-    .await;
-
-    assert_message(&envelope, &format!("holds grammar 10 revision `{held}`"));
-    let hint = envelope["hint"].as_str().expect("a hint");
-    assert!(hint.contains("name a new target"), "{envelope}");
-    assert!(!hint.contains("emery amend") && !hint.contains("--fresh"), "{envelope}");
-    assert!(provider.source.calls().is_empty(), "no source is extracted");
-    assert!(provider.storage.state(&slot(TARGET)).await.is_none(), "nothing is staged");
 }
 
 // --- config file ---

@@ -117,7 +117,7 @@ Even though the SDK's `write_files` and `edit_files` tools block prohibited path
 - During `emery build` after `Task::Init`, for a new target.
 - During `emery build` after `Task::Build`.
 
-Emery then writes the proposed pair beside what the build left, holds its two documents to the secret gate as well, and commits everything as the private candidate. The verification runs in a clean copy of that commit with no write tool, and Emery refuses the verdict (`verify-failed`) when the verification changed a file the candidate tracks.
+Emery then writes the proposed specification beside what the build left, holds its three documents to the secret gate as well, and commits everything as the private candidate. The verification runs in a clean copy of that commit with no write tool, and Emery refuses the verdict (`verify-failed`) when the verification changed a file the candidate tracks.
 
 ### The specification guard (`spec-rewritten`)
 
@@ -161,6 +161,6 @@ When any secret is detected, Emery stops before verifying, prints every offendin
 ## See also
 
 - [Building and verifying a proposal](builds.md) — where a build and its read-only verification run.
-- [Revision lifecycle](revision-lifecycle.md) — how `spec/` in the target repository decides what is current.
+- [Specification lifecycle](revision-lifecycle.md) — how `spec/` in the target repository decides what is current.
 - [Adapters reference](../reference/adapters.md) — how `~/.emery/adapters` stores and resolves `.wasm` packages.
 - [Deployment profiles](../reference/deployment-profiles.md) — runtime host bindings, storage mounts, and environment configuration.

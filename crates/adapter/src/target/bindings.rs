@@ -14,8 +14,9 @@ mod generated {
     )]
 
     wit_bindgen::generate!({
-        world: "target-adapter",
-        path: "../../wit",
+        world: "emery:adapter/target-adapter",
+        // `emery:spec` first, so the contract's `use` of it resolves
+        path: ["../../wit/spec", "../../wit"],
         // `run` alone is `async func` in the WIT, so no `async:` list is needed
         generate_all,
         pub_export_macro: true,
@@ -23,6 +24,7 @@ mod generated {
         // stands for each of them on both axes
         with: {
             "emery:adapter/types@0.1.0": crate::source::types,
+            "emery:spec/types@0.1.0": crate::spec::wit,
         },
         // the world imports and exports one interface, so the export's
         // records alias the import's and one Rust type stands for each
@@ -35,10 +37,9 @@ use omnia_sdk::{Error, bad_gateway, bad_request};
 use self::generated::emery::adapter::target as wit;
 use crate::source::types;
 use crate::target::{
-    Assignment, Check, Decision, Failure, Item, Operation, Outcome, Report, Requirement, Scenario,
-    Status, TargetMetadata, Task, Verdict,
+    Assignment, Check, Failure, Item, Operation, Outcome, Report, Status, TargetMetadata, Task,
+    Verdict,
 };
-use crate::{Route, Trigger};
 
 /// The WebAssembly guest interface implemented by a target adapter.
 ///
@@ -90,8 +91,7 @@ impl From<Assignment> for wit::Assignment {
             base: assignment.base,
             operations: assignment.operations.into_iter().map(Into::into).collect(),
             keep: assignment.keep,
-            requirements: assignment.requirements.into_iter().map(Into::into).collect(),
-            decisions: assignment.decisions.into_iter().map(Into::into).collect(),
+            specification: assignment.specification,
         }
     }
 }
@@ -103,8 +103,7 @@ impl From<wit::Assignment> for Assignment {
             base: assignment.base,
             operations: assignment.operations.into_iter().map(Into::into).collect(),
             keep: assignment.keep,
-            requirements: assignment.requirements.into_iter().map(Into::into).collect(),
-            decisions: assignment.decisions.into_iter().map(Into::into).collect(),
+            specification: assignment.specification,
         }
     }
 }
@@ -132,8 +131,9 @@ impl From<wit::Operation> for Operation {
 impl From<Item> for wit::Item {
     fn from(item: Item) -> Self {
         match item {
-            Item::Requirement(requirement) => Self::Requirement(requirement.into()),
-            Item::Decision(decision) => Self::Decision(decision.into()),
+            Item::Requirement(requirement) => Self::Requirement(requirement),
+            Item::Decision(decision) => Self::Decision(decision),
+            Item::Contract(contract) => Self::Contract(contract),
         }
     }
 }
@@ -141,112 +141,9 @@ impl From<Item> for wit::Item {
 impl From<wit::Item> for Item {
     fn from(item: wit::Item) -> Self {
         match item {
-            wit::Item::Requirement(requirement) => Self::Requirement(requirement.into()),
-            wit::Item::Decision(decision) => Self::Decision(decision.into()),
-        }
-    }
-}
-
-impl From<Requirement> for wit::Requirement {
-    fn from(requirement: Requirement) -> Self {
-        Self {
-            id: requirement.id,
-            subject: requirement.subject,
-            statement: requirement.statement,
-            trigger: requirement.trigger.map(Into::into),
-            scenarios: requirement.scenarios.into_iter().map(Into::into).collect(),
-        }
-    }
-}
-
-impl From<wit::Requirement> for Requirement {
-    fn from(requirement: wit::Requirement) -> Self {
-        Self {
-            id: requirement.id,
-            subject: requirement.subject,
-            statement: requirement.statement,
-            trigger: requirement.trigger.map(Into::into),
-            scenarios: requirement.scenarios.into_iter().map(Into::into).collect(),
-        }
-    }
-}
-
-impl From<Decision> for wit::Decision {
-    fn from(decision: Decision) -> Self {
-        Self {
-            id: decision.id,
-            title: decision.title,
-            requirements: decision.requirements,
-            context: decision.context,
-            decision: decision.decision,
-        }
-    }
-}
-
-impl From<wit::Decision> for Decision {
-    fn from(decision: wit::Decision) -> Self {
-        Self {
-            id: decision.id,
-            title: decision.title,
-            requirements: decision.requirements,
-            context: decision.context,
-            decision: decision.decision,
-        }
-    }
-}
-
-impl From<Trigger> for wit::Trigger {
-    fn from(trigger: Trigger) -> Self {
-        match trigger {
-            Trigger::Http(route) => Self::Http(route.into()),
-            Trigger::Message(name) => Self::Message(name),
-        }
-    }
-}
-
-impl From<wit::Trigger> for Trigger {
-    fn from(trigger: wit::Trigger) -> Self {
-        match trigger {
-            wit::Trigger::Http(route) => Self::Http(route.into()),
-            wit::Trigger::Message(name) => Self::Message(name),
-        }
-    }
-}
-
-impl From<Route> for wit::Route {
-    fn from(route: Route) -> Self {
-        Self {
-            method: route.method,
-            path: route.path,
-        }
-    }
-}
-
-impl From<wit::Route> for Route {
-    fn from(route: wit::Route) -> Self {
-        Self {
-            method: route.method,
-            path: route.path,
-        }
-    }
-}
-
-impl From<Scenario> for wit::Scenario {
-    fn from(scenario: Scenario) -> Self {
-        Self {
-            given: scenario.given,
-            when: scenario.when,
-            then: scenario.then,
-        }
-    }
-}
-
-impl From<wit::Scenario> for Scenario {
-    fn from(scenario: wit::Scenario) -> Self {
-        Self {
-            given: scenario.given,
-            when: scenario.when,
-            then: scenario.then,
+            wit::Item::Requirement(requirement) => Self::Requirement(requirement),
+            wit::Item::Decision(decision) => Self::Decision(decision),
+            wit::Item::Contract(contract) => Self::Contract(contract),
         }
     }
 }

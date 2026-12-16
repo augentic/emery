@@ -5,9 +5,8 @@
 //! Supplies the shared Rust types and `wasm32` guest bindings for the
 //! `emery:adapter` WIT package: [`source`] for claim extraction and
 //! [`target`] for workspace initialisation, the build of an assignment, and
-//! its read-only verification. [`bound`] reads and writes the data block a
-//! record carries for the source data it binds. [`spec`] binds the shared
-//! `emery:spec` records of a system specification.
+//! its read-only verification. [`spec`] binds the shared `emery:spec` records
+//! of a system specification, which a target's assignment carries.
 //!
 //! # Examples
 //!
@@ -43,12 +42,11 @@
 //! - **Verdict gate**: validation performed by [`target::Verdict::findings`];
 //!   [`target::Verdict::unmet`] decides whether a verdict passes.
 //! - **Root-relative path**: a `/`-separated path validated by [`beneath`].
-//! - **Trigger**: what reaches a requirement, the surface its source
-//!   registered it at: an HTTP [`Route`], `POST /orders/{id}`, in the one
-//!   grammar [`Route::parse`] reads, or a message by name, a broker topic or
-//!   a socket event, as [`Trigger`] carries either.
+//! - **Trigger**: the surface a `contract` claim names, where its source
+//!   registered a behaviour: an HTTP [`Route`], `POST /orders/{id}`, in the
+//!   one grammar [`Route::parse`] reads, or a message by name, a broker topic
+//!   or a socket event, as [`Trigger`] carries either.
 
-pub mod bound;
 mod path;
 mod route;
 pub mod source;

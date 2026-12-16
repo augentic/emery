@@ -5,18 +5,19 @@ Check the tree a build left against its assignment, without changing it, and ans
 ## Inputs
 
 - `$WORKSPACE` — the tree the build left, lent with the shell. Read it and run the checks below in it. You cannot change it: this call has no tool that writes it, and the engine refuses the verdict when a file the build left differs after the turn. A needed repair is not yours: report the check as failed.
-- **The assignment** — the operations, the kept records, and the proposed pair, as the build had them.
+- **The assignment** — the operations, the kept records, and the proposed specification, as the build had them.
 
 Nothing outside `$WORKSPACE` is reachable.
 
 ## Checks
 
-The tree holds a Markdown stand-in for code: `build/index.md` and one `build/<REQ-NNN>.md` per requirement it implements. Run one check per scenario of each added or changed requirement, one per retired or kept requirement, and one per added or changed decision:
+The tree holds a Markdown stand-in for code: `build/index.md` and one `build/<REQ-NNN>.md` per requirement it implements. Run one check per scenario of each added or changed requirement, one per retired or kept requirement, and one per added, changed or retired decision or contract:
 
 - **A scenario of an added or changed requirement:** `build/<REQ-NNN>.md` exists, is named in `build/index.md`, and quotes the scenario's `WHEN` and `THEN`.
 - **A retired requirement:** neither `build/<REQ-NNN>.md` nor an index line naming it exists.
 - **A kept requirement:** `build/<REQ-NNN>.md` exists and is named in the index.
-- **An added or changed decision:** the file of each requirement it governs notes it.
+- **An added or changed decision or contract:** `build/<ADR-NNN>.md` or `build/<CON-NNN>.md` exists.
+- **A retired decision or contract:** its file does not exist.
 
 `test`, `grep`, and `ls` are enough. Run each check and read what it prints.
 
@@ -25,7 +26,7 @@ The tree holds a Markdown stand-in for code: `build/index.md` and one `build/<RE
 Answer with one JSON object holding `checks`, one entry per check:
 
 - `name` — the check, for a person to read.
-- `obligation` — the id it judges, `REQ-NNN` or `ADR-NNN`.
+- `obligation` — the id it judges, `REQ-NNN`, `ADR-NNN` or `CON-NNN`.
 - `scenario` — the 1-based scenario it exercises, for a scenario check; omitted otherwise.
 - `command` — the command you ran.
 - `status` — `passed` or `failed` as the command's own outcome showed, `skipped` when you did not run it.

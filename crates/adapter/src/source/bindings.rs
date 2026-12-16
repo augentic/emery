@@ -14,8 +14,9 @@ mod generated {
     )]
 
     wit_bindgen::generate!({
-        world: "source-adapter",
-        path: "../../wit",
+        world: "emery:adapter/source-adapter",
+        // `emery:spec` first, so the target interface's `use` of it resolves
+        path: ["../../wit/spec", "../../wit"],
         // `extract` alone is `async func` in the WIT, so no `async:` list is needed
         generate_all,
         pub_export_macro: true,
@@ -32,7 +33,7 @@ use self::generated::emery::adapter::source as wit;
 // generation rather than its own.
 pub use self::generated::emery::adapter::types;
 use crate::source::{
-    Backing, Claim, ClaimKind, Evidence, SourceContent, SourceInput, SourceKind, SourceMetadata,
+    Claim, ClaimKind, Evidence, SourceContent, SourceInput, SourceKind, SourceMetadata,
 };
 
 /// The WebAssembly guest interface implemented by a source adapter.
@@ -185,24 +186,6 @@ impl From<wit::ClaimKind> for ClaimKind {
     }
 }
 
-impl From<Backing> for wit::Backing {
-    fn from(backing: Backing) -> Self {
-        match backing {
-            Backing::Payload(payload) => Self::Payload(payload),
-            Backing::Path(path) => Self::Path(path),
-        }
-    }
-}
-
-impl From<wit::Backing> for Backing {
-    fn from(backing: wit::Backing) -> Self {
-        match backing {
-            wit::Backing::Payload(payload) => Self::Payload(payload),
-            wit::Backing::Path(path) => Self::Path(path),
-        }
-    }
-}
-
 impl From<Claim> for wit::Claim {
     fn from(claim: Claim) -> Self {
         let extras =
@@ -212,7 +195,6 @@ impl From<Claim> for wit::Claim {
             id: claim.id,
             path: claim.path,
             synopsis: claim.synopsis,
-            backing: claim.backing.map(Into::into),
             extras,
         }
     }
@@ -235,7 +217,6 @@ impl TryFrom<wit::Claim> for Claim {
             id: claim.id,
             path: claim.path,
             synopsis: claim.synopsis,
-            backing: claim.backing.map(Into::into),
             extras,
         })
     }

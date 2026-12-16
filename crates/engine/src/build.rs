@@ -3,7 +3,7 @@
 //! [`build`] reads what is current for the target and the proposal staged
 //! for it, derives the assignment from the two, and puts it to the adapter
 //! twice: a build, then a verification that may not change what it judges.
-//! Between the two, the engine writes the proposed pair beside what the
+//! Between the two, the engine writes the proposed specification beside what the
 //! build left and commits both as the candidate, without moving a target branch.
 //! The verification runs in a clean working copy of that commit, and the
 //! engine derives the verdict from its check results. A verdict that does
@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::adapter::{self, AdapterRef, Loaded};
+use crate::blueprint::{Blueprint, Changes, Documents, Summary};
 use crate::files::{self, Blob, EntryKind};
-use crate::pair::{Changes, Companion, Pair, Summary, bound};
 use crate::store::{Eligible, Standing};
 use crate::vcs::{BuildRepo, WorkingCopy};
 use crate::{RETRIES, is_retryable, secrets, vcs};
@@ -35,26 +35,27 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 /// What is current for the target is the tip of its result branch
 /// `emery/<target>` where the branch exists, else the commit the repository
 /// stands at. The proposal must have been drafted over that commit. Its
-/// assignment is the change list between the pair that commit holds and
-/// the proposed pair, the proposed pair whole beside it as reference. On a
-/// target's first build, where the result branch does not exist yet over an
-/// existing pair, every record the change list leaves untouched is kept, and
-/// the verification judges each kept requirement.
+/// assignment is the change list between the specification that commit
+/// holds and the proposed one, the proposed specification whole beside it as
+/// reference. On a target's first build, where the result branch does not
+/// exist yet over an existing specification, every record the change list
+/// leaves untouched is kept, and the verification judges each kept
+/// requirement.
 ///
 /// The build runs in a tree claimed for this run alone beneath
 /// [`WORKTREES`](vcs::WORKTREES), so no other run's tree is ever removed: a
 /// working copy cut at that commit. A new target's is cut at the first
 /// commit [`specify`](crate::specify::specify) gave its repository, and the
 /// adapter first initialises it: a repository the engine keeps, with no
-/// result branch, whose base pair holds no requirement and no decision.
+/// result branch, whose base specification holds no record.
 /// After each task the tree must still stand on the commit it was cut at.
 /// What the build changed is held to the seal gates. The engine then writes
-/// the proposed pair under `spec/`, holds it to the secret gate, and
+/// the proposed specification under `spec/`, holds it to the secret gate, and
 /// commits everything pending as the candidate, a commit whose parent is
 /// the base and which no branch names.
 ///
 /// Each verification attempt runs in a fresh working copy of the candidate.
-/// Both documents must match the staged pair before the copy is lent.
+/// The three documents must match the staged proposal before the copy is lent.
 /// A verification that changes a tracked file's contents or replaces it with
 /// a link is refused; a new file it writes is its checks' own output, and an
 /// ignored file is no part of what a commit carries. The verdict passes
@@ -92,9 +93,9 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///     repository's head holds commits the result branch lacks;
 ///   - when Git made the result branch at a new target's first commit, its
 ///     repository's initial branch spelled `emery/<target>`;
-///   - with code `target-unmanaged`, `spec-legacy`, and the other refusals
-///     of what the target holds that [`specify`](crate::specify::specify)
-///     names;
+///   - with code `target-unmanaged`, `spec-malformed`, and the other
+///     refusals of what the target holds that
+///     [`specify`](crate::specify::specify) names;
 ///   - with code `proposal-stale`, when the proposal was drafted over
 ///     another commit, or another standing of the result branch, than what
 ///     is current, a repository that no longer holds a commit among them;
@@ -116,7 +117,7 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///     carries a credential, before any adapter loads, its description
 ///     holding [`STAGED_LEAK`]; or when such a path carries one; each
 ///     listed with what it carries;
-///   - with code `verify-failed`, when the copy lacks the exact proposed pair,
+///   - with code `verify-failed`, when the copy lacks the exact proposed specification,
 ///     the verification changed the tree it judged, naming each path, or the
 ///     repair's verdict does not pass either, naming each check of it that
 ///     failed or was skipped and each record no check judged;
@@ -159,9 +160,10 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     // gate before any adapter loads: no build can change them
     let leaks: Vec<String> = proposal
         .documents
-        .iter()
-        .filter_map(|(companion, body)| {
-            let path = format!("{SPECIFICATION}/{companion}");
+        .named()
+        .into_iter()
+        .filter_map(|(name, body)| {
+            let path = format!("{SPECIFICATION}/{name}");
             secrets::carried_by(&path, body).map(|credential| format!("- {path}: {credential}"))
         })
         .collect();
@@ -180,18 +182,18 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         adapter::load_target(&input.adapter, input.digest.as_deref()).await?;
 
     // the assignment: the change list, and on a first build every record
-    // of the base it leaves as it was, none over a new target's empty pair
+    // of the base it leaves as it was, none over a new target's empty
+    // specification
     let first = current.result.is_none();
-    let changes = Changes::between(&base, &proposal.pair);
+    let changes = Changes::between(&base, &proposal.blueprint);
     let summary = changes.summary();
-    let keep = if first { untouched(&proposal.pair, &summary) } else { Vec::new() };
+    let keep = if first { untouched(&proposal.blueprint, &summary) } else { Vec::new() };
     let assignment = Assignment {
         proposal: proposal.id.clone(),
         base: proposal.binding.commit().to_owned(),
         operations: changes.operations(),
         keep,
-        requirements: proposal.pair.spec.requirements.iter().map(Into::into).collect(),
-        decisions: proposal.pair.design.decisions.iter().map(Into::into).collect(),
+        specification: proposal.blueprint.into_specification(),
     };
     tracing::info!(
         proposal = %assignment.proposal,
@@ -210,7 +212,6 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         repo: &repo,
         initialise: current.is_new(&repo),
         assignment: &assignment,
-        pair: &proposal.pair,
         documents: &proposal.documents,
     };
     let passed = run.attempts().await?;
@@ -317,7 +318,7 @@ pub struct Publication {
     /// Every record the proposal adds, changes, or retires.
     pub changes: Summary,
     /// The records the proposal leaves as they were that a target's first
-    /// build over an existing pair keeps standing; each kept requirement is
+    /// build over an existing specification keeps standing; each kept requirement is
     /// among what [`checks`](Self::checks) judged.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keep: Vec<String>,
@@ -335,7 +336,7 @@ pub struct Publication {
     /// as it was.
     pub written: Vec<String>,
     /// The candidate commit the verification judged: the build's changes and
-    /// the proposed pair over the base, now published as the result.
+    /// the proposed specification over the base, now published as the result.
     pub candidate: String,
     /// Every check the verification reported, each of which passed.
     pub checks: Vec<Check>,
@@ -343,15 +344,14 @@ pub struct Publication {
 
 // What one build shares: the adapter, the target the tree is claimed for,
 // the repository, whether the adapter initialises the tree first, the
-// assignment, and the proposed pair's documents.
+// assignment, and the proposed specification's documents.
 struct Run<'a> {
     adapter: &'a str,
     target: &'a str,
     repo: &'a BuildRepo,
     initialise: bool,
     assignment: &'a Assignment,
-    pair: &'a Pair,
-    documents: &'a [(Companion, Vec<u8>); 2],
+    documents: &'a Documents<Vec<u8>>,
 }
 
 // What the attempt that passed left: its build's report and scaffold, the
@@ -561,7 +561,7 @@ impl Run<'_> {
     }
 
     // What the build left, held to the seal gates, then committed beside the
-    // proposed pair, which the secret gate holds too since source text
+    // proposed specification, which the secret gate holds too since source text
     // reaches it: what the build left pending, the paths it changed, and the
     // commit. A repair's commit says it is the second attempt, so it never
     // shares an id with the candidate it repairs.
@@ -574,10 +574,10 @@ impl Run<'_> {
         let left = Snapshot::take(at, &pending)?;
         let written = scaffolded.differing(&left).map(str::to_owned).collect();
 
-        // the proposed pair, then the candidate
+        // the proposed specification, then the candidate
         let mut documents = Vec::new();
-        for (companion, body) in self.documents {
-            let path = format!("{SPECIFICATION}/{companion}");
+        for (name, body) in self.documents.named() {
+            let path = format!("{SPECIFICATION}/{name}");
             files::write(at, &path, body)?;
             // the secret gate reads every change but a deletion alike
             documents.push(Change {
@@ -642,7 +642,7 @@ impl Run<'_> {
             let copy = WorkingCopy::claim(repo, self.target, commit).await?;
             let at = copy.path();
             let left = |error| left_if_present(error, at);
-            self.check_pair(at).map_err(left)?;
+            self.check_documents(at).map_err(left)?;
             let outcome = target_adapter::run(self.adapter, at, &task).await;
             match outcome {
                 Ok(outcome) => {
@@ -667,9 +667,9 @@ impl Run<'_> {
     // Writing a document before commit doesn't mean a checkout returns its
     // bytes: the repository's attributes can convert them. Check what the
     // verifier will read.
-    fn check_pair(&self, at: &str) -> Result<(), Error> {
-        for (companion, body) in self.documents {
-            let path = format!("{SPECIFICATION}/{companion}");
+    fn check_documents(&self, at: &str) -> Result<(), Error> {
+        for (name, body) in self.documents.named() {
+            let path = format!("{SPECIFICATION}/{name}");
             if kind_at(at, &path)? != Some(EntryKind::File) || files::read(at, &path)? != *body {
                 return Err(Error::bad_request(
                     "verify-failed",
@@ -678,17 +678,6 @@ impl Run<'_> {
                          the repository's ignore and checkout rules. Verification was not run"
                     ),
                 ));
-            }
-        }
-        for (id, pin) in bound::pins(self.pair) {
-            let refusal = |why: String| {
-                Error::bad_request(
-                    "verify-failed",
-                    format!("{id}: {why}; verification was not run"),
-                )
-            };
-            if let Some(pin) = pin.map_err(refusal)? {
-                bound::check(&pin, Some(at)).map_err(refusal)?;
             }
         }
         Ok(())
@@ -892,15 +881,16 @@ impl Snapshot {
 }
 
 // The records of `proposed` the change list leaves as they were: every
-// requirement, then every decision, no operation names.
-fn untouched(proposed: &Pair, summary: &Summary) -> Vec<String> {
-    proposed
-        .spec
-        .requirements
-        .iter()
-        .map(|requirement| requirement.id.to_string())
-        .chain(proposed.design.decisions.iter().map(|decision| decision.id.to_string()))
+// requirement, then every decision, then every contract, no operation names.
+fn untouched(proposed: &Blueprint, summary: &Summary) -> Vec<String> {
+    let requirements = proposed.requirements().iter().map(|requirement| &requirement.id);
+    let decisions = proposed.decisions().iter().map(|decision| &decision.id);
+    let contracts = proposed.contracts().iter().map(|contract| &contract.id);
+    requirements
+        .chain(decisions)
+        .chain(contracts)
         .filter(|id| !summary.names(id))
+        .cloned()
         .collect()
 }
 

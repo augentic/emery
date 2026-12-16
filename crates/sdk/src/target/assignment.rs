@@ -1,11 +1,11 @@
 //! Renders an assignment for the build and verify briefs: each operation
 //! with the record as the base held it, the records kept, then the proposed
-//! pair whole as reference.
+//! specification whole as reference.
 
 use std::fmt::{self, Display, Formatter};
 
-use emery_adapter::Trigger;
-use emery_adapter::target::{Assignment, Decision, Item, Operation, Requirement};
+use emery_adapter::spec::{Contract, Decision, Requirement};
+use emery_adapter::target::{Assignment, Item, Operation};
 
 use crate::quoted;
 
@@ -27,7 +27,8 @@ pub fn candidate(assignment: &Assignment) -> impl Display + '_ {
         write!(
             f,
             "The tree sits on the candidate commit the engine made over `{}`, the commit the \
-             proposal was drafted over: the build's changes and the proposed pair under `spec/`.",
+             proposal was drafted over: the build's changes and the proposed specification \
+             under `spec/`.",
             assignment.base
         )
     })
@@ -46,8 +47,8 @@ pub fn judged(assignment: &Assignment) -> impl Display + '_ {
     })
 }
 
-// The operations, the kept records, and the proposed pair, under `##`
-// headings.
+// The operations, the kept records, and the proposed specification, under
+// `##` headings.
 pub fn work(assignment: &Assignment) -> impl Display + '_ {
     fmt::from_fn(move |f| {
         f.write_str("## Operations\n\n")?;
@@ -73,18 +74,29 @@ pub fn work(assignment: &Assignment) -> impl Display + '_ {
             "\n\n## Proposed specification\n\nThe whole specification the proposal makes current, \
              for reference; the operations above are the work.",
         )?;
-        for requirement in &assignment.requirements {
+        let specification = &assignment.specification;
+        for requirement in &specification.requirements {
             write!(f, "\n\n{}", Record(requirement, 3))?;
         }
         f.write_str(
             "\n\n## Proposed design\n\nThe whole design the proposal makes current, for \
-             reference.",
+             reference: decisions the build respects.",
         )?;
-        if assignment.decisions.is_empty() {
+        if specification.decisions.is_empty() {
             f.write_str(" It holds no decision.")?;
         }
-        for decision in &assignment.decisions {
+        for decision in &specification.decisions {
             write!(f, "\n\n{}", Record(decision, 3))?;
+        }
+        f.write_str(
+            "\n\n## Proposed contracts\n\nThe exact definitions the implementation honours, \
+             each with the requirements it applies to, for reference.",
+        )?;
+        if specification.contracts.is_empty() {
+            f.write_str(" It holds no contract.")?;
+        }
+        for contract in &specification.contracts {
+            write!(f, "\n\n{}", Record(contract, 3))?;
         }
         Ok(())
     })
@@ -96,7 +108,11 @@ struct Section<'a>(&'a Operation);
 impl Display for Section<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let id = self.0.id();
-        let document = if id.starts_with("ADR-") { "design" } else { "specification" };
+        let document = match id.split_once('-').map(|(prefix, _)| prefix) {
+            Some("ADR") => "design",
+            Some("CON") => "contracts",
+            _ => "specification",
+        };
         let old = match self.0 {
             Operation::Add { .. } => {
                 return write!(
@@ -126,6 +142,7 @@ impl Display for Section<'_> {
         match old {
             Item::Requirement(requirement) => write!(f, "\n\n{}", Record(requirement, 4)),
             Item::Decision(decision) => write!(f, "\n\n{}", Record(decision, 4)),
+            Item::Contract(contract) => write!(f, "\n\n{}", Record(contract, 4)),
         }
     }
 }
@@ -138,18 +155,16 @@ impl Display for Record<'_, Requirement> {
         let Self(requirement, level) = self;
         let heading = "#".repeat(*level);
         write!(f, "{heading} {}: {}", requirement.id, requirement.subject)?;
-        match &requirement.trigger {
-            Some(Trigger::Http(route)) => write!(f, "\n\nRoute: {route}")?,
-            Some(Trigger::Message(name)) => write!(f, "\n\nMessage: {name}")?,
-            None => {}
-        }
         write!(f, "\n\n{}", requirement.statement)?;
         for (number, scenario) in (1..).zip(&requirement.scenarios) {
-            write!(f, "\n\nScenario {number}")?;
+            write!(f, "\n\nScenario {number} (`{}`): {}", scenario.id, scenario.name)?;
             for line in &scenario.given {
                 write!(f, "\n- **GIVEN** {line}")?;
             }
-            write!(f, "\n- **WHEN** {}\n- **THEN** {}", scenario.when, scenario.then)?;
+            write!(f, "\n- **WHEN** {}", scenario.when)?;
+            for outcome in &scenario.then {
+                write!(f, "\n- **THEN** {outcome}")?;
+            }
         }
         Ok(())
     }
@@ -160,11 +175,27 @@ impl Display for Record<'_, Decision> {
         let Self(decision, level) = self;
         let heading = "#".repeat(*level);
         write!(f, "{heading} {}: {}", decision.id, decision.title)?;
-        if decision.requirements.is_empty() {
-            f.write_str("\n\nRequirements: none; it is cross-cutting")?;
-        } else {
-            write!(f, "\n\nRequirements: {}", decision.requirements.join(", "))?;
+        write!(f, "\n\nContext: {}\n\nDecision: {}", decision.context, decision.decision)?;
+        if !decision.consequences.is_empty() {
+            f.write_str("\n\nConsequences:")?;
+            for line in &decision.consequences {
+                write!(f, "\n- {line}")?;
+            }
         }
-        write!(f, "\n\nContext: {}\n\nDecision: {}", decision.context, decision.decision)
+        Ok(())
+    }
+}
+
+impl Display for Record<'_, Contract> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let Self(contract, level) = self;
+        let heading = "#".repeat(*level);
+        write!(f, "{heading} {}: {}\n\n{}", contract.id, contract.name, contract.description)?;
+        if contract.requirements.is_empty() {
+            f.write_str("\n\nApplies to: every requirement; it is system-wide")?;
+        } else {
+            write!(f, "\n\nApplies to: {}", contract.requirements.join(", "))?;
+        }
+        write!(f, "\n\nDefinition, verbatim:\n\n{}", contract.content)
     }
 }

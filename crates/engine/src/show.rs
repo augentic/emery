@@ -12,10 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use strum::{AsRefStr, EnumString, VariantArray};
 
-use crate::blueprint::{self, Blueprint};
+use crate::blueprint::{Blueprint, Changes};
 use crate::current::{Base, Current};
-use crate::pair::{self, Changes, Pair};
-use crate::revision::{Document, Revision};
 use crate::store::{self, Proposal};
 use crate::vcs::TargetRef;
 
@@ -23,12 +21,12 @@ use crate::vcs::TargetRef;
 ///
 /// What is current for [`ShowInput::target`] is the tip of the target's
 /// result branch where it exists, else the commit the repository stands at,
-/// whatever the checkout holds beyond it. Both views of a grammar 12 system
-/// specification require its contracts document to be valid. The
-/// [`Amendment`](Artifact::Amendment) reads
-/// the proposal `specify` staged for the target and compares it by record id
-/// with the pair at the commit it was drafted over, however the result branch
-/// has moved since; a new target's first commit holds an empty pair.
+/// whatever the checkout holds beyond it. Both views require the whole
+/// system specification, its contracts document included, to be valid. The
+/// [`Amendment`](Artifact::Amendment) reads the proposal `specify` staged for
+/// the target and compares it by record id with the specification at the
+/// commit it was drafted over, however the result branch has moved since; a
+/// new target's first commit holds an empty specification.
 ///
 /// # Errors
 ///
@@ -50,22 +48,16 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
             let proposal = store::proposal(&target.name).await?;
             tracing::debug!(proposal = %proposal.id, "proposal read");
             let base = baseline(target, &proposal).await?;
-            ShowOutput::proposal(&proposal, &Changes::between(&base, &proposal.pair))
+            ShowOutput::proposal(&proposal, &Changes::between(&base, &proposal.blueprint))
         }
-        Artifact::Spec => match input.read().await? {
-            Read::Revision(id, revision) => ShowOutput::new(&revision.spec, id),
-            Read::Pair(commit, pair) => ShowOutput::at(&pair.spec, pair::EMERY, commit),
-            Read::Blueprint(commit, blueprint) => {
-                ShowOutput::at(blueprint.requirements(), blueprint::EMERY, commit)
-            }
-        },
-        Artifact::Design => match input.read().await? {
-            Read::Revision(id, revision) => ShowOutput::new(&revision.design, id),
-            Read::Pair(commit, pair) => ShowOutput::at(&pair.design, pair::EMERY, commit),
-            Read::Blueprint(commit, blueprint) => {
-                ShowOutput::at(blueprint.design(), blueprint::EMERY, commit)
-            }
-        },
+        Artifact::Spec => {
+            let (commit, blueprint) = input.read().await?;
+            ShowOutput::at(blueprint.spec(), commit)
+        }
+        Artifact::Design => {
+            let (commit, blueprint) = input.read().await?;
+            ShowOutput::at(blueprint.design(), commit)
+        }
     }
 }
 
@@ -91,21 +83,17 @@ impl ShowInput {
         self.target.as_ref().ok_or_else(|| store::target_required("`emery show`"))
     }
 
-    // What is current for `self.target`.
-    async fn read(&self) -> Result<Read, Error> {
+    // What is current for `self.target`, and the commit it was read at.
+    async fn read(&self) -> Result<(String, Blueprint), Error> {
         let repo = self.required_target()?.repo()?;
         let current = Current::resolve(&repo, &self.required_target()?.name).await?;
-        let read = match current.base {
-            Base::Legacy(legacy) => Read::Revision(legacy.id, legacy.revision),
-            Base::Pair { pair, .. } => Read::Pair(current.commit.unwrap_or_default(), pair),
-            Base::Blueprint(blueprint) => {
-                Read::Blueprint(current.commit.unwrap_or_default(), blueprint)
-            }
+        let blueprint = match current.base {
+            Base::Blueprint { blueprint, .. } => blueprint,
             Base::Unmanaged => return Err(current.unmanaged()),
             Base::New => return Err(store::not_generated(&current).await),
         };
         tracing::debug!(artifact = self.artifact.as_ref(), "documents read");
-        Ok(read)
+        Ok((current.commit.unwrap_or_default(), blueprint))
     }
 }
 
@@ -116,10 +104,10 @@ impl ShowInput {
 /// `revision-not-found`, and a caller can key its recovery hint on it.
 pub const PROPOSAL_BASE: &str = "was drafted over commit";
 
-// The pair `proposal` was drafted over: what its base commit holds. A
-// commit's tree never changes, so the review reads the same base the
-// drafting did, and never the result branch's tip.
-async fn baseline(target: &TargetRef, proposal: &Proposal) -> Result<Pair, Error> {
+// The specification `proposal` was drafted over: what its base commit
+// holds. A commit's tree never changes, so the review reads the same base
+// the drafting did, and never the result branch's tip.
+async fn baseline(target: &TargetRef, proposal: &Proposal) -> Result<Blueprint, Error> {
     let commit = proposal.binding.commit();
     let unread = |why: &str| {
         format!(
@@ -131,22 +119,15 @@ async fn baseline(target: &TargetRef, proposal: &Proposal) -> Result<Pair, Error
         .await
         .map_err(|error| crate::describe(&error, unread))?
     {
-        Base::Pair { pair, .. } => Ok(pair),
-        Base::New | Base::Unmanaged | Base::Legacy(_) | Base::Blueprint(_) => Err(server_error!(
-            "proposal `{}` {PROPOSAL_BASE} `{commit}`, which holds no grammar 11 pair",
+        Base::Blueprint { blueprint, .. } => Ok(blueprint),
+        Base::New | Base::Unmanaged => Err(server_error!(
+            "proposal `{}` {PROPOSAL_BASE} `{commit}`, which holds no specification",
             proposal.id
         )),
     }
 }
 
-// Grammar 10 identifies a revision by digest. Later grammars use the commit.
-enum Read {
-    Revision(String, Revision),
-    Pair(String, Pair),
-    Blueprint(String, Blueprint),
-}
-
-/// A document available from a specification revision, or the staged amendment.
+/// A document available from what is current for a target, or the staged amendment.
 ///
 /// String parsing, [`AsRef::as_ref`], and Serde use the lowercase names `spec`,
 /// `design`, and `amendment`.
@@ -170,7 +151,7 @@ enum Read {
 pub enum Artifact {
     /// The behavioural specification, rendered as `spec.md`.
     Spec,
-    /// The rebuild design, rendered as `design.md`.
+    /// The design decisions, rendered as `design.md`.
     Design,
     /// The proposal staged for the target, not its current specification.
     Amendment,
@@ -180,62 +161,50 @@ pub enum Artifact {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct ShowOutput {
-    /// The commit read, the grammar 10 revision digest or the staged proposal ID.
+    /// The commit read, or the staged proposal's ID.
     pub revision: String,
-    /// The Markdown projection, including revision front matter.
+    /// The Markdown projection, opened by front matter naming what was read.
     pub body: String,
     /// The typed document serialised as JSON.
     pub document: Value,
 }
 
 impl ShowOutput {
-    // The store wrote the document under this derive, so a failure here is
-    // the engine's own defect.
-    fn new<D: Document>(document: &D, revision: String) -> Result<Self, Error> {
-        let value = serde_json::to_value(document)
-            .with_context(|| format!("`{}` does not serialise", D::NAME))?;
-        Ok(Self {
-            body: document.to_markdown(&revision),
-            revision,
-            document: value,
-        })
-    }
-
     // The proposal staged for a target: front matter naming it, the target,
-    // and the commit it was drafted over, then `changes`, then both proposed
-    // documents whole. The JSON carries the same typed, and the claims that
-    // explain each record `changes` lists.
+    // and the commit it was drafted over, then `changes`, then the three
+    // proposed documents whole. The JSON carries the same typed, and the
+    // claims that explain each record `changes` lists.
     fn proposal(proposal: &Proposal, changes: &Changes) -> Result<Self, Error> {
         let binding = &proposal.binding;
+        let blueprint = &proposal.blueprint;
         let document = json!({
             "target": binding.target(),
             "base": { "commit": binding.commit(), "result": binding.result() },
             "changes": serde_json::to_value(changes).context("the change list does not serialise")?,
-            "spec": serde_json::to_value(&proposal.pair.spec).context("the proposed spec does not serialise")?,
-            "design": serde_json::to_value(&proposal.pair.design).context("the proposed design does not serialise")?,
+            "spec": serde_json::to_value(blueprint.spec()).context("the proposed spec does not serialise")?,
+            "design": serde_json::to_value(blueprint.design()).context("the proposed design does not serialise")?,
+            "contracts": serde_json::to_value(blueprint.contract_document()).context("the proposed contracts do not serialise")?,
             "citations": proposal.citations,
         });
         Ok(Self {
             body: format!(
-                "---\nemery: {}\nproposal: {}\ntarget: {}\nbase: {}\n---\n\n{changes}\n{}\n{}",
-                pair::EMERY,
+                "---\nproposal: {}\ntarget: {}\nbase: {}\n---\n\n{changes}\n{}\n{}\n{}",
                 proposal.id,
                 binding.target(),
                 binding.commit(),
-                proposal.pair.spec,
-                proposal.pair.design
+                blueprint.spec(),
+                blueprint.design(),
+                blueprint.contract_document()
             ),
             revision: proposal.id.clone(),
             document,
         })
     }
 
-    fn at<D: Serialize + Display>(
-        document: &D, grammar: u32, commit: String,
-    ) -> Result<Self, Error> {
+    fn at<D: Serialize + Display>(document: &D, commit: String) -> Result<Self, Error> {
         let value = serde_json::to_value(document).context("a document does not serialise")?;
         Ok(Self {
-            body: format!("---\nemery: {grammar}\ncommit: {commit}\n---\n\n{document}"),
+            body: format!("---\ncommit: {commit}\n---\n\n{document}"),
             revision: commit,
             document: value,
         })

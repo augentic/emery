@@ -199,7 +199,7 @@ impl Repo {
         }
         assert_eq!(
             self.run(&["ls-tree", "-r", "--name-only", tip, "spec"]),
-            "spec/design.json\nspec/spec.json"
+            "spec/contracts.json\nspec/design.json\nspec/spec.json"
         );
         self.service(tip, Some(field));
     }

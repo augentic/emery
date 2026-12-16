@@ -22,7 +22,9 @@ use support::github::{
 };
 use support::provider::{Provider, evidence, requirement};
 use support::storage::staged;
-use support::store::{documents, drafting, next_run, proposal, ready, record, seed, slot, stage};
+use support::store::{
+    EMPTY_CONTRACTS, documents, drafting, next_run, proposal, ready, record, slot, stage,
+};
 use support::vcs::{HEAD, entry};
 use support::{cli, envelope_bytes};
 use test_programs::ENGINE_ROADMAP;
@@ -38,12 +40,12 @@ const SPECIFY: [&str; 5] = ["emery", "specify", "acme:docs@1.0.0", "--config", P
 const ELSEWHERE: &str = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d";
 const PUBLISHED: &str = "e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4";
 
-// The order-export pair, and the amendment it is proposed into.
-const PAIR_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
-const PAIR_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/design.json");
+// The order-export specification, and the amendment it is proposed into.
+const CURRENT_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
+const CURRENT_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/design.json");
 const PROPOSED_SPEC: &[u8] = include_bytes!("../design/order-export/proposed/spec.json");
 const PROPOSED_DESIGN: &[u8] = include_bytes!("../design/order-export/proposed/design.json");
-const EMPTY_DESIGN: &[u8] = b"{\n  \"emery\": 11,\n  \"decisions\": []\n}\n";
+const EMPTY_DESIGN: &[u8] = b"{\n  \"decisions\": []\n}\n";
 
 // The version-control calls that would write a commit, a branch, or a repository.
 const WRITES: [&str; 5] = ["commit ", "label ", "init ", "clone ", "pushed "];
@@ -257,11 +259,12 @@ fn json_item() -> Value {
 }
 
 // A provider over the project checkout, whose head holds the order-export
-// pair and no result branch, and whose model gives `answers`.
+// specification and no result branch, and whose model gives `answers`.
 fn holding_answering<T: Into<String>>(answers: impl IntoIterator<Item = T>) -> Provider {
     let provider = Provider::answering(answers);
-    provider.files.holds_bytes(REVISION, "spec/spec.json", PAIR_SPEC);
-    provider.files.holds_bytes(REVISION, "spec/design.json", PAIR_DESIGN);
+    provider.files.holds_bytes(REVISION, "spec/spec.json", CURRENT_SPEC);
+    provider.files.holds_bytes(REVISION, "spec/design.json", CURRENT_DESIGN);
+    provider.files.holds_bytes(REVISION, "spec/contracts.json", EMPTY_CONTRACTS);
     provider
 }
 
@@ -317,7 +320,7 @@ fn head_record(revision: &str) -> Vec<u8> {
 }
 
 // Drafts a breakdown, holding it to write the roadmap's head and the one
-// revision it names, and nothing else: no staged proposal, pair, or branch.
+// revision it names, and nothing else: no staged proposal, specification, or branch.
 async fn drafted(provider: &Provider, target: TargetRef) -> SavedView {
     let (stdout, revision) = saves(provider, draft_of(target)).await;
     let DraftedView::Saved(saved) = serde_json::from_slice(&stdout).expect("a saved draft");
@@ -482,24 +485,24 @@ async fn uncovered() {
     provider.model.assert_exhausted();
 }
 
-// A change in a field no summary line carries, here a requirement's
-// trigger, still reaches the model as both sides state it.
+// A change in a field no summary line carries, here a scenario's name,
+// still reaches the model as both sides state it.
 #[tokio::test]
-async fn trigger_change() {
+async fn scenario_renamed() {
     let mut item = json_item();
     item["records"] = json!(["REQ-002"]);
     let provider = holding_answering([json!({ "items": [item] }).to_string()]);
-    let mut spec: Value = serde_json::from_slice(PAIR_SPEC).expect("spec JSON");
-    spec["requirements"][1]["trigger"]["http"]["path"] = json!("/orders/export.json");
+    let mut spec: Value = serde_json::from_slice(CURRENT_SPEC).expect("spec JSON");
+    spec["requirements"][1]["scenarios"][0]["name"] = json!("Download the visible orders");
     let spec = serde_json::to_vec_pretty(&spec).expect("spec JSON");
-    stage(&provider.storage, TARGET, HEAD, None, &spec, PAIR_DESIGN).await;
+    stage(&provider.storage, TARGET, HEAD, None, &spec, CURRENT_DESIGN).await;
 
     let saved = drafted(&provider, project_target()).await;
 
     assert_eq!(listed(&saved.covered), ["change REQ-002"]);
     let brief = provider.model.seen()[0].messages.join("\n");
-    for path in ["/orders/export/json", "/orders/export.json"] {
-        assert!(brief.contains(path), "the brief carries `{path}`: {brief}");
+    for name in ["Download the JSON export", "Download the visible orders"] {
+        assert!(brief.contains(name), "the brief carries `{name}`: {brief}");
     }
     provider.model.assert_exhausted();
 }
@@ -865,7 +868,7 @@ async fn obligation_feedback() {
 
 // --- pinning ---
 
-// A new target's proposal is pinned against the empty pair its first commit
+// A new target's proposal is pinned against the empty specification its first commit
 // holds.
 #[tokio::test]
 async fn bootstrap() {
@@ -883,7 +886,7 @@ async fn bootstrap() {
 }
 
 // Nothing staged for the target is nothing to review, whatever another
-// target has staged; nothing falls back to the current pair.
+// target has staged; nothing falls back to the current specification.
 #[tokio::test]
 async fn nothing_staged() {
     let provider = holding();
@@ -915,16 +918,6 @@ async fn stale() {
 // reads any proposal.
 #[tokio::test]
 async fn unreviewable_targets() {
-    let provider = Provider::idle();
-    seed(
-        &provider.files,
-        include_bytes!("build/spec.json"),
-        include_bytes!("build/design.json"),
-        include_bytes!("build/plan.json"),
-    );
-    stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
-    pin_refused(&provider, project_target(), 1, "spec-legacy").await;
-
     let provider = Provider::idle();
     provider.files.holds(REVISION, "src/lib.rs", "pub fn orders() {}\n");
     pin_refused(&provider, project_target(), 1, "target-unmanaged").await;
@@ -2088,9 +2081,11 @@ fn audited_spec(statement: &str) -> Vec<u8> {
             "subject": "orders.export-audit",
             "statement": statement,
             "scenarios": [{
+                "id": "SCN-001",
+                "name": "Record a download",
                 "given": ["an operator has export permission"],
                 "when": "the operator downloads an order export",
-                "then": "the export is recorded",
+                "then": ["the export is recorded"],
             }],
         }));
     })
@@ -2100,7 +2095,7 @@ fn audited_spec(statement: &str) -> Vec<u8> {
 fn reworded_scenario(spec: &[u8]) -> Vec<u8> {
     edited(spec, |spec| {
         spec["requirements"][0]["scenarios"][0]["then"] =
-            json!("they receive every order visible to them as JSON");
+            json!(["they receive every order visible to them as JSON"]);
     })
 }
 
@@ -2383,7 +2378,11 @@ fn publish_result_branch(provider: &Provider, spec: &[u8]) {
     provider.files.holds_bytes(REVISION, "spec/spec.json", spec);
     provider.files.holds_bytes(REVISION, "spec/design.json", PROPOSED_DESIGN);
     provider.vcs.labelleds.script(".", Ok(PUBLISHED.to_owned()));
-    provider.vcs.commit_with_parents(".", &entry(PUBLISHED, "the published pair"), &[HEAD]);
+    provider.vcs.commit_with_parents(
+        ".",
+        &entry(PUBLISHED, "the published specification"),
+        &[HEAD],
+    );
 }
 
 // Once the result branch holds `REQ-004` exactly as it was published, a
@@ -2563,7 +2562,7 @@ async fn refine_unflagged() {
     restored["records"] = json!(["REQ-002", "REQ-001"]);
     let unflagged = json!({ "items": [kept(csv_item(), "ITEM-001"), restored] });
     let (provider, first) = drafted_answering([carried.to_string(), unflagged.to_string()]).await;
-    let base: Value = serde_json::from_slice(PAIR_SPEC).expect("the base spec");
+    let base: Value = serde_json::from_slice(CURRENT_SPEC).expect("the base spec");
     let count = base["requirements"]
         .as_array()
         .expect("requirements")
@@ -2572,7 +2571,7 @@ async fn refine_unflagged() {
         .expect("the base's REQ-002")
         .clone();
     let proposal = edited(PROPOSED_SPEC, |spec| spec["requirements"][0] = count);
-    stage(&provider.storage, TARGET, HEAD, None, &proposal, PAIR_DESIGN).await;
+    stage(&provider.storage, TARGET, HEAD, None, &proposal, CURRENT_DESIGN).await;
 
     let flagged = refined(&provider, &first, CARRY).await;
     let saved = refined(&provider, &flagged.revision, "Let the JSON count stand again.").await;
@@ -2903,7 +2902,7 @@ async fn roadmap_partial() {
 }
 
 // With nothing staged, the call is refused before GitHub is asked anything,
-// and nothing falls back to the current pair.
+// and nothing falls back to the current specification.
 #[tokio::test]
 async fn roadmap_nothing_staged() {
     let provider = holding();

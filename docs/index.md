@@ -47,7 +47,7 @@ Staging does not make the proposal current. A passing build publishes the verifi
 
 ## Navigating this documentation
 
-- **[Glossary](glossary.md):** Plain-language definitions of Emery's core concepts, including pairs, revisions, proposals, the result branch, new targets, stems, triggers, assignments, verdicts, and adapters.
+- **[Glossary](glossary.md):** Plain-language definitions of Emery's core concepts, including the system specification, proposals, the result branch, new targets, stems, assignments, verdicts, and adapters.
 - **Tutorials:** Step-by-step hands-on walkthroughs for new users:
   - **[Your first proposal](tutorials/quickstart.md):** Propose a specification from Markdown docs, review it, and change it with a second source.
 - **How-To Guides:** Task-focused recipes for common workflows:
@@ -57,7 +57,7 @@ Staging does not make the proposal current. A passing build publishes the verifi
   - **[Install, pin, and vendor Wasm adapters](how-to/manage-adapters.md):** Manage `~/.emery/adapters`, pin SHA-256 digests, and run offline.
   - **[Author a custom source or target adapter](how-to/author-an-adapter.md):** Build a custom Wasm adapter in Rust with `emery-sdk`.
 - **Explanation:** Deep architectural guides covering how Emery works under the hood:
-  - **[Revision lifecycle](explanation/revision-lifecycle.md):** How `.emery/storage` holds one proposal per target, the three target repository modes, what decides what is current through the result branch `emery/<target>`, what a target must hold before `emery specify` proposes for it, and how record IDs stay stable.
+  - **[Specification lifecycle](explanation/revision-lifecycle.md):** How `.emery/storage` holds one proposal per target, the three target repository modes, what decides what is current through the result branch `emery/<target>`, what a target must hold before `emery specify` proposes for it, and how record IDs stay stable.
   - **[Synthesis, authority, and the technology boundary](explanation/synthesis-and-authority.md):** How source adapters extract claims, how authority ranks settle agreement and divergence and refuse a conflict, and how the `Lexicon` gate keeps specifications technology-neutral.
   - **[Building and verifying a proposal](explanation/builds.md):** How a staged proposal becomes an assignment, is built in a working copy at its base, and is verified read-only, with the verdict decided from the checks.
   - **[Security, sandboxing, and gates](explanation/security-and-sandbox.md):** W^X separation between `.` and `~/.emery/adapters`, kernel worker sandboxing, worker grants, and the `spec-rewritten` and `secret-detected` gates.

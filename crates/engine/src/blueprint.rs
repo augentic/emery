@@ -1,29 +1,41 @@
-//! Reads a complete grammar 12 system specification from the documents committed together in Git.
+//! Reads, writes and compares a target's system specification, the three documents under `spec/`.
 //!
-//! A [`Blueprint`] resolves every contract reference against its own requirements.
-//! Unlike a subset of the shared records, it cannot refer to an absent requirement.
+//! A [`Blueprint`] holds requirements (`spec.json`), decisions
+//! (`design.json`) and contracts (`contracts.json`). Every contract
+//! reference in it resolves against its own requirements: only
+//! [`Blueprint::read`] and [`Blueprint::new`] build one, and both hold it to
+//! the same rules.
+//!
+//! - A document is the format or malformed. An unknown field, such as a
+//!   format version, or a field given twice refuses the whole
+//!   specification.
+//! - Markdown is a `Display` projection and is never parsed back.
+//! - [`Changes`] is what a proposed specification adds, changes, or retires
+//!   against the one it was drafted over, derived by record id and never
+//!   stored.
 
+mod change;
 mod markdown;
-#[cfg(test)]
-mod tests;
 
 use std::collections::BTreeSet;
 use std::error::Error as StdError;
 use std::fmt::{self, Display, Formatter};
 
-use emery_adapter::spec::{Contract, Decision, Requirement, Scenario};
-use serde::de::{self, DeserializeOwned, Deserializer};
-use serde::{Deserialize, Serialize, Serializer};
-use serde_json::Value;
+use emery_adapter::spec::{Contract, Decision, Requirement, Scenario, Specification};
+use omnia_sdk::Error;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
+pub use self::change::{Change, Changes, Operation, Summary};
+use crate::document::{canonical, exact};
 use crate::id::{BadId, numbered_id};
 
-pub const EMERY: u32 = 12;
+// The names of the three documents under `spec/`, in the order a specification holds them.
 pub const DOCUMENTS: [&str; 3] = [Requirements::NAME, Design::NAME, Contracts::NAME];
 
-// A complete system specification. Only `read` builds one, so every
-// reference in it resolves.
-#[derive(Debug)]
+// A complete system specification. Only `read` and `new` build one, so
+// every reference in it resolves.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blueprint {
     requirements: Requirements,
     design: Design,
@@ -31,36 +43,30 @@ pub struct Blueprint {
 }
 
 // What stands at each document's name under `spec/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Documents<T> {
     pub spec: T,
     pub design: T,
     pub contracts: T,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Requirements {
-    emery: Grammar,
     requirements: Vec<Requirement>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Design {
-    emery: Grammar,
     decisions: Vec<Decision>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Contracts {
-    emery: Grammar,
+pub struct Contracts {
     contracts: Vec<Contract>,
 }
-
-// The `emery` stamp of a grammar 12 document, which reads as nothing else.
-#[derive(Debug, Clone, Copy)]
-struct Grammar;
 
 // One document of a blueprint, committed as `spec/<NAME>`.
 trait Part: DeserializeOwned + Serialize {
@@ -79,11 +85,10 @@ impl Part for Contracts {
     const NAME: &'static str = "contracts.json";
 }
 
-// Why committed documents read as no blueprint.
+// Why documents read as no blueprint.
 #[derive(Debug)]
 pub enum Refusal {
     Missing(&'static str),
-    Mixed { document: &'static str, stamp: String },
     Malformed { document: &'static str, reason: String },
     BadId { within: Option<String>, id: BadId },
     Duplicate(String),
@@ -95,61 +100,105 @@ pub enum Refusal {
 }
 
 impl Blueprint {
-    // `None` when no document carries the grammar 12 stamp. Any one stamp
-    // requires the whole set, and stamps are checked before presence, so
-    // mixed grammars stay unsupported rather than incomplete.
-    pub fn read(documents: &Documents<Option<Vec<u8>>>) -> Result<Option<Self>, Refusal> {
-        let found = [
-            (Requirements::NAME, documents.spec.as_deref()),
-            (Design::NAME, documents.design.as_deref()),
-            (Contracts::NAME, documents.contracts.as_deref()),
-        ];
-        let stamps = found.map(|(name, bytes)| (name, bytes.map(|bytes| stamp(name, bytes))));
-        if !stamps
-            .iter()
-            .any(|(_, stamp)| matches!(stamp, Some(Ok(Some(found))) if *found == EMERY))
-        {
+    // The specification a new target starts from: three empty lists.
+    pub const fn empty() -> Self {
+        Self {
+            requirements: Requirements {
+                requirements: Vec::new(),
+            },
+            design: Design {
+                decisions: Vec::new(),
+            },
+            contracts: Contracts {
+                contracts: Vec::new(),
+            },
+        }
+    }
+
+    // The specification of these records, held to the rules a read holds
+    // one to.
+    pub fn new(
+        requirements: Vec<Requirement>, decisions: Vec<Decision>, contracts: Vec<Contract>,
+    ) -> Result<Self, Refusal> {
+        let blueprint = Self {
+            requirements: Requirements { requirements },
+            design: Design { decisions },
+            contracts: Contracts { contracts },
+        };
+        blueprint.validate()?;
+        Ok(blueprint)
+    }
+
+    // `None` when no document stands; any one requires the whole set.
+    // Documents are read in order, each refused at the first failure.
+    pub fn read(documents: Documents<Option<&[u8]>>) -> Result<Option<Self>, Refusal> {
+        if documents.spec.is_none() && documents.design.is_none() && documents.contracts.is_none() {
             return Ok(None);
         }
-        for (document, stamp) in stamps {
-            match stamp.transpose()? {
-                Some(Some(found)) if found == EMERY => {}
-                Some(found) => {
-                    return Err(Refusal::Mixed {
-                        document,
-                        stamp: found.map_or_else(|| "(none)".to_owned(), |found| found.to_string()),
-                    });
-                }
-                None => {}
-            }
-        }
-
         let blueprint = Self {
-            requirements: part(documents.spec.as_deref())?,
-            design: part(documents.design.as_deref())?,
-            contracts: part(documents.contracts.as_deref())?,
+            requirements: part(documents.spec)?,
+            design: part(documents.design)?,
+            contracts: part(documents.contracts)?,
         };
         blueprint.validate()?;
         Ok(Some(blueprint))
     }
 
-    pub const fn requirements(&self) -> &Requirements {
+    pub fn requirements(&self) -> &[Requirement] {
+        &self.requirements.requirements
+    }
+
+    pub fn decisions(&self) -> &[Decision] {
+        &self.design.decisions
+    }
+
+    pub fn contracts(&self) -> &[Contract] {
+        &self.contracts.contracts
+    }
+
+    // The specification document, for its projection.
+    pub const fn spec(&self) -> &Requirements {
         &self.requirements
     }
 
+    // The design document, for its projection.
     pub const fn design(&self) -> &Design {
         &self.design
     }
 
+    // The contracts document, for its projection.
+    pub const fn contract_document(&self) -> &Contracts {
+        &self.contracts
+    }
+
+    // The three lists as a target adapter's assignment carries them.
+    pub fn into_specification(self) -> Specification {
+        Specification {
+            requirements: self.requirements.requirements,
+            decisions: self.design.decisions,
+            contracts: self.contracts.contracts,
+        }
+    }
+
+    // The three documents as canonical JSON, pretty-printed in declaration
+    // order with one trailing newline: the bytes stored and committed.
+    pub fn documents(&self) -> Result<Documents<String>, Error> {
+        Ok(Documents {
+            spec: canonical(&self.requirements, Requirements::NAME)?,
+            design: canonical(&self.design, Design::NAME)?,
+            contracts: canonical(&self.contracts, Contracts::NAME)?,
+        })
+    }
+
     fn validate(&self) -> Result<(), Refusal> {
         let mut requirements = Ids::new("REQ-", None);
-        for requirement in &self.requirements.requirements {
+        for requirement in self.requirements() {
             requirements.add(&requirement.id)?;
             validate_requirement(requirement)?;
         }
 
         let mut decisions = Ids::new("ADR-", None);
-        for decision in &self.design.decisions {
+        for decision in self.decisions() {
             decisions.add(&decision.id)?;
             filled(&decision.id, "title", &decision.title)?;
             filled(&decision.id, "context", &decision.context)?;
@@ -160,7 +209,7 @@ impl Blueprint {
         }
 
         let mut contracts = Ids::new("CON-", None);
-        for contract in &self.contracts.contracts {
+        for contract in self.contracts() {
             contracts.add(&contract.id)?;
             validate_contract(contract, &requirements)?;
         }
@@ -177,13 +226,38 @@ impl<T> Documents<T> {
             contracts: read(Contracts::NAME)?,
         })
     }
+
+    // Each document beside its name, in the order a specification holds them.
+    pub const fn named(&self) -> [(&'static str, &T); 3] {
+        [
+            (Requirements::NAME, &self.spec),
+            (Design::NAME, &self.design),
+            (Contracts::NAME, &self.contracts),
+        ]
+    }
+
+    // Each document borrowed, as `[T; N]::each_ref` borrows an array's.
+    pub const fn each_ref(&self) -> Documents<&T> {
+        Documents {
+            spec: &self.spec,
+            design: &self.design,
+            contracts: &self.contracts,
+        }
+    }
+
+    pub fn map<U>(self, mut f: impl FnMut(T) -> U) -> Documents<U> {
+        Documents {
+            spec: f(self.spec),
+            design: f(self.design),
+            contracts: f(self.contracts),
+        }
+    }
 }
 
 impl Refusal {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::Missing(_) => "spec-incomplete",
-            Self::Mixed { .. } => "spec-unsupported",
             Self::Malformed { .. }
             | Self::BadId { .. }
             | Self::Duplicate(_)
@@ -200,12 +274,8 @@ impl Display for Refusal {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Missing(document) => write!(f, "`{document}` is missing"),
-            Self::Mixed { document, stamp } => write!(
-                f,
-                "`{document}` has emery stamp {stamp}; all documents must carry grammar {EMERY}"
-            ),
             Self::Malformed { document, reason } => {
-                write!(f, "`{document}` is not a grammar {EMERY} document: {reason}")
+                write!(f, "`{document}` is not a specification document: {reason}")
             }
             Self::BadId {
                 within: Some(within),
@@ -233,21 +303,6 @@ impl Display for Refusal {
 }
 
 impl StdError for Refusal {}
-
-impl Serialize for Grammar {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u32(EMERY)
-    }
-}
-
-impl<'de> Deserialize<'de> for Grammar {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        match u32::deserialize(deserializer)? {
-            EMERY => Ok(Self),
-            other => Err(de::Error::custom(format!("emery stamp {other} is not grammar {EMERY}"))),
-        }
-    }
-}
 
 // The record IDs of one kind, each in its canonical spelling and used once.
 // Scenario IDs are scoped to their requirement, which `within` names.
@@ -286,38 +341,12 @@ impl<'a> Ids<'a> {
     }
 }
 
-// The document's stamp as found, `None` where the object has none.
-fn stamp(document: &'static str, bytes: &[u8]) -> Result<Option<Value>, Refusal> {
-    match serde_json::from_slice::<Value>(bytes) {
-        Ok(Value::Object(mut fields)) => Ok(fields.remove("emery")),
-        Ok(_) => Err(Refusal::Malformed {
-            document,
-            reason: "not a JSON object".to_owned(),
-        }),
-        Err(error) => Err(Refusal::Malformed {
-            document,
-            reason: error.to_string(),
-        }),
-    }
-}
-
-// Serde reads a record from a JSON array of its fields in order. Comparing
-// the typed document with the JSON it came from refuses that form, and any
-// other the typed document would not write back.
 fn part<T: Part>(bytes: Option<&[u8]>) -> Result<T, Refusal> {
-    let malformed = |reason: String| Refusal::Malformed {
+    let bytes = bytes.ok_or(Refusal::Missing(T::NAME))?;
+    exact(bytes).map_err(|reason| Refusal::Malformed {
         document: T::NAME,
         reason,
-    };
-    let bytes = bytes.ok_or(Refusal::Missing(T::NAME))?;
-    let typed: T = serde_json::from_slice(bytes).map_err(|error| malformed(error.to_string()))?;
-    let found: Value =
-        serde_json::from_slice(bytes).map_err(|error| malformed(error.to_string()))?;
-    let written = serde_json::to_value(&typed).map_err(|error| malformed(error.to_string()))?;
-    if written != found {
-        return Err(malformed("every record must be a JSON object of named fields".to_owned()));
-    }
-    Ok(typed)
+    })
 }
 
 fn validate_requirement(requirement: &Requirement) -> Result<(), Refusal> {

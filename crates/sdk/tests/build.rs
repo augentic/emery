@@ -8,8 +8,10 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
+use emery_sdk::spec::Contract;
 use emery_sdk::target::{
-    Assignment, Check, Failure, Grant, Guarded, Marker, Report, Scaffold, Status, metadata,
+    Assignment, Check, Failure, Grant, Guarded, Item, Marker, Operation, Report, Scaffold, Status,
+    metadata,
 };
 use omnia_sdk::ErrorKind;
 use omnia_test::host::{Lent, Scratch, ScriptedModel, scratch};
@@ -146,37 +148,30 @@ async fn request_shape() {
              the proposed specification below states it.\n\n## Proposed \
              specification\n\nThe whole specification the proposal makes current, for \
              reference; the operations above are the work.\n\n### REQ-001: \
-             orders.create\n\nOrders are created.\n\nScenario 1\n- **WHEN** an order is \
-             placed\n- **THEN** it is created\n\n### REQ-002: orders.list\n\nOrders are \
-             listed.\n\nScenario 1\n- **WHEN** the orders are asked for\n- **THEN** each is \
+             orders.create\n\nOrders are created.\n\nScenario 1 (`SCN-001`): \
+             orders.create\n- **WHEN** an order is placed\n- **THEN** it is created\n\n### \
+             REQ-002: orders.list\n\nOrders are listed.\n\nScenario 1 (`SCN-001`): \
+             orders.list\n- **WHEN** the orders are asked for\n- **THEN** each is \
              listed\n\n## Proposed design\n\nThe whole design the proposal makes current, for \
-             reference. It holds no decision.\n\nImplement every operation above"
+             reference: decisions the build respects. It holds no decision.\n\n## Proposed \
+             contracts\n\nThe exact definitions the implementation honours, each with the \
+             requirements it applies to, for reference. It holds no contract.\n\nImplement \
+             every operation above"
         ),
-        "nothing scaffolded puts no section between the pair and the rules: {user}"
+        "nothing scaffolded puts no section between the specification and the rules: {user}"
     );
     assert!(!user.contains("## Kept records"), "a build after the first keeps nothing: {user}");
     assert!(!user.contains("## Failed verification"), "a first build repairs nothing: {user}");
-    assert!(
-        user.contains(
-            "Write through this call's two tools alone: `write_files` writes one or more files \
-             beneath `$WORKSPACE` per call, each created or replaced whole"
-        ),
-        "{user}"
-    );
-    assert!(
-        user.contains(
-            "`edit_files` changes within files the tree holds, each edit replacing the one \
-             place its `find` matches."
-        ),
-        "{user}"
-    );
-    assert!(
-        user.contains(
-            "so is a `write_files` entry that would leave a file empty or under half its size \
-             unless it sets `shrink: true`"
-        ),
-        "{user}"
-    );
+    for tools in [
+        "Write through this call's two tools alone: `write_files` writes one or more files \
+         beneath `$WORKSPACE` per call, each created or replaced whole",
+        "`edit_files` changes within files the tree holds, each edit replacing the one place \
+         its `find` matches.",
+        "so is a `write_files` entry that would leave a file empty or under half its size \
+         unless it sets `shrink: true`",
+    ] {
+        assert!(user.contains(tools), "{user}");
+    }
     assert!(
         user.contains("Implement every operation above — `REQ-001`, `REQ-002` — and nothing else."),
         "{user}"
@@ -199,8 +194,39 @@ async fn request_shape() {
     model.assert_exhausted();
 }
 
+// A changed contract reaches the brief verbatim, as the base held it and as
+// the proposal holds it, its trailing whitespace included.
+#[tokio::test]
+async fn contract_definition() {
+    let project = scratch();
+    seed(project.path(), ["src/orders.rs", "Cargo.toml"]);
+    let model = ScriptedModel::answering([VALID]);
+    let contract = |content: &str| Contract {
+        id: "CON-001".to_owned(),
+        name: "Export counts".to_owned(),
+        description: "The count field the client reads.".to_owned(),
+        requirements: vec!["REQ-002".to_owned()],
+        content: content.to_owned(),
+    };
+    let old = "| Field | Type |\n| --- | --- |\n| count | integer |  \n";
+    let new = "| Field | Type |\n| --- | --- |\n| orderCount | integer |  \n\n";
+    let mut assignment = assignment();
+    assignment.operations.push(Operation::Change {
+        old: Item::Contract(contract(old)),
+    });
+    assignment.specification.contracts.push(contract(new));
+
+    ask(&project, &model, &assignment).await;
+
+    let user = &model.seen()[0].messages[0];
+    for content in [old, new] {
+        assert!(user.contains(&format!("Definition, verbatim:\n\n{content}")), "{user}");
+    }
+    model.assert_exhausted();
+}
+
 // A repair's brief lists why the previous candidate's verdict did not pass,
-// as the engine reads each failure, after the proposed pair and before the
+// as the engine reads each failure, after the proposed specification and before the
 // report rules.
 #[tokio::test]
 async fn repair_brief() {
@@ -228,7 +254,7 @@ async fn repair_brief() {
     let user = &model.seen()[0].messages[0];
     assert!(
         user.contains(
-            "It holds no decision.\n\n## Failed verification\n\nThe previous build of this \
+            "It holds no contract.\n\n## Failed verification\n\nThe previous build of this \
              assignment was committed and verified, and its verdict did not pass. The tree holds \
              what that build wrote, on the same base. Repair it so each of these passes, and \
              keep what already works:\n\n- `REQ-002` scenario 1: `lists orders` failed: \
@@ -248,9 +274,9 @@ fn target_metadata() {
 }
 
 // The order-export amendment's brief carries each old fact once: the old
-// CSV route and scenario under its retirement, the old JSON record and the
+// CSV record and scenario under its retirement, the old JSON record and the
 // old decision under their changes, the new records only in the proposed
-// pair, and the permission rule among the kept records. No Markdown
+// specification, and the permission rule among the kept records. No Markdown
 // specification of the engine's crosses it.
 #[tokio::test]
 async fn order_export_brief() {
@@ -265,7 +291,7 @@ async fn order_export_brief() {
 
     let user = &model.seen()[0].messages[0];
     for (fragment, times) in [
-        ("Route: GET /orders/export/csv", 1),
+        ("Route:", 0),
         ("the response is a CSV file of the visible orders", 1),
         ("the response lists the visible orders", 1),
         ("the count is 2", 1),
@@ -281,7 +307,8 @@ async fn order_export_brief() {
         user.contains(
             "### Retire `REQ-001`\n\nThe proposal retires it: what it states must be gone, and \
              nothing another record still needs goes with it. The base held it as:\n\n#### \
-             REQ-001: orders.export-csv\n\nRoute: GET /orders/export/csv"
+             REQ-001: orders.export-csv\n\nAn authorised caller downloads the visible orders \
+             as CSV."
         ),
         "{user}"
     );
@@ -311,7 +338,7 @@ async fn order_export_brief() {
 }
 
 // What the adapter scaffolded before the turn is carried verbatim, after
-// the proposed pair and before the rules, so the model edits the files it
+// the proposed specification and before the rules, so the model edits the files it
 // names rather than writing them over; the tools and the lend are the same.
 #[tokio::test]
 async fn build_scaffolded() {
@@ -329,7 +356,7 @@ async fn build_scaffolded() {
     let user = &seen[0].messages[0];
     assert!(
         user.contains(
-            "It holds no decision.\n\nWhat the adapter scaffolded for this build before this \
+            "It holds no contract.\n\nWhat the adapter scaffolded for this build before this \
              turn:\n\n- `src/orders.rs`: scaffolded; fill `todo!(\"REQ-001 orders.create: the \
              handler\")`\n- `Cargo.toml`: held\n\nImplement every operation above"
         ),

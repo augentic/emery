@@ -4,23 +4,20 @@ use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
 
-use emery_adapter::Trigger;
 use emery_adapter::source::{Claim, ClaimKind};
 use serde_json::Value;
 
-use crate::revision::Status;
 use crate::specify::Extract;
-use crate::specify::basis::Basis;
+use crate::specify::basis::{Basis, Status};
 
 // The requirement outline of a document brief's turn, one entry per basis.
 //
 // Each entry carries the engine's facts about the requirement: its id,
-// subject, status, sources, whether a criterion covers it, the trigger a
-// contract binds to it, and every contributing claim with its role. The
-// three drafts run from it together,
-// so none waits on another's answer. The bases are owned or borrowed, so a
-// brief over a chunk of the run's bases lists them as one over all of them
-// does.
+// subject, status, sources, whether a criterion covers it, every
+// contributing claim with its role, and each standing scenario by id. The
+// drafts run from it together, so none waits on another's answer. The bases
+// are owned or borrowed, so a brief over a chunk of the run's bases lists
+// them as one over all of them does.
 pub struct BasesSection<'a, B>(pub &'a [B]);
 
 impl<'a, B: Borrow<Basis<'a>>> Display for BasesSection<'a, B> {
@@ -45,13 +42,7 @@ impl<'a, B: Borrow<Basis<'a>>> Display for BasesSection<'a, B> {
                 }
                 write!(f, "{}:{}", member.source, member.id)?;
             }
-            write!(f, "] — acceptance criteria {coverage}")?;
-            match &basis.trigger {
-                Some(Trigger::Http(route)) => write!(f, " — Route: {route}")?,
-                Some(Trigger::Message(name)) => write!(f, " — Message: {name}")?,
-                None => {}
-            }
-            f.write_str("\n")?;
+            writeln!(f, "] — acceptance criteria {coverage}")?;
 
             for (position, class) in basis.classes.iter().enumerate() {
                 let role = match (basis.status, position) {
@@ -72,14 +63,15 @@ impl<'a, B: Borrow<Basis<'a>>> Display for BasesSection<'a, B> {
                     )?;
                 }
             }
-            if let Some(data) = basis.bound {
-                writeln!(
-                    f,
-                    "  - bound data, which the engine appends to the statement:\n\n{data}\n"
-                )?;
-            }
-            for (number, scenario) in (1..).zip(basis.scenarios) {
-                writeln!(f, "  - Standing scenario {number}:{scenario}")?;
+            for scenario in basis.scenarios {
+                writeln!(f, "  - Standing scenario `{}`: {}", scenario.id, scenario.name)?;
+                for condition in &scenario.given {
+                    writeln!(f, "    - **GIVEN** {condition}")?;
+                }
+                writeln!(f, "    - **WHEN** {}", scenario.when)?;
+                for outcome in &scenario.then {
+                    writeln!(f, "    - **THEN** {outcome}")?;
+                }
             }
         }
 

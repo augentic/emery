@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::revision::RESERVED;
+use crate::document::RESERVED;
 use crate::{RETRIES, is_retryable};
 
 // A typed question to the model and the checks its answer must satisfy.

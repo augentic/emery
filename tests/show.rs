@@ -9,29 +9,34 @@ use emery_engine::vcs::REVISION;
 use omnia_wasi_vcs::Error;
 use serde_json::{Value, json};
 use support::provider::Provider;
-use support::store::{ready, seed, slot, stage};
+use support::store::{ready, slot, stage, stage_contracts};
 use support::vcs::HEAD;
 use support::{cli_ok, fail};
 
 // The one-source reference `specify` names; the scripted loader lands any
 // exact package reference.
 const SOURCE: &str = "acme:source@1.0.0";
-// The target every revision verb reads through, into the project checkout.
+// The target every verb reads through, into the project checkout.
 const PROJECT_CONFIG: &str = "tests/build/project.toml";
-// A target naming no repository: absent, a new target, until the first seal.
+// A target naming no repository: absent, a new target, until `specify` starts it.
 const CREATED_CONFIG: &str = "tests/build/created.toml";
 // Both configs name the target for its adapter's package.
 const TARGET: &str = "builder";
 
-const SPEC: &[u8] = include_bytes!("build/spec.json");
-const DESIGN: &[u8] = include_bytes!("build/design.json");
-const PLAN: &[u8] = include_bytes!("build/plan.json");
-// The grammar 11 pair the order-export journey seeds its target with.
-const PAIR_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
-const PAIR_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/design.json");
-// The pair the order-export change proposes.
+// The specification the order-export journey seeds its target with.
+const CURRENT_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
+const CURRENT_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/design.json");
+const CURRENT_CONTRACTS: &[u8] =
+    include_bytes!("../design/order-export/current/spec/contracts.json");
+const CURRENT: Files = &[
+    ("spec.json", CURRENT_SPEC),
+    ("design.json", CURRENT_DESIGN),
+    ("contracts.json", CURRENT_CONTRACTS),
+];
+// The specification the order-export change proposes.
 const PROPOSED_SPEC: &[u8] = include_bytes!("../design/order-export/proposed/spec.json");
 const PROPOSED_DESIGN: &[u8] = include_bytes!("../design/order-export/proposed/design.json");
+const PROPOSED_CONTRACTS: &[u8] = include_bytes!("../design/order-export/proposed/contracts.json");
 
 // The order-export change list as `show amendment` renders it.
 const ORDER_CHANGES: &str = "# Changes
@@ -43,11 +48,10 @@ const ORDER_CHANGES: &str = "# Changes
 ### Requirement: orders.export-csv
 
 ID: REQ-001
-Route: GET /orders/export/csv
 
 An authorized operator can download their visible orders as CSV.
 
-#### Scenario 1
+#### SCN-001: Download the CSV export
 
 - **GIVEN** an operator has export permission
 - **WHEN** the operator downloads the CSV export
@@ -60,11 +64,10 @@ An authorized operator can download their visible orders as CSV.
 ### Requirement: orders.export-json
 
 ID: REQ-002
-Route: GET /orders/export/json
 
 An authorized operator can download their visible orders as JSON.
 
-#### Scenario 1
+#### SCN-001: Download the JSON export
 
 - **GIVEN** an operator has export permission
 - **WHEN** the operator downloads the JSON export
@@ -75,24 +78,23 @@ An authorized operator can download their visible orders as JSON.
 ### Requirement: orders.export-json
 
 ID: REQ-002
-Route: GET /orders/export/json
 
 An authorized operator can download their visible orders as JSON and see how many were included.
 
-#### Scenario 1
+#### SCN-001: Download the JSON export
 
 - **GIVEN** an operator has export permission
 - **WHEN** the operator downloads the JSON export
 - **THEN** they receive their visible orders as JSON
 
-#### Scenario 2
+#### SCN-002: Count two visible orders
 
 - **GIVEN** an operator has export permission
 - **GIVEN** two orders are visible to them
 - **WHEN** the operator downloads the JSON export
 - **THEN** it contains those two orders and reports a count of 2
 
-#### Scenario 3
+#### SCN-003: Count no visible orders
 
 - **GIVEN** an operator has export permission
 - **GIVEN** no orders are visible to them
@@ -104,8 +106,6 @@ An authorized operator can download their visible orders as JSON and see how man
 **Before**
 
 ### ADR-001: JSON order export response
-
-Requirements: [REQ-002]
 
 #### Context
 
@@ -119,8 +119,6 @@ Return a JSON object with an orders array.
 
 ### ADR-001: JSON order export response
 
-Requirements: [REQ-002]
-
 #### Context
 
 Clients consume the orders included in a single export.
@@ -130,31 +128,30 @@ Clients consume the orders included in a single export.
 Return a JSON object with an orders array and an integer orderCount alongside it. Set orderCount to the number of entries in that array.
 ";
 
-// The order-export proposal's pair as `show amendment` renders it after its
-// change list.
-const PROPOSED_PAIR: &str = "# Specification
+// The order-export proposal's three documents as `show amendment` renders
+// them after its change list.
+const PROPOSED_DOCUMENTS: &str = "# Specification
 
 ### Requirement: orders.export-json
 
 ID: REQ-002
-Route: GET /orders/export/json
 
 An authorized operator can download their visible orders as JSON and see how many were included.
 
-#### Scenario 1
+#### SCN-001: Download the JSON export
 
 - **GIVEN** an operator has export permission
 - **WHEN** the operator downloads the JSON export
 - **THEN** they receive their visible orders as JSON
 
-#### Scenario 2
+#### SCN-002: Count two visible orders
 
 - **GIVEN** an operator has export permission
 - **GIVEN** two orders are visible to them
 - **WHEN** the operator downloads the JSON export
 - **THEN** it contains those two orders and reports a count of 2
 
-#### Scenario 3
+#### SCN-003: Count no visible orders
 
 - **GIVEN** an operator has export permission
 - **GIVEN** no orders are visible to them
@@ -167,7 +164,7 @@ ID: REQ-003
 
 Only an operator with export permission may download an order export.
 
-#### Scenario 1
+#### SCN-001: Deny an operator without permission
 
 - **GIVEN** an operator does not have export permission
 - **WHEN** the operator requests an order export
@@ -177,8 +174,6 @@ Only an operator with export permission may download an order export.
 
 ## ADR-001: JSON order export response
 
-Requirements: [REQ-002]
-
 ### Context
 
 Clients consume the orders included in a single export.
@@ -186,6 +181,8 @@ Clients consume the orders included in a single export.
 ### Decision
 
 Return a JSON object with an orders array and an integer orderCount alongside it. Set orderCount to the number of entries in that array.
+
+# Contracts
 ";
 
 // The files a target's `spec/` holds, by name.
@@ -206,7 +203,7 @@ fn holding(files: Files) -> Provider {
 
 fn system() -> Value {
     json!({
-        "spec.json": {"emery": 12, "requirements": [
+        "spec.json": {"requirements": [
             {"id": "REQ-007", "subject": "delivery.refund", "statement": "Refund cancelled orders.",
              "scenarios": [{"id": "SCN-001", "name": "Cancel", "given": [],
                  "when": "The order is cancelled", "then": ["The charge is refunded"]}]},
@@ -218,13 +215,13 @@ fn system() -> Value {
                   "when": "A quote is requested", "then": ["The charge is £5", "Tax is included"]}
              ]}
         ]},
-        "design.json": {"emery": 12, "decisions": [
+        "design.json": {"decisions": [
             {"id": "ADR-002", "title": "Interactive quotes", "context": "Checkout waits.",
              "decision": "Use HTTP.", "consequences": ["Slow calls delay checkout."]},
             {"id": "ADR-001", "title": "Currency", "context": "We settle in pounds.",
              "decision": "Store pence.", "consequences": []}
         ]},
-        "contracts.json": {"emery": 12, "contracts": [
+        "contracts.json": {"contracts": [
             {"id": "CON-002", "name": "Tariffs", "description": "Delivery rates.",
              "requirements": ["REQ-007", "REQ-006"], "content": "| Zone A | £5 |\n"},
             {"id": "CON-001", "name": "Currencies", "description": "Allowed currencies.",
@@ -274,41 +271,22 @@ async fn system_documents() {
         assert_eq!(envelope["revision"], HEAD);
         assert_eq!(envelope["document"], documents[format!("{artifact}.json")]);
         let body = envelope["body"].as_str().expect("Markdown");
-        assert!(body.starts_with(&format!("---\nemery: 12\ncommit: {HEAD}\n---\n\n")), "{body}");
+        assert!(body.starts_with(&format!("---\ncommit: {HEAD}\n---\n\n")), "{body}");
         for text in expected {
             assert!(body.contains(text), "{body}");
         }
     }
     assert_eq!(provider.storage.snapshot().await, before);
 
-    let config = provider.write_project(
-        "roadmap.toml",
-        concat!(
-            include_str!("build/project.toml"),
-            "\n[roadmap]\nrepository = \"acme/shop\"\nproject = 1\n"
-        ),
-    );
-    for argv in [
-        &["emery", "specify", SOURCE, "--config", PROJECT_CONFIG][..],
-        &["emery", "build", "--config", PROJECT_CONFIG],
-        &["emery", "roadmap", "--config", &config],
-    ] {
-        let envelope = fail(&provider, argv, 1, "spec-unsupported").await;
-        assert!(envelope["message"].as_str().unwrap().contains("grammar 12"), "{envelope}");
-        assert!(envelope["hint"].as_str().unwrap().contains("emery show"), "{envelope}");
-    }
     read_only(&provider);
 
     let empty = system_target(&json!({
-        "spec.json": {"emery": 12, "requirements": []},
-        "design.json": {"emery": 12, "decisions": []},
-        "contracts.json": {"emery": 12, "contracts": []}
+        "spec.json": {"requirements": []},
+        "design.json": {"decisions": []},
+        "contracts.json": {"contracts": []}
     }));
     let resp = cli_ok(&empty, &["emery", "show", "spec", "--config", PROJECT_CONFIG]).await;
-    assert_eq!(
-        resp.stdout,
-        format!("---\nemery: 12\ncommit: {HEAD}\n---\n\n# Specification\n").as_bytes()
-    );
+    assert_eq!(resp.stdout, format!("---\ncommit: {HEAD}\n---\n\n# Specification\n").as_bytes());
     read_only(&empty);
 }
 
@@ -347,15 +325,48 @@ async fn unreadable_contracts() {
     read_only(&provider);
 }
 
+// A field given twice is malformed, whichever value a JSON reader would keep:
+// a document's list, and a record's field.
+#[tokio::test]
+async fn duplicate_field() {
+    let spec = serde_json::to_string(&system()["spec.json"]).expect("JSON");
+    for (doubled, field) in [
+        (spec.replacen('{', r#"{"requirements":[],"#, 1), "requirements"),
+        (
+            spec.replacen(r#"{"id":"REQ-007""#, r#"{"statement":"Shadowed.","id":"REQ-007""#, 1),
+            "statement",
+        ),
+    ] {
+        assert_ne!(doubled, spec, "the fixture doubles `{field}`");
+        let provider = system_target(&system());
+        provider.files.holds_bytes(REVISION, "spec/spec.json", doubled.as_bytes());
+        let envelope = fail(
+            &provider,
+            &["emery", "show", "design", "--config", PROJECT_CONFIG],
+            1,
+            "spec-malformed",
+        )
+        .await;
+        let message = envelope["message"].as_str().expect("a message");
+        assert!(message.contains("`spec.json`"), "{envelope}");
+        assert!(message.contains(&format!("duplicate field `{field}`")), "{envelope}");
+        read_only(&provider);
+    }
+}
+
 #[tokio::test]
 async fn system_documents_invalid() {
     let mut cases = vec![
-        ("/spec.json/emery", json!(11), "spec-unsupported", "spec.json"),
-        ("/contracts.json/emery", json!("12"), "spec-unsupported", "contracts.json"),
         ("/plan.json", json!({}), "spec-ambiguous", "plan.json"),
         ("/design.json/request", json!(1), "spec-malformed", "request"),
         ("/spec.json/requirements/0/trigger", json!({}), "spec-malformed", "trigger"),
         ("/design.json/decisions/0/requirements", json!([]), "spec-malformed", "requirements"),
+        (
+            "/spec.json/requirements/1/scenarios/0/then",
+            json!("No quote"),
+            "spec-malformed",
+            "spec.json",
+        ),
         ("/contracts.json/contracts/0/pin", json!("x"), "spec-malformed", "pin"),
         ("/design.json", json!([12, []]), "spec-malformed", "design.json"),
         // serde reads a record from an array of its fields in order
@@ -422,208 +433,27 @@ async fn system_documents_invalid() {
     }
 }
 
-// A grammar 11 pair at the commit a target resolves to is shown as it
-// stands: `show spec` and `show design` render each document under front
-// matter naming the grammar and the commit, the envelope carrying the typed
-// document, while the plan, which a pair has none of, is refused.
+// A document carrying a format version is the format or malformed, never a
+// version this reads: `show`, `specify` and `build` each refuse an
+// otherwise valid specification whose `spec.json` carries an `emery` field,
+// naming the document and the field, before any adapter loads.
 #[tokio::test]
-async fn pair_target() {
-    let provider = holding(&[("spec.json", PAIR_SPEC), ("design.json", PAIR_DESIGN)]);
-
-    let resp = cli_ok(&provider, &["emery", "show", "spec", "--config", PROJECT_CONFIG]).await;
-    let shown = String::from_utf8_lossy(&resp.stdout);
-    assert!(
-        shown.starts_with(&format!("---\nemery: 11\ncommit: {HEAD}\n---\n\n# Specification\n")),
-        "{shown}"
-    );
-    assert!(shown.contains("orders.export-csv"), "{shown}");
-    let resp = cli_ok(
-        &provider,
-        &["emery", "--format", "json", "show", "design", "--config", PROJECT_CONFIG],
-    )
-    .await;
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    let document: Value = serde_json::from_slice(PAIR_DESIGN).expect("the design is JSON");
-    assert_eq!(envelope["revision"], HEAD, "{envelope}");
-    assert_eq!(envelope["document"], document, "{envelope}");
-    assert!(
-        envelope["body"].as_str().is_some_and(|body| body.contains("# Design\n")),
-        "{envelope}"
-    );
-
-    assert!(provider.vcs.messages().is_empty(), "nothing is committed");
-}
-
-// What a target's `spec/` holds beside or in place of a valid pair is
-// refused, by `show` and by `specify` before any source is extracted, under
-// the code that names the recovery: one document alone is incomplete; a
-// document that is not JSON, holds a field the grammar lacks, or breaks a
-// record rule malformed; stamps that differ, or match as no number this
-// reads, unsupported; and a grammar 10 file or a contracts document left
-// beside the pair ambiguous. No hint says to regenerate or start over.
-#[tokio::test]
-#[expect(clippy::too_many_lines, reason = "one table row per pair refusal")]
-async fn pair_refused() {
-    type Holding = Vec<(&'static str, Vec<u8>)>;
-    let malformed = br#"{"emery": 11, "requirements": [{"id": "REQ-001"}]}"#;
-    let other = br#"{"emery": 12, "decisions": []}"#;
-    let (spec, design) = (parsed(PROPOSED_SPEC), parsed(PROPOSED_DESIGN));
-    let pair = |spec: &Value, design: &Value| {
-        vec![
-            ("spec.json", spec.to_string().into_bytes()),
-            ("design.json", design.to_string().into_bytes()),
-        ]
-    };
-    let spec_edit = |edit: fn(&mut Value)| {
-        let mut edited = spec.clone();
-        edit(&mut edited);
-        pair(&edited, &design)
-    };
-    let design_edit = |edit: fn(&mut Value)| {
-        let mut edited = design.clone();
-        edit(&mut edited);
-        pair(&spec, &edited)
-    };
-    let stamped = |stamp: Option<Value>| {
-        let (mut spec, mut design) = (spec.clone(), design.clone());
-        for document in [&mut spec, &mut design] {
-            let fields = document.as_object_mut().expect("an object");
-            match &stamp {
-                Some(stamp) => fields.insert("emery".to_owned(), stamp.clone()),
-                None => fields.remove("emery"),
-            };
-        }
-        pair(&spec, &design)
-    };
-    let cases: Vec<(Holding, &str, &str)> = vec![
-        (vec![("spec.json", PAIR_SPEC.to_vec())], "spec-incomplete", "`design.json` is missing"),
-        (vec![("design.json", PAIR_DESIGN.to_vec())], "spec-incomplete", "`spec.json` is missing"),
-        (
-            vec![("spec.json", b"{".to_vec()), ("design.json", PAIR_DESIGN.to_vec())],
-            "spec-malformed",
-            "`spec.json` is not a grammar 11 document",
-        ),
-        (
-            vec![("spec.json", malformed.to_vec()), ("design.json", PAIR_DESIGN.to_vec())],
-            "spec-malformed",
-            "`spec.json` is not a grammar 11 document",
-        ),
-        // grammar 10 names each scenario; grammar 11 does not
-        (
-            spec_edit(|spec| spec["requirements"][0]["scenarios"][0]["name"] = json!("downloads")),
-            "spec-malformed",
-            "unknown field `name`",
-        ),
-        // a trigger field the grammar lacks would be dropped on write
-        (
-            spec_edit(|spec| spec["requirements"][0]["trigger"]["http"]["query"] = json!("all")),
-            "spec-malformed",
-            "unknown field `query`",
-        ),
-        (
-            spec_edit(|spec| spec["requirements"][0]["trigger"]["message"] = json!("x")),
-            "spec-malformed",
-            "`spec.json` is not a grammar 11 document",
-        ),
-        (
-            spec_edit(|spec| {
-                let first = spec["requirements"][0].clone();
-                spec["requirements"].as_array_mut().expect("requirements").push(first);
-            }),
-            "spec-malformed",
-            "`REQ-002` is stated more than once",
-        ),
-        (
-            design_edit(|design| {
-                let first = design["decisions"][0].clone();
-                design["decisions"].as_array_mut().expect("decisions").push(first);
-            }),
-            "spec-malformed",
-            "`ADR-001` is decided more than once",
-        ),
-        (
-            spec_edit(|spec| spec["requirements"][1]["scenarios"] = json!([])),
-            "spec-malformed",
-            "`REQ-003` states no scenario",
-        ),
-        (
-            spec_edit(|spec| spec["requirements"][0]["statement"] = json!("  ")),
-            "spec-malformed",
-            "`REQ-002` has an empty `statement`",
-        ),
-        (
-            design_edit(|design| design["decisions"][0]["context"] = json!("")),
-            "spec-malformed",
-            "`ADR-001` has an empty `context`",
-        ),
-        (
-            design_edit(|design| {
-                design["decisions"][0]["requirements"] = json!(["REQ-001", "REQ-002"]);
-            }),
-            "spec-malformed",
-            "`ADR-001` applies to `REQ-001`, which the specification does not state",
-        ),
-        (
-            spec_edit(|spec| spec["requirements"][0]["trigger"]["http"]["method"] = json!("get")),
-            "spec-malformed",
-            "`REQ-002` has a trigger that `get /orders/export/json` reads as `GET \
-             /orders/export/json`",
-        ),
-        (
-            spec_edit(|spec| spec["requirements"][0]["trigger"]["http"]["method"] = json!("FETCH")),
-            "spec-malformed",
-            "`REQ-002` has a trigger that `FETCH /orders/export/json`",
-        ),
-        (
-            spec_edit(|spec| spec["requirements"][0]["trigger"] = json!({"message": "two words"})),
-            "spec-malformed",
-            "`REQ-002` has a trigger that `two words`",
-        ),
-        (
-            vec![("spec.json", PAIR_SPEC.to_vec()), ("design.json", other.to_vec())],
-            "spec-unsupported",
-            "12",
-        ),
-        (stamped(None), "spec-unsupported", "stamped emery grammar (none)"),
-        (stamped(Some(json!("11"))), "spec-unsupported", "stamped emery grammar \"11\""),
-        (
-            vec![
-                ("spec.json", PAIR_SPEC.to_vec()),
-                ("design.json", PAIR_DESIGN.to_vec()),
-                ("plan.json", PLAN.to_vec()),
-            ],
-            "spec-ambiguous",
-            "holds `plan.json` beside the grammar 11 pair",
-        ),
-        (
-            vec![
-                ("spec.json", PAIR_SPEC.to_vec()),
-                ("design.json", PAIR_DESIGN.to_vec()),
-                ("contracts.json", br#"{"emery": 11, "contracts": []}"#.to_vec()),
-            ],
-            "spec-ambiguous",
-            "holds `contracts.json` beside the grammar 11 pair",
-        ),
-    ];
-    for (files, code, named) in cases {
-        let files: Vec<(&str, &[u8])> =
-            files.iter().map(|(name, body)| (*name, body.as_slice())).collect();
-        let provider = holding(&files);
-        for argv in [
-            vec!["emery", "show", "spec", "--config", PROJECT_CONFIG],
-            vec!["emery", "specify", SOURCE, "--config", PROJECT_CONFIG],
-        ] {
-            let envelope = fail(&provider, &argv, 1, code).await;
-            let message = envelope["message"].as_str().expect("a message");
-            assert!(message.starts_with(&format!("`spec/` at commit `{HEAD}`")), "{envelope}");
-            assert!(message.contains(named), "{code}: {envelope}");
-            let hint = envelope["hint"].as_str().expect("a hint");
-            for never in ["--fresh", "regenerate", "delete"] {
-                assert!(!hint.contains(never), "{code}: {envelope}");
-            }
-        }
-        assert!(provider.source.calls().is_empty(), "{code}: no source is extracted");
+async fn stamped_document() {
+    let mut documents = system();
+    documents["spec.json"]["emery"] = json!(12);
+    let provider = system_target(&documents);
+    stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    for argv in [
+        &["emery", "show", "spec", "--config", PROJECT_CONFIG][..],
+        &["emery", "specify", SOURCE, "--config", PROJECT_CONFIG],
+        &["emery", "build", "--config", PROJECT_CONFIG],
+    ] {
+        let envelope = fail(&provider, argv, 1, "spec-malformed").await;
+        let message = envelope["message"].as_str().expect("a message");
+        assert!(message.starts_with(&format!("`spec/` at commit `{HEAD}`")), "{envelope}");
+        assert!(message.contains("`spec.json`") && message.contains("`emery`"), "{envelope}");
     }
+    read_only(&provider);
 }
 
 #[tokio::test]
@@ -649,14 +479,21 @@ async fn show_amendment() {
 }
 
 // The order-export proposal is reviewed against the commit it was drafted
-// over: CSV retired with its old route and scenario, JSON changed with its
-// count scenarios, and ADR-001 revised, while the permission rule, which
-// the change leaves alone, appears only in the complete proposed pair. The
-// Markdown renders the same list the JSON carries.
+// over: CSV retired with its old scenario, JSON changed with its count
+// scenarios, and ADR-001 revised, while the permission rule, which the
+// change leaves alone, appears only in the complete proposed specification.
+// The Markdown renders the same list the JSON carries.
 #[tokio::test]
 async fn amendment_changes() {
-    let provider = holding(&[("spec.json", PAIR_SPEC), ("design.json", PAIR_DESIGN)]);
-    let id = stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    let provider = holding(CURRENT);
+    let id = stage_contracts(
+        &provider.storage,
+        TARGET,
+        HEAD,
+        None,
+        [PROPOSED_SPEC, PROPOSED_DESIGN, PROPOSED_CONTRACTS],
+    )
+    .await;
 
     let resp = cli_ok(
         &provider,
@@ -666,7 +503,7 @@ async fn amendment_changes() {
 
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
     let document = &envelope["document"];
-    let (base_spec, base_design) = (parsed(PAIR_SPEC), parsed(PAIR_DESIGN));
+    let (base_spec, base_design) = (parsed(CURRENT_SPEC), parsed(CURRENT_DESIGN));
     let (spec, design) = (parsed(PROPOSED_SPEC), parsed(PROPOSED_DESIGN));
     assert_eq!(
         document["changes"],
@@ -681,12 +518,8 @@ async fn amendment_changes() {
     );
     let changes = &document["changes"];
     assert_eq!(
-        changes[0]["old"]["trigger"],
-        json!({"http": {"method": "GET", "path": "/orders/export/csv"}})
-    );
-    assert_eq!(
         changes[0]["old"]["scenarios"][0]["then"],
-        "they receive their visible orders as CSV"
+        json!(["they receive their visible orders as CSV"])
     );
     let counts: Vec<&Value> = changes[1]["new"]["scenarios"]
         .as_array()
@@ -695,15 +528,16 @@ async fn amendment_changes() {
         .map(|s| &s["then"])
         .collect();
     assert!(
-        counts.contains(&&json!("it contains those two orders and reports a count of 2")),
+        counts.contains(&&json!(["it contains those two orders and reports a count of 2"])),
         "{counts:?}"
     );
     assert!(
-        counts.contains(&&json!("it contains no orders and reports a count of 0")),
+        counts.contains(&&json!(["it contains no orders and reports a count of 0"])),
         "{counts:?}"
     );
-    assert_eq!(document["spec"], spec, "REQ-003 stands in the complete proposed pair");
+    assert_eq!(document["spec"], spec, "REQ-003 stands in the complete proposed specification");
     assert_eq!(document["design"], design);
+    assert_eq!(document["contracts"], parsed(PROPOSED_CONTRACTS));
     assert_eq!(document["base"], json!({"commit": HEAD, "result": null}), "{envelope}");
 
     let calls = provider.vcs.calls();
@@ -724,7 +558,7 @@ async fn amendment_changes() {
     let resp = cli_ok(&provider, &["emery", "show", "amendment", "--config", PROJECT_CONFIG]).await;
     let shown = String::from_utf8_lossy(&resp.stdout);
     let expected = format!(
-        "---\nemery: 11\nproposal: {id}\ntarget: {TARGET}\nbase: {HEAD}\n---\n\n{ORDER_CHANGES}\n{PROPOSED_PAIR}"
+        "---\nproposal: {id}\ntarget: {TARGET}\nbase: {HEAD}\n---\n\n{ORDER_CHANGES}\n{PROPOSED_DOCUMENTS}"
     );
     assert_eq!(shown, expected);
     assert_eq!(envelope["body"], *shown, "the JSON body is the text output");
@@ -735,7 +569,7 @@ async fn amendment_changes() {
 // to where the repository stands now.
 #[tokio::test]
 async fn amendment_base_unavailable() {
-    let provider = holding(&[("spec.json", PAIR_SPEC), ("design.json", PAIR_DESIGN)]);
+    let provider = holding(CURRENT);
     let id = stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     provider.vcs.adds.script(REVISION, Err(Error::NotFound(HEAD.to_owned())));
 
@@ -790,8 +624,8 @@ async fn show_amendment_none() {
     fail(&provider, &["emery", "show", "amendment"], 1, "build-target-required").await;
 }
 
-// A new target specified and not yet built shows the empty pair its first
-// commit holds, read at that commit, whatever is staged over it.
+// A new target specified and not yet built shows the empty specification its
+// first commit holds, read at that commit, whatever is staged over it.
 #[tokio::test]
 async fn specified_not_built() {
     let provider = Provider::idle();
@@ -807,7 +641,7 @@ async fn specified_not_built() {
     }
 }
 
-// A target whose repository is gone holds no revision to show, and says
+// A target whose repository is gone holds no specification to show, and says
 // which proposal is still staged for it, hinted to review it.
 #[tokio::test]
 async fn proposal_not_built() {
@@ -830,70 +664,6 @@ async fn proposal_not_built() {
     );
     assert!(
         envelope["hint"].as_str().is_some_and(|hint| hint.contains("emery show amendment")),
-        "{envelope}"
-    );
-}
-
-// A grammar 10 `spec/` whose specification a hand merge of two branches
-// that each sealed one left conflicted reads as no revision, and is refused
-// rather than served: `show` fails `spec-mismatch` naming the commit and
-// what failed to read, hinted to restore the whole directory.
-#[tokio::test]
-async fn show_hand_merged() {
-    let hand_merged = b"<<<<<<< a\n{\"emery\": 8}\n=======\n{\"emery\": 8}\n>>>>>>> b\n";
-    let provider = Provider::idle();
-    seed(&provider.files, hand_merged, DESIGN, PLAN);
-
-    let envelope =
-        fail(&provider, &["emery", "show", "spec", "--config", PROJECT_CONFIG], 1, "spec-mismatch")
-            .await;
-
-    let message = envelope["message"].as_str().expect("a message");
-    assert!(
-        message.starts_with(&format!("`spec/` at commit `{HEAD}` holds documents")),
-        "{envelope}"
-    );
-    assert!(message.contains("edited or merged by hand"), "{envelope}");
-    assert!(
-        envelope["hint"]
-            .as_str()
-            .is_some_and(|hint| hint.contains("git restore --source=<good-commit>")),
-        "{envelope}"
-    );
-}
-
-// A hand merge that kept one side's `spec.json` beside the other side's
-// `design.json` and `plan.json` leaves three documents that each read, yet
-// read as no one revision's: the plan places a requirement the
-// specification does not state and leaves one it states unplaced. It is
-// refused the same way, the description naming the breaks, so the hint
-// says to restore a known-good revision.
-#[tokio::test]
-async fn show_hand_mixed() {
-    let mut plan: Value = serde_json::from_slice(PLAN).expect("the plan fixture");
-    plan["parts"][1]["requirements"] = serde_json::json!(["REQ-003", "REQ-005"]);
-    let provider = Provider::idle();
-    seed(&provider.files, SPEC, DESIGN, plan.to_string().as_bytes());
-
-    let envelope =
-        fail(&provider, &["emery", "show", "spec", "--config", PROJECT_CONFIG], 1, "spec-mismatch")
-            .await;
-
-    let message = envelope["message"].as_str().expect("a message");
-    assert_eq!(
-        message,
-        format!(
-            "`spec/` at commit `{HEAD}` holds documents that read as no one revision's \
-             (`REQ-005` is placed by `PART-002` and is no requirement of the specification; \
-             `REQ-004` is placed by no part), so they were edited or merged by hand; a seal \
-             writes them whole"
-        ),
-        "{envelope}"
-    );
-    assert!(
-        envelope["hint"]
-            .as_str()
-            .is_some_and(|hint| hint.contains("git restore --source=<good-commit>")),
         "{envelope}"
     );
 }

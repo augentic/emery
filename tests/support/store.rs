@@ -4,38 +4,53 @@ use emery_engine::{RUN_KEY, STAGED_CONTAINER, STAGED_KEY};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-use super::files::Files;
 use super::storage::Storage;
 
-pub fn seed(files: &Files, spec: &[u8], design: &[u8], plan: &[u8]) -> String {
-    files.seed(spec, design, plan)
-}
+// The documents of the empty specification a new target's first commit holds.
+pub const EMPTY_SPEC: &[u8] = b"{\n  \"requirements\": []\n}\n";
+pub const EMPTY_DESIGN: &[u8] = b"{\n  \"decisions\": []\n}\n";
+pub const EMPTY_CONTRACTS: &[u8] = b"{\n  \"contracts\": []\n}\n";
 
-// The documents of the empty pair a new target's first commit holds.
-pub const EMPTY_SPEC: &[u8] = b"{\n  \"emery\": 11,\n  \"requirements\": []\n}\n";
-pub const EMPTY_DESIGN: &[u8] = b"{\n  \"emery\": 11,\n  \"decisions\": []\n}\n";
-
-// Stages `spec` and `design` for `target` as a run of `specify` would,
-// under the target's next run number, drafted over `commit` with the result
-// branch at `result`, `None` for absent. Returns the proposal's id.
+// Stages `spec` and `design` with no contract for `target`, as
+// `stage_contracts` does.
 pub async fn stage(
     storage: &Storage, target: &str, commit: &str, result: Option<&str>, spec: &[u8], design: &[u8],
 ) -> String {
-    let id = proposal(target, commit, spec, design);
+    stage_contracts(storage, target, commit, result, [spec, design, EMPTY_CONTRACTS]).await
+}
+
+// Stages the three documents for `target` as a run of `specify` would,
+// under the target's next run number, drafted over `commit` with the result
+// branch at `result`, `None` for absent. Returns the proposal's id.
+pub async fn stage_contracts(
+    storage: &Storage, target: &str, commit: &str, result: Option<&str>,
+    [spec, design, contracts]: [&[u8]; 3],
+) -> String {
+    let id = proposal_contracts(target, commit, [spec, design, contracts]);
     let run = next_run(storage, target).await;
-    documents(storage, &id, run, spec, design, b"{}").await;
+    written(storage, &id, run, [spec, design, contracts], b"{}").await;
     let record = ready(run, &id, target, commit, result);
     storage.insert_state(&slot(target), record.as_bytes()).await;
     id
 }
 
-// Writes one run's documents of proposal `id`, as staging writes them.
+// Writes one run's documents of proposal `id` with no contract, as staging
+// writes them.
 pub async fn documents(
     storage: &Storage, id: &str, run: u64, spec: &[u8], design: &[u8], citations: &[u8],
 ) {
-    for (name, body) in
-        [("spec.json", spec), ("design.json", design), ("citations.json", citations)]
-    {
+    written(storage, id, run, [spec, design, EMPTY_CONTRACTS], citations).await;
+}
+
+async fn written(
+    storage: &Storage, id: &str, run: u64, [spec, design, contracts]: [&[u8]; 3], citations: &[u8],
+) {
+    for (name, body) in [
+        ("spec.json", spec),
+        ("design.json", design),
+        ("contracts.json", contracts),
+        ("citations.json", citations),
+    ] {
         storage.insert_object(STAGED_CONTAINER, &format!("{id}/{run}/{name}"), body).await;
     }
 }
@@ -85,24 +100,22 @@ pub async fn record(storage: &Storage, target: &str) -> Option<Value> {
     Some(serde_json::from_slice(&raw).expect("staged record JSON"))
 }
 
-// A proposal's id, as the engine derives it.
+// The id of a proposal with no contract, as the engine derives it.
 pub fn proposal(target: &str, commit: &str, spec: &[u8], design: &[u8]) -> String {
+    proposal_contracts(target, commit, [spec, design, EMPTY_CONTRACTS])
+}
+
+// A proposal's id, as the engine derives it.
+pub fn proposal_contracts(
+    target: &str, commit: &str, [spec, design, contracts]: [&[u8]; 3],
+) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"emery proposal\n");
-    for field in [target.as_bytes(), commit.as_bytes(), spec, design] {
+    for field in [target.as_bytes(), commit.as_bytes(), spec, design, contracts] {
         hasher.update(field.len().to_string().as_bytes());
         hasher.update(b"\n");
         hasher.update(field);
         hasher.update(b"\n");
-    }
-    hex::encode(hasher.finalize())
-}
-
-pub fn revision(spec: &[u8], design: &[u8], plan: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    for body in [spec, design, plan] {
-        hasher.update((body.len() as u64).to_be_bytes());
-        hasher.update(body);
     }
     hex::encode(hasher.finalize())
 }

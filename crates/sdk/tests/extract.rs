@@ -4,7 +4,6 @@
 
 mod support;
 
-use emery_adapter::source::Backing;
 use omnia_test::host::ScriptedModel;
 use support::by_file::{
     ByFile, FailKind, ScriptFailures, file_answers, file_invalid, file_retries,
@@ -18,9 +17,7 @@ test_programs::foreach_sdk!();
 const LINE: &str = "the line\n";
 
 fn note(file: &str) -> String {
-    format!(
-        r#"{{"claims":[{{"kind":"decision","path":"{file}#L1","backing":{{"path":"{file}"}}}}]}}"#
-    )
+    format!(r#"{{"claims":[{{"kind":"decision","path":"{file}#L1"}}]}}"#)
 }
 
 fn workspace(files: &[&str]) -> WorkspaceInput {
@@ -88,15 +85,6 @@ async fn three_seams() {
     .await;
     let evidence = run.evidence();
     assert_eq!(paths(&evidence), files.iter().map(|file| format!("{file}#L1")).collect::<Vec<_>>(),);
-    let backings: Vec<_> = evidence.claims.iter().map(|claim| claim.backing.clone()).collect();
-    assert_eq!(
-        backings,
-        [
-            Some(Backing::Path("a/x.md".to_owned())),
-            Some(Backing::Path("b/y.md".to_owned())),
-            Some(Backing::Path("c/z.md".to_owned())),
-        ]
-    );
     for file in files {
         let seen = model.model(file).seen();
         assert_eq!(seen.len(), 1, "one turn per seam");

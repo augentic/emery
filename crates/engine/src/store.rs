@@ -8,11 +8,11 @@
 //!   interrupted leaves its claim standing.
 //! - `unchanged`: the run found that its sources change nothing.
 //! - `ready`: the run staged a proposal, naming it and the target as
-//!   `specify` read it. Its documents stand under `<id>/<run>/` in the
-//!   `staged` container.
+//!   `specify` read it. Its three documents and its citations stand under
+//!   `<id>/<run>/` in the `staged` container.
 //!
-//! Only a `ready` record is eligible, so nothing an earlier run staged
-//! survives a later run's claim.
+//! Only a `ready` record is eligible, so nothing a run staged survives a
+//! later run's claim. A record in any other shape is malformed.
 //!
 //! - [`claim`] takes the slot for a run before it drafts anything, under the
 //!   next run number, and refuses when a later run has claimed already.
@@ -27,6 +27,7 @@
 //! Another target's slot is never read or written.
 
 use std::collections::BTreeMap;
+use std::fmt::{self, Display, Formatter};
 
 use anyhow::Context;
 use omnia_sdk::keyvalue::{Bucket, Entry, Precondition, Revision};
@@ -34,9 +35,9 @@ use omnia_sdk::{Error, blobstore, keyvalue, server_error};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use crate::current::Current;
-use crate::pair::{Companion, Pair};
-use crate::revision::Cited;
+use crate::blueprint::{Blueprint, DOCUMENTS, Documents};
+use crate::current::{Base, Current};
+use crate::document::exact;
 use crate::vcs::BuildRepo;
 
 /// The state-store key every target's staged record is kept under, as `staged.<target>`.
@@ -52,6 +53,25 @@ pub const STAGED_CONTAINER: &str = "staged";
 // adds, changes, or retires, by record id. A citation explains; it binds
 // nothing.
 pub type Citations = BTreeMap<String, Vec<Cited>>;
+
+// A claim cited by a record a proposal touches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cited {
+    // The name of the source the claim was extracted from.
+    pub source: String,
+    // The claim id within that source.
+    pub claim: String,
+    // Where in the source the claim anchors, in the claim `path` grammar
+    // (`src/orders.ts#L12-L34`), when the claim carries one.
+    pub path: Option<String>,
+}
+
+impl Display for Cited {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.source, self.claim)
+    }
+}
 
 const CITATIONS: &str = "citations.json";
 
@@ -71,13 +91,13 @@ fn counter(target: &str) -> String {
 }
 
 // Where one run's document of proposal `id` is kept. Two runs proposing the
-// same pair share an id, never a path.
+// same specification share an id, never a path.
 fn key(id: &str, run: u64, name: &str) -> String {
     format!("{id}/{run}/{name}")
 }
 
-fn names() -> [String; 3] {
-    [Companion::Spec.to_string(), Companion::Design.to_string(), CITATIONS.to_owned()]
+const fn names() -> [&'static str; 4] {
+    [DOCUMENTS[0], DOCUMENTS[1], DOCUMENTS[2], CITATIONS]
 }
 
 // The target a proposal was drafted for, as `Current` read it then: the
@@ -126,20 +146,15 @@ fn standing(commit: Option<&str>, result: Option<&str>, branch: &str) -> String 
     format!("{commit}, `{branch}` {result}")
 }
 
-// A binding as an earlier grammar wrote it for a new target: no commit.
-#[derive(Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-struct Unbound {
-    #[serde(rename = "target")]
-    _target: String,
-    #[serde(default, rename = "result")]
-    _result: Option<String>,
-}
-
 // The record at a target's slot: the latest run to claim the target, and
 // how that run stands.
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "kebab-case", rename_all_fields = "kebab-case")]
+#[serde(
+    tag = "state",
+    rename_all = "kebab-case",
+    rename_all_fields = "kebab-case",
+    deny_unknown_fields
+)]
 enum Record {
     Drafting { run: u64 },
     Unchanged { run: u64 },
@@ -153,47 +168,15 @@ impl Record {
         }
     }
 
-    // Two earlier slot formats are ineligible, but unlike a malformed
-    // record they are no storage error: one had no run to own its
-    // documents, and one bound a new target's proposal to no commit.
-    fn decode(entry: &Entry) -> serde_json::Result<Option<Self>> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "kebab-case")]
-        enum State {
-            Ready,
-        }
-        #[derive(Deserialize)]
-        #[serde(untagged, deny_unknown_fields)]
-        enum Stored {
-            Numbered(Record),
-            Unnumbered {
-                #[serde(rename = "id")]
-                _id: String,
-                #[serde(rename = "binding")]
-                _binding: Binding,
-            },
-            Unbound {
-                #[serde(default, rename = "state")]
-                _state: Option<State>,
-                #[serde(default, rename = "run")]
-                _run: Option<u64>,
-                #[serde(rename = "id")]
-                _id: String,
-                #[serde(rename = "binding")]
-                _binding: Unbound,
-            },
-        }
-        Ok(match serde_json::from_slice(&entry.value)? {
-            Stored::Numbered(record) => Some(record),
-            Stored::Unnumbered { .. } | Stored::Unbound { .. } => None,
-        })
+    fn decode(entry: &Entry) -> Result<Self, String> {
+        exact(&entry.value)
     }
 
     // A record that does not decode names no run, so any claim replaces it.
     fn prior(entry: &Entry) -> Option<Self> {
         Self::decode(entry)
             .inspect_err(|error| tracing::warn!(%error, "the staged record did not decode"))
-            .unwrap_or_default()
+            .ok()
     }
 }
 
@@ -201,18 +184,20 @@ impl Record {
 pub struct Proposal {
     pub id: String,
     pub binding: Binding,
-    pub pair: Pair,
-    // The bytes the proposal ID authenticates, not a reserialization of `pair`.
-    pub documents: [(Companion, Vec<u8>); 2],
+    pub blueprint: Blueprint,
+    // The bytes the proposal ID authenticates, not a reserialization of
+    // `blueprint`.
+    pub documents: Documents<Vec<u8>>,
     pub citations: Citations,
 }
 
 // A proposal's id: a digest over the target, the commit it was drafted
-// over, and both documents as stored, each framed by its length.
-fn identify(binding: &Binding, spec: &[u8], design: &[u8]) -> String {
+// over, and the three documents as stored, each framed by its length.
+fn identify<T: AsRef<[u8]>>(binding: &Binding, documents: &Documents<T>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"emery proposal\n");
-    for field in [binding.target.as_bytes(), binding.commit.as_bytes(), spec, design] {
+    let bodies = documents.named().into_iter().map(|(_, body)| body.as_ref());
+    for field in [binding.target.as_bytes(), binding.commit.as_bytes()].into_iter().chain(bodies) {
         hasher.update(field.len().to_string().as_bytes());
         hasher.update(b"\n");
         hasher.update(field);
@@ -284,19 +269,19 @@ pub async fn claim(target: &str) -> Result<Claim, Error> {
 }
 
 impl Claim {
-    // Stages `pair` for the target `binding` names: both documents and the
-    // citations written under this run, then the record set over the claim.
-    // Returns the proposal's id.
+    // Stages `blueprint` for the target `binding` names: the three documents
+    // and the citations written under this run, then the record set over the
+    // claim. Returns the proposal's id.
     //
     // # Errors
     //
     // `proposal-superseded` when a later run claimed the target, and a
     // server error when storage fails.
     pub async fn stage(
-        self, binding: Binding, pair: &Pair, citations: &Citations,
+        self, binding: Binding, blueprint: &Blueprint, citations: &Citations,
     ) -> Result<String, Error> {
-        let [(_, spec), (_, design)] = pair.documents()?;
-        let id = identify(&binding, spec.as_bytes(), design.as_bytes());
+        let documents = blueprint.documents()?;
+        let id = identify(&binding, &documents);
         let cited = serde_json::to_string_pretty(citations).context("serialising the citations")?;
 
         let container = if blobstore::exists(STAGED_CONTAINER).await? {
@@ -304,7 +289,8 @@ impl Claim {
         } else {
             blobstore::create(STAGED_CONTAINER).await?
         };
-        for (name, body) in names().iter().zip([spec.as_str(), design.as_str(), cited.as_str()]) {
+        let bodies = documents.named().into_iter().chain([(CITATIONS, &cited)]);
+        for (name, body) in bodies {
             container
                 .write(&key(&id, self.run, name), body.as_bytes())
                 .await
@@ -368,14 +354,14 @@ fn superseded(target: &str, run: u64, later: Option<u64>) -> Error {
 async fn prune(id: &str, run: u64) {
     let Ok(container) = blobstore::open(STAGED_CONTAINER).await else { return };
     for name in names() {
-        if let Err(error) = container.remove(&key(id, run, &name)).await {
+        if let Err(error) = container.remove(&key(id, run, name)).await {
             tracing::warn!(%id, run, name, %error, "a cleared proposal's document could not be pruned");
         }
     }
 }
 
 // The record at `target`'s slot with its revision, `None` when no run has
-// claimed the target under a run number.
+// claimed the target.
 async fn record(bucket: &Bucket, target: &str) -> Result<Option<(Record, Revision)>, Error> {
     let Some(entry) = bucket.get(slot(target)).await.map_err(|error| {
         server_error!("reading the staged proposal of target `{target}`: {error}")
@@ -383,8 +369,9 @@ async fn record(bucket: &Bucket, target: &str) -> Result<Option<(Record, Revisio
     else {
         return Ok(None);
     };
-    let record = Record::decode(&entry).context("decoding the staged proposal")?;
-    Ok(record.map(|record| (record, entry.revision)))
+    let record = Record::decode(&entry)
+        .map_err(|reason| server_error!("decoding the staged proposal: {reason}"))?;
+    Ok(Some((record, entry.revision)))
 }
 
 // The id of the proposal staged for `target`, `None` when nothing is.
@@ -404,7 +391,7 @@ pub async fn proposal_id(target: &str) -> Result<Option<String>, Error> {
 // - `nothing-staged` when no proposal is eligible, naming the run that
 //   claimed the target last where one did.
 // - A server error when storage fails, a document is missing, or the
-//   documents no longer read as the pair the id names.
+//   documents no longer read as the specification the id names.
 pub async fn proposal(target: &str) -> Result<Proposal, Error> {
     let bucket = keyvalue::default().await?;
     for _ in 0..ATTEMPTS {
@@ -421,7 +408,7 @@ pub async fn proposal(target: &str) -> Result<Proposal, Error> {
         let mut bodies = Vec::new();
         for name in names() {
             let read = container
-                .read(&key(&id, run, &name))
+                .read(&key(&id, run, name))
                 .await
                 .context("reading a staged proposal document")?;
             let Some(bytes) = read else {
@@ -436,8 +423,15 @@ pub async fn proposal(target: &str) -> Result<Proposal, Error> {
             };
             bodies.push(bytes.to_vec());
         }
-        let Ok([spec, design, cited]) = <[Vec<u8>; 3]>::try_from(bodies) else { continue };
-        return assemble(id, binding, spec, design, &cited);
+        let Ok([spec, design, contracts, cited]) = <[Vec<u8>; 4]>::try_from(bodies) else {
+            continue;
+        };
+        let documents = Documents {
+            spec,
+            design,
+            contracts,
+        };
+        return assemble(id, binding, documents, &cited);
     }
     Err(server_error!(
         "reading the staged proposal of target `{target}`: other runs kept changing it"
@@ -445,22 +439,22 @@ pub async fn proposal(target: &str) -> Result<Proposal, Error> {
 }
 
 fn assemble(
-    id: String, binding: Binding, spec: Vec<u8>, design: Vec<u8>, cited: &[u8],
+    id: String, binding: Binding, documents: Documents<Vec<u8>>, cited: &[u8],
 ) -> Result<Proposal, Error> {
-    if identify(&binding, &spec, &design) != id {
+    if identify(&binding, &documents) != id {
         return Err(server_error!(
             "staged proposal `{id}` does not hold the documents its id names"
         ));
     }
-    let pair = Pair::read(Some(&spec), Some(&design))
+    let blueprint = Blueprint::read(documents.each_ref().map(|body| Some(body.as_slice())))
         .map_err(|refusal| server_error!("staged proposal `{id}`: {refusal}"))?
-        .ok_or_else(|| server_error!("staged proposal `{id}` holds no pair"))?;
+        .ok_or_else(|| server_error!("staged proposal `{id}` holds no specification"))?;
     let citations = serde_json::from_slice(cited).context("decoding the staged citations")?;
     Ok(Proposal {
         id,
         binding,
-        pair,
-        documents: [(Companion::Spec, spec), (Companion::Design, design)],
+        blueprint,
+        documents,
         citations,
     })
 }
@@ -474,7 +468,7 @@ pub struct Eligible {
 }
 
 pub enum Standing {
-    Pending(Pair),
+    Pending(Blueprint),
     Published(String),
 }
 
@@ -485,7 +479,7 @@ impl Eligible {
     //
     // # Errors
     //
-    // - What `Current::resolve`, `Current::modifiable`, `Current::pair`, and
+    // - What `Current::resolve`, `Current::modifiable`, `Current::blueprint`, and
     //   `Current::unclaimed` refuse, and a project checkout with no commit
     //   (`base-not-sealed`), before the slot is read.
     // - `nothing-staged` when no proposal is staged for `target`.
@@ -493,11 +487,11 @@ impl Eligible {
     //   or result-branch standing than what is current, a repository that
     //   no longer holds a commit among them.
     // - A server error when storage fails or the staged documents no longer
-    //   read as the pair the proposal's id names.
+    //   read as the specification the proposal's id names.
     pub async fn resolve(repo: &BuildRepo, target: &str) -> Result<Self, Error> {
         let current = Current::resolve(repo, target).await?;
         current.modifiable()?;
-        let base = current.pair()?.cloned();
+        let base = current.blueprint()?.cloned();
         if base.is_none() {
             repo.kept()?;
         }
@@ -509,9 +503,8 @@ impl Eligible {
             Standing::Pending(base)
         } else if let Some(tip) = &current.result
             && current.target == proposal.binding.target()
-            && let crate::current::Base::Pair { spec, design, .. } = &current.base
-            && *spec == proposal.documents[0].1
-            && *design == proposal.documents[1].1
+            && let Base::Blueprint { documents, .. } = &current.base
+            && *documents == proposal.documents
             && repo.parent(tip).await?.as_deref() == Some(proposal.binding.commit())
         {
             Standing::Published(tip.clone())
@@ -526,7 +519,7 @@ impl Eligible {
     }
 
     // Roadmap can only act on a proposal that has not been published.
-    pub fn pending(self) -> Result<(Current, Pair, Proposal), Error> {
+    pub fn pending(self) -> Result<(Current, Blueprint, Proposal), Error> {
         match self.standing {
             Standing::Pending(base) => Ok((self.current, base, self.proposal)),
             Standing::Published(_) => Err(stale(&self.proposal, &self.current)),
@@ -556,7 +549,7 @@ fn stale(proposal: &Proposal, current: &Current) -> Error {
 // for the target where one stands and is not built.
 pub async fn not_generated(current: &Current) -> Error {
     let mut clauses = vec![format!(
-        "no specification revision is current for target `{}`: {}",
+        "no specification is current for target `{}`: {}",
         current.target,
         current.absence()
     )];

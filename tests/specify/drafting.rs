@@ -34,40 +34,6 @@ async fn grouped_seams() {
 }
 
 #[tokio::test]
-async fn registered_triggers() {
-    let subjects = ["orders.list.visible", "orders.notify", "orders.total"];
-    let mut provider = Provider::answering([scenarios(&subjects)]);
-    let mut registered =
-        claim(ClaimKind::Contract, "events.received", ("message", " orders.changed "));
-    registered.path = Some("src/handlers.ts#L2-L8".into());
-    let mut list = requirement(subjects[0], "Operators can list their orders.");
-    list.path = Some("src/handlers.ts#L3".into());
-    let mut notify = requirement(subjects[1], "Subscribers receive order updates.");
-    notify.path = Some("src/handlers.ts#L5".into());
-    let mut total = requirement(subjects[2], "Operators can count their orders.");
-    total.path = Some("src/handlers.ts#L9".into());
-    provider.source.evidence.insert(
-        "source".into(),
-        Ok(evidence(vec![
-            list,
-            notify,
-            total,
-            registered,
-            claim(ClaimKind::Contract, "orders.list", ("route", "get /orders/")),
-        ])),
-    );
-
-    cli_ok(&provider, &["emery", "specify", SOURCE, "--config", CREATED_CONFIG]).await;
-
-    let spec = parsed(&proposal(&provider).await.1);
-    let records = &spec["requirements"];
-    assert_eq!(records[0]["trigger"], json!({"http": {"method": "GET", "path": "/orders"}}));
-    assert_eq!(records[1]["trigger"], json!({"message": "orders.changed"}));
-    assert!(records[2].get("trigger").is_none(), "{records}");
-    provider.model.assert_exhausted();
-}
-
-#[tokio::test]
 async fn malformed_contract() {
     let mut provider = Provider::idle();
     let mut contract = claim(ClaimKind::Contract, "orders", ("route", "GET /orders"));
@@ -114,7 +80,7 @@ async fn chunked_scenarios() {
     for (i, (record, subject)) in records.iter().zip(subjects).enumerate() {
         assert_eq!(record["id"], format!("REQ-{:03}", i + 1));
         assert_eq!(record["subject"], subject);
-        assert_eq!(record["scenarios"][0]["then"], format!("{subject} is observed"));
+        assert_eq!(record["scenarios"][0]["then"], json!([format!("{subject} is observed")]));
     }
     provider.model.assert_exhausted();
 }

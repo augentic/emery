@@ -87,14 +87,6 @@ interface source {
     leaf
   }
 
-  /// The backing data of a claim's evidence.
-  variant backing {
-    /// A small, verbatim piece of data passed directly.
-    payload(string),
-    /// A pointer to a block of data in the filesystem.
-    path(string),
-  }
-
   /// A claim extracted from the source.
   record claim {
     /// The claim's kind from the closed taxonomy.
@@ -109,8 +101,6 @@ interface source {
     /// A one-line summary of the claim's meaning, which synthesis merges
     /// related claims across sources by.
     synopsis: option<string>,
-    /// The backing data of the claim's evidence.
-    backing: option<backing>,
     /// The per-kind body fields the closed record does not model, such as
     /// `statement`, `criterion`, and `replay-digest`. Each pair is the
     /// field's name and its canonical JSON encoding. Synthesis reads them
@@ -160,6 +150,7 @@ world source-adapter {
 /// The target adapter contract: its records, `metadata`, and `run`.
 interface target {
   use types.{ adapter-id, error };
+  use emery:spec/types@0.1.0.{ requirement, decision, contract, specification };
 
   /// What a target adapter declares about itself, as compiled-in
   /// constants: the host version requirement.
@@ -170,77 +161,18 @@ interface target {
     emery-version: option<string>,
   }
 
-  /// One observable scenario of a requirement: its conditions, the
-  /// action, and the outcome.
-  record scenario {
-    /// The `GIVEN` conditions, one each; may be empty.
-    given: list<string>,
-    /// The `WHEN` action.
-    when: string,
-    /// The `THEN` outcome.
-    then: string,
-  }
-
-  /// An HTTP route: a method, uppercase, and a path template led by `/`
-  /// with each parameter spelled `{name}`.
-  record route {
-    /// The method: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, or
-    /// `OPTIONS`.
-    method: string,
-    /// The path template, `/orders/{id}/pay`.
-    path: string,
-  }
-
-  /// What reaches a requirement: the surface the source registered its
-  /// behaviour at. Which wire carries a message is the design's to say.
-  variant trigger {
-    /// An HTTP route.
-    http(route),
-    /// An inbound message by name: a broker topic, a socket event.
-    message(string),
-  }
-
-  /// One requirement of a specification: behaviour a caller can rely on.
-  record requirement {
-    /// The stable requirement identifier, `REQ-001`.
-    id: string,
-    /// The dotted subject, `orders.pay`.
-    subject: string,
-    /// The statement.
-    statement: string,
-    /// What reaches the requirement, where a source's surface registered
-    /// it.
-    trigger: option<trigger>,
-    /// The observable scenarios, in the specification's order. A check
-    /// names one by its 1-based position.
-    scenarios: list<scenario>,
-  }
-
-  /// One decision of a design: a technical commitment the code respects.
-  record decision {
-    /// The stable decision identifier, `ADR-001`.
-    id: string,
-    /// The decision's title.
-    title: string,
-    /// The requirements it governs; empty for a cross-cutting decision.
-    requirements: list<string>,
-    /// Why the decision is needed.
-    context: string,
-    /// The choice.
-    decision: string,
-  }
-
-  /// A requirement or a decision, as one side of a proposal holds it.
+  /// A record as one side of a proposal holds it.
   variant item {
     requirement(requirement),
     decision(decision),
+    contract(contract),
   }
 
   /// One record a proposal adds, changes, or retires. The record as the
   /// proposal holds it is the assignment's, under the same id.
   variant operation {
     /// The proposal states a record its base lacks: the record's id,
-    /// `REQ-NNN` or `ADR-NNN`.
+    /// `REQ-NNN`, `ADR-NNN`, or `CON-NNN`.
     add(string),
     /// The proposal states the record differently from its base: the
     /// record as the base holds it.
@@ -251,7 +183,8 @@ interface target {
   }
 
   /// What a build and its verification are held to: the operations of
-  /// one proposal, the records to keep, and the proposed pair whole.
+  /// one proposal, the records to keep, and the proposed specification
+  /// whole.
   record assignment {
     /// The proposal's id.
     proposal: string,
@@ -261,17 +194,15 @@ interface target {
     /// engine made over it.
     base: string,
     /// What the proposal adds, changes, or retires: requirements, then
-    /// decisions, each in id order.
+    /// decisions, then contracts, each in id order.
     operations: list<operation>,
     /// The ids of the proposed records no operation names that a
     /// target's first build keeps standing: every one on a first build
-    /// over an existing pair, none once a result exists. Each kept
-    /// requirement is judged too.
+    /// over an existing specification, none once a result exists. Each
+    /// kept requirement is judged too.
     keep: list<string>,
-    /// The proposed specification's requirements, for reference.
-    requirements: list<requirement>,
-    /// The proposed design's decisions, for reference.
-    decisions: list<decision>,
+    /// The proposed specification whole, for reference.
+    specification: specification,
   }
 
   /// What a build reports beyond the tree it wrote.
@@ -299,7 +230,7 @@ interface target {
   record check {
     /// What the check is, for a person to read.
     name: string,
-    /// The id of the record it judges, `REQ-NNN` or `ADR-NNN`.
+    /// The id of the record it judges, `REQ-NNN`, `ADR-NNN`, or `CON-NNN`.
     obligation: string,
     /// The 1-based scenario of that requirement it exercises, absent
     /// when it exercises none in particular. A retired requirement's
@@ -321,7 +252,7 @@ interface target {
   /// A record the assignment needs judged, or one scenario of a
   /// requirement, that no check of a verdict judged.
   record unjudged {
-    /// The id of the record, `REQ-NNN` or `ADR-NNN`.
+    /// The id of the record, `REQ-NNN`, `ADR-NNN`, or `CON-NNN`.
     obligation: string,
     /// The 1-based scenario, absent for the record as a whole.
     scenario: option<u32>,

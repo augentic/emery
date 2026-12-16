@@ -25,6 +25,7 @@ An Emery release ships four artifacts:
 - **Workspace crates:** Rust library crates published to crates.io as `emery-<crate>` by the shared `crates.yaml` job (the root `emery` binary package and `emery-precompile` remain `publish = false`).
 - **Engine guest (`emery:engine@<version>`):** The compiled WebAssembly (Wasm) engine component, published manually with `wkg publish`.
 - **Adapter contract (`emery:adapter@<wit version>`):** The WebAssembly Interface Types (WIT) package, published manually with `wkg publish` whenever the `package` version in `wit/emery.wit` changes.
+- **Specification records (`emery:spec@<wit version>`):** The data-only WIT package `emery:adapter` imports for the target assignment, published manually with `wkg publish` before the `emery:adapter` version that imports it.
 
 > **Note on crates.io publishing:** While `Cargo.toml` carries `[patch.crates-io]` git pins for unreleased `omnia` commits, Cargo rejects crates.io publishing because patches do not propagate to downstream consumers. Until the pinned `omnia` release is live on crates.io, the `crates` job will fail on dependency resolution while the binary and Wasm artifacts succeed.
 
@@ -37,7 +38,7 @@ Three surfaces version independently—never force them to share a version numbe
 | Axis | Identity | Where it lives |
 | ---- | -------- | -------------- |
 | **Host** | `emery` binary / `emery:engine@<version>` | `[workspace.package].version` in `Cargo.toml`, the `v*` Git tag, `RELEASES.md` |
-| **WIT contract** | `emery:adapter@<wit version>` | The `package` declaration in `wit/emery.wit` |
+| **WIT contract** | `emery:adapter@<wit version>`, `emery:spec@<wit version>` | The `package` declarations in `wit/emery.wit` and `wit/spec/spec.wit` |
 | **Adapter train** | `emery:<name>@<semver>` → `ghcr.io/augentic/emery/<name>:<version>` | The `augentic/emery-adapters` repository's shared `[workspace.package]` version |
 
 - **Engine guest:** Imports `emery:adapter/source` and `emery:adapter/target` without defining a separate WIT package. Its published component (`emery:engine@<version>`) always matches the host binary version.
@@ -56,7 +57,7 @@ Releases live on durable `release-X.Y.Z` branches driven by the shared `augentic
 3. **Publish:** Dispatch **Publish Release** on `release-X.Y.Z`. This runs CI, builds the platform archives, dates `RELEASES.md`, pushes tag `vX.Y.Z`, creates the GitHub Release with the archives attached, and runs the crates.io publish job. Afterward, publish the `wasm-pkg` packages manually ([Publishing the wasm-pkg packages](#publishing-the-wasm-pkg-packages)).
 4. **Patch:** For bug fixes or security patches on an existing `release-X.Y.Z` branch, land the fix on `main` first (when applicable), cherry-pick it to `release-X.Y.Z`, dispatch **Create Patch** on `release-X.Y.Z` (which bumps `X.Y.Z` to `X.Y.Z+1` and prepares `RELEASES.md`), and then dispatch **Publish Release** on `release-X.Y.Z`.
 
-Pre-1.0 SemVer follows Omnia's convention: **minor versions may contain breaking changes**, while patch versions remain compatible within the release line.
+Pre-1.0 SemVer follows Omnia's convention: **minor versions may contain breaking changes**, and a patch version carries only fixes to its release line.
 
 ---
 
@@ -66,8 +67,8 @@ Every release follows one of three ordering shapes so adapters are never publish
 
 | Shape | Trigger | Order |
 | ----- | ------- | ----- |
-| **WIT-breaking** | `package emery:adapter@…` version changes | 1) Cut engine release branch and publish `emery:adapter` WIT<br>2) Publish engine release<br>3) Bump WIT and engine pins in `emery-adapters` and publish adapter train<br>4) Note in release notes that a target sealed under an older `EMERY` grammar is refused by `emery specify` and needs a new `[target] name` if schema version `EMERY` changed |
-| **Host-only** | CLI, lifecycle, or engine guest changes; WIT unchanged | Cut and publish engine release; adapters remain unchanged unless their minimum `emery-version` rises |
+| **WIT-breaking** | `package emery:adapter@…` or `emery:spec@…` version changes | 1) Cut engine release branch and publish `emery:spec`, then `emery:adapter` WIT<br>2) Publish engine release<br>3) Bump WIT and engine pins in `emery-adapters` and publish adapter train |
+| **Host-only** | CLI, lifecycle, or engine guest changes; WIT unchanged | Cut and publish engine release; republish adapters only when their minimum `emery-version` rises |
 | **Adapter-only** | Adapter prompts, surveys, or target checks change; WIT unchanged | Cut and publish in `emery-adapters`; engine remains unchanged |
 
 Include a compatibility line in each `RELEASES.md` entry showing the tested pair:
@@ -108,7 +109,7 @@ Each leg outputs `emery-v${VERSION}-${TARGET}.tar.gz` (or `.zip` on Windows) and
 
 ## Publishing the wasm-pkg packages
 
-Both `wasm-pkg` packages are published manually with `wkg publish`. Configure `~/.config/wasm-pkg/config.toml` to map the `emery` namespace to `augentic.io` with a GitHub token carrying `packages: write` (see [`wit/README.md`](../wit/README.md)). Registry versions are immutable—never overwrite an existing version.
+The `wasm-pkg` packages are published manually with `wkg publish`. Configure `~/.config/wasm-pkg/config.toml` to map the `emery` namespace to `augentic.io` with a GitHub token carrying `packages: write` (see [`wit/README.md`](../wit/README.md)). Registry versions are immutable—never overwrite an existing version.
 
 - **Engine guest (`emery:engine@<version>`):** After tagging the release, build and publish the `wasm32-wasip3` engine component so other Omnia hosts can compose it at the exact binary version:
 
@@ -118,7 +119,7 @@ wkg publish target/wasm32-wasip3/release/emery.wasm \
   --package "emery:engine@$(cargo pkgid -p emery | sed 's/.*#//')"
 ```
 
-- **Adapter contract (`emery:adapter@<ver>`):** When `package emery:adapter@<ver>;` in `wit/emery.wit` moves, build and publish the WIT package before or alongside the engine release (see [`wit/README.md`](../wit/README.md)).
+- **Adapter contract (`emery:adapter@<ver>`) and specification records (`emery:spec@<ver>`):** When either `package` declaration moves, build and publish `emery:spec` first, then `emery:adapter`, before or alongside the engine release (see [`wit/README.md`](../wit/README.md)).
 
 ---
 
@@ -128,7 +129,7 @@ First-party adapters live in [`augentic/emery-adapters`](https://github.com/auge
 
 Before cutting an adapter release in `augentic/emery-adapters`, verify that:
 
-- Its vendored `wit/emery.wit` matches a published `emery:adapter` version.
+- Its vendored `wit/emery.wit` and `wit/spec/spec.wit` match published `emery:adapter` and `emery:spec` versions.
 - Its `[patch.crates-io]` git entries for `emery-sdk`, `emery-prose`, and `emery-lexicon` are pinned to a released `emery` Git tag (`tag = "vX.Y.Z"`), with no uncommented local `path` patches.
 - The engine release it depends on is already published so `emery-version` checks succeed when users pull the new adapters.
 
