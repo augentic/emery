@@ -1,6 +1,6 @@
 # RFC 0006: The system specification
 
-**An idea on the whiteboard, not a released format.** Emery reads and writes the [grammar 11 pair](../docs/glossary.md#pair) today. This RFC proposes grammar 12. [RFC 0005](0005-change-driven-delivery.md) describes how a team changes it.
+**An idea on the whiteboard, not a released format.** Emery proposes and builds the two-document [pair](../docs/glossary.md#pair) today, and `show` reads an earlier draft of the three documents below that still carries a format version. This RFC proposes the [system specification](../docs/glossary.md#system-specification) as Emery's one specification format. [RFC 0005](0005-change-driven-delivery.md) describes how a team changes it.
 
 **The specification records what the operator needs the build to respect. The target adapter decides how to implement it, deterministically wherever possible.**
 
@@ -29,7 +29,7 @@ spec/
 
 The catalogue earns its own document because a contract can change independently and apply to many behaviours. Keep the link in one direction: **contract → requirement**. Changing an API need not rewrite a behavioural specification or an ADR.
 
-All three documents carry `emery: 12`. A behaviour-only request can leave `decisions: []` and `contracts: []`. A missing document, mixed stamps, unknown fields, duplicate IDs or broken links invalidate the whole specification. Preserve list order, write fields in declaration order and end each document with one newline, as [the pair does today](../crates/engine/src/pair.rs#L107-L114).
+The documents carry no format version. Emery has one specification format, so a document either matches it or is malformed. A behaviour-only request can leave `decisions: []` and `contracts: []`. A missing document, unknown fields, duplicate IDs or broken links invalidate the whole specification. Preserve list order, write fields in declaration order and end each document with one newline, as [the pair does today](../crates/engine/src/pair.rs#L107-L114).
 
 Keep intent, sources cited in support, work items, tracker IDs, approval and delivery state in the change store. Git records history. Neither a feature hierarchy nor a separate collection of acceptance criteria is needed to describe the delivered system.
 
@@ -39,7 +39,6 @@ Here is a small quotation service. All three JSON examples below describe the sa
 
 ```json
 {
-  "emery": 12,
   "requirements": [
     {
       "id": "REQ-006",
@@ -81,7 +80,6 @@ Today a [check names a scenario by position](../wit/emery.wit#L200-L215). Insert
 
 ```json
 {
-  "emery": 12,
   "decisions": [
     {
       "id": "ADR-002",
@@ -109,13 +107,12 @@ Give the adapter the complete approved specification. It must respect the operat
 - **Only the response is prescribed.** In the example below the schema fixes the response, not the route. The ADR requires synchronous HTTP. The adapter can choose the route and handler by convention.
 - **An obligation is unclear or unsupported.** If the client requires compatibility but the definition is missing, or the adapter cannot establish which operation implements a behaviour, report the gap. Do not substitute a default for a required interface.
 
-An observed registration in legacy code remains evidence for analysis, not a commitment to reproduce it. This supersedes the grammar 11 rule in `AGENTS.md` that the engine binds a surveyed trigger to a requirement. Keep target-specific routing types out of the shared grammar.
+An observed registration in legacy code remains evidence for analysis, not a commitment to reproduce it. This supersedes the rule in `AGENTS.md` that the engine binds a surveyed trigger to a requirement. Keep target-specific routing types out of the shared grammar.
 
 ## Authoritative definitions: `contracts.json`
 
 ```json
 {
-  "emery": 12,
   "contracts": [
     {
       "id": "CON-001",
@@ -224,11 +221,13 @@ interface types {
 }
 ```
 
-`specification` carries the three lists. Git stores one list per document with its grammar stamp; a change states its stamp once for both sides. JSON represents `content` as a string. Empty lists stay explicit. Code checks the invariants WIT cannot express. The target receives the complete resolved specification, never unresolved placeholders.
+`specification` carries the three lists. Git stores one list per document. JSON represents `content` as a string. Empty lists stay explicit. Code checks the invariants WIT cannot express. The target receives the complete resolved specification, never unresolved placeholders.
 
-## Replacing grammar 11
+## One specification format
 
-Grammar 12 replaces grammar 11 outright. No Emery-managed repository is live, so there is nothing to convert: no conversion, no mixed-grammar history and no fresh approval of old work. This is still a breaking change to the engine, adapter contract, SDK, checks and fixtures. Settle the shared grammar before building the change store. First-party adapters outside this repository move straight to grammar 12 once the engine's changes are done. Rewrite fixtures such as [order export](order-export/README.md) in grammar 12 rather than converting them. Never infer an empty catalogue from a missing grammar 12 document. Keep grammar 10 legacy.
+The system specification replaces the pair and the older revision outright. No Emery-managed repository is live, so nothing is converted: no conversion, no mixed-format history and no fresh approval of old work. Emery reads no older format. A document in an older shape is malformed, and the refusal names its unexpected field.
+
+This is still a breaking change to the engine, adapter contract, SDK, checks and fixtures. Settle the shared records before building the change store. First-party adapters outside this repository move straight to the new assignment once the engine's changes are done. Rewrite fixtures such as [order export](order-export/README.md) rather than converting them. Never infer an empty catalogue from a missing document.
 
 ## Questions for implementation
 
@@ -246,6 +245,6 @@ When a rule or example changes, check the corresponding work under [the system s
 | Behaviour and scenario identity | [Authoring](https://github.com/augentic/emery/issues/576), [ID allocation](https://github.com/augentic/emery/issues/578), [adapter checks](https://github.com/augentic/emery/issues/571), [review](https://github.com/augentic/emery/issues/579) |
 | Decisions, evidence and who chooses an interface | [Source adapters](https://github.com/augentic/emery/issues/570), [decisions and contracts](https://github.com/augentic/emery/issues/577), [target adapters](https://github.com/augentic/emery/issues/571) |
 | Contract content and scope | [Inline content](https://github.com/augentic/emery/issues/599), [affected behaviours](https://github.com/augentic/emery/issues/572), [conformance](https://github.com/augentic/emery/issues/583) |
-| Replacing grammar 11 | [Three-document reader](https://github.com/augentic/emery/issues/568), [grammar 11 removal](https://github.com/augentic/emery/issues/605), [local examples](https://github.com/augentic/emery/issues/587) |
+| One specification format | [Three-document reader](https://github.com/augentic/emery/issues/568), [one specification format](https://github.com/augentic/emery/issues/609), [local examples](https://github.com/augentic/emery/issues/587) |
 
 For changes to how a request carries these records between stores, see [the change-driven delivery issues](0005-change-driven-delivery.md#issues-to-review).
