@@ -1,7 +1,7 @@
 //! Defines the route a surface serves: an HTTP method and a path template.
 //!
 //! [`Route::parse`] is the one grammar every side holds a route to: the
-//! `route` extra of a `contract` claim.
+//! `route` extra of an `endpoint` claim.
 
 use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;

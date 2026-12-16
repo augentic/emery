@@ -97,7 +97,11 @@ Used by [`emery specify`](cli/specify.md):
 | Export | Purpose |
 | --- | --- |
 | `metadata() -> SourceMetadata` | Returns the adapter's name, version, `emery-version` compatibility pin, and source `kind` (`intent`, `documentation`, or `behaviour`), which sets its default authority rank (`1`, `2`, or `3`). |
-| `extract(input: SourceInput) -> result<Evidence, Error>` | Inspects the read-only workspace directory or inline description text and returns an `Evidence` document of typed claims (`requirement`, `criterion`, `retire`, `contract`, `decision`, `type`, `call`, `excerpt`). |
+| `extract(input: SourceInput) -> result<Evidence, Error>` | Inspects the read-only workspace directory or inline description text and returns an `Evidence` document of typed claims (`requirement`, `criterion`, `retire`, `decision`, `contract`, `endpoint`, `type`, `call`, `excerpt`). |
+
+An `endpoint` carries exactly one inbound `route` or `message`. It records what the source handles and binds nothing.
+
+A `contract` carries an `id`, the required definition in `content` and a list of distinct requirement claim IDs in `requirements` (`[]` for system-wide). It cannot carry a `route` or `message`. The content cannot be blank or consist solely of a URL. The gate recognises a single URI with a scheme, including internationalised forms and schemes without `//` such as `mailto:`. The SDK checks the text against the cited UTF-8 file or inline value without changing whitespace or line endings. Until `emery specify` can author contracts, it refuses a run carrying a `contract` claim (`proposal-unresolved`).
 
 ### Target adapter contract (`emery:adapter/target`)
 

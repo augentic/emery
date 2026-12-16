@@ -9,6 +9,7 @@ mod drafting;
 #[path = "specify/reconciliation.rs"]
 mod reconciliation;
 
+use emery_adapter::Trigger;
 use emery_adapter::source::{Claim, ClaimKind, Evidence, SourceContent};
 use emery_engine::STAGED_CONTAINER;
 use emery_engine::vcs::{REVISION, SPECIFICATION};
@@ -577,6 +578,131 @@ async fn retire_under_contract() {
     let contracts = staged_document(&provider.storage, id, "contracts.json").await;
     assert_eq!(contracts, PERMISSION_CONTRACT.as_bytes(), "carried byte for byte");
     provider.model.assert_exhausted();
+}
+
+// Until `specify` can author contracts, a required definition must stop
+// synthesis rather than silently become an observation.
+#[tokio::test]
+async fn observed_and_required() {
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, PERMISSION_CONTRACT.as_bytes()];
+    let table = "| Field | Type |\n| --- | --- |\n| orderCount | integer |\n";
+    let contract = |id: &str| {
+        Claim::new(ClaimKind::Contract)
+            .with_id(id)
+            .at("docs/export.md#L4-L6")
+            .with_synopsis("The export response the client requires")
+            .with_extra(Claim::CONTENT, table)
+            .with_extra(Claim::REQUIREMENTS, json!(["orders.export-json"]))
+    };
+
+    // observed
+    let answer = r#"{"requirements": [{"subject": "orders.export-permission", "scenarios": [
+        {"name": "Deny an operator without permission",
+         "given": ["an operator does not have export permission"],
+         "when": "the operator requests an order export",
+         "then": ["the request is denied without disclosing any orders"]}]}]}"#;
+    let reworded = "Only an operator holding export permission may download an order export.";
+    let mut provider = holding_contracts(&[answer], documents);
+    let route = Trigger::http("GET /orders/export").expect("a route");
+    let message = Trigger::message("orders.export-requested").expect("a message");
+    provider.source.evidence.insert(
+        "docs".to_owned(),
+        Ok(evidence(vec![
+            requirement("orders.export-permission", reworded),
+            Claim::endpoint(&route).with_id("orders.export"),
+            Claim::endpoint(&message).with_id("orders.export-requested"),
+            Claim::type_decl("ExportResponse", "interface ExportResponse { orderCount: number }"),
+        ])),
+    );
+
+    let resp = cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
+
+    assert_changes(&resp.stdout, "1 change: change REQ-003");
+    let (record, _, design) = proposal(&provider).await;
+    assert_eq!(design, CURRENT_DESIGN, "no decision is added");
+    let id = record["id"].as_str().expect("a proposal id");
+    let contracts = staged_document(&provider.storage, id, "contracts.json").await;
+    assert_eq!(contracts, PERMISSION_CONTRACT.as_bytes(), "carried byte for byte");
+    let brief = &provider.model.seen()[0].messages[0];
+    for observed in [
+        r#""route":"GET /orders/export""#,
+        r#""message":"orders.export-requested""#,
+        "interface ExportResponse { orderCount: number }",
+    ] {
+        assert!(brief.contains(observed), "{observed} in the scenario brief: {brief}");
+    }
+    provider.model.assert_exhausted();
+
+    // required
+    let mut provider = holding_contracts(&[], documents);
+    provider.source.evidence.insert(
+        "docs".to_owned(),
+        Ok(evidence(vec![
+            requirement("orders.export-json", "Operators can download orders as JSON."),
+            contract("orders.export-response"),
+            contract("orders.export-headers").with_extra(Claim::REQUIREMENTS, json!([])),
+        ])),
+    );
+    let envelope =
+        fail_claimed(&provider, &argv(&over_current(&["docs"])), 1, "proposal-unresolved", TARGET)
+            .await;
+    for fragment in [
+        "`orders.export-response` from `docs` requires an exact definition for \
+         `orders.export-json`, which `specify` cannot author as a contract yet",
+        "`orders.export-headers` from `docs` requires an exact definition for every requirement",
+    ] {
+        assert_message(&envelope, fragment);
+    }
+    assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is staged");
+    assert!(provider.model.seen().is_empty(), "no synthesis turn is spent");
+
+    // malformed definitions
+    let (claims, findings) = malformed_definitions(&contract("orders.export-response"));
+    let mut provider = holding_contracts(&[], documents);
+    provider.source.evidence.insert("docs".to_owned(), Ok(evidence(claims)));
+    let envelope =
+        fail_claimed(&provider, &argv(&over_current(&["docs"])), 3, "server_error", TARGET).await;
+    for (index, fragment) in findings.iter().enumerate() {
+        assert_message(
+            &envelope,
+            &format!("claim {index}: `contract` `orders.export-response` {fragment}"),
+        );
+    }
+    provider.model.assert_exhausted();
+}
+
+fn malformed_definitions(contract: &Claim) -> (Vec<Claim>, Vec<&'static str>) {
+    let mut missing = contract.clone();
+    missing.extras.remove(Claim::CONTENT);
+    let mut uncovered = contract.clone();
+    uncovered.extras.remove(Claim::REQUIREMENTS);
+    let content = |text: &str| contract.clone().with_extra(Claim::CONTENT, text);
+    let requirements = |ids: Value| contract.clone().with_extra(Claim::REQUIREMENTS, ids);
+    [
+        (missing, "is missing extra `content`"),
+        (content(" \n"), "has blank `content`"),
+        (content("https://docs.example.com/export.json"), "`content` is only a URL"),
+        (content("mailto:orders@example.com"), "`content` is only a URL"),
+        (
+            contract.clone().with_extra(Claim::CONTENT, json!({"schema": "table"})),
+            "`content` is not text",
+        ),
+        (contract.clone().with_extra(Claim::ROUTE, "GET /orders"), "carries extra `route`"),
+        (
+            contract.clone().with_extra(Claim::MESSAGE, "orders.requested"),
+            "carries extra `message`",
+        ),
+        (uncovered, "is missing extra `requirements`"),
+        (requirements(json!("orders.list")), "`requirements` is not a list of claim ids"),
+        (requirements(json!(["orders.list", 1])), "`requirements` is not a list of claim ids"),
+        (requirements(json!(["Orders.List"])), "requirement `Orders.List` does not match"),
+        (
+            requirements(json!(["orders.list", "orders.list"])),
+            "names requirement `orders.list` twice",
+        ),
+    ]
+    .into_iter()
+    .unzip()
 }
 
 // A `retire` whose statement names a decision withdraws that decision and

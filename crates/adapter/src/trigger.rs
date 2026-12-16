@@ -1,7 +1,7 @@
 //! Defines the surface a source registered a behaviour at.
 //!
 //! A [`Trigger`] is the one typed answer every side holds a surface to: the
-//! `route` or `message` extra of a `contract` claim, as a source's survey
+//! `route` or `message` extra of an `endpoint` claim, as a source's survey
 //! derives it.
 
 use std::fmt::{self, Display, Formatter};
@@ -105,7 +105,7 @@ impl Display for BadMessage {
 
 impl std::error::Error for BadMessage {}
 
-/// The rule a `contract` claim's trigger breaks.
+/// The rule an `endpoint` claim's trigger breaks.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BadTrigger {
     /// The `route` extra is outside the route grammar.

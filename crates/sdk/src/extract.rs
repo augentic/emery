@@ -7,6 +7,7 @@
 //! once more.
 
 use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
@@ -61,6 +62,9 @@ const NEAREST: usize = 16;
 ///   seam's `lexicon` in its id or its body.
 /// - A `requirement`'s `path` must overlap one of the seam's `anchors` when
 ///   it has them.
+/// - A `contract`'s `content` must occur verbatim in the cited lines or
+///   inline value, including whitespace and line endings. On a workspace
+///   it must cite a readable UTF-8 file.
 ///
 /// Rejected responses may be corrected until the host's round limit is
 /// reached.
@@ -303,11 +307,11 @@ impl<'a> Plan<'a> {
     // The rules the claim gate cannot hold an answer to alone: a `path` within
     // the lend and the seam's files, with lines the file holds, an id under
     // the seam's stems and naming no technology, a `requirement`, `criterion`,
-    // or behaviour's `retire` stated by role, and a `requirement` at one of
-    // the seam's anchors.
+    // or behaviour's `retire` stated by role, a `requirement` at one of the
+    // seam's anchors, and a `contract` copied from what the source holds.
     fn findings(&self, content: &SourceContent, evidence: &Evidence) -> Vec<String> {
         let mut findings = Vec::new();
-        let mut lines: BTreeMap<String, Option<u64>> = BTreeMap::new();
+        let mut files: BTreeMap<String, Vec<Citation<'_>>> = BTreeMap::new();
         for (index, claim) in evidence.claims.iter().enumerate() {
             // the stem and the technology
             if claim.kind.is_subject() {
@@ -326,19 +330,28 @@ impl<'a> Plan<'a> {
                 findings.extend(self.technology(index, claim));
             }
 
+            // definitions without a path
+            if claim.kind == ClaimKind::Contract && claim.path.is_none() {
+                match content {
+                    SourceContent::Value(value) => findings.extend(copied(index, claim, value)),
+                    SourceContent::Workspace(_) => findings.push(format!(
+                        "- claim {index}: `contract` `{}` cites no `path`; anchor it at the lines \
+                         its `content` is copied from",
+                        claim.id.as_deref().unwrap_or("<unnamed>")
+                    )),
+                }
+            }
+
             // the anchor: a malformed one is the gate's finding already
             let Some(Ok(anchor)) = claim.anchor() else { continue };
             let cited = claim.path.as_deref().unwrap_or_default();
-            let root = match content {
-                SourceContent::Value(_) => {
-                    findings.push(format!(
-                        "- claim {index}: path `{cited}` cites a file, but the source is an \
-                         inline value with no tree lent"
-                    ));
-                    continue;
-                }
-                SourceContent::Workspace(root) => root,
-            };
+            if matches!(content, SourceContent::Value(_)) {
+                findings.push(format!(
+                    "- claim {index}: path `{cited}` cites a file, but the source is an \
+                     inline value with no tree lent"
+                ));
+                continue;
+            }
             let path = beneath(anchor.path).unwrap_or_else(|_| anchor.path.to_owned());
             if let Lend::Files(scope) = &self.lend
                 && !scope.files.contains(&path)
@@ -350,31 +363,67 @@ impl<'a> Plan<'a> {
                 continue;
             }
 
-            let held = *lines.entry(path.clone()).or_insert_with(|| line_count(root, &path));
-            match (held, anchor.lines) {
-                (None, _) => {
-                    findings.push(format!(
+            files.entry(path).or_default().push(Citation {
+                index,
+                claim,
+                cited: anchor,
+            });
+        }
+
+        // check all citations against the same bytes, one file at a time
+        if let SourceContent::Workspace(root) = content {
+            for (path, citations) in files {
+                let bytes = read_file(root, &path);
+                findings.extend(self.file_findings(&path, &citations, bytes.as_deref()));
+            }
+        }
+        findings
+    }
+
+    fn file_findings(
+        &self, path: &str, citations: &[Citation<'_>], bytes: Option<&[u8]>,
+    ) -> Vec<String> {
+        let Some(bytes) = bytes else {
+            return citations
+                .iter()
+                .map(|Citation { index, cited, .. }| {
+                    format!(
                         "- claim {index}: path `{cited}` names no regular file under the lent tree"
-                    ));
-                    continue;
+                    )
+                })
+                .collect();
+        };
+        let mut findings = Vec::new();
+        let total = count_lines(bytes);
+        let text = LazyCell::new(|| str::from_utf8(bytes));
+        for Citation { index, claim, cited } in citations {
+            if let Some((_, end)) = cited.lines
+                && end > total
+            {
+                findings.push(format!(
+                    "- claim {index}: path `{cited}` cites line {end}, but `{path}` has \
+                     {total} lines"
+                ));
+                continue;
+            }
+
+            // a definition copied from the lines it cites
+            if claim.kind == ClaimKind::Contract {
+                match *text {
+                    Ok(body) => findings.extend(copied(*index, claim, lines_of(body, cited.lines))),
+                    Err(_) => findings.push(format!(
+                        "- claim {index}: path `{cited}` is not UTF-8; cite a text file to verify `content`"
+                    )),
                 }
-                (Some(total), Some((_, end))) if end > total => {
-                    findings.push(format!(
-                        "- claim {index}: path `{cited}` cites line {end}, but `{path}` has \
-                         {total} lines"
-                    ));
-                    continue;
-                }
-                _ => {}
             }
 
             // a requirement at one of the seam's anchors, the nearest in its
             // file named so one correction can land
             if claim.kind == ClaimKind::Requirement
                 && !self.anchors.is_empty()
-                && !self.anchors.iter().any(|at| at.overlaps(&path, anchor.lines))
+                && !self.anchors.iter().any(|at| at.overlaps(path, cited.lines))
             {
-                let nearest = self.nearest(&path, anchor.lines);
+                let nearest = self.nearest(path, cited.lines);
                 if nearest.is_empty() {
                     findings.push(format!(
                         "- claim {index}: path `{cited}` is at none of the lines this seam names \
@@ -491,17 +540,54 @@ enum Lend<'a> {
     Value(&'a str),
 }
 
-// The lines a regular file holds; `None` for anything else at the path. A
-// trailing newline closes the last line rather than opening another.
-pub fn line_count(root: &str, path: &str) -> Option<u64> {
+struct Citation<'a> {
+    index: usize,
+    claim: &'a Claim,
+    cited: Anchor<'a>,
+}
+
+// Blank or missing content is the claim gate's finding.
+fn copied(index: usize, claim: &Claim, held: &str) -> Option<String> {
+    let content = claim.content()?;
+    if content.trim().is_empty() || held.contains(content) {
+        return None;
+    }
+    Some(format!(
+        "- claim {index}: `contract` `{}` `content` is not in the source as written; copy the \
+         definition verbatim from the lines its `path` cites, never restate it",
+        claim.id.as_deref().unwrap_or("<unnamed>")
+    ))
+}
+
+// The range is already within the file. Keep the original line terminators.
+fn lines_of(body: &str, lines: Option<(u64, u64)>) -> &str {
+    let Some((start, end)) = lines else { return body };
+    let mut from = 0;
+    let mut to = 0;
+    for (number, line) in (1..=end).zip(body.split_inclusive('\n')) {
+        if number == start {
+            from = to;
+        }
+        to += line.len();
+    }
+    &body[from..to]
+}
+
+fn read_file(root: &str, path: &str) -> Option<Vec<u8>> {
     let root = Path::new(root);
     if !matches!(standing(root, path), Ok(Standing::File)) {
         return None;
     }
-    let bytes = std::fs::read(root.join(path)).ok()?;
-    let breaks = bytes.split(|&byte| byte == b'\n').count().saturating_sub(1);
-    let open = bytes.last().is_some_and(|&byte| byte != b'\n');
-    Some(u64::try_from(breaks + usize::from(open)).unwrap_or(u64::MAX))
+    std::fs::read(root.join(path)).ok()
+}
+
+pub fn line_count(root: &str, path: &str) -> Option<u64> {
+    read_file(root, path).as_deref().map(count_lines)
+}
+
+// A trailing newline closes the last line rather than opening another.
+fn count_lines(bytes: &[u8]) -> u64 {
+    u64::try_from(bytes.split_inclusive(|&byte| byte == b'\n').count()).unwrap_or(u64::MAX)
 }
 
 // The files a seam is held to, root-relative in the adapter's order, and the

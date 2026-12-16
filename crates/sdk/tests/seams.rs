@@ -114,11 +114,11 @@ fn files(survey: &Survey, index: usize) -> Vec<&str> {
 // among them. Its brief lists the surfaces with the ids and closures the
 // code derived, then what the modules spell. The `type` claims are the
 // exported classes of the modules the seams reach, each anchored and spelled
-// under the dialect's class syntax. A `contract` claim stands for each
+// under the dialect's class syntax. An `endpoint` claim stands for each
 // surface whose registration spells a route, under the surface's own id and
 // at its lines; a decorated surface the recogniser derives no route for, and
 // the bootstrap's `start`, carry none. `join` puts them after the parsed
-// types and drops the model's.
+// types and drops the model's, but keeps a `contract` the model answered.
 #[tokio::test]
 #[expect(clippy::too_many_lines, reason = "one survey run, read through each of its outputs")]
 async fn whole_tree() {
@@ -276,12 +276,12 @@ async fn whole_tree() {
     );
     assert_eq!(survey.types[0].synopsis.as_deref(), Some("exported class"));
 
-    // the contract claims, and the join
-    let contracts: Vec<[Option<&str>; 4]> = survey
-        .contracts
+    // the endpoint claims, and the join
+    let endpoints: Vec<[Option<&str>; 4]> = survey
+        .endpoints
         .iter()
         .map(|claim| {
-            assert_eq!(claim.kind, ClaimKind::Contract);
+            assert_eq!(claim.kind, ClaimKind::Endpoint);
             [
                 claim.id.as_deref(),
                 claim.path.as_deref(),
@@ -291,7 +291,7 @@ async fn whole_tree() {
         })
         .collect();
     assert_eq!(
-        contracts,
+        endpoints,
         [[
             Some("orders"),
             Some("src/routes/orders.ts#L3"),
@@ -301,14 +301,15 @@ async fn whole_tree() {
         "one per routed surface, under the surface's id"
     );
     assert_eq!(
-        survey.contracts[0].trigger().expect("a trigger").expect("in the grammar"),
+        survey.endpoints[0].trigger().expect("a trigger").expect("in the grammar"),
         Trigger::http("GET /orders").expect("in the grammar")
     );
 
     let evidence: Evidence = serde_json::from_str(
         r#"{"claims":[
             {"kind":"requirement","id":"orders.list","statement":"Orders are listed."},
-            {"kind":"contract","id":"orders","route":"GET /v9/orders"},
+            {"kind":"endpoint","id":"orders","route":"GET /v9/orders"},
+            {"kind":"contract","id":"orders.page","content":"| Page size | 50 |","requirements":["orders.list"]},
             {"kind":"type","name":"Gone","signature":"class Gone {}"}
         ]}"#,
     )
@@ -320,13 +321,14 @@ async fn whole_tree() {
         kinds,
         [
             (ClaimKind::Requirement, Some("orders.list")),
+            (ClaimKind::Contract, Some("orders.page")),
             (ClaimKind::Type, None),
             (ClaimKind::Type, None),
-            (ClaimKind::Contract, Some("orders")),
+            (ClaimKind::Endpoint, Some("orders")),
         ],
-        "the model's type and contract claims give way to the code's"
+        "the model's type and endpoint claims give way to the code's; its contract stands"
     );
-    assert_eq!(joined.claims[3].extras["route"], "GET /orders");
+    assert_eq!(joined.claims[4].extras["route"], "GET /orders");
     assert!(joined.findings().is_empty(), "{:?}", joined.findings());
     model.assert_exhausted();
 }

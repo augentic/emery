@@ -34,13 +34,19 @@ async fn grouped_seams() {
 }
 
 #[tokio::test]
-async fn malformed_contract() {
+async fn malformed_endpoint() {
     let mut provider = Provider::idle();
-    let mut contract = claim(ClaimKind::Contract, "orders", ("route", "GET /orders"));
-    contract.extras.insert("message".into(), json!("orders.changed"));
+    let endpoint = Claim::new(ClaimKind::Endpoint).with_id("orders");
     provider.source.evidence.insert(
         "source".into(),
-        Ok(evidence(vec![requirement("orders.list", "Operators can list orders."), contract])),
+        Ok(evidence(vec![
+            requirement("orders.list", "Operators can list orders."),
+            endpoint
+                .clone()
+                .with_extra("route", "GET /orders")
+                .with_extra("message", "orders.changed"),
+            endpoint,
+        ])),
     );
     let error = fail_claimed(
         &provider,
@@ -51,6 +57,7 @@ async fn malformed_contract() {
     )
     .await;
     assert_message(&error, "both `route` and `message`");
+    assert_message(&error, "`endpoint` `orders` requires a `route` or a `message`");
     provider.model.assert_exhausted();
 }
 

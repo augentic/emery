@@ -11,7 +11,7 @@ This directory contains [`emery.wit`](emery.wit), the WebAssembly Interface Type
   - `error`: The operation error variant (`invalid-request(string)` when an adapter rejects its input, or `internal(string)` when an adapter fails internally).
 - **`source` interface and `source-adapter` world:** The contract for source adapters (`emery specify`):
   - `metadata(id) -> adapter-metadata`: Returns the adapter's minimum `emery-version` and its `source-kind` (`intent`, `documentation`, or `behaviour`).
-  - `extract(id, input) -> result<evidence, error>`: Reads a `workspace` path or inline `value` and returns `evidence` (a list of typed `claim` records with JSON-encoded `extras`).
+  - `extract(id, input) -> result<evidence, error>`: Reads a `workspace` path or inline `value` and returns `evidence` (a list of typed `claim` records with JSON-encoded `extras`). An `endpoint` claim records an inbound `route` or `message` the source's code handles: evidence of what the source does, never an obligation. A `contract` claim states an exact definition the source requires, verbatim in its `content`, with the requirement claim ids it applies to in `requirements`.
 - **`target` interface and `target-adapter` world:** The contract for target adapters (`emery build`):
   - `metadata(id) -> target-metadata`: Returns the adapter's minimum `emery-version`.
   - `run(id, workspace, task) -> result<outcome, error>`: Executes one `task` in the `workspace` directory and returns the matching `outcome`:

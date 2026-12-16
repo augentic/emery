@@ -86,7 +86,7 @@ Every source ranks above the current documents, whatever its configured rank.
 
 ### When nothing is proposed
 
-The run is refused and nothing is staged when the sources leave the proposal unresolved (`proposal-unresolved`). The message names every item at once:
+The run is refused and nothing is staged when the sources leave the proposal unresolved (`proposal-unresolved`). A `contract` claim states an exact definition a source requires. Until `specify` can author contracts, it refuses these claims after extraction and before any synthesis turn. It names each claim, its source and the requirements it covers. A valid `endpoint` claim records a route or message the source handles and imposes no obligation. Otherwise the message names every item at once:
 
 - sources tied at the top rank that disagree, with their statements, sources, and ranks;
 - a claim that could revise or withdraw two standing records sharing a subject, with their IDs;
@@ -180,7 +180,7 @@ A target with no result branch yet, a new target included, reads `  base <commit
 | --- | --- | --- | --- |
 | `specify-source-required` | `1` | No sources passed on the CLI and no `emery.toml` found at the project root. | Pass `<adapter>...` or create `emery.toml`. |
 | `build-target-required` | `1` | No `[target]` table in the file the run read or the project-root `emery.toml`. | Add a `[target]` table to `emery.toml`, or pass `--config <path>` naming one. |
-| `proposal-unresolved` | `1` | The sources conflict, leave a gap, or retire a requirement a contract names. | Correct the named sources or ranks. |
+| `proposal-unresolved` | `1` | The sources state a required definition, conflict, leave a gap, or request a change that would affect a contract. | Review the named claims and ranks. `specify` cannot author or withdraw contracts yet. |
 | `retire-unmatched` | `1` | A `retire` withdraws a requirement or decision the target does not hold. | Compare the claim against `emery show spec` and `emery show design`, then reword or drop the withdrawal. |
 | `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
 | `spec-incomplete` / `spec-malformed` / `spec-ambiguous` | `1` | Missing documents, broken records, a field the format lacks, or unexpected entries in `spec/`. | Restore a complete, valid set on a branch you own, then select that commit. |

@@ -21,7 +21,7 @@ use std::path::Path;
 use emery_adapter::is_kebab;
 pub use emery_adapter::source::SourceContent;
 use emery_adapter::source::{
-    self as source_adapter, Evidence, SourceInput, SourceKind, SourceMetadata,
+    self as source_adapter, ClaimKind, Evidence, SourceInput, SourceKind, SourceMetadata,
 };
 use emery_adapter::spec::{Contract, Requirement, Scenario};
 use futures::future;
@@ -80,6 +80,11 @@ use crate::{Rank, preopen_path, vcs};
 ///   statement names (`ADR-NNN`). Decisions name no requirement, so none
 ///   retires with one.
 ///
+/// An `endpoint` or `type` claim is evidence of what a source does and binds
+/// nothing. A `contract` claim states a definition the replacement must
+/// honour, which no run authors yet, so the run is refused before any
+/// synthesis turn rather than drop it.
+///
 /// Silence retires nothing, except under a behaviour source configured with
 /// `scope = "whole"`, for the stems its requirement claims cover. The
 /// proposed specification is validated and compared with the base by
@@ -107,11 +112,11 @@ use crate::{Rank, preopen_path, vcs};
 ///   - unexpected entries under `spec/`, with code `spec-ambiguous`;
 ///   - a `retire` matching no standing requirement or decision, with code
 ///     `retire-unmatched`;
-///   - sources tied at the top rank that disagree, a claim that could revise
-///     or withdraw two standing records, a scenario no claim evidences an
-///     outcome for, a retirement of a requirement a contract names, or a
-///     withdrawal naming a contract, each named, with code
-///     `proposal-unresolved`;
+///   - a `contract` claim, sources tied at the top rank that disagree, a
+///     claim that could revise or withdraw two standing records, a scenario
+///     no claim evidences an outcome for, a retirement of a requirement a
+///     contract names, or a withdrawal naming a contract, each named, with
+///     code `proposal-unresolved`;
 ///   - a target whose name is not kebab-case;
 ///   - a malformed or repeated source name, or one named `baseline`;
 ///   - a workspace path outside the project, or outside the repository a
@@ -167,6 +172,12 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
         extracts,
         repositories,
     } = Bound::extract_all(&bound, adapters).await?;
+
+    // a required definition, which no run authors yet
+    let definitions = definitions(&extracts)?;
+    if !definitions.is_empty() {
+        return Err(unresolved_refusal(&definitions));
+    }
 
     // the proposal
     let bootstrap = current.is_new(&repo);
@@ -264,6 +275,36 @@ async fn draft(
     let blueprint = Blueprint::new(requirements, decisions, base.contracts().to_vec())
         .map_err(|refusal| server_error!("the proposed specification is invalid: {refusal}"))?;
     Ok(Drafted { blueprint, citations })
+}
+
+// Each `contract` claim of the run, named with its source and the
+// requirement claims it covers. A run authors no contract, so dropping one
+// would lose an obligation unseen.
+fn definitions(extracts: &[Extract]) -> Result<Vec<String>, Error> {
+    let mut gaps = Vec::new();
+    for extract in extracts {
+        for claim in &extract.evidence.claims {
+            if claim.kind != ClaimKind::Contract {
+                continue;
+            }
+            let (Some(id), Some(ids)) = (&claim.id, claim.requirements()) else {
+                return Err(server_error!(
+                    "`{}` returned a contract without a valid `id` or `requirements`",
+                    extract.source
+                ));
+            };
+            let covered = match ids.as_slice() {
+                [] => "every requirement".to_owned(),
+                ids => format!("`{}`", ids.join("`, `")),
+            };
+            gaps.push(format!(
+                "`{id}` from `{}` requires an exact definition for {covered}, which `specify` \
+                 cannot author as a contract yet",
+                extract.source
+            ));
+        }
+    }
+    Ok(gaps)
 }
 
 // A contract names the requirements it applies to, and a run edits no

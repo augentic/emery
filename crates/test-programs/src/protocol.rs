@@ -171,8 +171,8 @@ pub struct SeamsOutcome {
     pub seams: Vec<SeamOutcome>,
     /// Parsed `type` claims in order.
     pub types: Vec<Claim>,
-    /// Derived `contract` claims in order.
-    pub contracts: Vec<Claim>,
+    /// Derived `endpoint` claims in order.
+    pub endpoints: Vec<Claim>,
 }
 
 impl From<Survey> for SeamsOutcome {
@@ -190,7 +190,7 @@ impl From<Survey> for SeamsOutcome {
                 })
                 .collect(),
             types: survey.types,
-            contracts: survey.contracts,
+            endpoints: survey.endpoints,
         }
     }
 }
@@ -210,7 +210,7 @@ impl From<SeamsOutcome> for Survey {
                 })
                 .collect(),
             types: outcome.types,
-            contracts: outcome.contracts,
+            endpoints: outcome.endpoints,
         }
     }
 }

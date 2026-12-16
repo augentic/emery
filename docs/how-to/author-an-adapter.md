@@ -69,6 +69,13 @@ Follow the claim schema and technology rules in [claims.md](claims.md).
 ```
 ````
 
+Keep what your source observes apart from what it requires:
+
+- **Observed:** a route or message the source's code serves is an `endpoint` claim. A code adapter's survey (`emery_sdk::survey::seams`) emits these itself from the registrations it reads, and `Survey::join` puts them in place of any the model answered. An `endpoint` is evidence for analysis and binds nothing.
+- **Required:** use a `contract` claim for a definition the source says a replacement must honour, such as a response schema or a tariff table. Give it an `id` and list the distinct requirement claim IDs it covers in `requirements` (`[]` for a system-wide definition). Copy the definition into `content`, preserving whitespace and line endings. For a workspace, cite the UTF-8 file and lines in `path`. If `emery_sdk::extract` cannot verify the text against those lines or the inline value, it asks the model to correct the claim.
+
+`emery specify` refuses a run that carries a `contract` claim (`proposal-unresolved`) until it can author contracts, so ask for one only where your source states the definition is required.
+
 ### 2. Implement `SourceAdapter` in `src/lib.rs`
 
 Implement `emery_sdk::SourceAdapter` on `pub struct Adapter;`, embed your prompt corpus with `emery_sdk::prose!`, and export the component under `#[cfg(target_arch = "wasm32")]`:

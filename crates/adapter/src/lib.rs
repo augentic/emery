@@ -42,7 +42,7 @@
 //! - **Verdict gate**: validation performed by [`target::Verdict::findings`];
 //!   [`target::Verdict::unmet`] decides whether a verdict passes.
 //! - **Root-relative path**: a `/`-separated path validated by [`beneath`].
-//! - **Trigger**: the surface a `contract` claim names, where its source
+//! - **Trigger**: the surface an `endpoint` claim names, where its source
 //!   registered a behaviour: an HTTP [`Route`], `POST /orders/{id}`, in the
 //!   one grammar [`Route::parse`] reads, or a message by name, a broker topic
 //!   or a socket event, as [`Trigger`] carries either.

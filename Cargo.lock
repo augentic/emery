@@ -1119,6 +1119,7 @@ dependencies = [
 name = "emery-adapter"
 version = "0.39.0"
 dependencies = [
+ "fluent-uri",
  "omnia-sdk",
  "schemars 1.2.3",
  "serde",

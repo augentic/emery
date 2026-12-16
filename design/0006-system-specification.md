@@ -107,7 +107,7 @@ Give the adapter the complete approved specification. It must respect the operat
 - **Only the response is prescribed.** In the example below the schema fixes the response, not the route. The ADR requires synchronous HTTP. The adapter can choose the route and handler by convention.
 - **An obligation is unclear or unsupported.** If the client requires compatibility but the definition is missing, or the adapter cannot establish which operation implements a behaviour, report the gap. Do not substitute a default for a required interface.
 
-An observed registration in legacy code remains evidence for analysis, not a commitment to reproduce it. This supersedes the rule in `AGENTS.md` that the engine binds a surveyed trigger to a requirement. Keep target-specific routing types out of the shared grammar.
+An observed endpoint in legacy code remains evidence for analysis, not a commitment to reproduce it. Keep target-specific routing types out of the shared grammar.
 
 ## Authoritative definitions: `contracts.json`
 
@@ -150,7 +150,7 @@ Both contracts name `REQ-006`. One fixes the business tariff and the other fixes
 
 ### Evidence, obligation and proof
 
-Finding an OpenAPI document in a legacy repository tells us something about the old system. It becomes a contract only if the operator or an authoritative source requires compatibility. A citation explains why a record exists; it cannot impose that obligation. Today's source claim called [`contract`](../wit/emery.wit#L67-L90) describes an observed registration. Distinguish it from a binding contract when revising the source interface.
+Finding an OpenAPI document in a legacy repository tells us something about the old system. It becomes a contract only if the operator or an authoritative source requires compatibility. A citation explains why a record exists; it cannot impose that obligation. A source states what it observed as an [`endpoint` claim](../wit/emery.wit#L89-L92) and what it requires as a [`contract` claim](../wit/emery.wit#L79-L84), the definition carried verbatim with the requirements it covers. Until `specify` can author contracts, a run carrying a `contract` claim is refused rather than dropping it.
 
 | Concern | Who answers it | Example |
 | --- | --- | --- |
