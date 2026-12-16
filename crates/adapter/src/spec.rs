@@ -63,16 +63,21 @@ mod generated {
         // by request
         generate_unused_types: true,
         additional_derives: [PartialEq, Eq, serde::Serialize, serde::Deserialize],
+        // only an empty specification is one: an empty requirement,
+        // scenario, decision or contract breaks the rules each keeps
         additional_type_attributes: {
             "emery:spec/types@0.1.0/scenario": [#[serde(rename_all = "kebab-case", deny_unknown_fields)]],
             "emery:spec/types@0.1.0/requirement": [#[serde(rename_all = "kebab-case", deny_unknown_fields)]],
             "emery:spec/types@0.1.0/decision": [#[serde(rename_all = "kebab-case", deny_unknown_fields)]],
             "emery:spec/types@0.1.0/contract": [#[serde(rename_all = "kebab-case", deny_unknown_fields)]],
-            "emery:spec/types@0.1.0/specification": [#[serde(rename_all = "kebab-case", deny_unknown_fields)]],
+            "emery:spec/types@0.1.0/specification": [#[derive(Default)] #[serde(rename_all = "kebab-case", deny_unknown_fields)]],
         },
     });
 }
 
+// The generated interface, which the target axis binds its records through.
+#[cfg(target_arch = "wasm32")]
+pub(crate) use self::generated::emery::spec::types as wit;
 pub use self::generated::emery::spec::types::{
     Contract, ContractId, Decision, DecisionId, Requirement, RequirementId, Scenario, ScenarioId,
     Specification,

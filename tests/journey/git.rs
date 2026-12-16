@@ -21,7 +21,13 @@ impl Repo {
     pub fn new(target: &str) -> Self {
         let project = scratch();
         let current = Path::new(env!("CARGO_MANIFEST_DIR")).join("design/order-export/current");
-        for file in ["exports.mjs", "exports.test.mjs", "spec/spec.json", "spec/design.json"] {
+        for file in [
+            "exports.mjs",
+            "exports.test.mjs",
+            "spec/spec.json",
+            "spec/design.json",
+            "spec/contracts.json",
+        ] {
             project.write(file, fs::read(current.join(file)).expect("read seed fixture"));
         }
         project.write(".gitignore", "/.emery/\n/.scratch/\n");

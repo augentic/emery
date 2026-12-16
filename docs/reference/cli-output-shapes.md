@@ -68,21 +68,18 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `build-target-required` | `1` | `specify`, `build`, `show`, `roadmap` | No `[target]` table in the file read or the project-root `emery.toml`, or no target adapter for `build`. |
 | `adapter-reference` | `1` | `specify`, `build` | Adapter string is not an exact `namespace:name@version` package reference, or a `specify` source given by name matches no configured `[[source]]`. |
 | `unsupported-version` | `1` | `specify`, `build` | Adapter component requires a newer `emery-version` than this binary supports. |
-| `proposal-unresolved` | `1` | `specify` | Top-ranked sources disagree (including on bound data), a claim could revise or withdraw two records, a scenario lacks an evidenced outcome, or the record's data cannot be supplied. Correct the sources or ranks, inline a smaller range, or supply the referenced file in the target base. Nothing is staged. |
+| `proposal-unresolved` | `1` | `specify` | Top-ranked sources disagree, a claim could revise or withdraw two records, a scenario lacks an evidenced outcome, a retirement withdraws a requirement a contract names, or a withdrawal names a contract. Correct the sources or ranks. Nothing is staged. |
 | `proposal-stale` | `1` | `build`, `roadmap` | The staged proposal no longer matches the target. If the branch moved during a build, the refusal names the observed standing and the candidate it did not publish. An already-published proposal succeeds for `build` but is stale for `roadmap`. Under `roadmap`, also: another proposal was staged in place of the one the call pinned while it ran; nothing more is saved or written. A breakdown saved for an earlier proposal is not stale: the call reconciles it. |
 | `checkout-ahead` | `1` | `specify`, `build` | The repository's head (`HEAD`, or `origin/HEAD` for a clone) holds commits the result branch `emery/<target>` lacks, the tip among its ancestors. The message names both refs and both commits. |
 | `checkout-diverged` | `1` | `specify`, `build` | The repository's head and the result branch each hold commits the other lacks. The message names both refs and both commits. |
 | `target-unmanaged` | `1` | `specify`, `build`, `show` | The commit the target resolves to holds code and no `spec/`, so the target is neither new nor holds a specification. |
-| `spec-legacy` | `1` | `specify`, `build` | The commit holds grammar 10 documents, which are never amended in place or adopted as a grammar 11 pair, however they were sealed or built. |
-| `spec-incomplete` | `1` | All verbs reading the target | A required document is missing from the grammar 11 pair or grammar 12 system specification. |
-| `spec-malformed` | `1` | All verbs reading the target | Invalid JSON, an unknown field, or a broken record or link in the specification. |
-| `spec-unsupported` | `1` | All verbs reading the target | Unsupported or mixed grammar stamps. Also returned by `specify`, `build` and `roadmap` on a valid grammar 12 system specification, which is read-only. |
+| `spec-incomplete` | `1` | All verbs reading the target | A document of the system specification is missing. |
+| `spec-malformed` | `1` | All verbs reading the target | Invalid JSON, an unknown field (a version field among them), or a broken record or link in the specification. |
 | `spec-ambiguous` | `1` | All verbs reading the target | Unexpected entries in `spec/`, a non-directory at `spec`, or a document that is not a regular file. |
 | `retire-unmatched` | `1` | `specify` | A `retire` claim matches no standing requirement, or names a decision the current design does not hold. |
-| `spec-mismatch` | `1` | All verbs reading the target | Grammar 10 documents at the target's commit read as no one revision: tampered JSON, or hand-merged conflict state. |
 | `repository-required` | `1` | `specify`, `build`, `show` | `[target] repository = "."` is set, but the project directory is not a Git repository. |
 | `base-not-sealed` | `1` | `specify`, `build` | `specify` or `build` found a project checkout (`repository = "."`) with no commit, which Emery never starts; or `build` found uncommitted changes outside `.emery/`. |
-| `verify-failed` | `1` | `build` | The candidate copy lacks the exact staged pair or a file one of its records binds by digest, verification changed a tracked file, or the repair's verdict, like the first, has failed, skipped or missing checks. The message names the document, path or checks at issue, the candidate and its repository (and, after a repair, the candidate it repaired), and any copy left for inspection. |
+| `verify-failed` | `1` | `build` | The candidate copy lacks the exact staged documents, verification changed a tracked file, or the repair's verdict, like the first, has failed, skipped or missing checks. The message names the document, path or checks at issue, the candidate and its repository (and, after a repair, the candidate it repaired), and any copy left for inspection. |
 | `secret-detected` | `1` | `build`, `roadmap` | Secret gate caught a credential filename or token pattern in what the build or the initialisation wrote, or in a document of the staged proposal; for `roadmap`, in `--feedback`, before any model turn or write, or in an issue's title or body, before it is sent. A staged document is checked before any adapter loads, and the message then says the proposal `as staged carries a credential`; only a new `specify` clears it. Nothing is committed. |
 | `spec-rewritten` | `1` | `build` | What the build or the initialisation wrote touches root-level `spec/`. |
 | `spec-not-generated` | `2` | `show` | The target's repository is absent or has no commit, as before `emery specify` first runs for a new target. The message names a proposal staged for it. |
@@ -163,8 +160,8 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | `branch` | `string` | Always | The target's result branch, `emery/<target>`. |
 | `base` | `string` | Always | The commit the proposal was drafted over: for a new target, the first commit this or an earlier run gave its repository. |
 | `result` | `string` | Optional | Where the result branch stood. Omitted before the branch exists. |
-| `proposal` | `string` | Optional | The staged proposal's ID: a SHA-256 over the target, the base commit, and both documents. Omitted when the sources change nothing and nothing is staged. |
-| `changes` | `{ operation, id }[]` | Always | Each record the proposal adds, changes, or retires against the base, compared by ID: `operation` is `add`, `change`, or `retire`, and `id` is `REQ-NNN` or `ADR-NNN`. Requirements come first, then decisions, each in ID order. Empty when nothing is staged. |
+| `proposal` | `string` | Optional | The staged proposal's ID: a SHA-256 over the target, the base commit, and the three documents. Omitted when the sources change nothing and nothing is staged. |
+| `changes` | `{ operation, id }[]` | Always | Each record the proposal adds, changes, or retires against the base, compared by ID: `operation` is `add`, `change`, or `retire`, and `id` is `REQ-NNN`, `ADR-NNN` or `CON-NNN`. Requirements come first, then decisions, then contracts, each in ID order. Empty when nothing is staged. |
 | `repositories` | `object[]` | Optional | Remote Git sources read (`{ source, repository, revision, commit }`). Omitted when empty. |
 
 ---
@@ -219,11 +216,11 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | `outcome` | `string` | Always | `published` or `already-published`. A rerun returns just this discriminator, `proposal`, `target`, `repository`, `branch`, `base` and `result`. |
 | `result` | `string` | Always | Where the local result branch stands after the run. |
 | `changes` | `{ operation, id }[]` | Published | Each record the proposal adds, changes, or retires, as `emery specify` reported it. |
-| `keep` | `string[]` | Optional | On a target's first build over an existing pair, the records the proposal leaves as they were, kept standing; each kept requirement is among what the checks judged. |
+| `keep` | `string[]` | Optional | On a target's first build over an existing specification, the records the proposal leaves as they were, kept standing; each kept requirement is among what the checks judged. |
 | `initialised` | `string[]` | Optional | For a new target, the paths the initialisation scaffolded, sorted. |
 | `covered` | `string[]` | Published | The record IDs the build reported satisfied. A report is never a verdict. |
 | `uncovered` | `string[]` | Optional | The assignment's record IDs the build did not report satisfied. |
-| `written` | `string[]` | Published | The paths the build changed, read from the tree rather than the report, sorted. The proposed pair is not among them. |
+| `written` | `string[]` | Published | The paths the build changed, read from the tree rather than the report, sorted. The proposed documents are not among them. |
 | `candidate` | `string` | Published | The commit verification judged; the same commit as `result`. |
 | `checks` | `Check[]` | Published | Every check the verification reported, each passed: `{ name, obligation, scenario, command, status, output }`, `scenario` (1-based) omitted for a check of a record as a whole. |
 
@@ -231,12 +228,12 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 
 ### `emery show <spec|design|amendment>`
 
-`show amendment` reads the proposal staged for the selected target, or fails with `nothing-staged`, and compares it with the pair at the commit it was drafted over:
+`show amendment` reads the proposal staged for the selected target, or fails with `nothing-staged`, and compares it with the specification at the commit it was drafted over:
 
 ```json
 {
   "revision": "2c9f41d0…",
-  "body": "---\nemery: 11\nproposal: 2c9f41d0…\ntarget: shop\nbase: 9f8e7d6c…\n---\n\n# Changes\n\n3 changes: retire REQ-001, change REQ-002, change ADR-001\n…",
+  "body": "---\nproposal: 2c9f41d0…\ntarget: shop\nbase: 9f8e7d6c…\n---\n\n# Changes\n\n3 changes: retire REQ-001, change REQ-002, change ADR-001\n…",
   "document": {
     "target": "shop",
     "base": { "commit": "9f8e7d6c…", "result": null },
@@ -245,8 +242,9 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
       { "operation": "change", "id": "REQ-002", "old": { "…": "…" }, "new": { "…": "…" } },
       { "operation": "change", "id": "ADR-001", "old": { "…": "…" }, "new": { "…": "…" } }
     ],
-    "spec": { "emery": 11, "requirements": ["…"] },
-    "design": { "emery": 11, "decisions": ["…"] },
+    "spec": { "requirements": ["…"] },
+    "design": { "decisions": ["…"] },
+    "contracts": { "contracts": ["…"] },
     "citations": { "REQ-001": [{ "source": "intent", "claim": "orders.export-csv", "path": null }] }
   }
 }
@@ -256,8 +254,8 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | --- | --- | --- |
 | `target` | `string` | The target the proposal is for. |
 | `base` | `{ commit, result }` | The commit the proposal was drafted over and where the result branch stood (`null` before it existed). |
-| `changes` | `object[]` | One entry per record added, changed, or retired: `operation` (`add`, `change`, `retire`), `id`, `old` (the grammar 11 record at the base commit; absent for `add`), and `new` (the proposed record; absent for `retire`). Requirements come first, then decisions, each in ID order. |
-| `spec`, `design` | `object` | The complete proposed documents, as staged. |
+| `changes` | `object[]` | One entry per record added, changed, or retired: `operation` (`add`, `change`, `retire`), `id`, `old` (the record at the base commit; absent for `add`), and `new` (the proposed record; absent for `retire`). Requirements come first, then decisions, then contracts, each in ID order. |
+| `spec`, `design`, `contracts` | `object` | The complete proposed documents, as staged. |
 | `citations` | `object` | The source claims that explain each record in `changes`, by record ID, and no other record. They explain; they bind nothing. |
 
 The following schemas describe **current** documents, not the proposal review.
@@ -265,28 +263,21 @@ The following schemas describe **current** documents, not the proposal review.
 ```json
 {
   "revision": "9f8e7d6c…",
-  "body": "---\nemery: 10\nrevision: 9f8e7d6c…\n---\n\n# Specification\n…",
+  "body": "---\ncommit: 9f8e7d6c…\n---\n\n# Specification\n…",
   "document": {
-    "emery": 10,
-    "parent": null,
-    "preamble": ["…"],
     "requirements": [
       {
         "id": "REQ-001",
         "subject": "session.timeout",
-        "status": "divergence",
-        "covered": true,
-        "trigger": { "http": { "method": "POST", "path": "/sessions/{id}/refresh" } },
-        "sources": [
-          { "source": "intent", "claim": "session.timeout", "path": null },
-          { "source": "code", "claim": "session-expiry", "path": "src/session.ts#L12-L30" }
-        ],
-        "body": ["Sessions must expire after 30 minutes of inactivity."],
-        "losers": [
-          { "sources": ["code"], "kind": "behaviour", "rank": 3, "claim": "session-expiry", "statement": "…" }
-        ],
+        "statement": "Sessions expire after 30 minutes of inactivity.",
         "scenarios": [
-          { "name": "Session expires", "given": [], "when": "…", "then": "…", "and": [] }
+          {
+            "id": "SCN-001",
+            "name": "Expire an idle session",
+            "given": ["a session idle for 30 minutes"],
+            "when": "the session is used",
+            "then": ["the session is refused as expired"]
+          }
         ]
       }
     ]
@@ -298,25 +289,18 @@ The following schemas describe **current** documents, not the proposal review.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `revision` | `string` | The Git commit read for grammar 11 or 12, or the SHA-256 ID of a grammar 10 revision. |
+| `revision` | `string` | The Git commit read. |
 | `body` | `string` | Rendered Markdown projection (identical to `text` mode output). |
-| `document` | `object` | For grammar 11 or 12, the typed `spec.json` or `design.json`. For grammar 10, see below. |
+| `document` | `object` | The typed `spec.json` or `design.json`. |
 
-#### Grammar 12 `document` schema by artifact
+#### `document` schema by artifact
 
 Both views require a complete [system specification](../glossary.md#system-specification). The contracts document is validated but not included in either view. See [shared specification records](adapters.md#shared-specification-records-emeryspec) for the record fields.
 
 | Artifact | Top-level `document` fields |
 | --- | --- |
-| `spec` | `emery: 12`, `requirements` (ordered requirements with named scenarios) |
-| `design` | `emery: 12`, `decisions` (ordered architectural decisions) |
-
-#### Grammar 10 `document` schema by artifact
-
-| Artifact | Top-level `document` fields | Element structure |
-| --- | --- | --- |
-| `spec` | `emery` (`u32`), `parent` (`string \| null`), `preamble` (`string[]`), `requirements` (`Requirement[]`) | Each `Requirement` has `id` (`REQ-NNN`), `subject`, `status` (`"agreed"` \| `"divergence"` \| `"conflict"`), `covered` (`bool`), `trigger` (`{ "http": { "method", "path" } }` \| `{ "message": "<name>" }` \| `null`), `sources` (`{ source, claim, path }[]`), `body` (`string[]`), `losers` (`{ sources, kind, rank, claim, statement }[]`), and `scenarios` (`{ name, given, when, then, and }[]`). |
-| `design` | `emery` (`u32`), `parent` (`string \| null`), `preamble` (`string[]`), `sections` (`Section[]`) | Each `Section` has `kind` (`"overview"` \| `"domain-model"` \| `"apis"` \| `"technical-logic"` \| `"ui-layout"` \| `"observability"`) and `blocks` (`{ "text": "<paragraph>" }` or `{ "type": { "key", "signature", "role": "data" \| "mechanism" } }`). |
+| `spec` | `requirements` (ordered requirements with named scenarios) |
+| `design` | `decisions` (ordered architectural decisions) |
 
 ---
 

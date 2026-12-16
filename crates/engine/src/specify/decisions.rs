@@ -1,29 +1,29 @@
 //! Matches decision evidence to records, then resolves the choices for each record by rank.
+//!
+//! A decision stands alone: it names no requirement, so retiring a
+//! requirement retires no decision. A revised decision keeps the
+//! consequences it stands with; a new one states none, since no source
+//! names them yet.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
 
-use emery_adapter::bound::{FILE, INLINE};
 use emery_adapter::source::{Claim, ClaimKind};
+use emery_adapter::spec::Decision;
 use omnia_sdk::{Error, server_error};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::brief::{Brief, Review};
-use crate::id::{AdrId, ReqId};
-use crate::pair::{Decision, Design};
-use crate::revision::Cited;
+use crate::id::{self, AdrId};
 use crate::specify::Extract;
-use crate::specify::facts::Fact;
-use crate::store::Citations;
+use crate::store::{Citations, Cited};
 
 #[derive(Clone, Copy)]
 struct Support<'a> {
     extract: &'a Extract,
     claim: &'a Claim,
-    // What the decision holds of the data the claim binds, when it binds any.
-    fact: Option<&'a Fact>,
 }
 
 impl Support<'_> {
@@ -56,7 +56,7 @@ pub struct Intents<'a> {
 }
 
 impl<'a> Intents<'a> {
-    pub fn of(extracts: &'a [Extract], design: &Design) -> Result<Self, Error> {
+    pub fn of(extracts: &'a [Extract], design: &[Decision]) -> Result<Self, Error> {
         let mut intents = Self {
             claims: Vec::new(),
             withdrawals: BTreeMap::new(),
@@ -64,12 +64,8 @@ impl<'a> Intents<'a> {
         };
         let mut unmatched = Vec::new();
         for extract in extracts {
-            for (position, claim) in extract.evidence.claims.iter().enumerate() {
-                let support = Support {
-                    extract,
-                    claim,
-                    fact: extract.facts.get(&position),
-                };
+            for claim in &extract.evidence.claims {
+                let support = Support { extract, claim };
                 if claim.kind == ClaimKind::Decision {
                     intents.claims.push(support);
                     continue;
@@ -81,7 +77,7 @@ impl<'a> Intents<'a> {
                 let cited = support.cited();
                 match named.as_slice() {
                     [name] => match name.parse::<AdrId>() {
-                        Ok(id) if design.decisions.iter().any(|d| d.id == id) => {
+                        Ok(id) if design.iter().any(|d| d.id == *name) => {
                             intents.withdrawals.entry(id).or_default().push(support);
                         }
                         _ => unmatched
@@ -107,24 +103,19 @@ impl<'a> Intents<'a> {
         Ok(intents)
     }
 
-    pub fn brief<'b>(
-        &'b self, design: &'b Design, requirements: &'b [Listed],
-    ) -> Option<DecisionBrief<'b>> {
+    pub fn brief<'b>(&'b self, design: &'b [Decision]) -> Option<DecisionBrief<'b>> {
         (!self.claims.is_empty()).then_some(DecisionBrief {
             claims: &self.claims,
-            standing: &design.decisions,
-            requirements,
+            standing: design,
         })
     }
 
-    // A reference a winning claim binds must find its file in the target
-    // base `target`.
-    #[expect(clippy::too_many_arguments, reason = "the one call drafts the design whole")]
+    // New decisions take ids above every id `base` and the target's history
+    // (`used`) hold.
     pub fn assemble(
-        self, base: &Design, edits: Vec<DecisionDraft>, retired: &BTreeMap<ReqId, Vec<Cited>>,
-        used: Option<AdrId>, target: Option<&str>, citations: &mut Citations,
-        unresolved: &mut Vec<String>,
-    ) -> Result<Design, Error> {
+        self, base: &[Decision], edits: Vec<DecisionDraft>, used: Option<AdrId>,
+        citations: &mut Citations, unresolved: &mut Vec<String>,
+    ) -> Result<Vec<Decision>, Error> {
         let mut choices: BTreeMap<AdrId, Vec<Choice<'_>>> = self
             .withdrawals
             .into_iter()
@@ -138,7 +129,11 @@ impl<'a> Intents<'a> {
                 )
             })
             .collect();
-        let mut free = AdrId::free_after(base.decisions.iter().map(|d| d.id).chain(used));
+        let held: Vec<(AdrId, &Decision)> = base
+            .iter()
+            .map(|decision| Ok((id::held(&decision.id)?, decision)))
+            .collect::<Result<_, Error>>()?;
+        let mut free = AdrId::free_after(held.iter().map(|(id, _)| *id).chain(used));
         for edit in edits {
             let support =
                 edit.indices(self.claims.len())
@@ -149,17 +144,15 @@ impl<'a> Intents<'a> {
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-            let standing = edit
-                .id
-                .as_ref()
-                .and_then(|id| base.decisions.iter().find(|d| d.id.to_string() == *id));
+            let standing =
+                edit.id.as_ref().and_then(|id| held.iter().find(|(_, d)| d.id == *id)).copied();
             let id = match standing {
-                Some(d) => d.id,
+                Some((id, _)) => id,
                 None => {
                     free.next().ok_or_else(|| server_error!("the decision ids are exhausted"))?
                 }
             };
-            let record = Some(edit.apply(id, standing)?);
+            let record = Some(edit.apply(id, standing.map(|(_, d)| d)));
             let candidates = choices.entry(id).or_default();
             if let Some(agree) = candidates.iter_mut().find(|c| c.record == record) {
                 agree.support.extend(support);
@@ -169,18 +162,14 @@ impl<'a> Intents<'a> {
         }
 
         let mut decisions = Vec::new();
-        let existing: BTreeSet<_> = base.decisions.iter().map(|d| d.id).collect();
+        let existing: BTreeSet<AdrId> = held.iter().map(|(id, _)| *id).collect();
         let added: Vec<_> = choices.keys().copied().filter(|id| !existing.contains(id)).collect();
-        for (id, standing) in base
-            .decisions
-            .iter()
-            .map(|d| (d.id, Some(d)))
-            .chain(added.into_iter().map(|id| (id, None)))
-        {
-            let (mut record, mut sources) = match choices.remove(&id) {
+        let standing = held.iter().map(|&(id, decision)| (id, Some(decision)));
+        for (id, standing) in standing.chain(added.into_iter().map(|id| (id, None))) {
+            let (record, sources) = match choices.remove(&id) {
                 None => (standing.cloned(), Vec::new()),
                 Some(candidates) => {
-                    let Some(winner) = Choice::resolve(id, candidates, target, unresolved) else {
+                    let Some(winner) = Choice::resolve(id, candidates, unresolved) else {
                         continue;
                     };
                     let changed = winner.record.as_ref() != standing;
@@ -194,32 +183,12 @@ impl<'a> Intents<'a> {
                     )
                 }
             };
-            if let Some(decision) = &mut record {
-                let had_links = !decision.requirements.is_empty();
-                decision.requirements.retain(|id| !retired.contains_key(id));
-                for reason in standing
-                    .into_iter()
-                    .flat_map(|d| &d.requirements)
-                    .filter_map(|id| retired.get(id))
-                    .flatten()
-                {
-                    if !sources.contains(reason) {
-                        sources.push(reason.clone());
-                    }
-                }
-                if had_links && decision.requirements.is_empty() {
-                    record = None;
-                }
-            }
             decisions.extend(record);
             if !sources.is_empty() {
                 citations.insert(id.to_string(), sources);
             }
         }
-        Ok(Design {
-            emery: base.emery,
-            decisions,
-        })
+        Ok(decisions)
     }
 }
 
@@ -230,13 +199,11 @@ struct Choice<'a> {
 }
 
 impl Choice<'_> {
-    fn resolve(
-        id: AdrId, choices: Vec<Self>, target: Option<&str>, unresolved: &mut Vec<String>,
-    ) -> Option<Self> {
+    fn resolve(id: AdrId, choices: Vec<Self>, unresolved: &mut Vec<String>) -> Option<Self> {
         let top = choices.iter().flat_map(|c| &c.support).map(|s| s.extract.rank).min()?;
         let mut winners =
             choices.into_iter().filter(|c| c.support.iter().any(|s| s.extract.rank == top));
-        let mut first = winners.next()?;
+        let first = winners.next()?;
         if let Some(other) = winners.next() {
             let reasons: Vec<_> = [first, other]
                 .into_iter()
@@ -252,37 +219,13 @@ impl Choice<'_> {
             return None;
         }
 
-        // a winner binding data no record can hold leaves the decision unresolved
-        let winning = first
-            .support
-            .iter()
-            .filter(|s| s.extract.rank == top)
-            .filter_map(|s| Some((s.extract.source.as_str(), s.fact?)));
-        if let Some(record) = &mut first.record {
-            match Fact::resolve(winning, target) {
-                Ok(Some(data)) => data.append_to(&mut record.decision),
-                Ok(None) => {}
-                Err(reason) => {
-                    unresolved
-                        .push(format!("{id} binds data its readers cannot be given: {reason}"));
-                    return None;
-                }
-            }
-        }
         Some(first)
     }
-}
-
-pub struct Listed {
-    pub id: ReqId,
-    pub subject: String,
-    pub statement: String,
 }
 
 pub struct DecisionBrief<'a> {
     claims: &'a [Support<'a>],
     standing: &'a [Decision],
-    requirements: &'a [Listed],
 }
 
 impl Brief for DecisionBrief<'_> {
@@ -297,13 +240,6 @@ impl Brief for DecisionBrief<'_> {
             self.standing.iter().map(|decision| json!(decision.id)).chain([Value::Null]).collect();
         Self::at(schema, "/$defs/DecisionDraft/properties/id")?
             .insert("enum".to_owned(), Value::Array(ids));
-        let requirements: Vec<_> = self.requirements.iter().map(|r| r.id).collect();
-        let links = Self::at(schema, "/$defs/DecisionDraft/properties/requirements")?;
-        if requirements.is_empty() {
-            links.insert("maxItems".to_owned(), json!(0));
-        } else {
-            links.insert("items".to_owned(), json!({"enum": requirements}));
-        }
         Ok(())
     }
 
@@ -315,15 +251,12 @@ impl Brief for DecisionBrief<'_> {
                 .as_deref()
                 .map_or_else(|| format!("new decision {position}"), |id| format!("`{id}`"));
             match &draft.id {
-                Some(id) if !self.standing.iter().any(|d| d.id.to_string() == *id) => review.note(
+                Some(id) if !self.standing.iter().any(|d| d.id == *id) => review.note(
                     format_args!("{label} is not a standing decision; omit `id` for a new one"),
                 ),
                 None => {
                     if draft.title.is_none() || draft.context.is_none() {
                         review.note(format_args!("{label} needs a `title` and a `context`"));
-                    }
-                    if draft.requirements.is_none() {
-                        review.note(format_args!("{label} needs `requirements`"));
                     }
                 }
                 Some(_) => {}
@@ -346,22 +279,6 @@ impl Brief for DecisionBrief<'_> {
                 review.paragraph(context, format_args!("{label} `context`"));
             }
             review.paragraph(&draft.decision, format_args!("{label} `decision`"));
-            if draft.decision.contains(INLINE) || draft.decision.contains(FILE) {
-                review.note(format_args!(
-                    "{label} `decision` carries a bound-data block; leave bound data out, since \
-                     the engine appends it"
-                ));
-            }
-            let mut linked = BTreeSet::new();
-            for req in draft.requirements.iter().flatten() {
-                if !self.requirements.iter().any(|r| r.id.to_string() == *req) {
-                    review.note(format_args!(
-                        "{label} governs `{req}`, which the proposed specification does not state"
-                    ));
-                } else if !linked.insert(req) {
-                    review.note(format_args!("{label} names `{req}` twice"));
-                }
-            }
         }
         for (i, support) in self.claims.iter().enumerate().filter(|(i, _)| !attributed.contains(i))
         {
@@ -377,15 +294,10 @@ impl Brief for DecisionBrief<'_> {
 impl Display for DecisionBrief<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str("## Decision claims\n\n")?;
-        for (i, Support { extract, claim, fact }) in self.claims.iter().enumerate() {
-            let bound = if fact.is_some() {
-                " — binds data, which the engine appends after the decision"
-            } else {
-                ""
-            };
+        for (i, Support { extract, claim }) in self.claims.iter().enumerate() {
             writeln!(
                 f,
-                "- {i}: `{}` {} — {}{bound}",
+                "- {i}: `{}` {} — {}",
                 extract.source,
                 claim.path.as_deref().unwrap_or("-"),
                 claim.decision().unwrap_or_default()
@@ -393,11 +305,11 @@ impl Display for DecisionBrief<'_> {
         }
         f.write_str("\n## Standing decisions\n\n")?;
         for decision in self.standing {
-            writeln!(f, "{decision}")?;
-        }
-        f.write_str("\n## Requirements of the proposed specification\n\n")?;
-        for listed in self.requirements {
-            writeln!(f, "- {} `{}` — {}", listed.id, listed.subject, listed.statement)?;
+            writeln!(
+                f,
+                "## {}: {}\n\n### Context\n\n{}\n\n### Decision\n\n{}\n",
+                decision.id, decision.title, decision.context, decision.decision
+            )?;
         }
         Ok(())
     }
@@ -422,7 +334,6 @@ pub struct DecisionDraft {
     title: Option<String>,
     context: Option<String>,
     decision: String,
-    requirements: Option<Vec<String>>,
 }
 
 impl DecisionDraft {
@@ -430,24 +341,18 @@ impl DecisionDraft {
         if self.claims.is_empty() && count == 1 { vec![0] } else { self.claims.clone() }
     }
 
-    fn apply(self, id: AdrId, standing: Option<&Decision>) -> Result<Decision, Error> {
+    // The standing decision's consequences stand with it; a new one states
+    // none.
+    fn apply(self, id: AdrId, standing: Option<&Decision>) -> Decision {
         let text = |value: Option<String>, base: Option<&str>| {
             value.map_or_else(|| base.unwrap_or_default().to_owned(), |s| s.trim().to_owned())
         };
-        let requirements = match self.requirements {
-            None => standing.map_or_else(Vec::new, |d| d.requirements.clone()),
-            Some(ids) => {
-                ids.iter().map(|r| r.parse::<ReqId>()).collect::<Result<_, _>>().map_err(|e| {
-                    server_error!("accepted decision {id} links an invalid requirement: {e}")
-                })?
-            }
-        };
-        Ok(Decision {
-            id,
+        Decision {
+            id: id.to_string(),
             title: text(self.title, standing.map(|d| d.title.as_str())),
             context: text(self.context, standing.map(|d| d.context.as_str())),
             decision: self.decision.trim().to_owned(),
-            requirements,
-        })
+            consequences: standing.map_or_else(Vec::new, |d| d.consequences.clone()),
+        }
     }
 }

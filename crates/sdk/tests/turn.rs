@@ -4,7 +4,7 @@
 
 mod support;
 
-use emery_sdk::{Backing, Claim, Evidence, Lexicon, words};
+use emery_sdk::{Claim, Evidence, Lexicon, words};
 use omnia_sdk::ErrorKind;
 use omnia_test::SeenFormat;
 use omnia_test::host::{Lent, ScriptedModel, scratch};
@@ -134,7 +134,7 @@ async fn request_shape() {
         claim.pointer("/properties/id/pattern").and_then(serde_json::Value::as_str),
         Some("^[a-z0-9]+(-[a-z0-9]+)*(\\.[a-z0-9]+(-[a-z0-9]+)*)*$")
     );
-    assert!(claim.pointer("/properties/backing").is_some(), "schema tracks the DTO");
+    assert!(claim.pointer("/properties/synopsis").is_some(), "schema tracks the DTO");
     assert_ne!(
         claim.get("additionalProperties"),
         Some(&serde_json::Value::Bool(false)),
@@ -912,17 +912,15 @@ async fn doc_refs() {
 async fn gate_findings() {
     let open: Evidence = serde_json::from_str(
         r#"{"claims":[
-            {"kind":"section","synopsis":{"headline":"structured"},"backing":"bare string"},
-            {"kind":"decision","synopsis":"kept","backing":{"payload":"ADR-7"}}
+            {"kind":"section","synopsis":{"headline":"structured"}},
+            {"kind":"decision","synopsis":"kept"}
         ]}"#,
     )
     .expect("evidence parses");
     let odd = &open.claims[0];
     assert!(odd.synopsis.is_none(), "non-string synopsis is dropped");
-    assert!(odd.backing.is_none(), "non-variant backing is dropped");
     let clean = &open.claims[1];
     assert_eq!(clean.synopsis.as_deref(), Some("kept"), "modeled shapes still parse");
-    assert_eq!(clean.backing, Some(Backing::Payload("ADR-7".to_owned())));
 
     let model = ScriptedModel::answering([r#"{"claims":[{"kind":"requirement"}]}"#, VALID]);
 

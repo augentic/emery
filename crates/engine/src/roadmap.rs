@@ -63,9 +63,9 @@ pub use self::saved::{CONTAINER, HEAD_KEY};
 use self::saved::{Head, Stored};
 use self::trace::Tracer;
 pub use self::trace::{Action, Finding, Holder, Trace, Traced};
+use crate::blueprint::{Blueprint, Changes, Contracts, Design, Requirements, Summary};
 use crate::brief::Brief as _;
 pub use crate::github::{Issue, NO_CREDENTIAL};
-use crate::pair::{Changes, Design, Pair, Spec, Summary};
 use crate::store::{Binding, Eligible};
 use crate::vcs::TargetRef;
 
@@ -74,7 +74,7 @@ use crate::vcs::TargetRef;
 /// Selects `target` the same way [`specify`](crate::specify::specify) does.
 /// The proposal must be staged for `target` and drafted over the current
 /// commit and result-branch standing. A new target's proposal is compared
-/// with the empty pair its first commit holds.
+/// with the empty specification its first commit holds.
 ///
 /// # Errors
 ///
@@ -85,7 +85,7 @@ use crate::vcs::TargetRef;
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`]:
 ///   - with code `proposal-stale`, when the proposal was drafted over another
 ///     commit or result-branch standing than what is current;
-///   - with `checkout-ahead`, `target-unmanaged`, `spec-legacy`, and the other
+///   - with `checkout-ahead`, `target-unmanaged`, `spec-malformed`, and the other
 ///     target refusals that [`build`](crate::build::build) raises;
 ///   - when the target's name is not kebab-case.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when storage or version
@@ -95,7 +95,7 @@ use crate::vcs::TargetRef;
 pub async fn pin(target: TargetRef) -> Result<Pinned, Error> {
     let repo = target.repo()?;
     let (_, base, proposal) = Eligible::resolve(&repo, &target.name).await?.pending()?;
-    let changes = Changes::between(&base, &proposal.pair);
+    let changes = Changes::between(&base, &proposal.blueprint);
     tracing::info!(target = %target.name, proposal = %proposal.id, "pinned");
     Ok(Pinned {
         pin: Pin {
@@ -104,7 +104,7 @@ pub async fn pin(target: TargetRef) -> Result<Pinned, Error> {
             binding: proposal.binding,
         },
         base,
-        proposed: proposal.pair,
+        proposed: proposal.blueprint,
         changes,
     })
 }
@@ -180,19 +180,19 @@ impl Pin {
     }
 }
 
-/// The proposal a review pinned, with its baseline pair and derived record changes.
+/// The proposal a review pinned, with its baseline specification and derived record changes.
 ///
-/// Serialises as `pin`, the `base` and `proposed` pairs (each as `spec` and
-/// `design`), and `changes`: each record added, changed, or retired, by id,
+/// Serialises as `pin`, the `base` and `proposed` specifications (each as
+/// `spec`, `design` and `contracts`), and `changes`: each record added, changed, or retired, by id,
 /// with the record as each side holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Pinned {
     pin: Pin,
-    #[serde(serialize_with = "serialize_pair")]
-    base: Pair,
-    #[serde(serialize_with = "serialize_pair")]
-    proposed: Pair,
+    #[serde(serialize_with = "serialize_blueprint")]
+    base: Blueprint,
+    #[serde(serialize_with = "serialize_blueprint")]
+    proposed: Blueprint,
     changes: Changes,
 }
 
@@ -274,7 +274,7 @@ impl From<Pinned> for Pin {
 /// The proposal is pinned as [`pin`] pins it. The model groups its change
 /// list into items, each naming the records it delivers and the unchanged
 /// records it must preserve. The engine checks every name against the
-/// proposed pair and the records the proposal retires, and numbers each
+/// proposed specification and the records the proposal retires, and numbers each
 /// item above every item the roadmap held before. A change no item names
 /// is reported in [`Saved`] as uncovered, never invented or dropped.
 /// Items are numbered above every item the roadmap's issues were published
@@ -286,7 +286,7 @@ impl From<Pinned> for Pin {
 ///
 /// The pin is rechecked after the model answers. Only then is the
 /// revision saved and the roadmap's head moved to it, conditionally on the
-/// head the draft read. The staged proposal, the pair, and every branch
+/// head the draft read. The staged proposal, the specification, and every branch
 /// are left as they were.
 ///
 /// # Errors
@@ -337,7 +337,7 @@ pub async fn draft(target: TargetRef, feedback: Option<&Feedback>) -> Result<Dra
 /// what the model kept under it is saved as new work, so the issue is left
 /// as it is and the work gets an issue of its own.
 ///
-/// The staged proposal, the pair, and every branch are left as they were.
+/// The staged proposal, the specification, and every branch are left as they were.
 ///
 /// # Errors
 ///
@@ -410,7 +410,7 @@ pub async fn refine(
 /// and `revision` must still be the roadmap's head; before each write, the
 /// destination is rechecked and the outgoing text screened for credentials.
 /// A stop names, in its message, how far each item got; nothing is rolled
-/// back. The staged proposal, the pair, and every branch are left as they
+/// back. The staged proposal, the specification, and every branch are left as they
 /// were.
 ///
 /// # Errors
@@ -765,15 +765,19 @@ impl From<Stored> for Saved {
     }
 }
 
-fn serialize_pair<S: Serializer>(pair: &Pair, serializer: S) -> Result<S::Ok, S::Error> {
+fn serialize_blueprint<S: Serializer>(
+    blueprint: &Blueprint, serializer: S,
+) -> Result<S::Ok, S::Error> {
     #[derive(Serialize)]
     struct Documents<'a> {
-        spec: &'a Spec,
+        spec: &'a Requirements,
         design: &'a Design,
+        contracts: &'a Contracts,
     }
     Documents {
-        spec: &pair.spec,
-        design: &pair.design,
+        spec: blueprint.spec(),
+        design: blueprint.design(),
+        contracts: blueprint.contract_document(),
     }
     .serialize(serializer)
 }

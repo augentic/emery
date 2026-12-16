@@ -15,9 +15,9 @@ use omnia_sdk::{Error, ErrorKind, bad_gateway, bad_request, server_error};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use crate::blueprint::Blueprint;
 use crate::files;
 use crate::id::{AdrId, ReqId};
-use crate::pair::Pair;
 
 /// The directory beneath the project root that holds every clone and working copy.
 pub const ROOT: &str = ".emery/vcs";
@@ -76,9 +76,9 @@ pub struct Used {
 }
 
 impl Used {
-    // Folds the ids the documents at `at` hold: either document of
-    // either grammar, read leniently, since history is not held to today's
-    // rules and an id is all this reads.
+    // Folds the ids the documents at `at` hold, read leniently: history is
+    // not held to the rules a current specification keeps, and an id is all
+    // this reads.
     fn read(&mut self, at: &str, commit: &str) -> Result<(), Error> {
         for (name, records) in [("spec.json", "requirements"), ("design.json", "decisions")] {
             let Some(bytes) = files::read_optional(at, &format!("{SPECIFICATION}/{name}"))? else {
@@ -492,7 +492,7 @@ impl BuildRepo {
         Ok(head.to_owned())
     }
 
-    /// Starts the repository the engine keeps with a first commit holding an empty pair, and answers that commit.
+    /// Starts the repository the engine keeps with a first commit holding an empty specification, and answers that commit.
     ///
     /// A repository a run created and left without a commit is completed,
     /// and one that already has a commit is left as it stands. The other
@@ -504,8 +504,8 @@ impl BuildRepo {
     /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code `base-not-sealed` for
     ///   the project repository.
     /// - Returns [`omnia_sdk::ErrorKind::ServerError`] for a clone; when a document
-    ///   already stands there with other bytes than the empty pair's, or Git
-    ///   would commit anything but the two documents, or leaves one out,
+    ///   already stands there with other bytes than the empty specification's,
+    ///   or Git would commit anything but the three documents, or leaves one out,
     ///   naming the repository and each path, with nothing committed; when the first
     ///   commit holds nothing; or when the capability fails.
     pub async fn init(&self) -> Result<String, Error> {
@@ -518,15 +518,18 @@ impl BuildRepo {
             return Ok(first);
         }
 
-        // the empty pair, never over a document the operator left there,
-        // held to be all Git would commit, then the first commit; nothing
-        // pending is a commit another run made, or a pair Git leaves out whole
-        let documents = Pair::empty().documents()?;
+        // the empty specification, never over a document the operator left
+        // there, held to be all Git would commit, then the first commit;
+        // nothing pending is a commit another run made, or documents Git
+        // leaves out whole
+        let documents = Blueprint::empty().documents()?;
         let mut held = Vec::new();
-        for (companion, body) in &documents {
-            let path = format!("{SPECIFICATION}/{companion}");
+        for (name, body) in documents.named() {
+            let path = format!("{SPECIFICATION}/{name}");
             if files::read_optional(&at, &path)?.is_some_and(|bytes| bytes != body.as_bytes()) {
-                held.push(format!("- `{path}` holds other bytes than the empty pair: move it out"));
+                held.push(format!(
+                    "- `{path}` holds other bytes than the empty specification: move it out"
+                ));
             }
         }
         if !held.is_empty() {
@@ -537,8 +540,8 @@ impl BuildRepo {
             ));
         }
         let mut expected = BTreeSet::new();
-        for (companion, body) in documents {
-            let path = format!("{SPECIFICATION}/{companion}");
+        for (name, body) in documents.named() {
+            let path = format!("{SPECIFICATION}/{name}");
             files::write(&at, &path, body.as_bytes())?;
             expected.insert(path);
         }
@@ -553,7 +556,7 @@ impl BuildRepo {
         }
 
         // nothing was pending: a concurrent run made the commit, or Git
-        // left the pair out
+        // left the documents out
         head(&at).await?.ok_or_else(|| {
             server_error!(
                 "the first commit of the target repository `{at}` holds nothing: Git left \
@@ -858,7 +861,7 @@ impl WorkingCopy {
     }
 }
 
-// The refusal of a first commit that would not hold the empty pair alone:
+// The refusal of a first commit that would not hold the empty specification alone:
 // each document Git does not see as a change, and each other path it would
 // commit. Nothing was committed.
 fn first_commit_refusal(
@@ -869,11 +872,11 @@ fn first_commit_refusal(
         listed.push(format!("- `{path}` is left out: check the ignore rules that apply there"));
     }
     for path in pending.difference(expected) {
-        listed.push(format!("- `{path}` stands beside the pair: remove it"));
+        listed.push(format!("- `{path}` stands beside the specification: remove it"));
     }
     server_error!(
-        "the first commit of the target repository `{at}` would not hold the empty pair alone, \
-         so nothing was committed:\n{}",
+        "the first commit of the target repository `{at}` would not hold the empty \
+         specification alone, so nothing was committed:\n{}",
         listed.join("\n")
     )
 }

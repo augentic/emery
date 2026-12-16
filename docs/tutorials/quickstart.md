@@ -109,7 +109,7 @@ The project directory itself needs no Git repository.
 
 ## 3. Propose and review
 
-Run [`emery specify`](../reference/cli/specify.md) to extract claims from `docs/` and propose the target's `spec.json` and `design.json`:
+Run [`emery specify`](../reference/cli/specify.md) to extract claims from `docs/` and propose the target's system specification (`spec.json`, `design.json` and `contracts.json`):
 
 ```bash
 "$emery" -v specify
@@ -122,7 +122,7 @@ proposal <proposal-id> staged for target greeting
   ready to build with `emery build`; review it with `emery show amendment`
 ```
 
-The second line names the commit the proposal was drafted over. For a new target, `specify` creates the target's repository at `.emery/vcs/repos/greeting` and makes that first commit, holding a specification and design with no records, so `emery show spec` already reads an empty specification. The third line lists each requirement or decision the proposal adds, changes, or retires, and the last names the two commands that follow. A new target starts empty, so everything is an addition. The proposal itself is not committed: it sits in the local staging area (`.emery/storage/`), in the one slot the target `greeting` has. Use the review command printed by `specify`:
+The second line names the commit the proposal was drafted over. For a new target, `specify` creates the target's repository at `.emery/vcs/repos/greeting` and makes that first commit, holding the three documents with no records, so `emery show spec` already reads an empty specification. The third line lists each requirement or decision the proposal adds, changes, or retires, and the last names the two commands that follow. A new target starts empty, so everything is an addition. The proposal itself is not committed: it sits in the local staging area (`.emery/storage/`), in the one slot the target `greeting` has. Use the review command printed by `specify`:
 
 ```bash
 "$emery" show amendment
@@ -179,5 +179,5 @@ The current specification now includes the farewell. Your checkout did not move.
 
 ## What is next
 
-- Read [Revision lifecycle](../explanation/revision-lifecycle.md) to learn how `.emery/storage/` and the result branch interact.
+- Read [Specification lifecycle](../explanation/revision-lifecycle.md) to learn how `.emery/storage/` and the result branch interact.
 - Explore [Configure local, inline, and remote Git sources](../how-to/configure-sources.md) to connect real TypeScript, Python, or Markdown sources.

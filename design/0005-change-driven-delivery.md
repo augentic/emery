@@ -71,7 +71,7 @@ Running an export every day is a separate behaviour, not another outcome of down
 
 ## Change 142: retire CSV and count exported orders
 
-The [order-export fixtures](order-export/README.md) still use the older pair and put the [response shape in `ADR-001`](order-export/current/spec/design.json). For this example, assume the client has confirmed that shape as an inline contract, `CON-003`, applying to `REQ-002`. No architecture decision changes. The team can open and refine the change with two configured sources, `intent` and `design-note`:
+The [order-export fixtures](order-export/README.md) put the [response shape in `ADR-001`](order-export/current/spec/design.json). For this example, assume the client has confirmed that shape as an inline contract, `CON-003`, applying to `REQ-002`. No architecture decision changes. The team can open and refine the change with two configured sources, `intent` and `design-note`:
 
 ```sh
 emery change -d intent="Retire CSV export. Keep JSON export and its permission check."
@@ -113,7 +113,7 @@ On GitHub a small change fits in one issue. For a larger change, the parent desc
 
 ### Deriving the difference
 
-Emery matches records by ID within each kind, not by position. This is the comparison [the engine already makes between complete pairs](../crates/engine/src/pair/change.rs#L271-L296). Moving it to the two sets removes the need to store an operation per record or to pair up optional fields.
+Emery matches records by ID within each kind, not by position. This is the comparison [the engine already makes between complete specifications](../crates/engine/src/blueprint/change.rs#L86-L103). Moving it to the two sets removes the need to store an operation per record or to pair up optional fields.
 
 | `base` | `proposed` | Meaning |
 | --- | --- | --- |

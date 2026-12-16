@@ -4,7 +4,7 @@ You group the changes a staged proposal makes into work items an operator review
 
 ## Inputs
 
-1. **Changes** — every requirement (`REQ-NNN`) and decision (`ADR-NNN`) the proposal adds, changes, or retires, with the record as the base states it, as the proposal states it, or both. Each record is its JSON as the pair stores it. A change can lie in any field, such as a requirement's `trigger` or a decision's `context`; compare the two sides to find it.
+1. **Changes** — every requirement (`REQ-NNN`), decision (`ADR-NNN`), and contract (`CON-NNN`) the proposal adds, changes, or retires, with the record as the base states it, as the proposal states it, or both. Each record is its JSON as the specification stores it. A change can lie in any field, such as a scenario's `then` or a contract's `content`; compare the two sides to find it.
 2. **Unchanged records** — every requirement and decision the proposal keeps as the base states it.
 3. **Feedback**, when the operator gave it — how they want the work grouped or described, in their words, applied as the next part says.
 
@@ -17,7 +17,7 @@ Give one entry in `items` per outcome:
 - **`done_when`** — the conditions that show the item is done, one line each, drawn from the scenarios and decisions the item names.
 - **`records`** — the ids of the records the item answers to: each change it delivers, and each unchanged record its work must preserve.
 
-Group changes that one piece of work delivers together, such as a requirement and the decision that governs it. Keep apart changes a reviewer would accept or defer separately. Every item names at least one change.
+Group changes that one piece of work delivers together, such as a requirement and the decision its implementation respects. Keep apart changes a reviewer would accept or defer separately. Every item names at least one change.
 
 With **Feedback**, group and word the items as it asks, within the conventions below. Where it cannot be applied, give a question in place of any item, as the next part says.
 

@@ -93,7 +93,7 @@ Each `[[source]]` entry configures one input for [`emery specify`](cli/specify.m
 | `revision` | String | Conditional | — | Branch, tag, or commit SHA to check out when `repository` is set. Required when `repository` is set; forbidden otherwise. |
 | `digest` | String (`sha256:<64-hex>`) | No | — | Pins the adapter `.wasm` binary to an exact SHA-256 content hash. Verified by the host loader before execution. |
 | `rank` | Positive integer (`>= 1`) | No | Adapter kind default | Source authority rank (`1` is highest authority). Used to resolve disagreements between sources. |
-| `scope` | `"delta"` \| `"whole"` | No | `"delta"` | Read against an existing pair (ignored for a new target). When set to `"whole"` on a behaviour source, untouched existing requirements under stems covered by at least one `requirement` claim from this source are retired automatically. |
+| `scope` | `"delta"` \| `"whole"` | No | `"delta"` | Read against an existing specification (ignored for a new target). When set to `"whole"` on a behaviour source, untouched existing requirements under stems covered by at least one `requirement` claim from this source are retired automatically. |
 
 ### Source content modes
 
@@ -136,9 +136,9 @@ The single `[target]` table names the target [`emery specify`](cli/specify.md) p
 | --- | --- | --- |
 | `"."` | Project root directory | Reads what is current from the result branch `emery/<target>` in your project's own Git repository, or its head before the branch exists; a build cuts its working copy there. Requires `.` to be a Git repository. A project of code is no new target for `emery specify` (`target-unmanaged`). |
 | `"<url>"` | `.emery/vcs/repos/<name>` | Clones `<url>` on first use and fetches `origin/HEAD` on subsequent runs. A remote is named by host, never an IP address; a local repository lies beneath the project directory. The result branch `emery/<target>` is the clone's own. Never pushes, and never reads the origin's branch of that name. |
-| Omitted | `.emery/vcs/repos/<name>` | A local Git repository Emery keeps at `.emery/vcs/repos/<name>`. `emery specify` creates it when it is absent or has no commit, with a first commit holding an empty pair; while it has no result branch over that empty pair, the target is new. Your project directory does not need to be a Git repository. |
+| Omitted | `.emery/vcs/repos/<name>` | A local Git repository Emery keeps at `.emery/vcs/repos/<name>`. `emery specify` creates it when it is absent or has no commit, with a first commit holding an empty specification; while it has no result branch over that empty specification, the target is new. Your project directory does not need to be a Git repository. |
 
-See [Revision lifecycle](../explanation/revision-lifecycle.md#target-repository-modes) for details on how Emery manages target repositories.
+See [Specification lifecycle](../explanation/revision-lifecycle.md#target-repository-modes) for details on how Emery manages target repositories.
 
 ---
 
@@ -197,7 +197,7 @@ name = "docs"
 adapter = "emery:documentation@1.2.0"
 
 # 2. Extract behaviour from a local subdirectory.
-# Against an existing pair, scope = "whole" retires untouched requirements
+# Against an existing specification, scope = "whole" retires untouched requirements
 # under stems covered by at least one requirement claim from this source.
 [[source]]
 name = "api-surface"

@@ -4,7 +4,7 @@ use std::fmt::{self, Display, Formatter};
 
 use serde::{Deserialize, Serialize};
 
-use crate::Trigger;
+use crate::spec::{Contract, Decision, Requirement, Scenario, Specification};
 use crate::target::{Failure, Report, Verdict};
 
 /// What the engine asks a target adapter to do in the lent tree.
@@ -91,15 +91,15 @@ impl Display for Outcome {
     }
 }
 
-/// What a build and its verification are held to: one proposal's operations, the records to keep, and the proposed pair.
+/// What a build and its verification are held to: one proposal's operations, the records to keep, and the proposed specification.
 ///
 /// Each record crosses once. An [`Operation`] names a record by id and
 /// carries the record as the base holds it, where the base holds one; the
-/// record as the proposal holds it is in [`requirements`](Self::requirements)
-/// or [`decisions`](Self::decisions) under the same id. The proposed pair is
-/// reference, not a second assignment: the work is the operations, and the
-/// verification judges them and the requirements among the
-/// [`keep`](Self::keep) records ([`judged`](Self::judged)).
+/// record as the proposal holds it is in [`specification`](Self::specification)
+/// under the same id. The proposed specification is reference, not a second
+/// assignment: the work is the operations, and the verification judges them
+/// and the requirements among the [`keep`](Self::keep) records
+/// ([`judged`](Self::judged)).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Assignment {
@@ -111,17 +111,15 @@ pub struct Assignment {
     /// over it.
     pub base: String,
     /// What the proposal adds, changes, or retires: requirements, then
-    /// decisions, each in id order.
+    /// decisions, then contracts, each in id order.
     pub operations: Vec<Operation>,
     /// The ids of the proposed records no operation names that a target's
     /// first build keeps standing: every one on a first build over an
-    /// existing pair, none once a result exists. Each kept requirement is
-    /// judged too.
+    /// existing specification, none once a result exists. Each kept
+    /// requirement is judged too.
     pub keep: Vec<String>,
-    /// The proposed specification's requirements.
-    pub requirements: Vec<Requirement>,
-    /// The proposed design's decisions.
-    pub decisions: Vec<Decision>,
+    /// The proposed specification whole.
+    pub specification: Specification,
 }
 
 impl Assignment {
@@ -133,13 +131,19 @@ impl Assignment {
     /// Returns the proposed requirement `id` names, `None` where the proposal holds none.
     #[must_use]
     pub fn requirement(&self, id: &str) -> Option<&Requirement> {
-        self.requirements.iter().find(|requirement| requirement.id == id)
+        self.specification.requirements.iter().find(|requirement| requirement.id == id)
     }
 
     /// Returns the proposed decision `id` names, `None` where the proposal holds none.
     #[must_use]
     pub fn decision(&self, id: &str) -> Option<&Decision> {
-        self.decisions.iter().find(|decision| decision.id == id)
+        self.specification.decisions.iter().find(|decision| decision.id == id)
+    }
+
+    /// Returns the proposed contract `id` names, `None` where the proposal holds none.
+    #[must_use]
+    pub fn contract(&self, id: &str) -> Option<&Contract> {
+        self.specification.contracts.iter().find(|contract| contract.id == id)
     }
 
     /// Returns the operation naming `id`, `None` where the proposal leaves the record as it was.
@@ -167,7 +171,7 @@ impl Assignment {
     ///
     /// - each scenario of a requirement the proposal adds or changes;
     /// - each requirement it retires, as a whole;
-    /// - each decision it adds or changes;
+    /// - each decision and each contract it adds or changes;
     /// - each kept requirement.
     #[must_use]
     pub fn judged(&self) -> Vec<Judged<'_>> {
@@ -179,9 +183,7 @@ impl Assignment {
                 Operation::Retire {
                     old: Item::Requirement(_),
                 } => judged.push(whole(id)),
-                Operation::Retire {
-                    old: Item::Decision(_),
-                } => {}
+                Operation::Retire { .. } => {}
                 Operation::Add { .. } | Operation::Change { .. } => match self.requirement(id) {
                     Some(requirement) if !requirement.scenarios.is_empty() => {
                         let count = u32::try_from(requirement.scenarios.len()).unwrap_or(u32::MAX);
@@ -191,7 +193,9 @@ impl Assignment {
                         }));
                     }
                     Some(_) => judged.push(whole(id)),
-                    None if self.decision(id).is_some() => judged.push(whole(id)),
+                    None if self.decision(id).is_some() || self.contract(id).is_some() => {
+                        judged.push(whole(id));
+                    }
                     None => {}
                 },
             }
@@ -256,7 +260,7 @@ impl Display for Action {
 pub enum Operation {
     /// The proposal states a record its base lacks.
     Add {
-        /// The record's id, `REQ-NNN` or `ADR-NNN`.
+        /// The record's id, `REQ-NNN`, `ADR-NNN`, or `CON-NNN`.
         id: String,
     },
     /// The proposal states the record differently from its base.
@@ -272,7 +276,7 @@ pub enum Operation {
 }
 
 impl Operation {
-    /// Returns the id of the record the operation names, `REQ-NNN` or `ADR-NNN`.
+    /// Returns the id of the record the operation names, `REQ-NNN`, `ADR-NNN`, or `CON-NNN`.
     #[must_use]
     pub fn id(&self) -> &str {
         match self {
@@ -301,7 +305,7 @@ impl Operation {
     }
 }
 
-/// A requirement or a decision, as one side of a proposal holds it.
+/// A requirement, a decision, or a contract, as one side of a proposal holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Item {
@@ -309,61 +313,20 @@ pub enum Item {
     Requirement(Requirement),
     /// A decision of the design.
     Decision(Decision),
+    /// A contract of the specification.
+    Contract(Contract),
 }
 
 impl Item {
-    /// Returns the record's id, `REQ-NNN` or `ADR-NNN`.
+    /// Returns the record's id, `REQ-NNN`, `ADR-NNN`, or `CON-NNN`.
     #[must_use]
     pub fn id(&self) -> &str {
         match self {
             Self::Requirement(requirement) => &requirement.id,
             Self::Decision(decision) => &decision.id,
+            Self::Contract(contract) => &contract.id,
         }
     }
-}
-
-/// One requirement of a specification: behaviour a caller can rely on.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct Requirement {
-    /// The stable requirement identifier, `REQ-001`.
-    pub id: String,
-    /// The dotted subject, `orders.pay`.
-    pub subject: String,
-    /// The statement.
-    pub statement: String,
-    /// What reaches the requirement, where a source's surface registered it.
-    pub trigger: Option<Trigger>,
-    /// The observable scenarios, in the specification's order.
-    pub scenarios: Vec<Scenario>,
-}
-
-/// One observable scenario of a requirement.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct Scenario {
-    /// The `GIVEN` conditions, one each.
-    pub given: Vec<String>,
-    /// The `WHEN` action.
-    pub when: String,
-    /// The `THEN` outcome.
-    pub then: String,
-}
-
-/// One decision of a design: a technical commitment the code respects.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct Decision {
-    /// The stable decision identifier, `ADR-001`.
-    pub id: String,
-    /// The decision's title.
-    pub title: String,
-    /// The requirements it governs; empty for a cross-cutting decision.
-    pub requirements: Vec<String>,
-    /// Why the decision is needed.
-    pub context: String,
-    /// The choice.
-    pub decision: String,
 }
 
 /// Metadata declared by a target adapter.

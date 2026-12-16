@@ -202,13 +202,12 @@ const SPECIFY_DESC: &str = "Propose the next spec.json and design.json for a tar
     no target is refused (`build-target-required`). \
     What is current is resolved before any adapter loads: the tip of the result branch \
     `emery/<target>` where it exists, else the commit the repository stands at. It is the \
-    target's grammar 11 pair. A new target's repository, the one Emery keeps when no \
-    `repository` key is set, is created first where it is absent or has no commit, with a \
-    first commit holding an empty pair, and a proposal for it states additions alone; \
-    anything else is refused, among it code with no \
-    `spec/` (`target-unmanaged`), grammar 10 documents (`spec-legacy`), a read-only \
-    grammar 12 system specification (`spec-unsupported`), and an \
-    incomplete, unsupported, malformed, or ambiguous `spec/`. The target's earlier \
+    target's system specification: `spec.json`, `design.json` and `contracts.json` under \
+    `spec/`. A new target's repository, the one Emery keeps when no `repository` key is \
+    set, is created first where it is absent or has no commit, with a first commit holding \
+    an empty specification, and a proposal for it states additions alone; anything else is \
+    refused, among it code with no `spec/` (`target-unmanaged`) and an incomplete, \
+    malformed, or ambiguous `spec/`. The target's earlier \
     proposal is then no longer eligible, whatever the run's outcome.\n\n\
     An adapter is an exact package reference, `namespace:name@version`. Emery reads it \
     from its store, `~/.emery/adapters`, where the file `namespace_name@version.wasm` is \
@@ -223,9 +222,9 @@ const SPECIFY_DESC: &str = "Propose the next spec.json and design.json for a tar
     requirement it matches or the decision its statement names (`ADR-NNN`). Silence \
     retires nothing, except under a behaviour source with `scope = \"whole\"`. Sources \
     tied at the top rank that disagree, a claim that could revise two records, a \
-    scenario no source evidences, or a winning claim's bound data no record can state \
+    scenario no source evidences, or a retirement of a requirement a contract names \
     refuse the run (`proposal-unresolved`), naming each; a \
-    withdrawal matching nothing is `retire-unmatched`. Otherwise both documents are staged \
+    withdrawal matching nothing is `retire-unmatched`. Otherwise the three documents are staged \
     whole for the target, outside its repository, for `emery show amendment` to review. A \
     run that changes nothing stages nothing.";
 
@@ -244,18 +243,19 @@ const BUILD_DESC: &str = "Build the proposal staged for a target through a targe
     result branch lacks is refused (`checkout-ahead`, `checkout-diverged`). The build \
     reads the proposal `emery specify` staged for the target (`nothing-staged` when there \
     is none), drafted over that commit (`proposal-stale` when the target has moved since), \
-    and assigns the adapter its change list: each requirement and decision the proposal \
-    adds, changes, or retires, the record as the base held it beside each change and \
-    retirement, and the proposed pair whole as reference. On a target's first build over \
-    an existing pair, every record the change list leaves alone is kept, and the \
-    verification judges each kept requirement.\n\n\
+    and assigns the adapter its change list: each requirement, decision, and contract the \
+    proposal adds, changes, or retires, the record as the base held it beside each change \
+    and retirement, and the proposed specification whole as reference. On a target's first \
+    build over an existing specification, every record the change list leaves alone is \
+    kept, and the verification judges each kept requirement.\n\n\
     Each run claims a tree of its own under `.emery/vcs/worktrees/<name>.<n>`, never \
     removing one another run holds. The adapter builds there in a working copy cut at \
     that commit, which for a new target is the first commit `emery specify` made and \
     which the adapter first initialises. A build never creates a repository. After each task the tree must stand on the commit it was cut at. What the build \
     changed may not touch `spec/` (`spec-rewritten`) or carry a credential \
-    (`secret-detected`). Emery then writes the proposed pair beside it and commits both as \
-    a private candidate. Emery checks the staged pair in a clean copy, and the adapter verifies \
+    (`secret-detected`). Emery then writes the proposed specification beside it and commits \
+    both as a private candidate. Emery checks the staged documents in a clean copy, and the \
+    adapter verifies \
     that copy without changing it, reporting one result per check. Emery refuses a \
     verification that changed a file the candidate tracks, and passes it only when no \
     check failed or was skipped and every record the change list needs judged has a \
@@ -271,11 +271,11 @@ const BUILD_DESC: &str = "Build the proposal staged for a target through a targe
     fetched through the `emery` namespace's registry when the store lacks it, as for \
     `specify`.";
 
-const SHOW_DESC: &str = "Print an artifact of a target's current revision, or the proposal staged for it.\n\n\
+const SHOW_DESC: &str = "Print an artifact of what is current for a target, or the proposal staged for it.\n\n\
     The target is the `[target]` table of `--config [<path>]` (default: `emery.toml`). \
     What is current is read from its result branch `emery/<name>`, or, before the branch \
-    exists, from the commit the repository stands at. `spec` and `design` read a complete \
-    grammar 12 system specification, a grammar 11 pair or a grammar 10 revision. \
+    exists, from the commit the repository stands at. `spec` and `design` read the complete \
+    system specification. \
     `amendment` prints the proposal `emery specify` staged for the target, inheriting the \
     project's target when the named file has none. If that target has no proposal, the \
     command returns `nothing-staged`. Text output contains only the artifact body.";
@@ -422,11 +422,11 @@ impl TryFrom<BuildArgs> for BuildInput {
 
 #[derive(Debug, clap::Args)]
 #[command(
-    about = "Print a reviewable artifact of the current revision, or the proposal staged for the target, to stdout",
+    about = "Print a reviewable artifact of what is current for the target, or the proposal staged for it, to stdout",
     long_about = SHOW_DESC
 )]
 struct ShowArgs {
-    /// Reviewable artifact of the current revision, or the proposal staged for the target.
+    /// Reviewable artifact of what is current for the target, or the proposal staged for it.
     #[arg(value_parser = artifacts())]
     artifact: Artifact,
     /// Operator-owned config naming the target; the omitted value selects emery.toml.
@@ -495,9 +495,6 @@ impl Invoked {
             }
             "build-target-required" => self.target_hint(),
             "spec-not-generated" => Self::not_generated_hint(error.description()),
-            "spec-mismatch" => {
-                "on a branch you own, restore the whole directory from a known-good revision (`git restore --source=<good-commit> --staged --worktree -- spec/`), commit the repair, and select that commit"
-            }
             "nothing-staged" => {
                 "run `emery specify` with your sources and the configuration for this target"
             }
@@ -508,7 +505,7 @@ impl Invoked {
                 "a later `emery specify` for this target claimed it while this run drafted; review what that run staged with `emery show amendment`, or run `emery specify` again once it finishes"
             }
             "proposal-unresolved" => {
-                "correct the named sources or change a source's `rank` in `emery.toml`; for a large bound file, supply the identical file at the same path in the target base, then re-run `emery specify`"
+                "correct the named sources or change a source's `rank` in `emery.toml`, then re-run `emery specify`"
             }
             "retire-unmatched" => {
                 "compare the claim against `emery show spec` and `emery show design`, then remove or reword the withdrawal"
@@ -646,17 +643,11 @@ impl Invoked {
             "target-unmanaged" => {
                 "if the local result branch is missing and the remote has a verified result, run `git branch emery/<target> origin/emery/<target>` in the target repository; for a new specification name a new target with no `repository` key"
             }
-            "spec-legacy" => {
-                "a grammar 10 revision is never amended in place; name a new target with no `repository` key and run `emery specify`"
-            }
             "spec-incomplete" => {
                 "restore the missing document in `spec/` on a branch you own, then re-run"
             }
             "spec-malformed" => {
                 "correct the named record of `spec/` on a branch you own, then re-run; `emery show` output is never a source"
-            }
-            "spec-unsupported" => {
-                "use `emery show spec` or `emery show design` for a complete grammar 12 specification (read-only); for mixed stamps restore documents of one grammar, or update emery for a newer grammar"
             }
             "spec-ambiguous" => {
                 "remove what the description names from `spec/` on a branch you own, verify that commit, then re-run"

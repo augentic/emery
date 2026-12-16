@@ -17,7 +17,7 @@ This guide shows how to remove an obsolete requirement or design decision from a
 
 ## Choose the right retirement method
 
-Against an existing pair, a requirement a source does not mention stays as it is, byte for byte. To withdraw one, use one of these:
+Against an existing specification, a requirement a source does not mention stays as it is, byte for byte. To withdraw one, use one of these:
 
 | Method | Best when | Adapter types |
 | --- | --- | --- |
@@ -114,7 +114,8 @@ When you run `emery specify`:
 ## What happens to the design when requirements retire
 
 - **Specification (`spec.json`):** The requirement is left out. Remaining requirements keep their `REQ-NNN` IDs without renumbering, and the retired ID is never given to another requirement.
-- **Design (`design.json`):** A decision's link to the retired requirement is dropped. A decision whose last governed requirement retires is retired with it, unless a `decision` claim of the same run sets its links again.
+- **Design (`design.json`):** Unchanged. A decision names no requirement, so retiring a requirement retires no decision. Withdraw a decision explicitly ([Method 2](#method-2-withdraw-a-design-decision)).
+- **Contracts (`contracts.json`):** Unchanged. A requirement a contract names cannot retire: the run is refused (`proposal-unresolved`), naming the contract. A withdrawal that names a contract (`Withdraw CON-001`) is refused the same way, since `emery specify` edits no contract.
 
 ---
 

@@ -5,7 +5,7 @@ fn source(provider: &mut Provider, name: &str, claims: Vec<Claim>) {
 }
 
 async fn run(provider: &Provider, names: &[&str]) {
-    cli_ok(provider, &argv(&over_pair(names))).await;
+    cli_ok(provider, &argv(&over_current(names))).await;
     provider.model.assert_exhausted();
 }
 
@@ -16,14 +16,14 @@ async fn retained_decision_in_withdrawal() {
         "Retire CSV export, not the JSON response decision ADR-001.",
         "Retire CSV export; don't withdraw ADR-001.",
     ] {
-        let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
+        let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
         source(&mut provider, "intent", vec![retire("orders.export-csv", text)]);
         run(&provider, &["intent"]).await;
         let (_, spec, design) = proposal(&provider).await;
-        let requirements = parsed(PAIR_SPEC)["requirements"].as_array().unwrap()[1..].to_vec();
+        let requirements = parsed(CURRENT_SPEC)["requirements"].as_array().unwrap()[1..].to_vec();
         assert_eq!(
             (parsed(&spec)["requirements"].clone(), parsed(&design)),
-            (json!(requirements), parsed(PAIR_DESIGN))
+            (json!(requirements), parsed(CURRENT_DESIGN))
         );
     }
 }
@@ -34,8 +34,8 @@ async fn decision_retained_by_higher_authority() {
         &[
             r#"{"decisions":[{"id":"ADR-001","decision":"Return a JSON object with an orders array."}]}"#,
         ],
-        PAIR_SPEC,
-        PAIR_DESIGN,
+        CURRENT_SPEC,
+        CURRENT_DESIGN,
     );
     source(&mut provider, "docs", vec![retire("orders.response", "Withdraw ADR-001.")]);
     source(
@@ -57,7 +57,7 @@ async fn decision_edit_against_withdrawal() {
         ("docs", "intent", Some("intent:-")),
         ("docs", "wiki", None),
     ] {
-        let mut provider = holding(&[ORDER_DECISION], PAIR_SPEC, PAIR_DESIGN);
+        let mut provider = holding(&[ORDER_DECISION], CURRENT_SPEC, CURRENT_DESIGN);
         source(
             &mut provider,
             withdrawer,
@@ -68,7 +68,7 @@ async fn decision_edit_against_withdrawal() {
         if let Some(winner) = winner {
             run(&provider, &names).await;
             let (_, spec, design) = proposal(&provider).await;
-            assert_eq!(spec, PAIR_SPEC);
+            assert_eq!(spec, CURRENT_SPEC);
             assert_eq!(
                 design,
                 if editor == "intent" { PROPOSED_DESIGN } else { EMPTY_DESIGN.as_bytes() }
@@ -77,7 +77,7 @@ async fn decision_edit_against_withdrawal() {
         } else {
             let error = fail_claimed(
                 &provider,
-                &argv(&over_pair(&names)),
+                &argv(&over_current(&names)),
                 1,
                 "proposal-unresolved",
                 TARGET,
@@ -95,7 +95,7 @@ async fn decision_edit_against_withdrawal() {
 async fn incompatible_decision_peers() {
     let choices = r#"{"decisions":[{"claims":[0],"id":"ADR-001","decision":"Return an integer."},{"claims":[1],"id":"ADR-001","decision":"Return a string."}]}"#;
     for answer in [choices, r#"{"decisions":[]}"#] {
-        let mut provider = holding(&[answer], PAIR_SPEC, PAIR_DESIGN);
+        let mut provider = holding(&[answer], CURRENT_SPEC, CURRENT_DESIGN);
         source(
             &mut provider,
             "docs",
@@ -104,7 +104,7 @@ async fn incompatible_decision_peers() {
         source(&mut provider, "wiki", vec![decision("In ADR-001 return orderCount as a string.")]);
         let envelope = fail_claimed(
             &provider,
-            &argv(&over_pair(&["docs", "wiki"])),
+            &argv(&over_current(&["docs", "wiki"])),
             1,
             "proposal-unresolved",
             TARGET,
@@ -120,7 +120,7 @@ async fn incompatible_decision_peers() {
 #[tokio::test]
 async fn agreeing_decision_peers() {
     let agreed = ORDER_DECISION.replace("\"id\":", "\"claims\": [0, 1], \"id\":");
-    let mut provider = holding(&[&agreed], PAIR_SPEC, PAIR_DESIGN);
+    let mut provider = holding(&[&agreed], CURRENT_SPEC, CURRENT_DESIGN);
     for name in ["docs", "wiki"] {
         source(&mut provider, name, vec![decision("In ADR-001 return orderCount as an integer.")]);
     }
@@ -131,19 +131,21 @@ async fn agreeing_decision_peers() {
 
 #[tokio::test]
 async fn standing_scenario_outside_the_change() {
-    let mut base = parsed(PAIR_SPEC);
-    let repeated = json!({"given":["the visible orders have not changed"],
-        "when":"the operator downloads the export again","then":"the same orders arrive in the same order"});
+    let mut base = parsed(CURRENT_SPEC);
+    let repeated = json!({"id":"SCN-002","name":"Download again","given":["the visible orders have not changed"],
+        "when":"the operator downloads the export again","then":["the same orders arrive in the same order"]});
     base["requirements"][1]["scenarios"].as_array_mut().unwrap().push(repeated.clone());
     let mut provider =
-        holding(&[ORDER_SCENARIOS, ORDER_DECISION], base.to_string().as_bytes(), PAIR_DESIGN);
+        holding(&[ORDER_SCENARIOS, ORDER_DECISION], base.to_string().as_bytes(), CURRENT_DESIGN);
     order_sources(&mut provider);
     run(&provider, &["intent", "design-note"]).await;
     let spec = parsed(&proposal(&provider).await.1);
     let scenarios = spec["requirements"][0]["scenarios"].as_array().unwrap();
     assert!(scenarios.contains(&repeated), "{scenarios:?}");
+    let example = |s: &Value| (s["given"].clone(), s["when"].clone(), s["then"].clone());
+    let examples: Vec<_> = scenarios.iter().map(example).collect();
     for scenario in parsed(PROPOSED_SPEC)["requirements"][0]["scenarios"].as_array().unwrap() {
-        assert!(scenarios.contains(scenario), "{scenarios:?}");
+        assert!(examples.contains(&example(scenario)), "{scenarios:?}");
     }
     assert!(
         provider.model.seen()[0].messages[0].contains("the same orders arrive in the same order")
@@ -171,8 +173,8 @@ async fn empty_scenarios() {
 #[tokio::test]
 async fn selected_requirement_with_shared_subject() {
     let shared =
-        String::from_utf8_lossy(PAIR_SPEC).replace("orders.export-json", "orders.export-csv");
-    let mut provider = holding(&[], shared.as_bytes(), PAIR_DESIGN);
+        String::from_utf8_lossy(CURRENT_SPEC).replace("orders.export-json", "orders.export-csv");
+    let mut provider = holding(&[], shared.as_bytes(), CURRENT_DESIGN);
     source(
         &mut provider,
         "intent",
@@ -184,14 +186,14 @@ async fn selected_requirement_with_shared_subject() {
         parsed(&spec)["requirements"],
         json!(parsed(shared.as_bytes())["requirements"].as_array().unwrap()[1..])
     );
-    assert_eq!(design, PAIR_DESIGN);
+    assert_eq!(design, CURRENT_DESIGN);
 }
 
 #[tokio::test]
 async fn equivalent_requirement_peers() {
     let answer = scenarios(&["orders.export-json"]);
     let grouping = r#"{"groups":[{"claims":[0,1,3],"classes":[[0,1],[3]]},{"claims":[2],"classes":[[2]]},{"claims":[4],"classes":[[4]]}]}"#;
-    let mut provider = holding(&[grouping, &answer], PAIR_SPEC, PAIR_DESIGN);
+    let mut provider = holding(&[grouping, &answer], CURRENT_SPEC, CURRENT_DESIGN);
     for (name, limit) in [("docs", "ten"), ("wiki", "10")] {
         source(
             &mut provider,
@@ -212,7 +214,7 @@ async fn equivalent_requirement_peers() {
         citations(&provider, "REQ-002").await,
         ["docs:orders.export-json", "wiki:orders.export-json"]
     );
-    assert_eq!(design, PAIR_DESIGN);
+    assert_eq!(design, CURRENT_DESIGN);
 }
 
 #[tokio::test]
@@ -240,8 +242,8 @@ async fn withdrawal_during_bootstrap() {
 
 #[tokio::test]
 async fn decision_over_empty_specification() {
-    let empty = br#"{"emery":11,"requirements":[]}"#;
-    let draft = r#"{"decisions":[{"title":"Event encoding","context":"Messages cross services.","decision":"Encode events as UTF-8.","requirements":[]}]}"#;
+    let empty = br#"{"requirements":[]}"#;
+    let draft = r#"{"decisions":[{"title":"Event encoding","context":"Messages cross services.","decision":"Encode events as UTF-8."}]}"#;
     let mut provider = holding(&[draft], empty, EMPTY_DESIGN.as_bytes());
     source(&mut provider, "docs", vec![decision("Encode events as UTF-8.")]);
     run(&provider, &["docs"]).await;
@@ -252,15 +254,15 @@ async fn decision_over_empty_specification() {
 }
 
 fn two_decisions() -> Value {
-    let mut design = parsed(PAIR_DESIGN);
+    let mut design = parsed(CURRENT_DESIGN);
     design["decisions"].as_array_mut().unwrap().push(json!({"id":"ADR-002","title":"Event encoding",
-        "context":"Messages cross services.","decision":"Encode events as ASCII.","requirements":[]}));
+        "context":"Messages cross services.","decision":"Encode events as ASCII.","consequences":[]}));
     design
 }
 
 #[tokio::test]
 async fn unchanged_record_order() {
-    let mut spec = parsed(PAIR_SPEC);
+    let mut spec = parsed(CURRENT_SPEC);
     let mut design = two_decisions();
     spec["requirements"].as_array_mut().unwrap().reverse();
     design["decisions"].as_array_mut().unwrap().reverse();
@@ -280,45 +282,32 @@ async fn unchanged_record_order() {
 #[tokio::test]
 async fn separate_decision_citations() {
     let draft = r#"{"decisions":[{"claims":[0],"id":"ADR-001","decision":"Return orderCount."},{"claims":[1],"id":"ADR-002","decision":"Encode events as UTF-8."}]}"#;
-    let mut provider = holding(&[draft], PAIR_SPEC, two_decisions().to_string().as_bytes());
+    let mut provider = holding(&[draft], CURRENT_SPEC, two_decisions().to_string().as_bytes());
     source(&mut provider, "docs", vec![decision("Return orderCount.")]);
     source(&mut provider, "wiki", vec![decision("Encode events as UTF-8.")]);
-    let resp = cli_ok(&provider, &argv(&over_pair(&["docs", "wiki"]))).await;
+    let resp = cli_ok(&provider, &argv(&over_current(&["docs", "wiki"]))).await;
     provider.model.assert_exhausted();
-    // ADR-002 governs no requirement: a cross-cutting edit alone is a change
     assert_changes(&resp.stdout, "2 changes: change ADR-001, change ADR-002");
     let (_, spec, design) = proposal(&provider).await;
-    assert_eq!(spec, PAIR_SPEC);
+    assert_eq!(spec, CURRENT_SPEC);
     assert_eq!(parsed(&design)["decisions"][0]["decision"], "Return orderCount.");
     assert_eq!(parsed(&design)["decisions"][1]["decision"], "Encode events as UTF-8.");
-    assert_eq!(parsed(&design)["decisions"][1]["requirements"], json!([]));
     assert_eq!(citations(&provider, "ADR-001").await, ["docs:-"]);
     assert_eq!(citations(&provider, "ADR-002").await, ["wiki:-"]);
-}
-
-#[tokio::test]
-async fn surviving_decision_links() {
-    let mut design = parsed(PAIR_DESIGN);
-    design["decisions"][0]["requirements"] = json!(["REQ-001", "REQ-002"]);
-    let mut provider = holding(&[], PAIR_SPEC, design.to_string().as_bytes());
-    source(&mut provider, "intent", vec![retire("orders.export-csv", "Retire CSV order export.")]);
-    run(&provider, &["intent"]).await;
-    assert_eq!(proposal(&provider).await.2, PAIR_DESIGN);
-    assert_eq!(citations(&provider, "ADR-001").await, ["intent:orders.export-csv"]);
 }
 
 #[tokio::test]
 async fn historical_document_read() {
     const ANCESTOR: &str = "c0ffee0000000000000000000000000000000000";
     for path in [None, Some("spec/spec.json"), Some("spec/design.json")] {
-        let mut provider = holding(&[], PAIR_SPEC, PAIR_DESIGN);
-        provider.vcs.commit_with_parents(".", &entry(HEAD, "the pair"), &[ANCESTOR]);
-        provider.vcs.commit_with_parents(".", &entry(ANCESTOR, "before the pair"), &[]);
+        let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
+        provider.vcs.commit_with_parents(".", &entry(HEAD, "the specification"), &[ANCESTOR]);
+        provider.vcs.commit_with_parents(".", &entry(ANCESTOR, "before the specification"), &[]);
         source(&mut provider, "docs", vec![retire("orders.export-csv", "Withdraw CSV export.")]);
         if let Some(path) = path {
             provider.files.unreadable(HISTORY, path);
             let error =
-                fail_claimed(&provider, &argv(&over_pair(&["docs"])), 3, "server_error", TARGET)
+                fail_claimed(&provider, &argv(&over_current(&["docs"])), 3, "server_error", TARGET)
                     .await;
             assert_message(&error, path);
             assert_message(&error, ANCESTOR);

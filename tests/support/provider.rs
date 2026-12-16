@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use emery_adapter::source::{Backing, Claim, ClaimKind, Evidence, SourceInput};
+use emery_adapter::source::{Claim, ClaimKind, Evidence, SourceInput};
 use emery_adapter::target::{Assignment, Failure, Report, Verdict};
 use emery_engine::vcs::{REVISION, SPECIFICATION};
 use futures::FutureExt as _;
@@ -31,7 +31,7 @@ use super::github::{Github, GithubScript, WasiGithub};
 use super::guest::engine_guest;
 use super::prefix::{PrefixedBlobStore, PrefixedKeyValue};
 use super::storage::Storage;
-use super::store::{EMPTY_DESIGN, EMPTY_SPEC};
+use super::store::{EMPTY_CONTRACTS, EMPTY_DESIGN, EMPTY_SPEC};
 use super::vcs::VcsScript;
 
 type Recorded = Vec<(String, SourceInput)>;
@@ -262,10 +262,15 @@ impl Provider {
     }
 
     // The repository the engine keeps for `target` as `emery specify` starts
-    // one: standing at `HEAD`, its first commit holding an empty pair.
+    // one: standing at `HEAD`, its first commit holding an empty specification.
     pub fn started(&self, target: &str) {
         self.vcs.mark_ready(&format!("./.emery/vcs/repos/{target}"));
-        for (name, body) in [("spec.json", EMPTY_SPEC), ("design.json", EMPTY_DESIGN)] {
+        let documents = [
+            ("spec.json", EMPTY_SPEC),
+            ("design.json", EMPTY_DESIGN),
+            ("contracts.json", EMPTY_CONTRACTS),
+        ];
+        for (name, body) in documents {
             self.files.holds_bytes(REVISION, &format!("{SPECIFICATION}/{name}"), body);
         }
     }
@@ -531,10 +536,7 @@ pub fn digest(pair: &str) -> String {
 }
 
 pub fn claim(kind: ClaimKind, id: &str, (key, value): (&str, &str)) -> Claim {
-    Claim::new(kind)
-        .with_id(id)
-        .with_backing(Backing::Payload(value.to_string()))
-        .with_extra(key, value)
+    Claim::new(kind).with_id(id).with_extra(key, value)
 }
 
 pub fn requirement(id: &str, statement: &str) -> Claim {

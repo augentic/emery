@@ -22,8 +22,9 @@ use crate::{BadMessage, BadPath, BadRoute, BadTrigger, Trigger, beneath, is_keba
 pub const CLAIM_ID_REGEX: &str = "^[a-z0-9]+(-[a-z0-9]+)*(\\.[a-z0-9]+(-[a-z0-9]+)*)*$";
 
 fn record_id(word: &str) -> bool {
-    word.strip_prefix("ADR-")
-        .or_else(|| word.strip_prefix("REQ-"))
+    ["ADR-", "CON-", "REQ-"]
+        .into_iter()
+        .find_map(|prefix| word.strip_prefix(prefix))
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
@@ -164,7 +165,7 @@ impl std::error::Error for BadAnchor {
 /// The source kind is declared in adapter metadata and is not part of this
 /// document. Unknown document fields are rejected during deserialisation, and
 /// a document serialises back to the JSON it was answered as, with absent
-/// optional fields omitted and a malformed `synopsis` or `backing` dropped
+/// optional fields omitted and a malformed `synopsis` dropped
 /// (see [`Claim`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -180,8 +181,6 @@ impl Evidence {
     /// Findings come in claim order and name the claim by its index. An empty
     /// result means the document passes the claim gate: every id is in the
     /// grammar, every required extra is present, no refused extra is carried,
-    /// a [`Claim::BINDING`] extra is `true` on a `requirement` or `decision`
-    /// carrying a backing and absent elsewhere,
     /// every `path` parses as an [`Anchor`], and every `contract`'s `route`
     /// or `message` extra parses as a [`Trigger`], one of the two apiece.
     ///
@@ -238,8 +237,8 @@ pub enum SourceKind {
 /// A typed statement extracted from a source.
 ///
 /// Fields common to every claim are represented directly. Kind-specific
-/// fields are collected in [`Claim::extras`]. A malformed `synopsis` or
-/// `backing` value is treated as absent rather than rejecting the document.
+/// fields are collected in [`Claim::extras`]. A malformed `synopsis` value is
+/// treated as absent rather than rejecting the document.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub struct Claim {
@@ -259,9 +258,6 @@ pub struct Claim {
     /// An optional one-line summary.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub synopsis: Option<String>,
-    /// Optional supporting material.
-    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
-    pub backing: Option<Backing>,
     /// Additional fields specific to the claim's [`ClaimKind`].
     ///
     /// [`ClaimKind::required_extras`] and [`ClaimKind::refused_extras`] list
@@ -271,8 +267,6 @@ pub struct Claim {
 }
 
 impl Claim {
-    /// The extra a `requirement` or `decision` sets to `true` when its [`backing`](Self::backing) is data the record must hold exactly.
-    pub const BINDING: &'static str = "binding";
     /// The extra a `call` names what it reaches in, as `<package>:<member>`.
     pub const CALLEE: &'static str = "callee";
     /// The extra a `criterion` states its condition in.
@@ -295,8 +289,8 @@ impl Claim {
     /// Returns a claim of `kind` carrying nothing else.
     ///
     /// The common fields are set through [`with_id`](Self::with_id),
-    /// [`at`](Self::at), [`with_synopsis`](Self::with_synopsis), and
-    /// [`with_backing`](Self::with_backing), and an extra through
+    /// [`at`](Self::at), and [`with_synopsis`](Self::with_synopsis), and an
+    /// extra through
     /// [`with_extra`](Self::with_extra).
     ///
     /// # Examples
@@ -319,7 +313,6 @@ impl Claim {
             id: None,
             path: None,
             synopsis: None,
-            backing: None,
             extras: serde_json::Map::new(),
         }
     }
@@ -384,13 +377,6 @@ impl Claim {
         self
     }
 
-    /// Returns the claim with its `backing` set.
-    #[must_use]
-    pub fn with_backing(mut self, backing: Backing) -> Self {
-        self.backing = Some(backing);
-        self
-    }
-
     /// Returns the claim with the extra `key` set to `value`.
     #[must_use]
     pub fn with_extra(
@@ -407,15 +393,6 @@ impl Claim {
     #[must_use]
     pub fn extra(&self, key: &str) -> Option<&str> {
         self.extras.get(key)?.as_str()
-    }
-
-    /// Returns whether the claim binds its backing: its [`BINDING`](Self::BINDING) extra is `true`.
-    ///
-    /// A bound backing is data the requirement or decision the claim lands on
-    /// must hold exactly, rather than evidence beside it.
-    #[must_use]
-    pub fn binds(&self) -> bool {
-        self.extras.get(Self::BINDING) == Some(&serde_json::Value::Bool(true))
     }
 
     /// Returns the `statement` extra as text, with whitespace collapsed.
@@ -506,6 +483,21 @@ impl Claim {
 
     /// Returns the record IDs explicitly targeted by a withdrawal, excluding references in its explanation.
     ///
+    /// A record ID is a requirement's (`REQ-NNN`), a decision's (`ADR-NNN`),
+    /// or a contract's (`CON-NNN`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use emery_adapter::source::{Claim, ClaimKind};
+    ///
+    /// let claim = Claim::new(ClaimKind::Retire)
+    ///     .with_id("orders.export-roles")
+    ///     .with_extra("statement", "Withdraw the contract CON-001, under ADR-002.");
+    /// assert_eq!(claim.withdrawn_records()?, ["CON-001"]);
+    /// # Ok::<(), String>(())
+    /// ```
+    ///
     /// # Errors
     ///
     /// Returns the ambiguous reference if it is unclear whether a named record is withdrawn.
@@ -540,13 +532,14 @@ impl Claim {
                     | "not" | "without" | "in" | "to" => {
                         object = Object::Reference;
                     }
-                    "decision" | "decisions" | "requirement" | "requirements"
+                    "decision" | "decisions" | "requirement" | "requirements" | "contract"
+                    | "contracts"
                         if object == Object::Described =>
                     {
                         object = Object::Direct;
                     }
-                    "the" | "decision" | "decisions" | "requirement" | "requirements" | "and"
-                    | "or" => {}
+                    "the" | "decision" | "decisions" | "requirement" | "requirements"
+                    | "contract" | "contracts" | "and" | "or" => {}
                     _ if record_id(word) && object == Object::Reference => incidental = Some(word),
                     _ if record_id(word) => {
                         let passive = words.get(i + 1..i + 3).is_some_and(|pair| {
@@ -608,27 +601,6 @@ impl Claim {
                 findings.push(format!(
                     "- claim {index}: `{kind}` `{label}` carries extra `{key}`, which belongs to \
                      another kind"
-                ));
-            }
-        }
-
-        // the binding rule
-        if let Some(value) = self.extras.get(Self::BINDING) {
-            if !matches!(kind, ClaimKind::Requirement | ClaimKind::Decision) {
-                findings.push(format!(
-                    "- claim {index}: `{kind}` `{label}` carries extra `{}`; only a `requirement` \
-                     or a `decision` binds data",
-                    Self::BINDING
-                ));
-            } else if value != &serde_json::Value::Bool(true) {
-                findings.push(format!(
-                    "- claim {index}: `{kind}` `{label}` sets extra `{}` to {value}; it is `true` \
-                     or absent",
-                    Self::BINDING
-                ));
-            } else if self.backing.is_none() {
-                findings.push(format!(
-                    "- claim {index}: `{kind}` `{label}` binds data but carries no `backing`"
                 ));
             }
         }
@@ -811,14 +783,4 @@ impl ClaimKind {
             _ => &[],
         }
     }
-}
-
-/// Supporting material attached to a claim.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum Backing {
-    /// Verbatim data stored in the evidence document.
-    Payload(String),
-    /// A path to supporting material within the source.
-    Path(String),
 }

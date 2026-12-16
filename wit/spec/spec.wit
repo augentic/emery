@@ -6,7 +6,7 @@
 /// affected subset of one.
 package emery:spec@0.1.0;
 
-/// The grammar 12 record types every consumer of a specification shares.
+/// The record types every consumer of a specification shares.
 ///
 /// WIT cannot express every rule a specification keeps. A consumer checks
 /// the rules each record's docs state.

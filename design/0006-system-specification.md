@@ -1,6 +1,6 @@
 # RFC 0006: The system specification
 
-**An idea on the whiteboard, not a released format.** Emery proposes and builds the two-document [pair](../docs/glossary.md#pair) today, and `show` reads an earlier draft of the three documents below that still carries a format version. This RFC proposes the [system specification](../docs/glossary.md#system-specification) as Emery's one specification format. [RFC 0005](0005-change-driven-delivery.md) describes how a team changes it.
+**An idea on the whiteboard, not a released format.** Emery reads, proposes and builds the three documents below today, with requirements and decisions proposed from sources and contracts carried as they stand. This RFC describes the [system specification](../docs/glossary.md#system-specification), Emery's one specification format, and what remains to author contracts and name scenarios end to end. [RFC 0005](0005-change-driven-delivery.md) describes how a team changes it.
 
 **The specification records what the operator needs the build to respect. The target adapter decides how to implement it, deterministically wherever possible.**
 
@@ -225,7 +225,7 @@ interface types {
 
 ## One specification format
 
-The system specification replaces the pair and the older revision outright. No Emery-managed repository is live, so nothing is converted: no conversion, no mixed-format history and no fresh approval of old work. Emery reads no older format. A document in an older shape is malformed, and the refusal names its unexpected field.
+The system specification replaced the earlier two- and three-document formats outright. No Emery-managed repository is live, so nothing is converted: no conversion, no mixed-format history and no fresh approval of old work. Emery reads no older format. A document in an older shape is malformed, and the refusal names its unexpected field.
 
 This is still a breaking change to the engine, adapter contract, SDK, checks and fixtures. Settle the shared records before building the change store. First-party adapters outside this repository move straight to the new assignment once the engine's changes are done. Rewrite fixtures such as [order export](order-export/README.md) rather than converting them. Never infer an empty catalogue from a missing document.
 

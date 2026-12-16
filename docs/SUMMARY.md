@@ -24,7 +24,7 @@
 
 # Explanation
 
-- [Revision lifecycle](explanation/revision-lifecycle.md)
+- [Specification lifecycle](explanation/revision-lifecycle.md)
 - [Synthesis, authority, and the technology boundary](explanation/synthesis-and-authority.md)
 - [Building and verifying a proposal](explanation/builds.md)
 - [Security, sandboxing, and gates](explanation/security-and-sandbox.md)

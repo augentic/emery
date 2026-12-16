@@ -12,7 +12,7 @@ use omnia_sdk::{bad_gateway, bad_request};
 use omnia_wasi_vcs::{Change, ChangeKind};
 use serde_json::{Value, json};
 use support::provider::Provider;
-use support::store::{drafting, record, seed, slot, stage};
+use support::store::{EMPTY_CONTRACTS, drafting, record, slot, stage, stage_contracts};
 use support::vcs::HEAD;
 use support::{cli_ok, fail};
 
@@ -34,38 +34,39 @@ const NEXT_TREE: &str = "./.emery/vcs/worktrees/builder.2";
 const ELSEWHERE: &str = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d";
 // The tip of a result branch an operator published.
 const PUBLISHED: &str = "e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4";
-// The candidate commit a build makes of what it left and the proposed pair.
+// The candidate commit a build makes of what it left and the proposed specification.
 const CANDIDATE: &str = "c4nd1da7e0123456789abcdef0123456789abcde";
 // The candidate a repair commits after `CANDIDATE` fails its verification.
 const REPAIRED: &str = "r3pa1r3d0123456789abcdef0123456789abcdef";
 
-// The order-export pair, and the amendment it is proposed into.
-const PAIR_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
-const PAIR_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/design.json");
+// The order-export specification, and the amendment it is proposed into.
+const CURRENT_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
+const CURRENT_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/design.json");
 const PROPOSED_SPEC: &[u8] = include_bytes!("../design/order-export/proposed/spec.json");
 const PROPOSED_DESIGN: &[u8] = include_bytes!("../design/order-export/proposed/design.json");
 
-// A grammar 10 revision, which no build reads.
-const SPEC: &[u8] = include_bytes!("build/spec.json");
-const DESIGN: &[u8] = include_bytes!("build/design.json");
-const PLAN: &[u8] = include_bytes!("build/plan.json");
+// A contracts document whose one contract applies to the JSON export.
+const TARIFF: &str = r#"{"contracts": [{"id": "CON-001", "name": "Export counts",
+    "description": "The count field the client reads.", "requirements": ["REQ-002"],
+    "content": "| Field | Type |\n| --- | --- |\n| orderCount | integer |\n"}]}"#;
 
 const KEY: &str =
     "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\n";
 
-// A provider over the project checkout, whose head holds `spec` and
-// `design` under `spec/`.
+// A provider over the project checkout, whose head holds `spec`, `design`,
+// and no contract under `spec/`.
 fn holding(spec: &[u8], design: &[u8]) -> Provider {
     let provider = Provider::idle();
     provider.files.holds_bytes(REVISION, "spec/spec.json", spec);
     provider.files.holds_bytes(REVISION, "spec/design.json", design);
+    provider.files.holds_bytes(REVISION, "spec/contracts.json", EMPTY_CONTRACTS);
     provider
 }
 
-// The order-export pair at the checkout's head with no result branch, and
+// The order-export specification at the checkout's head with no result branch, and
 // its amendment staged over that head; returns the proposal's id.
 async fn order_export() -> (Provider, String) {
-    let provider = holding(PAIR_SPEC, PAIR_DESIGN);
+    let provider = holding(CURRENT_SPEC, CURRENT_DESIGN);
     let id = stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     (provider, id)
 }
@@ -143,12 +144,12 @@ fn assert_text(envelope: &Value, key: &str, fragment: &str) {
 
 // --- the build ---
 
-// The first build of the order-export pair builds the staged amendment in a
+// The first build of the order-export specification builds the staged amendment in a
 // working copy cut at the proposal's base, commits it as a candidate, and
 // verifies a clean copy of that commit against the same assignment. The
 // assignment carries each retirement and change with the record as the
 // base held it, the record no operation names kept so the first
-// verification judges it, and the proposed pair whole. A rerun reports the
+// verification judges it, and the proposed specification whole. A rerun reports the
 // published result without loading an adapter.
 #[tokio::test]
 async fn published() {
@@ -182,11 +183,19 @@ async fn published() {
     };
     assert_eq!(old.decision, "Return a JSON object with an orders array.");
     assert_eq!(assignment.keep, ["REQ-003"], "the first build judges the untouched rule");
-    let ids: Vec<&str> = assignment.requirements.iter().map(|r| r.id.as_str()).collect();
+    let specification = &assignment.specification;
+    let ids: Vec<&str> = specification.requirements.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, ["REQ-002", "REQ-003"], "the proposed specification whole");
-    assert_eq!(assignment.requirements[0].scenarios.len(), 3);
-    assert_eq!(assignment.decisions.len(), 1);
-    assert_eq!(provider.target.inits(), [] as [String; 0], "an existing pair is never initialised");
+    let scenarios: Vec<&str> =
+        specification.requirements[0].scenarios.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(scenarios, ["SCN-001", "SCN-002", "SCN-003"]);
+    assert_eq!(specification.decisions.len(), 1);
+    assert_eq!(specification.contracts, [], "the order export holds no contract");
+    assert_eq!(
+        provider.target.inits(),
+        [] as [String; 0],
+        "an existing specification is never initialised"
+    );
     assert_eq!(provider.target.verifies(), [(assignment.clone(), tree.clone())]);
 
     provider.vcs.assert_subsequence(
@@ -312,8 +321,9 @@ async fn pinned_build() {
     let (_, assignment, _) = &calls[0];
     assert_eq!(assignment.proposal, id, "the proposal the build read");
     assert_eq!(assignment.base, HEAD);
-    let ids: Vec<&str> = assignment.requirements.iter().map(|r| r.id.as_str()).collect();
-    assert_eq!(ids, ["REQ-002", "REQ-003"], "the pair it read, whole");
+    let ids: Vec<&str> =
+        assignment.specification.requirements.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["REQ-002", "REQ-003"], "the specification it read, whole");
     assert_eq!(calls_with(&provider, "commit "), [format!("commit {TREE} Build proposal {id}")]);
     assert_eq!(
         record(&provider.storage, TARGET).await,
@@ -374,14 +384,15 @@ async fn published_over_result() {
 // the decision.
 #[tokio::test]
 async fn decision_only() {
-    let provider = over_result(PAIR_SPEC, PAIR_DESIGN);
-    stage(&provider.storage, TARGET, PUBLISHED, Some(PUBLISHED), PAIR_SPEC, PROPOSED_DESIGN).await;
+    let provider = over_result(CURRENT_SPEC, CURRENT_DESIGN);
+    stage(&provider.storage, TARGET, PUBLISHED, Some(PUBLISHED), CURRENT_SPEC, PROPOSED_DESIGN)
+        .await;
 
     cli_ok(&provider, &["emery", "build", "--config", PROJECT_CONFIG]).await;
 
     let (_, assignment, _) = &provider.target.calls()[0];
     assert_eq!(operations(assignment), [(Action::Change, "ADR-001", true)]);
-    assert_eq!(assignment.requirements.len(), 3, "the proposed specification whole");
+    assert_eq!(assignment.specification.requirements.len(), 3, "the proposed specification whole");
     assert_eq!(assignment.judged().len(), 1, "the decision alone is judged");
 }
 
@@ -407,7 +418,7 @@ async fn bootstrap() {
     let (_, assignment, tree) = &provider.target.calls()[0];
     assert_eq!(tree, &inits[0], "the build runs in the tree initialised");
     assert_eq!(assignment.base, HEAD);
-    assert!(assignment.keep.is_empty(), "an empty pair keeps nothing: {assignment:?}");
+    assert!(assignment.keep.is_empty(), "an empty specification keeps nothing: {assignment:?}");
     let verifies = provider.target.verifies();
     assert!(verifies[0].1.ends_with(".emery/vcs/worktrees/builder.1"), "{verifies:?}");
     assert_eq!(
@@ -447,13 +458,13 @@ async fn bootstrap() {
     assert_eq!(envelope["candidate"], CANDIDATE, "{envelope}");
 }
 
-// A repository the engine keeps that already holds a pair, with no result
-// branch, is a first build over an existing pair, not a new target: the
+// A repository the engine keeps that already holds a specification, with no
+// result branch, is a first build over an existing one, not a new target: the
 // records the change list leaves alone are kept, and nothing is
 // initialised over the code that stands there.
 #[tokio::test]
 async fn first_build_created() {
-    let provider = holding(PAIR_SPEC, PAIR_DESIGN);
+    let provider = holding(CURRENT_SPEC, CURRENT_DESIGN);
     provider.vcs.mark_ready(CREATED_REPO);
     stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
     committing(&provider, TREE);
@@ -462,7 +473,11 @@ async fn first_build_created() {
         cli_ok(&provider, &["emery", "--format", "json", "build", "--config", CREATED_CONFIG])
             .await;
 
-    assert_eq!(provider.target.inits(), [] as [String; 0], "an existing pair is not scaffolded");
+    assert_eq!(
+        provider.target.inits(),
+        [] as [String; 0],
+        "an existing specification is not scaffolded"
+    );
     let (_, assignment, tree) = &provider.target.calls()[0];
     assert!(tree.ends_with(".emery/vcs/worktrees/builder.1"), "{tree}");
     assert_eq!(assignment.base, HEAD);
@@ -600,7 +615,7 @@ async fn candidate_committed() {
     assert_eq!(
         envelope["written"],
         json!(["src/exports.mjs"]),
-        "the pair is not written: {envelope}"
+        "the specification is not written: {envelope}"
     );
     assert_eq!(envelope["result"], envelope["candidate"]);
     assert_eq!(envelope["outcome"], "published");
@@ -878,17 +893,60 @@ async fn repair_refused() {
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
 }
 
+// A proposal that changes a contract assigns the change with the contract
+// as the base held it, the proposed definition verbatim beside it, and the
+// verification must judge the contract as it judges a decision.
+#[tokio::test]
+async fn changed_contract() {
+    let provider = holding(CURRENT_SPEC, CURRENT_DESIGN);
+    provider.files.holds_bytes(REVISION, "spec/contracts.json", TARIFF.as_bytes());
+    let changed = TARIFF.replace("| integer |", "| integer, never null |");
+    stage_contracts(
+        &provider.storage,
+        TARGET,
+        HEAD,
+        None,
+        [CURRENT_SPEC, CURRENT_DESIGN, changed.as_bytes()],
+    )
+    .await;
+    committing(&provider, TREE);
+
+    cli_ok(&provider, &["emery", "build", "--config", PROJECT_CONFIG]).await;
+
+    let calls = provider.target.calls();
+    let (_, assignment, _) = &calls[0];
+    assert_eq!(operations(assignment), [(Action::Change, "CON-001", true)]);
+    let Some(Item::Contract(old)) = assignment.operations[0].old() else {
+        panic!("a contract's change carries the old contract: {assignment:?}");
+    };
+    assert_eq!(old.content, "| Field | Type |\n| --- | --- |\n| orderCount | integer |\n");
+    assert_eq!(
+        assignment.specification.contracts[0].content,
+        "| Field | Type |\n| --- | --- |\n| orderCount | integer, never null |\n"
+    );
+    assert!(
+        assignment
+            .judged()
+            .iter()
+            .any(|judged| judged.id == "CON-001" && judged.scenario.is_none()),
+        "{assignment:?}"
+    );
+}
+
 // A repair whose verdict does not pass either is `verify-failed`, naming
 // each failed or skipped check and each record no check judged of the last
 // verdict, the last candidate and the one it repaired; that candidate's copy
 // is left, and no branch moves. The first verdict's failures are not named.
 #[tokio::test]
 async fn verify_failed() {
-    let provider = holding(PAIR_SPEC, PAIR_DESIGN);
+    let provider = holding(CURRENT_SPEC, CURRENT_DESIGN);
     // The candidate left for inspection must carry the bytes identified by
-    // the proposal even when reserializing its pair would spell them differently.
+    // the proposal even when reserializing it would spell them differently.
     let spec = [PROPOSED_SPEC, b"\n"].concat();
-    let id = stage(&provider.storage, TARGET, HEAD, None, &spec, PROPOSED_DESIGN).await;
+    let contracts = TARIFF.as_bytes();
+    let id =
+        stage_contracts(&provider.storage, TARGET, HEAD, None, [&spec, PROPOSED_DESIGN, contracts])
+            .await;
     committing(&provider, TREE);
     provider.vcs.commits.script(TREE, Ok(Some(REPAIRED.to_owned())));
     let first = check("REQ-001", None, Status::Failed, "the first candidate's own failure");
@@ -913,6 +971,7 @@ async fn verify_failed() {
         "- `REQ-002` scenario 1 has no check".to_owned(),
         "- `REQ-002` scenario 3 has no check".to_owned(),
         "- `ADR-001` has no check".to_owned(),
+        "- `CON-001` has no check".to_owned(),
         format!(
             "the tree is left for inspection at `{TREE}`\n\ncandidate `{REPAIRED}` in repository \
              `.`, which repaired candidate `{CANDIDATE}`"
@@ -928,6 +987,8 @@ async fn verify_failed() {
     assert_eq!(provider.target.verifies().len(), 2, "two verifications");
     assert_eq!(calls_with(&provider, "commit ").len(), 2, "two candidates");
     assert_eq!(provider.files.read_at(TREE, "spec/spec.json"), spec);
+    assert_eq!(provider.files.read_at(TREE, "spec/design.json"), PROPOSED_DESIGN);
+    assert_eq!(provider.files.read_at(TREE, "spec/contracts.json"), contracts);
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
     // each build's tree goes once committed, and the first candidate's copy
     // before the repair; the repair's copy stays
@@ -994,13 +1055,13 @@ async fn secret_detected() {
     assert_eq!(calls_with(&provider, "commit "), [] as [String; 0], "nothing is committed");
 }
 
-// Source text reaches the proposed pair, so the documents the engine writes
+// Source text reaches the proposed specification, so the documents the engine writes
 // beside the build are held to the secret gate too. No build can change
 // them, so a credential in one is refused before any adapter task or tree,
 // and the hint sends the operator back to the sources.
 #[tokio::test]
 async fn secret_in_proposal() {
-    let provider = holding(PAIR_SPEC, PAIR_DESIGN);
+    let provider = holding(CURRENT_SPEC, CURRENT_DESIGN);
     let mut spec: Value = serde_json::from_slice(PROPOSED_SPEC).expect("the proposed spec");
     spec["requirements"][0]["statement"] =
         json!("An authorized operator exports orders with key AKIAABCDEFGHIJKLMNOP.");
@@ -1029,7 +1090,7 @@ async fn secret_in_proposal() {
 // With nothing staged for the target there is nothing to build.
 #[tokio::test]
 async fn nothing_staged() {
-    let provider = holding(PAIR_SPEC, PAIR_DESIGN);
+    let provider = holding(CURRENT_SPEC, CURRENT_DESIGN);
 
     let envelope =
         fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 2, "nothing-staged").await;
@@ -1053,7 +1114,7 @@ async fn malformed_adapter_reference() {
 // staged and `show amendment` reviewed for it.
 #[tokio::test]
 async fn change_file_inherited() {
-    let provider = holding(PAIR_SPEC, PAIR_DESIGN);
+    let provider = holding(CURRENT_SPEC, CURRENT_DESIGN);
     provider.write_project("emery.toml", include_str!("build/project.toml"));
     let change = provider
         .write_project("changes/export.toml", "[[source]]\nadapter = \"acme:intent@1.0.0\"\n");
@@ -1070,7 +1131,7 @@ async fn change_file_inherited() {
 // refused before the adapter is loaded.
 #[tokio::test]
 async fn proposal_stale() {
-    let provider = holding(PAIR_SPEC, PAIR_DESIGN);
+    let provider = holding(CURRENT_SPEC, CURRENT_DESIGN);
     stage(&provider.storage, TARGET, ELSEWHERE, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
 
     let envelope =
@@ -1087,7 +1148,7 @@ async fn proposal_stale() {
 // over the same commit.
 #[tokio::test]
 async fn proposal_stale_result() {
-    let provider = over_result(PAIR_SPEC, PAIR_DESIGN);
+    let provider = over_result(CURRENT_SPEC, CURRENT_DESIGN);
     stage(&provider.storage, TARGET, PUBLISHED, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
 
     fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "proposal-stale").await;
@@ -1108,24 +1169,6 @@ async fn result_not_the_proposal() {
     }
 }
 
-// A proposal an earlier grammar staged for a new target binds no commit: it
-// reads as nothing staged, not as a storage error, and nothing is created.
-#[tokio::test]
-async fn staged_unbound() {
-    let provider = Provider::idle();
-    let record = json!({
-        "state": "ready", "run": 1, "id": "0123456789abcdef", "binding": { "target": TARGET }
-    });
-    provider.storage.insert_state(&slot(TARGET), record.to_string().as_bytes()).await;
-
-    let envelope =
-        fail(&provider, &["emery", "build", "--config", CREATED_CONFIG], 2, "nothing-staged").await;
-
-    assert_text(&envelope, "hint", "emery specify");
-    assert!(provider.target.calls().is_empty(), "nothing is built");
-    assert_eq!(calls_with(&provider, "init "), [] as [String; 0], "no repository is made");
-}
-
 // A build never creates the target's repository: a proposal whose
 // repository is gone was drafted over a commit the target no longer holds.
 #[tokio::test]
@@ -1143,14 +1186,10 @@ async fn repository_gone() {
     assert_eq!(calls_with(&provider, "init "), [] as [String; 0], "no repository is made");
 }
 
-// A grammar 10 revision is never built, and code with no pair has nothing
-// to build from; both are refused before any proposal is read.
+// Code with no specification has nothing to build from, and is refused
+// before any proposal is read.
 #[tokio::test]
 async fn unbuildable_targets() {
-    let provider = Provider::idle();
-    seed(&provider.files, SPEC, DESIGN, PLAN);
-    fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "spec-legacy").await;
-
     let provider = Provider::idle();
     provider.files.holds(REVISION, "src/lib.rs", "pub fn orders() {}\n");
     fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "target-unmanaged").await;

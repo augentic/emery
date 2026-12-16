@@ -61,7 +61,7 @@
 //! - **Mine**: to run [`extract`](fn@extract) over a source's seams under
 //!   `extract.md` and gate the returned claims.
 //! - **Assignment**: what one proposal adds, changes, retires, and keeps, with
-//!   the proposed pair as reference ([`target::Assignment`]), built by
+//!   the proposed specification as reference ([`target::Assignment`]), built by
 //!   [`target::build`] and judged by [`target::verify`].
 //! - **Report**: the covered records and written paths returned by a build
 //!   ([`target::Report`]).
@@ -78,7 +78,7 @@ pub mod workspace;
 #[doc(inline)]
 pub use emery_adapter::source::export;
 pub use emery_adapter::source::{
-    Anchor, Backing, BadAnchor, Claim, ClaimKind, Evidence, SourceContent, SourceInput, SourceKind,
+    Anchor, BadAnchor, Claim, ClaimKind, Evidence, SourceContent, SourceInput, SourceKind,
     SourceMetadata,
 };
 pub use emery_adapter::{

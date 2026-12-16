@@ -16,7 +16,6 @@ This page explains how Emery extracts claims from your sources, groups them into
   - [Why specifications stay technology-neutral](#why-specifications-stay-technology-neutral)
   - [How the `Lexicon` gate works](#how-the-lexicon-gate-works)
   - [How concrete technologies reach the design](#how-concrete-technologies-reach-the-design)
-- [5. Deterministic triggers](#5-deterministic-triggers)
 - [See also](#see-also)
 
 ---
@@ -26,9 +25,9 @@ This page explains how Emery extracts claims from your sources, groups them into
 Model turns never author raw Markdown files in Emery. Instead, synthesis is a deterministic pipeline of schema-gated model questions (**briefs**) verified against code-derived facts:
 
 1. **Extract:** Source adapters inspect each configured source in parallel and return a document of typed **claims**.
-2. **Group:** Claims describing the same behaviour are merged into requirement groups, and code-derived **triggers** (HTTP routes or messages) are attached.
+2. **Group:** Claims describing the same behaviour are merged into requirement groups.
 3. **Rank and reconcile:** Each requirement group is evaluated by source **authority rank** to determine its winning statement (`agreed` or `divergence`); a tie at the top rank (`conflict`) refuses the run.
-4. **Draft:** Schema-gated model turns draft observable scenarios for each added or changed requirement in `spec.json`, and the decisions in `design.json` that `decision` claims state or revise. Records no claim touches are never redrafted.
+4. **Draft:** Schema-gated model turns draft observable scenarios for each added or changed requirement in `spec.json`, each named by the model and numbered (`SCN-NNN`) by the engine, and the decisions in `design.json` that `decision` claims state or revise. Records no claim touches, and the contracts in `contracts.json`, are never redrafted.
 
 The resulting JSON documents (`spec.json`, `design.json`) are the sole source of truth. Markdown views are read-only projections rendered by [`emery show`](../reference/cli/show.md).
 
@@ -49,7 +48,7 @@ Every source adapter returns an `Evidence` document containing a list of typed c
 | `requirement` | All source adapters | Observable system behaviour, stated by role (`statement`) under a dotted subject ID (`orders.create`). | `spec.json` requirements |
 | `criterion` | All source adapters | Concrete acceptance condition (`criterion`) paired with a `statement` under a requirement subject. | `spec.json` scenarios |
 | `retire` | Prose adapters (`intent`, `documentation`) | Explicit withdrawal of an existing behaviour, or of a design decision its statement names (`ADR-001`) (`statement` required). | Retires a requirement, or withdraws a decision |
-| `contract` | Code adapters (survey pass) | Deterministic inbound trigger (`route` for HTTP or `message` for topic subscriptions). | Requirement `trigger` |
+| `contract` | Code adapters (survey pass) | An observed inbound registration (`route` for HTTP or `message` for topic subscriptions), read by code at the registration. | Evidence for analysis; `specify` writes no contract from it |
 | `decision` | Prose adapters (`intent`, `documentation`) | A source-backed architectural or technology choice. | A decision in `design.json` |
 | `type`, `call`, `excerpt` | Code adapters | Observed data structures, outbound calls and implementation details. | Supporting evidence, not design decisions |
 
@@ -67,11 +66,11 @@ Within each group, the grouping step also partitions claims into **agreement cla
 
 ### How a change matches existing records
 
-Against an existing pair, Emery includes the target's current requirements under the reserved source name `baseline`:
+Against an existing specification, Emery includes the target's current requirements under the reserved source name `baseline`:
 
 - Each standing requirement enters as one baseline contributor carrying its own `REQ-NNN`, so a claim is matched to a record by ID, never to the first requirement sharing a subject. A withdrawal that could match two standing records is refused with `proposal-unresolved`, naming their IDs.
-- A matched requirement keeps its `REQ-NNN` and its standing scenarios unless a source supports replacing them. A `criterion` alone can update its scenarios without changing its statement or trigger.
-- A claim the grouping turn places in a standing requirement's agreement class, because it says the same thing or only says the behaviour stays ("the export's authorization is kept"), leaves that requirement's subject and statement byte for byte, whatever the claim's own ID and wording. A claim that keeps the behaviour and adds a condition takes a class of its own and changes it. A claim that binds data is read as a revision, whatever its class.
+- A matched requirement keeps its `REQ-NNN` and its standing scenarios unless a source supports replacing them. A `criterion` alone can update its scenarios without changing its statement. A scenario a draft replaces keeps its `SCN-NNN`, and a new one takes the next above the highest its requirement holds.
+- A claim the grouping turn places in a standing requirement's agreement class, because it says the same thing or only says the behaviour stays ("the export's authorization is kept"), leaves that requirement's subject and statement byte for byte, whatever the claim's own ID and wording. A claim that keeps the behaviour and adds a condition takes a class of its own and changes it.
 - A claim that matches no standing requirement is added under a new ID, above the highest that kind held anywhere in the target's history.
 - Two standing requirements are never merged into one group, and a `retire` claim that matches no standing record is refused with `retire-unmatched`.
 - A requirement no claim touches is carried through byte for byte.
@@ -91,7 +90,7 @@ Every source has a default rank determined by its adapter's declared kind, which
 | `intent` | `emery:intent` | `1` (highest) | Operator instructions, prompt descriptions, and product briefs. |
 | `documentation` | `emery:documentation` | `2` | Markdown specifications, runbooks, and ADRs. |
 | `behaviour` | `emery:typescript`, `emery:python` | `3` | Existing application source code and test suites. |
-| `baseline` *(against a pair)* | *(Engine internal)* | Below every source | The target's current requirements, ranked below every source of the run, including one at the largest rank, so a change always wins over the baseline. |
+| `baseline` *(against a specification)* | *(Engine internal)* | Below every source | The target's current requirements, ranked below every source of the run, including one at the largest rank, so a change always wins over the baseline. |
 
 For example, if you want existing production code (`rank = 3`) to take precedence over an outdated internal wiki (`documentation`, default `rank = 2`), set `rank = 4` on the wiki source in `emery.toml`.
 
@@ -135,26 +134,15 @@ Instead of being lost, concrete technologies become design decisions in `design.
 - When a prompt or document prescribes a technology (for example, *"Publish each order event to Kafka"*), the adapter emits two claims:
   1. A technology-neutral `requirement` claim stating the behaviour by role (*"When an order is created, publish an order event to the outbound message stream"*).
   2. A verbatim `decision` claim (*"Publish each order event to Kafka"*).
-- The engine's decision turn reads the design's standing decisions and the run's `decision` claims, and answers each decision a claim states or revises: its title, its context, the choice, and the requirements it governs. The engine holds every link to a requirement the proposal keeps.
-- A decision no claim touches is kept byte for byte, and one whose last governed requirement retires is retired with it.
+- The engine's decision turn reads the design's standing decisions and the run's `decision` claims, and answers each decision a claim states or revises: its title, its context, and the choice. A revised decision keeps its consequences, and a new one states none.
+- A decision names no requirement. One no claim touches is kept byte for byte, and retiring a requirement retires no decision.
 
 Code sources' `call` and `excerpt` claims stay evidence for the scenarios; they author no decision.
 
 ---
 
-## 5. Deterministic triggers
-
-A requirement's inbound **trigger**—how external callers reach the behaviour—is derived deterministically by code during the source adapter's survey pass, never invented by the language model:
-
-- **HTTP routes (`Trigger::Http`):** Normalized to uppercase HTTP method and `{param}` path syntax (for example, `POST /orders/{id}/cancel`), stored in `spec.json` as `{"http": {"method", "path"}}`.
-- **Messages (`Trigger::Message`):** A single trimmed topic or event name subscribed by a handler (for example, `orders.placed`), stored in `spec.json` as `{"message": "orders.placed"}`.
-
-The source adapter's parser extracts these registrations into `contract` claims. When a source states a requirement, the engine looks for its registration by ID prefix first, then by overlapping file and line anchor. Without a new registration, a matched requirement keeps its standing trigger. A requirement whose claims only say what it states takes a new registration only from a source whose own claim restates it, so a claim that keeps a behaviour never carries another source's registration onto it.
-
----
-
 ## See also
 
-- [Revision lifecycle](revision-lifecycle.md) — where proposals and current specifications live, and how record IDs stay stable.
+- [Specification lifecycle](revision-lifecycle.md) — where proposals and current specifications live, and how record IDs stay stable.
 - [Building and verifying a proposal](builds.md) — how a proposal's changes are built and verified.
 - [`emery specify` CLI reference](../reference/cli/specify.md) — command flags and configuration for generating specifications.

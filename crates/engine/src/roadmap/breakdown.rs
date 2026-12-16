@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
 
+use emery_adapter::spec::{Contract, Decision, Requirement};
 use omnia_sdk::{Error, server_error};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -22,9 +23,9 @@ use super::feedback::{Answered, Feedback, Question};
 use super::projection::Binding;
 use super::saved::Stored;
 use super::{LINEAGE, Pin, Pinned};
+use crate::blueprint::{Blueprint, Operation, Summary};
 use crate::brief::{Brief, Review};
 use crate::id::ItemId;
-use crate::pair::{Decision, Operation, Pair, Requirement, Summary};
 
 // The stored shape of a breakdown revision. A change to it moves this
 // stamp, and a revision under another is refused on load.
@@ -340,9 +341,10 @@ impl Breakdown {
 enum Record<'a> {
     Requirement(&'a Requirement),
     Decision(&'a Decision),
+    Contract(&'a Contract),
 }
 
-// The record as the pair stores it, one JSON line. The change list
+// The record as the specification stores it, one JSON line. The change list
 // compares whole records, so every field it compares reaches the model and
 // no change reads the same before and after.
 impl Display for Record<'_> {
@@ -350,6 +352,7 @@ impl Display for Record<'_> {
         let json = match self {
             Self::Requirement(requirement) => serde_json::to_string(requirement),
             Self::Decision(decision) => serde_json::to_string(decision),
+            Self::Contract(contract) => serde_json::to_string(contract),
         };
         f.write_str(&json.map_err(|_unserialisable| fmt::Error)?)
     }
@@ -372,24 +375,26 @@ pub struct Ledger<'a> {
 }
 
 impl<'a> Record<'a> {
-    // Every record `pair` states, requirements before decisions, each with
-    // its id.
-    fn all(pair: &'a Pair) -> impl Iterator<Item = (String, Self)> {
+    // Every record `blueprint` states, requirements, then decisions, then
+    // contracts, each with its id.
+    fn all(blueprint: &'a Blueprint) -> impl Iterator<Item = (String, Self)> {
         let requirements =
-            pair.spec.requirements.iter().map(|r| (r.id.to_string(), Self::Requirement(r)));
-        let decisions = pair.design.decisions.iter().map(|d| (d.id.to_string(), Self::Decision(d)));
-        requirements.chain(decisions)
+            blueprint.requirements().iter().map(|r| (r.id.clone(), Self::Requirement(r)));
+        let decisions = blueprint.decisions().iter().map(|d| (d.id.clone(), Self::Decision(d)));
+        let contracts = blueprint.contracts().iter().map(|c| (c.id.clone(), Self::Contract(c)));
+        requirements.chain(decisions).chain(contracts)
     }
 
-    fn find(pair: &'a Pair, id: &str) -> Option<Self> {
-        Self::all(pair).find(|(known, _)| known == id).map(|(_, record)| record)
+    fn find(blueprint: &'a Blueprint, id: &str) -> Option<Self> {
+        Self::all(blueprint).find(|(known, _)| known == id).map(|(_, record)| record)
     }
 
-    // A digest of the whole record, as the pair stores it.
+    // A digest of the whole record, as the specification stores it.
     fn fingerprint(self, id: &str) -> Result<String, Error> {
         let bytes = match self {
             Self::Requirement(requirement) => serde_json::to_vec(requirement),
             Self::Decision(decision) => serde_json::to_vec(decision),
+            Self::Contract(contract) => serde_json::to_vec(contract),
         }
         .map_err(|error| server_error!("serialising record `{id}`: {error}"))?;
         let mut hasher = Sha256::new();
@@ -478,7 +483,7 @@ impl<'a> Ledger<'a> {
         for record in &draft.records {
             match self.effect(record) {
                 None => review.note(format_args!(
-                    "{label} names `{record}`, which the proposed pair does not state and the \
+                    "{label} names `{record}`, which the proposed specification does not state and the \
                      proposal does not retire"
                 )),
                 Some(_) if !named.insert(record) => {

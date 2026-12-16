@@ -4,7 +4,7 @@ You revise a saved work breakdown, from the operator's feedback or onto a propos
 
 ## Inputs
 
-1. **Changes** — every requirement (`REQ-NNN`) and decision (`ADR-NNN`) the proposal adds, changes, or retires, with the record as the base states it, as the proposal states it, or both. Each record is its JSON as the pair stores it.
+1. **Changes** — every requirement (`REQ-NNN`), decision (`ADR-NNN`), and contract (`CON-NNN`) the proposal adds, changes, or retires, with the record as the base states it, as the proposal states it, or both. Each record is its JSON as the specification stores it.
 2. **Unchanged records** — every requirement and decision the proposal keeps as the base states it.
 3. **Breakdown** — the saved breakdown's items, which may have been drafted for another proposal or target standing, as the request then says, one JSON line each: its `id` (`ITEM-NNN`), `title`, `outcome`, `done-when` conditions, the `records` it names with each one's `effect`, and `flagged` where an earlier refinement flagged it.
 4. **Feedback**, when the operator gave it — what they ask for, in their words, applied as the next part says.

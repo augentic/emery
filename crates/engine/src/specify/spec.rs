@@ -1,15 +1,18 @@
 //! Drafts the scenarios of the requirements a run adds or changes.
 //!
-//! The engine settles each requirement's id, subject, statement, and
-//! trigger; the model drafts its observable scenarios, in chunks of at most
+//! The engine settles each requirement's id, subject, and statement; the
+//! model drafts its observable scenarios, in chunks of at most
 //! [`SPEC_CHUNK`] requirements, held against the run's technology
-//! [`Lexicon`]. A requirement the run leaves alone is never listed, so its
+//! [`Lexicon`]. The engine numbers the scenarios: a replaced scenario keeps
+//! its id, and a new one takes the next above the highest its requirement
+//! holds. A requirement the run leaves alone is never listed, so its
 //! scenarios stand as the base states them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
 
 use emery_adapter::source::{CLAIM_ID_REGEX, Claim, ClaimKind};
+use emery_adapter::spec::Scenario;
 use emery_lexicon::Lexicon;
 use omnia_sdk::{Error, server_error};
 use schemars::JsonSchema;
@@ -17,8 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::brief::{Brief, Review};
-use crate::id::{self, ReqId};
-use crate::pair::Scenario;
+use crate::id::{self, ReqId, ScnId};
 use crate::specify::basis::{Basis, Contributor};
 use crate::specify::sections::{self, BasesSection};
 use crate::specify::{Extract, shape};
@@ -110,6 +112,8 @@ impl Brief for SpecBrief<'_> {
         Self::at(schema, "/$defs/Draft/properties/subject")?.insert("enum".to_owned(), subjects);
         Self::at(schema, "/$defs/Draft/properties/scenarios")?
             .insert("minItems".to_owned(), json!(1));
+        Self::at(schema, "/$defs/DraftScenario/properties/then")?
+            .insert("minItems".to_owned(), json!(1));
         Ok(())
     }
 
@@ -136,6 +140,12 @@ impl Brief for SpecBrief<'_> {
         }
     }
 
+    // Replacements apply first, each keeping the standing scenario's id.
+    // Additions follow in the order drafted, each taking the next id above
+    // the highest its requirement holds, and one stating an example the
+    // requirement already states adds nothing. So the answer's order never
+    // decides what stands, and an id is never given to two examples of one
+    // requirement.
     fn into_output(self, answer: SpecAnswer) -> Result<Self::Output, Error> {
         let mut drafts: BTreeMap<String, Vec<DraftScenario>> =
             answer.requirements.into_iter().map(|draft| (draft.subject, draft.scenarios)).collect();
@@ -146,24 +156,56 @@ impl Brief for SpecBrief<'_> {
                     server_error!("requirement `{}` was accepted without a draft", basis.subject)
                 })?;
                 let mut scenarios = basis.scenarios.to_vec();
+                let held: Vec<ScnId> = scenarios
+                    .iter()
+                    .map(|scenario| id::held(&scenario.id))
+                    .collect::<Result<_, _>>()?;
+                let mut free = ScnId::free_after(held);
+
+                // the standing scenarios a source supersedes
+                let mut additions = Vec::new();
                 for update in updates {
-                    if let Some(slot) = update.replaces.as_ref().map(|r| r.scenario) {
-                        let old =
-                            slot.checked_sub(1).and_then(|i| scenarios.get_mut(i)).ok_or_else(
-                                || server_error!("{} has no standing scenario {slot}", basis.id),
-                            )?;
-                        *old = update.into();
-                    } else {
-                        let scenario = update.into();
-                        if !scenarios.contains(&scenario) {
-                            scenarios.push(scenario);
-                        }
+                    let Some(replaced) = update.replaces.as_ref().map(|r| r.scenario.clone())
+                    else {
+                        additions.push(update);
+                        continue;
+                    };
+                    let old =
+                        scenarios.iter_mut().find(|scenario| scenario.id == replaced).ok_or_else(
+                            || server_error!("{} has no standing scenario `{replaced}`", basis.id),
+                        )?;
+                    *old = update.into_scenario(replaced);
+                }
+
+                // the new examples
+                for update in additions {
+                    let mut scenario = update.into_scenario(String::new());
+                    if scenarios.iter().any(|standing| example(standing) == example(&scenario)) {
+                        continue;
                     }
+                    let id = free.next().ok_or_else(|| {
+                        server_error!("the scenario ids of {} are exhausted", basis.id)
+                    })?;
+                    scenario.id = id.to_string();
+                    scenarios.push(scenario);
                 }
                 Ok((basis.id, scenarios))
             })
             .collect()
     }
+}
+
+// What two scenarios are compared by: their conditions, action, and
+// outcomes, each line trimmed, whatever their names.
+type Example<'s> = (Vec<&'s str>, &'s str, Vec<&'s str>);
+
+fn example(scenario: &Scenario) -> Example<'_> {
+    lines(&scenario.given, &scenario.when, &scenario.then)
+}
+
+fn lines<'s>(given: &'s [String], when: &'s str, then: &'s [String]) -> Example<'s> {
+    let trimmed = |lines: &'s [String]| lines.iter().map(|line| line.trim()).collect();
+    (trimmed(given), when.trim(), trimmed(then))
 }
 
 impl Display for SpecBrief<'_> {
@@ -256,28 +298,37 @@ pub struct Draft {
     pub scenarios: Vec<DraftScenario>,
 }
 
-/// One observable scenario: its conditions, the action, and the outcome, each one line.
+/// One named, observable scenario: its conditions, the action, and its outcomes, each one line.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DraftScenario {
-    /// The standing obligation and the source claim that supersedes it. Omit for an addition.
+    /// The standing scenario and the source claim that supersedes it. Omit for an addition.
     #[serde(default)]
     replaces: Option<Replacement>,
+    /// A descriptive name for the example, for a person to read.
+    pub name: String,
     /// The conditions the scenario starts from, none or more.
     #[serde(default)]
     pub given: Vec<String>,
     /// The event or input that starts the scenario.
     pub when: String,
-    /// What the scenario observes once it has run, or `[unknown]` where no claim evidences it.
-    pub then: String,
+    /// What the scenario observes once it has run, one or more, or `[unknown]` where no claim evidences it.
+    pub then: Vec<String>,
 }
 
-impl From<DraftScenario> for Scenario {
-    fn from(draft: DraftScenario) -> Self {
-        Self {
-            given: draft.given.iter().map(|line| line.trim().to_owned()).collect(),
-            when: draft.when.trim().to_owned(),
-            then: draft.then.trim().to_owned(),
+impl DraftScenario {
+    fn example(&self) -> Example<'_> {
+        lines(&self.given, &self.when, &self.then)
+    }
+
+    fn into_scenario(self, id: String) -> Scenario {
+        let lines = |lines: Vec<String>| lines.iter().map(|line| line.trim().to_owned()).collect();
+        Scenario {
+            id,
+            name: self.name.trim().to_owned(),
+            given: lines(self.given),
+            when: self.when.trim().to_owned(),
+            then: lines(self.then),
         }
     }
 }
@@ -285,8 +336,8 @@ impl From<DraftScenario> for Scenario {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Replacement {
-    /// The standing scenario's number, from one.
-    scenario: usize,
+    /// The standing scenario's id, `SCN-NNN`.
+    scenario: String,
     /// The name of the source that supersedes the standing obligation.
     source: String,
     /// Its winning requirement claim or covering criterion.
@@ -312,12 +363,25 @@ fn normalised(text: &str) -> String {
         .to_lowercase()
 }
 
-// Whether `then` states no evidenced outcome.
-pub fn unknown(then: &str) -> bool {
-    normalised(then) == UNKNOWN
+// Whether an outcome states no evidenced outcome.
+pub fn unknown(outcome: &str) -> bool {
+    normalised(outcome) == UNKNOWN
 }
 
 impl Draft {
+    // Whether the replacement at `position` states the example of a
+    // replacement drafted before it, or of a standing scenario no
+    // replacement supersedes. Either would leave one example under two ids.
+    fn repeats(&self, position: usize, superseded: &BTreeSet<&str>, basis: &Basis<'_>) -> bool {
+        let drafted = self.scenarios[position].example();
+        self.scenarios[..position]
+            .iter()
+            .any(|earlier| earlier.replaces.is_some() && earlier.example() == drafted)
+            || basis.scenarios.iter().any(|standing| {
+                !superseded.contains(standing.id.as_str()) && example(standing) == drafted
+            })
+    }
+
     fn verify(&self, basis: &Basis<'_>, lexicon: &Lexicon, review: &mut Review) {
         let label = format!("`{}`", self.subject);
         if self.scenarios.is_empty() {
@@ -331,24 +395,39 @@ impl Draft {
         let statements: BTreeSet<String> =
             basis.classes.iter().flatten().map(|member| normalised(&member.statement)).collect();
 
+        let superseded: BTreeSet<&str> = self
+            .scenarios
+            .iter()
+            .filter_map(|scenario| Some(scenario.replaces.as_ref()?.scenario.as_str()))
+            .collect();
         let mut replaced = BTreeSet::new();
-        for scenario in &self.scenarios {
+        for (position, scenario) in self.scenarios.iter().enumerate() {
             if let Some(replacement) = &scenario.replaces {
-                let slot = replacement.scenario;
-                if !(1..=basis.scenarios.len()).contains(&slot) || !replaced.insert(slot) {
+                let slot = replacement.scenario.as_str();
+                if !basis.scenarios.iter().any(|standing| standing.id == slot)
+                    || !replaced.insert(slot)
+                {
                     review.note(format_args!(
-                        "{label}: scenario {slot} is not a distinct standing scenario"
+                        "{label}: scenario `{slot}` is not a distinct standing scenario"
                     ));
                 }
                 if !replacement.supported(basis) {
-                    review.note(format_args!("{label}: scenario {slot} needs a winning claim or covering criterion for its replacement"));
+                    review.note(format_args!("{label}: scenario `{slot}` needs a winning claim or covering criterion for its replacement"));
+                }
+                if self.repeats(position, &superseded, basis) {
+                    review.note(format_args!(
+                        "{label}: the replacement of scenario `{slot}` states an example another \
+                         scenario of the requirement states; state each example once"
+                    ));
                 }
             }
-            let lines = scenario
-                .given
-                .iter()
-                .map(|line| ("given", line.as_str()))
-                .chain([("when", scenario.when.as_str()), ("then", scenario.then.as_str())]);
+            if scenario.then.is_empty() {
+                review.note(format_args!("{label} scenario `then` states no outcome"));
+            }
+            let lines = std::iter::once(("name", scenario.name.as_str()))
+                .chain(scenario.given.iter().map(|line| ("given", line.as_str())))
+                .chain([("when", scenario.when.as_str())])
+                .chain(scenario.then.iter().map(|line| ("then", line.as_str())));
             for (field, text) in lines {
                 review.line(text, format_args!("{label} scenario `{field}`"));
                 review.technology(lexicon, text, format_args!("{label} scenario `{field}`"));
@@ -359,13 +438,13 @@ impl Draft {
                     "{label} scenario `when` restates the requirement; state the trigger"
                 ));
             }
-            if statements.contains(&normalised(&scenario.then)) {
+            if scenario.then.iter().any(|outcome| statements.contains(&normalised(outcome))) {
                 review.note(format_args!(
                     "{label} scenario `then` restates the requirement; state the outcome the \
                      scenario observes"
                 ));
             }
-            if unknown(&scenario.then) && basis.covered() {
+            if scenario.then.iter().any(|outcome| unknown(outcome)) && basis.covered() {
                 review.note(format_args!(
                     "{label} scenario `then` is `{UNKNOWN}` but a criterion covers the \
                      requirement; state the evidenced outcome"

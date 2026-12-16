@@ -28,13 +28,6 @@ impl Files {
         self.project = Some(project.path().to_path_buf());
     }
 
-    pub fn seed(&self, spec: &[u8], design: &[u8], plan: &[u8]) -> String {
-        for (name, body) in [("spec", spec), ("design", design), ("plan", plan)] {
-            self.write_revision(&document(name), body);
-        }
-        super::store::revision(spec, design, plan)
-    }
-
     pub fn mark_run_start(&self) {
         self.before_revision.lock().expect("before revision").clone_from(&self.snapshot_revision());
         self.before_project.lock().expect("before project").clone_from(&self.snapshot_project());
@@ -215,15 +208,6 @@ impl Files {
         let root = self.project.as_ref().expect("project bound");
         let at = at.strip_prefix("./").unwrap_or(at);
         std::fs::create_dir_all(root.join(at)).expect("mkdir working copy");
-    }
-
-    fn write_revision(&self, path: &str, body: &[u8]) {
-        let root = self.project.as_ref().expect("project bound");
-        let file = root.join(REVISION_DIR).join(path);
-        if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent).expect("mkdir revision tree");
-        }
-        std::fs::write(file, body).expect("write revision file");
     }
 
     fn snapshot_revision(&self) -> BytesSnapshot {

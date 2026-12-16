@@ -555,9 +555,10 @@ impl Review {
             ..CombinedScript::default()
         });
         let scenario = json!({
+            "name": "Record a download",
             "given": ["an operator has export permission"],
             "when": "the operator downloads an order export",
-            "then": then,
+            "then": [then],
         });
         let spec = json!({"requirements": [
             {"subject": "orders.export-audit", "scenarios": [scenario]}
@@ -588,7 +589,11 @@ impl Review {
         let audit = issue_of(&published, "ITEM-003");
         assert_eq!(self.board.issue(&issues.csv).await, csv, "the CSV issue is untouched");
         assert_eq!(self.board.issue(&issues.json).await, json, "the edited issue is untouched");
-        assert_eq!(self.footprint().await, before, "the review leaves Git and the pair alone");
+        assert_eq!(
+            self.footprint().await,
+            before,
+            "the review leaves Git and the specification alone"
+        );
         evidence("R7 reconcile", &format!("ITEM-003 {audit}"));
         audit
     }
@@ -620,7 +625,11 @@ impl Review {
         assert_eq!(repeat.writes, Vec::<String>::new(), "a clean repeat writes nothing");
         assert_eq!(repeated["published"]["separated"], *pair, "the same pair");
         assert_eq!(self.board.issue(audit).await, original, "the original is still untouched");
-        assert_eq!(self.footprint().await, before, "the review leaves Git and the pair alone");
+        assert_eq!(
+            self.footprint().await,
+            before,
+            "the review leaves Git and the specification alone"
+        );
     }
 }
 
@@ -661,7 +670,7 @@ async fn order_export_review() {
     assert_eq!(
         review.footprint().await,
         before,
-        "the review leaves Git, the pair and builds alone"
+        "the review leaves Git, the specification and builds alone"
     );
 
     let audit = review.add_record(&issues).await;

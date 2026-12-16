@@ -42,7 +42,7 @@ The engine accesses staged proposals exclusively through `StateStore` and `BlobS
 | --- | --- | --- | --- | --- |
 | Proposal record | `StateStore` | default bucket | `staged.<target>` | JSON record of the latest run to claim one target: `state` (`drafting`, `unchanged`, or `ready`) and `run`, and for a `ready` record the proposal's `id` and its `binding` (`target`, `commit`, `result`). One key per target. A run claims it with a conditional write and finishes with a conditional write over its own claim. |
 | Run counter | `StateStore` | default bucket | `staged-run.<target>` | Decimal counter that hands out each run of `specify` for one target its number. Never reset. |
-| Proposal documents | `BlobStore` | `staged` | `<id>/<run>/spec.json`, `<id>/<run>/design.json`, `<id>/<run>/citations.json` | The proposed pair and the claims behind each record it touches, written by run `<run>` before the record that names them. |
+| Proposal documents | `BlobStore` | `staged` | `<id>/<run>/spec.json`, `<id>/<run>/design.json`, `<id>/<run>/contracts.json`, `<id>/<run>/citations.json` | The proposed specification and the claims behind each record it touches, written by run `<run>` before the record that names them. |
 
 Only a `ready` record makes a proposal buildable. If an earlier build of Emery staged a proposal without a run number, `build` and `show amendment` report `nothing-staged`. Run `emery specify` again to stage it under the current format.
 

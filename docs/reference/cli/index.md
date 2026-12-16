@@ -39,4 +39,4 @@ Every `emery` subcommand accepts these global options:
 - **Streams:** Semantic command output (text or JSON) is written to `stdout`. Error envelopes and live tracing logs are written to `stderr`.
 - **Adapter references:** Every adapter is named by an exact package reference `namespace:name@version`, loaded from `~/.emery/adapters` and fetched automatically for the `emery` namespace on first use (see [Adapters](../adapters.md)).
 - **Configuration:** Project sources and target settings live in [`emery.toml`](../config.md).
-- **State integrity:** Never edit `.emery/storage/` or the root-level `spec/` directory in your target repository by hand. Always use `emery specify` (see [Revision lifecycle](../../explanation/revision-lifecycle.md)).
+- **State integrity:** Never edit `.emery/storage/` or the root-level `spec/` directory in your target repository by hand. Always use `emery specify` (see [Specification lifecycle](../../explanation/revision-lifecycle.md)).

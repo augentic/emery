@@ -12,7 +12,7 @@ use test_programs::script::{
 use crate::git::Repo;
 use crate::real::{self, Bundle};
 
-// The proposed pair the first proposal must stage; an oracle, never input.
+// The proposed specification the first proposal must stage; an oracle, never input.
 pub const FIRST_SPEC: &[u8] = include_bytes!("../../design/order-export/proposed/spec.json");
 pub const FIRST_DESIGN: &str = include_str!("../../design/order-export/proposed/design.json");
 
@@ -201,7 +201,8 @@ fn by_id<'a>(records: &'a Value, id: &str) -> Option<&'a Value> {
 impl Repo {
     // The review lists exactly what the first proposal changes in the seed,
     // each record whole as each side holds it, and carries the complete
-    // proposed pair. The fixture's proposed pair is the oracle, never input.
+    // proposed specification. The fixture's proposed documents are the
+    // oracle, never input.
     pub fn review(&self, output: &str) {
         let doc = &json(output.as_bytes())["document"];
         assert_eq!(doc["base"]["commit"], self.seed, "review of the seed commit");
@@ -225,31 +226,28 @@ impl Repo {
             "three operations, REQ-003 among none: {doc}"
         );
 
-        // the retired route and its successful download, which the proposal no longer states
+        // the retired download, which the proposal no longer states
         let csv = &changes[0];
         assert_eq!(csv["old"], record(&seed_spec, "requirements", "REQ-001"));
         assert!(csv.get("new").is_none(), "{csv}");
         assert_eq!(
-            csv["old"]["trigger"],
-            json!({"http": {"method": "GET", "path": "/orders/export/csv"}})
+            csv["old"]["scenarios"][0]["then"],
+            json!(["they receive their visible orders as CSV"])
         );
-        assert_eq!(csv["old"]["scenarios"][0]["then"], "they receive their visible orders as CSV");
 
         // the JSON behaviour before and after, its count for two orders and for none
         let export = &changes[1];
         assert_eq!(export["old"], record(&seed_spec, "requirements", "REQ-002"));
         assert_eq!(export["new"], record(&spec, "requirements", "REQ-002"));
-        let outcomes: Vec<&Value> = export["new"]["scenarios"]
+        let outcomes: Vec<&str> = export["new"]["scenarios"]
             .as_array()
             .expect("scenarios")
             .iter()
-            .map(|s| &s["then"])
+            .flat_map(|s| s["then"].as_array().expect("outcomes"))
+            .filter_map(Value::as_str)
             .collect();
         for count in ["reports a count of 2", "reports a count of 0"] {
-            assert!(
-                outcomes.iter().any(|then| then.as_str().is_some_and(|t| t.contains(count))),
-                "{outcomes:?}"
-            );
+            assert!(outcomes.iter().any(|then| then.contains(count)), "{outcomes:?}");
         }
 
         // the response decision, its integer count named
@@ -266,7 +264,7 @@ impl Repo {
         assert_eq!(
             record(&doc["spec"], "requirements", "REQ-003"),
             record(&seed_spec, "requirements", "REQ-003"),
-            "the permission rule stands in the proposed pair, unchanged"
+            "the permission rule stands in the proposed specification, unchanged"
         );
         assert_eq!(doc["spec"], spec, "the complete proposed specification");
         assert_eq!(

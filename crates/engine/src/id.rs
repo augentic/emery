@@ -1,8 +1,8 @@
 //! Defines the numbered identifiers specification records and roadmap items carry.
 //!
-//! [`ReqId`] numbers requirements, [`PartId`] grammar 10 plan parts,
-//! [`AdrId`] design decisions, and [`ItemId`] the items of a roadmap
-//! breakdown. Each is assigned from one
+//! [`ReqId`] numbers requirements, [`ScnId`] the scenarios of one
+//! requirement, [`AdrId`] design decisions, and [`ItemId`] the items of a
+//! roadmap breakdown. Each is assigned from one
 //! in the order the engine fixes, rendered behind its own prefix, and stored
 //! as that rendering. A requirement's subject is a dotted claim id, and its
 //! stem is the first segment.
@@ -12,9 +12,10 @@ use std::fmt::{self, Display, Formatter};
 use std::num::NonZeroU32;
 use std::str::FromStr;
 
+use omnia_sdk::server_error;
 use serde::{Deserialize, Serialize};
 
-/// The error of parsing a requirement, part, or decision id outside its grammar.
+/// The error of parsing a requirement, scenario, or decision id outside its grammar.
 ///
 /// An id is well formed exactly when it renders back to itself: the prefix,
 /// then a positive number padded to at least three digits.
@@ -38,6 +39,13 @@ pub fn numbered_id(text: &str, prefix: &str) -> Result<NonZeroU32, BadId> {
         return Err(malformed());
     }
     Ok(number)
+}
+
+// The id a record of a specification the engine read or built carries.
+// Such a specification holds only canonical ids, so a malformed one is the
+// engine's fault and is raised, never passed over.
+pub fn held<T: FromStr<Err = BadId>>(text: &str) -> Result<T, omnia_sdk::Error> {
+    text.parse().map_err(|bad: BadId| server_error!("the specification holds a {bad}"))
 }
 
 // One identifier type over a `NonZeroU32` behind a fixed prefix: rendered
@@ -135,13 +143,13 @@ numbered! {
     ReqId, "REQ-"
 }
 
-// A grammar 10 plan part identifier rendered as `PART-NNN`.
+// A scenario identifier rendered as `SCN-NNN`, unique within its
+// requirement.
 numbered! {
-    PartId, "PART-"
+    ScnId, "SCN-"
 }
 
-// A design decision identifier rendered as `ADR-NNN`, under the grammar 11
-// pair alone.
+// A design decision identifier rendered as `ADR-NNN`.
 numbered! {
     AdrId, "ADR-"
 }
@@ -168,7 +176,7 @@ macro_rules! permanent {
     };
 }
 
-permanent!(ReqId, AdrId, ItemId);
+permanent!(ReqId, ScnId, AdrId, ItemId);
 
 pub fn stem(id: &str) -> &str {
     id.split_once('.').map_or(id, |(stem, _)| stem)
