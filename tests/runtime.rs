@@ -2966,62 +2966,75 @@ async fn store_beneath_writable() {
 // --- the shared specification records ---
 
 // A whole specification: requirements out of id order, a scenario with no
-// conditions, a decision with no consequences, a contract by file and one
-// inline, and a system-wide contract.
+// conditions, a decision with no consequences, contracts holding a Markdown
+// table, a fenced block and a list, and a system-wide contract.
 //
-// It is spelled as the consumer's generated records serialise, so `File` and
-// `Inline` are the bindings' case names. The grammar 12 documents in Git have
-// their own JSON, which is not this.
-const WHOLE_SPECIFICATION: &str = r#"{
-    "requirements": [
-        {"id": "REQ-007", "subject": "delivery.refund",
-         "statement": "A customer is refunded the delivery charge of a cancelled order.",
-         "scenarios": [{"id": "SCN-001", "name": "Refund a cancelled order", "given": [],
-                        "when": "The customer cancels the order",
-                        "then": ["The delivery charge is refunded"]}]},
-        {"id": "REQ-006", "subject": "delivery.quote",
-         "statement": "A customer can obtain the delivery charge for a parcel under the applicable tariff.",
-         "scenarios": [
-             {"id": "SCN-002", "name": "Quote a parcel over the weight limit",
-              "given": ["The destination is in zone A", "The parcel weighs 3 kilograms"],
-              "when": "The customer requests a delivery quotation",
-              "then": ["The quotation is refused"]},
-             {"id": "SCN-001", "name": "Quote a parcel at the weight limit",
-              "given": ["The destination is in zone A", "The parcel weighs 2 kilograms"],
-              "when": "The customer requests a delivery quotation",
-              "then": ["The charge is the zone A rate for parcels up to and including 2 kilograms",
-                       "The quotation identifies the currency of the charge"]}]}],
-    "decisions": [
-        {"id": "ADR-002", "title": "Use synchronous HTTP for interactive requests",
-         "context": "Checkout clients need an immediate answer.",
-         "decision": "Use synchronous HTTP for interactive client requests.",
-         "consequences": ["Clients need no callback service.", "A slow dependency can delay checkout."]},
-        {"id": "ADR-001", "title": "Store orders in one database", "context": "Orders are read together.",
-         "decision": "Keep every order in one relational database.", "consequences": []}],
-    "contracts": [
-        {"id": "CON-001", "name": "Delivery tariffs",
-         "description": "The inclusive upper weight limit and delivery charge for each zone.",
-         "requirements": ["REQ-007", "REQ-006"],
-         "content": {"File": {"path": "spec/contracts/delivery-tariffs.csv", "bytes": 46,
-             "sha256": "579e35a045f410167681a04e2bf73c428c4bea213c96824d9995ec44ca63d97d"}}},
-        {"id": "CON-002", "name": "Quotation response schema",
-         "description": "The JSON Schema the checkout client requires.", "requirements": ["REQ-006"],
-         "content": {"Inline": "{\"type\":\"object\",\"required\":[\"charge\",\"currency\"]}"}},
-        {"id": "CON-003", "name": "Currency codes", "description": "The currencies every amount is stated in.",
-         "requirements": [], "content": {"Inline": "GBP\nEUR\n"}}]
-}"#;
+// It is spelled as the consumer's generated records serialise. The grammar 12
+// documents in Git have their own JSON, which is not this.
+fn whole_specification() -> Value {
+    serde_json::json!({
+        "requirements": [
+            {"id": "REQ-007", "subject": "delivery.refund",
+             "statement": "A customer is refunded the delivery charge of a cancelled order.",
+             "scenarios": [{"id": "SCN-001", "name": "Refund a cancelled order", "given": [],
+                            "when": "The customer cancels the order",
+                            "then": ["The delivery charge is refunded"]}]},
+            {"id": "REQ-006", "subject": "delivery.quote",
+             "statement": "A customer can obtain the delivery charge for a parcel under the applicable tariff.",
+             "scenarios": [
+                 {"id": "SCN-002", "name": "Quote a parcel over the weight limit",
+                  "given": ["The destination is in zone A", "The parcel weighs 3 kilograms"],
+                  "when": "The customer requests a delivery quotation",
+                  "then": ["The quotation is refused"]},
+                 {"id": "SCN-001", "name": "Quote a parcel at the weight limit",
+                  "given": ["The destination is in zone A", "The parcel weighs 2 kilograms"],
+                  "when": "The customer requests a delivery quotation",
+                  "then": ["The charge is the zone A rate for parcels up to and including 2 kilograms",
+                           "The quotation identifies the currency of the charge"]}]}],
+        "decisions": [
+            {"id": "ADR-002", "title": "Use synchronous HTTP for interactive requests",
+             "context": "Checkout clients need an immediate answer.",
+             "decision": "Use synchronous HTTP for interactive client requests.",
+             "consequences": ["Clients need no callback service.", "A slow dependency can delay checkout."]},
+            {"id": "ADR-001", "title": "Store orders in one database", "context": "Orders are read together.",
+             "decision": "Keep every order in one relational database.", "consequences": []}],
+        "contracts": [
+            {"id": "CON-001", "name": "Delivery tariffs",
+             "description": "The inclusive upper weight limit and delivery charge for each zone.",
+             "requirements": ["REQ-007", "REQ-006"], "content": tariffs(500)},
+            {"id": "CON-002", "name": "Quotation response schema",
+             "description": "The JSON Schema the checkout client requires.", "requirements": ["REQ-006"],
+             "content": concat!(
+                 "```json\n",
+                 r#"{"type":"object","required":["charge","currency"]}"#,
+                 "\n```\n",
+             )},
+            {"id": "CON-003", "name": "Currency codes", "description": "The currencies every amount is stated in.",
+             "requirements": [], "content": "- GBP\n- EUR\n"}]
+    })
+}
+
 // The records a change affects, in the same type: one contract alone, its
-// file revised to charge 525 in zone A.
-const SUBSET_SPECIFICATION: &str = r#"{
-    "requirements": [],
-    "decisions": [],
-    "contracts": [
-        {"id": "CON-001", "name": "Delivery tariffs",
-         "description": "The inclusive upper weight limit and delivery charge for each zone.",
-         "requirements": ["REQ-006"],
-         "content": {"File": {"path": "spec/contracts/delivery-tariffs.csv", "bytes": 46,
-             "sha256": "2c5eff6569a8193f8caa8730357b4bc614a63274a103a7b215990ce2a0e716e4"}}}]
-}"#;
+// table revised to charge 525 in zone A.
+fn subset_specification() -> Value {
+    serde_json::json!({
+        "requirements": [],
+        "decisions": [],
+        "contracts": [
+            {"id": "CON-001", "name": "Delivery tariffs",
+             "description": "The inclusive upper weight limit and delivery charge for each zone.",
+             "requirements": ["REQ-006"], "content": tariffs(525)}]
+    })
+}
+
+// The delivery tariff table as Markdown, with zone A at `charge`.
+fn tariffs(charge: u32) -> String {
+    format!(
+        "| Zone | Up to kilograms | Charge | Currency |\n\
+         | --- | --- | --- | --- |\n\
+         | A | 2 | {charge} | GBP |\n"
+    )
+}
 
 // The package declares no function, so no record crosses a component
 // boundary here. The consumer decodes each fixture into the records its
@@ -3040,8 +3053,7 @@ async fn shared_spec_records() {
 
     // each specification survives the generated records
     let guest = omnia_test::host::precompiled(RUNTIME_SPEC).expect("precompiling the consumer");
-    for specification in [WHOLE_SPECIFICATION, SUBSET_SPECIFICATION] {
-        let sent: Value = serde_json::from_str(specification).expect("a specification");
+    for sent in [whole_specification(), subset_specification()] {
         let run = Deployment::new()
             .guest("spec", guest.clone())
             .command("spec")

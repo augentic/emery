@@ -122,9 +122,7 @@ The `emery:spec` WIT package (`wit/spec/spec.wit`) defines the shared grammar 12
 | `scenario` | `id` (a `scenario-id`), `name`, `given` (zero or more conditions), `when` (one action), `then` (one or more outcomes). |
 | `requirement` | `id` (a `requirement-id`), `subject`, `statement`, `scenarios` (one or more). |
 | `decision` | `id` (a `decision-id`), `title`, `context`, `decision` (the choice), `consequences` (zero or more). |
-| `contract` | `id` (a `contract-id`), `name`, `description`, `requirements` (the `requirement-id`s it applies to; empty means system-wide), `content`. |
-| `content` | Exactly one of `inline` (verbatim UTF-8 text) or `file` (a `file-reference`). |
-| `file-reference` | `path` (under `spec/contracts/`), `bytes` (the length), `sha256` (64 lowercase hex digits). |
+| `contract` | `id` (a `contract-id`), `name`, `description`, `requirements` (the `requirement-id`s it applies to; empty means system-wide), `content` (the definition, held inline as verbatim Markdown text). |
 | `specification` | `requirements`, `decisions`, and `contracts`, each an ordered list that may be empty. One type carries a whole specification and the records a change affects. In such a subset, a contract may name a requirement the subset does not carry. |
 
 A requirement carries no trigger and names no contract. A decision names no requirement. Rules WIT cannot express, such as the identifier formats and the lists that need at least one entry, are the consumer's to check.

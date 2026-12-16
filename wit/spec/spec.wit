@@ -71,25 +71,6 @@ interface types {
     consequences: list<string>,
   }
 
-  /// A file a contract pins by its exact bytes.
-  record file-reference {
-    /// The `/`-separated path from the repository root, under
-    /// `spec/contracts/`.
-    path: string,
-    /// The file's length in bytes.
-    bytes: u64,
-    /// The SHA-256 digest of the file's bytes, as 64 lowercase hex digits.
-    sha256: string,
-  }
-
-  /// A contract's definition: inline text or a pinned file.
-  variant content {
-    /// The definition itself, verbatim UTF-8 text.
-    inline(string),
-    /// The file holding the definition.
-    file(file-reference),
-  }
-
   /// One contract: an exact definition the implementation must honour.
   record contract {
     /// The contract's stable identifier.
@@ -101,8 +82,8 @@ interface types {
     /// The distinct requirements the contract applies to. Empty means
     /// system-wide, never unknown.
     requirements: list<requirement-id>,
-    /// The definition.
-    content: content,
+    /// The definition, as verbatim Markdown text.
+    content: string,
   }
 
   /// A specification: a whole one, or the records a change affects.
