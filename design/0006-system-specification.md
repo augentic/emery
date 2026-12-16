@@ -1,6 +1,6 @@
 # RFC 0006: The system specification
 
-**An idea on the whiteboard, not a released format.** Emery proposes and builds the two-document [pair](../docs/glossary.md#pair) today, and `show` already reads the three documents below. This RFC proposes the [system specification](../docs/glossary.md#system-specification) as Emery's one specification format. [RFC 0005](0005-change-driven-delivery.md) describes how a team changes it.
+**An idea on the whiteboard, not a released format.** Emery proposes and builds the two-document [pair](../docs/glossary.md#pair) today, and `show` reads an earlier draft of the three documents below that still carries a format version. This RFC proposes the [system specification](../docs/glossary.md#system-specification) as Emery's one specification format. [RFC 0005](0005-change-driven-delivery.md) describes how a team changes it.
 
 **The specification records what the operator needs the build to respect. The target adapter decides how to implement it, deterministically wherever possible.**
 
