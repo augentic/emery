@@ -71,7 +71,7 @@ Running an export every day is a separate behaviour, not another outcome of down
 
 ## Change 142: retire CSV and count exported orders
 
-The [order-export fixtures](order-export/README.md) use grammar 11 and put the [response shape in `ADR-001`](order-export/current/spec/design.json). For this grammar 12 example, assume the client has confirmed that shape as an inline contract, `CON-003`, applying to `REQ-002`. No architecture decision changes. The team can open and refine the change with two configured sources, `intent` and `design-note`:
+The [order-export fixtures](order-export/README.md) still use the older pair and put the [response shape in `ADR-001`](order-export/current/spec/design.json). For this example, assume the client has confirmed that shape as an inline contract, `CON-003`, applying to `REQ-002`. No architecture decision changes. The team can open and refine the change with two configured sources, `intent` and `design-note`:
 
 ```sh
 emery change -d intent="Retire CSV export. Keep JSON export and its permission check."
@@ -214,7 +214,7 @@ Keep the useful checks from the work breakdown: group related records, validate 
 
 The package name and fully typed grammar are agreed. **The following draft is for discussion**, not a shipped interface. It shows what would live in `wit/change/change.wit`.
 
-**One grammar, two scopes.** Both the target adapter and the change store use [`emery:spec/types`](0006-system-specification.md#shared-wit-grammar). A change contains only the affected records; a proposal contains them all. The store imports no adapter operations. Contracts replace the bound-data blocks of grammar 11.
+**One grammar, two scopes.** Both the target adapter and the change store use [`emery:spec/types`](0006-system-specification.md#shared-wit-grammar). A change contains only the affected records; a proposal contains them all. The store imports no adapter operations. Contracts replace the pair's bound-data blocks.
 
 `types` adds `citation`, `work-item` and `change`. `store` handles persistence, state transitions, pagination and destination confirmation. A backend must not silently truncate a listing or write to an unconfirmed remote destination.
 
@@ -332,7 +332,7 @@ For 142, the IDs below stand for whole records. Both change-side `decisions` lis
 
 The engine checks what WIT cannot express:
 
-- The grammar stamp matches the current system's. Each record ID occurs at most once per side.
+- Each record ID occurs at most once per side.
 - `base` uses permanent IDs only. A permanent ID in `proposed` must also appear in `base`. Only additions have placeholder IDs.
 - The change has at least one work item. Work items and citations refer to known records. Every placeholder names an addition of the right kind in this change.
 - Every requirement named by a contract exists in the complete result, even when the contract is untouched.
@@ -350,7 +350,7 @@ Regrouping work items can change the version and digest without invalidating app
 
 ## Where to start
 
-Start with [grammar 12 and the adapter boundary](0006-system-specification.md#moving-from-grammar-11). Then exercise authoring, review, delivery and recovery end to end with the local store before adding GitHub. Use both examples: 142 exercises a withdrawal, revised scenarios and a response contract; 151 changes only one row of a tariff contract and still requires behavioural verification.
+Start with [one specification format and the adapter boundary](0006-system-specification.md#one-specification-format). Then exercise authoring, review, delivery and recovery end to end with the local store before adding GitHub. Use both examples: 142 exercises a withdrawal, revised scenarios and a response contract; 151 changes only one row of a tariff contract and still requires behavioural verification.
 
 ## Open questions
 

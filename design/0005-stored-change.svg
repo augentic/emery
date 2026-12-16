@@ -16,7 +16,7 @@
     <text x="82" y="64" font-size="22" fill="#6140a4">Change store entry</text>
     <text x="828" y="63" text-anchor="end" fill="#6140a4">Change 142 · Open · Version 2</text>
     <text x="72" y="127" font-size="21">Change</text>
-    <text x="828" y="126" text-anchor="end" font-size="16" font-weight="normal" fill="#394b62">Grammar 12 · Inline contract · No ADR changes</text>
+    <text x="828" y="126" text-anchor="end" font-size="16" font-weight="normal" fill="#394b62">Inline contract · No ADR changes</text>
     <path d="M72 150H828" stroke="#dae1eb" stroke-width="1.5"/>
     <text x="94" y="199" fill="#394b62">Base specification</text>
     <text x="484" y="199" fill="#10654c">Proposed specification</text>
