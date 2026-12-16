@@ -226,21 +226,15 @@ interface types {
 
 `specification` carries the three lists. Git stores one list per document with its grammar stamp; a change states its stamp once for both sides. JSON represents `content` as a string. Empty lists stay explicit. Code checks the invariants WIT cannot express. The target receives the complete resolved specification, never unresolved placeholders.
 
-## Moving from grammar 11
+## Replacing grammar 11
 
-This is a breaking change to the engine, adapter contract, SDK, checks and fixtures, including first-party adapters outside this repository. Settle the shared grammar before building the change store. Do not pass grammar 12 assignments to grammar 11 adapters.
-
-- **Read explicitly.** Distinguish a valid old pair from an incomplete new specification. Never infer an empty catalogue from a missing grammar 12 document. Keep grammar 10 legacy. Do not upgrade on read or silently reinterpret an old open change.
-- **Propose a reviewed conversion.** Preserve requirement IDs and the IDs of continuing architectural choices. Assign initial scenario IDs in existing order, keep each old `then` as one outcome and review descriptive names. Do not split prose heuristically. Review which old triggers and interface details in decisions are binding. Move those definitions into contracts under new IDs, not into ADRs. Leave unconstrained implementation choices to the adapter.
-- **Preserve exact content.** Use the existing [bound-data reader](../crates/adapter/src/bound.rs) to lift each versioned block out of prose. For a bound file, check its pin in the target base first; refuse a file that is not UTF-8 text. Place the bound data or file bytes in the contract's content as one fenced Markdown block, tagged by its format and fenced longer than any backtick run inside, so the bytes survive unchanged within valid Markdown. Refuse blank data. Ask the operator whether a large definition should be split into several contracts; never split it automatically. Retain origin as evidence. Review each contract's scope with the operator, using old links as evidence only. Equal bytes alone do not establish shared business identity. Refuse a malformed block or missing file.
-- **Publish together.** Review the complete conversion, rebuild and verify before advancing Git. No mixed-grammar commit. An old change must be reconciled against the converted specification and approved afresh.
+Grammar 12 replaces grammar 11 outright. No Emery-managed repository is live, so there is nothing to convert: no conversion, no mixed-grammar history and no fresh approval of old work. This is still a breaking change to the engine, adapter contract, SDK, checks and fixtures. Settle the shared grammar before building the change store. First-party adapters outside this repository move straight to grammar 12 once the engine's changes are done. Rewrite fixtures such as [order export](order-export/README.md) in grammar 12 rather than converting them. Never infer an empty catalogue from a missing grammar 12 document. Keep grammar 10 legacy.
 
 ## Questions for implementation
 
 - How should the author confirm scenario continuity when one example splits into several, or several become one?
 - When a contract covers several operations and behaviours, what extra information, if any, does a concrete adapter need to match them deterministically? Keep this separate from ADRs.
 - How should a target report conformance to a contract format it cannot check directly? Start with actual consumers, not a universal schema or rules language.
-- When conversion copies a bound file that code still reads, the file stays as part of the implementation and the contract becomes the authority. How should verification notice the two drifting apart? Never move or delete the file behind the implementation's back.
 
 ## Issues to review
 
@@ -252,6 +246,6 @@ When a rule or example changes, check the corresponding work under [the system s
 | Behaviour and scenario identity | [Authoring](https://github.com/augentic/emery/issues/576), [ID allocation](https://github.com/augentic/emery/issues/578), [adapter checks](https://github.com/augentic/emery/issues/571), [review](https://github.com/augentic/emery/issues/579) |
 | Decisions, evidence and who chooses an interface | [Source adapters](https://github.com/augentic/emery/issues/570), [decisions and contracts](https://github.com/augentic/emery/issues/577), [target adapters](https://github.com/augentic/emery/issues/571) |
 | Contract content and scope | [Inline content](https://github.com/augentic/emery/issues/599), [affected behaviours](https://github.com/augentic/emery/issues/572), [conformance](https://github.com/augentic/emery/issues/583) |
-| Moving from grammar 11 | [Conversion review](https://github.com/augentic/emery/issues/573), [verified conversion](https://github.com/augentic/emery/issues/586), [local examples](https://github.com/augentic/emery/issues/587) |
+| Replacing grammar 11 | [Three-document reader](https://github.com/augentic/emery/issues/568), [grammar 11 removal](https://github.com/augentic/emery/issues/605), [local examples](https://github.com/augentic/emery/issues/587) |
 
 For changes to how a request carries these records between stores, see [the change-driven delivery issues](0005-change-driven-delivery.md#issues-to-review).
