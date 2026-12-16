@@ -582,6 +582,18 @@ fn first_commit(roots: &Roots) -> String {
 
 // --- the store ---
 
+// Every scenario copies the scripted adapters into a store and a registry, and
+// the runtime digests each component it loads, so their size is test time. A
+// per-package `debug` key in `[profile.dev.package]` outranks the nested
+// build's `CARGO_PROFILE_DEV_DEBUG=0` and makes this component 14 MB (#597).
+#[test]
+fn component_size() {
+    let size = fs::metadata(test_programs::ADAPTER_SCRIPT_SOURCE)
+        .expect("the scripted source adapter")
+        .len();
+    assert!(size < 1_000_000, "the scripted source adapter is {size} bytes");
+}
+
 // A release the store holds is the adapter: nothing is fetched, the file is
 // read, and the run proceeds through every turn to a proposal staged for the
 // new target, which `show amendment` reads. The target's repository is

@@ -7,6 +7,8 @@ fn main() {
         .sync_examples("crates/test-programs/Cargo.toml")
         .track([
             "Cargo.lock",
+            // the root manifest's profiles shape the nested build
+            "Cargo.toml",
             "crates/test-programs/src",
             "crates/test-programs/Cargo.toml",
             "wit/github",
