@@ -117,10 +117,11 @@ Emery reads the `spec/` directory of the commit that is current, and nothing els
 | No `spec/` entry | Code Emery does not manage | Refuses `target-unmanaged`. |
 | `spec.json` and `design.json` stamped grammar 10, with `plan.json` | A grammar 10 revision | Refuses `spec-legacy`, as `build` does. `show` still reads it. |
 | `spec.json` and `design.json` stamped grammar 11, nothing else | A grammar 11 pair | Proposes changes to it. |
-| One pair document alone | Incomplete | Refuses `spec-incomplete`. |
-| A pair document that does not read, or breaks the pair's record or link rules | Malformed | Refuses `spec-malformed`. |
-| A grammar this binary does not read, or two grammars | Unsupported | Refuses `spec-unsupported`. |
-| A pair beside any other entry, files with no pair, or `spec` or a document that is not a regular file | Ambiguous | Refuses `spec-ambiguous`, naming what stands there. |
+| `spec.json`, `design.json` and `contracts.json` stamped grammar 12, nothing else | A [system specification](../glossary.md#system-specification) | Refuses `spec-unsupported`. Only `show spec` and `show design` read grammar 12. |
+| A required document missing from grammar 11 or 12 | Incomplete | Refuses `spec-incomplete`. |
+| A document that does not read, or breaks a record or link rule | Malformed | Refuses `spec-malformed`. |
+| A grammar this binary does not read, or mixed grammars | Unsupported | Refuses `spec-unsupported`. |
+| Unexpected entries, a non-directory at `spec`, or a document that is not a regular file | Ambiguous | Refuses `spec-ambiguous`, naming what stands there. |
 | Grammar 10 documents that read as no one revision | Edited or merged by hand | Refuses `spec-mismatch`. |
 
 Every refusal comes before any source is extracted. A grammar 10 revision is never adopted as a pair or amended in place, however Emery sealed, built, or verified it; converting its documents by hand is no recovery for `spec-legacy`. Name a new target instead.

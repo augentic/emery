@@ -2,8 +2,8 @@
 //!
 //! [`specify`] extracts source claims, reconciles them against the target's
 //! current specification and design under authority rank, and stages the
-//! proposed pair for that target. [`show`] renders any one document of what
-//! is current for a target, or the proposal staged for it. [`build`] builds
+//! proposed pair for that target. [`show`] renders current requirements or
+//! decisions, or the proposal staged for the target. [`build`] builds
 //! the proposal staged for a target through a target adapter, and verifies
 //! the tree the build leaves without changing it. [`roadmap`] pins a
 //! target's staged proposal for roadmap review, rechecks that pin, and
@@ -14,11 +14,14 @@
 
 mod adapter;
 mod authority;
+mod blueprint;
 mod brief;
 pub mod build;
 mod current;
+mod document;
 pub mod files;
 mod github;
+mod id;
 mod pair;
 mod revision;
 pub mod roadmap;

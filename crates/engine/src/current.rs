@@ -8,14 +8,16 @@
 //! - nothing to read, for a repository that is absent or has no commit, which
 //!   [`Current::start`] gives its first commit;
 //! - code with no `spec/`;
+//! - a grammar 12 system specification;
 //! - a grammar 11 pair;
-//! - grammar 10 documents, which only the verbs still drafting grammar 10 read.
+//! - a grammar 10 revision.
 //!
 //! Anything else under `spec/` is refused, each refusal naming the commit.
 //! No cache, label of a revision, or staged item decides what is current.
 
 use omnia_sdk::{Error, bad_request};
 
+use crate::blueprint::{Blueprint, DOCUMENTS, Documents};
 use crate::files::{self, Entry, EntryKind};
 use crate::pair::{Pair, Refusal};
 use crate::revision::Revision;
@@ -52,6 +54,7 @@ pub enum Base {
     New,
     // The commit holds no `spec/`.
     Unmanaged,
+    Blueprint(Blueprint),
     Pair { pair: Pair, spec: Vec<u8>, design: Vec<u8> },
     Legacy(Box<Legacy>),
 }
@@ -76,8 +79,7 @@ enum Checkout {
 impl Current {
     // Reads what is current for `target` in `repo`: the result branch's tip
     // where the branch exists, else the repository's head, and what its
-    // `spec/` holds. Refuses `spec/` holding anything but a grammar 11 pair
-    // or grammar 10's three documents, each refusal naming the commit.
+    // `spec/` holds. Each refusal names the commit.
     pub async fn resolve(repo: &BuildRepo, target: &str) -> Result<Self, Error> {
         let branch = format!("emery/{target}");
         let (head, result) = repo.refs(&branch).await?;
@@ -140,12 +142,18 @@ impl Current {
 
     // The grammar 11 pair the target holds, `None` while its repository is
     // absent or has no commit. Refuses `target-unmanaged` for code with no
-    // pair and `spec-legacy` for grammar 10 documents, which are never
-    // adopted directly.
+    // pair, `spec-legacy` for grammar 10 and `spec-unsupported` for grammar 12.
     pub fn pair(&self) -> Result<Option<&Pair>, Error> {
         match &self.base {
             Base::New => Ok(None),
             Base::Pair { pair, .. } => Ok(Some(pair)),
+            Base::Blueprint(_) => Err(Error::bad_request(
+                "spec-unsupported",
+                format!(
+                    "{} holds a grammar 12 system specification, which is read-only",
+                    self.located()
+                ),
+            )),
             Base::Unmanaged => Err(self.unmanaged()),
             Base::Legacy(legacy) => Err(Error::bad_request(
                 "spec-legacy",
@@ -258,6 +266,7 @@ impl Base {
         match self {
             Self::New => "new",
             Self::Unmanaged => "unmanaged",
+            Self::Blueprint(_) => "system specification",
             Self::Pair { .. } => "pair",
             Self::Legacy(_) => "legacy",
         }
@@ -265,10 +274,8 @@ impl Base {
 }
 
 // Sorts what the working copy at `at`, cut at `commit`, holds under `spec/`.
-// A grammar 10 pair of stamps is legacy whatever stands beside it. So is a
-// `spec/` holding grammar 10's plan beside a document that does not read, is
-// missing, or lost its stamp, as a hand edit or merge of seals leaves it. A
-// grammar 11 pair stands alone.
+// Without a grammar 12 stamp, a plan beside damaged or missing documents
+// can still identify a hand-edited grammar 10 revision.
 fn classify(at: &str, commit: &str) -> Result<Base, Error> {
     let root = files::list(at, ".")?;
     let Some(entry) = root.into_iter().find(|entry| entry.name == SPECIFICATION) else {
@@ -276,7 +283,7 @@ fn classify(at: &str, commit: &str) -> Result<Base, Error> {
     };
     if entry.kind != EntryKind::Directory {
         return Err(ambiguous(format!(
-            "`{SPECIFICATION}` at commit `{commit}` is {}, where the pair's directory goes",
+            "`{SPECIFICATION}` at commit `{commit}` is {}, where the specification directory goes",
             kind_noun(entry.kind)
         )));
     }
@@ -298,9 +305,23 @@ fn classify(at: &str, commit: &str) -> Result<Base, Error> {
             ))),
         }
     };
-    let spec = document("spec.json")?;
-    let design = document("design.json")?;
+    let documents = Documents::try_from_fn(document)?;
+    let located = |why: &str| format!("`{SPECIFICATION}/` at commit `{commit}`: {why}");
+    if let Some(blueprint) = Blueprint::read(&documents)
+        .map_err(|refusal| Error::bad_request(refusal.code(), located(&refusal.to_string())))?
+    {
+        let others: Vec<_> =
+            entries.iter().filter(|entry| !DOCUMENTS.contains(&entry.name.as_str())).collect();
+        if !others.is_empty() {
+            return Err(ambiguous(format!(
+                "`{SPECIFICATION}/` at commit `{commit}` holds {} beside the grammar 12 system specification",
+                listed(&others)
+            )));
+        }
+        return Ok(Base::Blueprint(blueprint));
+    }
 
+    let Documents { spec, design, .. } = documents;
     let planned = entries.iter().any(|entry| entry.name == LEGACY[1]);
     match Pair::read(spec.as_deref(), design.as_deref()) {
         Err(Refusal::Legacy) => {
@@ -311,10 +332,7 @@ fn classify(at: &str, commit: &str) -> Result<Base, Error> {
         ) if planned => {
             Legacy::read(at, commit, &entries).map(|legacy| Base::Legacy(Box::new(legacy)))
         }
-        Err(refusal) => Err(Error::bad_request(
-            refusal.code(),
-            format!("`{SPECIFICATION}/` at commit `{commit}`: {refusal}"),
-        )),
+        Err(refusal) => Err(Error::bad_request(refusal.code(), located(&refusal.to_string()))),
         Ok(pair) => {
             let others: Vec<&Entry> =
                 entries.iter().filter(|entry| !PAIR.contains(&entry.name.as_str())).collect();

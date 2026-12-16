@@ -23,7 +23,7 @@ use super::breakdown::{Entry, Item, ItemDraft, Ledger};
 use super::feedback::{Answered, Feedback, Question};
 use super::saved::Stored;
 use crate::brief::{Brief, Review};
-use crate::revision::ItemId;
+use crate::id::ItemId;
 
 // The typed question for a refinement of the breakdown `prior`, guided by
 // the operator's `feedback` when given. Only guided work may be answered

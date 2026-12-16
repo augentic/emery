@@ -22,17 +22,16 @@ use std::collections::BTreeSet;
 use std::error::Error as StdError;
 use std::fmt::{self, Display, Formatter};
 
-use anyhow::Context;
 use emery_adapter::{Route, Trigger};
 use omnia_sdk::Error;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub use self::change::{Change, Changes, Operation, Summary};
 pub use self::design::{Decision, Design};
 pub use self::spec::{Requirement, Scenario, Spec};
-use crate::revision::{AdrId, ReqId};
+use crate::document::canonical;
+use crate::id::{AdrId, ReqId};
 
 // The grammar the pair is written and read under.
 pub const EMERY: u32 = 11;
@@ -300,11 +299,4 @@ fn shape<T: DeserializeOwned>(value: Value, companion: Companion) -> Result<T, R
         companion,
         reason: error.to_string(),
     })
-}
-
-fn canonical<T: Serialize>(document: &T, companion: Companion) -> Result<String, Error> {
-    let mut text = serde_json::to_string_pretty(document)
-        .with_context(|| format!("`{companion}` does not serialise"))?;
-    text.push('\n');
-    Ok(text)
 }

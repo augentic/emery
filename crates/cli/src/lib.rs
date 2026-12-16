@@ -206,7 +206,8 @@ const SPECIFY_DESC: &str = "Propose the next spec.json and design.json for a tar
     `repository` key is set, is created first where it is absent or has no commit, with a \
     first commit holding an empty pair, and a proposal for it states additions alone; \
     anything else is refused, among it code with no \
-    `spec/` pair (`target-unmanaged`), grammar 10 documents (`spec-legacy`), and an \
+    `spec/` (`target-unmanaged`), grammar 10 documents (`spec-legacy`), a read-only \
+    grammar 12 system specification (`spec-unsupported`), and an \
     incomplete, unsupported, malformed, or ambiguous `spec/`. The target's earlier \
     proposal is then no longer eligible, whatever the run's outcome.\n\n\
     An adapter is an exact package reference, `namespace:name@version`. Emery reads it \
@@ -273,8 +274,8 @@ const BUILD_DESC: &str = "Build the proposal staged for a target through a targe
 const SHOW_DESC: &str = "Print an artifact of a target's current revision, or the proposal staged for it.\n\n\
     The target is the `[target]` table of `--config [<path>]` (default: `emery.toml`). \
     What is current is read from its result branch `emery/<name>`, or, before the branch \
-    exists, from the commit the repository stands at. `spec` and `design` read a grammar 11 \
-    pair there or a grammar 10 revision. \
+    exists, from the commit the repository stands at. `spec` and `design` read a complete \
+    grammar 12 system specification, a grammar 11 pair or a grammar 10 revision. \
     `amendment` prints the proposal `emery specify` staged for the target, inheriting the \
     project's target when the named file has none. If that target has no proposal, the \
     command returns `nothing-staged`. Text output contains only the artifact body.";
@@ -649,13 +650,13 @@ impl Invoked {
                 "a grammar 10 revision is never amended in place; name a new target with no `repository` key and run `emery specify`"
             }
             "spec-incomplete" => {
-                "commit the missing companion document beside it on a branch you own, then re-run"
+                "restore the missing document in `spec/` on a branch you own, then re-run"
             }
             "spec-malformed" => {
                 "correct the named record of `spec/` on a branch you own, then re-run; `emery show` output is never a source"
             }
             "spec-unsupported" => {
-                "update emery if the stamp is newer than it reads; otherwise bring both documents to one grammar on a branch you own"
+                "use `emery show spec` or `emery show design` for a complete grammar 12 specification (read-only); for mixed stamps restore documents of one grammar, or update emery for a newer grammar"
             }
             "spec-ambiguous" => {
                 "remove what the description names from `spec/` on a branch you own, verify that commit, then re-run"

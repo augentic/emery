@@ -11,16 +11,15 @@ use emery_adapter::source::{Anchor, SourceKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::Rank;
-use crate::revision::{self, ReqId};
+use crate::document::{self, HEADING, ID};
+use crate::id::ReqId;
+use crate::{Rank, revision};
 
-pub const ID: &str = "ID:";
 pub const SOURCES: &str = "Sources:";
 pub const STATUS: &str = "Status:";
 pub const ROUTE: &str = "Route:";
 pub const MESSAGE: &str = "Message:";
 pub const NOTE: &str = "Note:";
-pub const HEADING: &str = "### Requirement:";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,7 +37,7 @@ impl revision::Document for Spec {
 
 impl Display for Spec {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        revision::write(f, "Specification", &self.preamble, &self.requirements)
+        document::write(f, "Specification", &self.preamble, &self.requirements)
     }
 }
 
@@ -88,7 +87,7 @@ impl Display for Requirement {
         }
 
         write!(f, "\n\n{ID} {}\n", self.id)?;
-        revision::write_list(f, SOURCES, &self.sources)?;
+        document::write_list(f, SOURCES, &self.sources)?;
         write!(f, "\n{STATUS} {}", self.status)?;
         match &self.trigger {
             Some(Trigger::Http(route)) => write!(f, "\n{ROUTE} {route}")?,

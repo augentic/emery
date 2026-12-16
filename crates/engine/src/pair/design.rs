@@ -10,7 +10,9 @@ use std::fmt::{self, Display, Formatter};
 use serde::{Deserialize, Serialize};
 
 use super::{Refusal, filled};
-use crate::revision::{self, AdrId, REQUIREMENTS, ReqId};
+use crate::document;
+use crate::id::{AdrId, ReqId};
+use crate::revision::REQUIREMENTS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,7 +23,7 @@ pub struct Design {
 
 impl Display for Design {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        revision::write(f, "Design", &[], &self.decisions)
+        document::write(f, "Design", &[], &self.decisions)
     }
 }
 
@@ -55,7 +57,7 @@ impl Decision {
     fn write(&self, f: &mut Formatter<'_>, level: usize) -> fmt::Result {
         let (heading, section) = ("#".repeat(level), "#".repeat(level + 1));
         write!(f, "{heading} {}: {}\n\n", self.id, self.title)?;
-        revision::write_list(f, REQUIREMENTS, &self.requirements)?;
+        document::write_list(f, REQUIREMENTS, &self.requirements)?;
         write!(
             f,
             "\n\n{section} Context\n\n{}\n\n{section} Decision\n\n{}",

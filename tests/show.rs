@@ -1,4 +1,4 @@
-//! Verifies `emery show` over a target's proposal, a grammar 11 pair, and a hand-merged `spec/`, over scripted storage.
+//! Verifies current documents and staged proposals through `emery show` over scripted storage.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -204,6 +204,224 @@ fn holding(files: Files) -> Provider {
     provider
 }
 
+fn system() -> Value {
+    json!({
+        "spec.json": {"emery": 12, "requirements": [
+            {"id": "REQ-007", "subject": "delivery.refund", "statement": "Refund cancelled orders.",
+             "scenarios": [{"id": "SCN-001", "name": "Cancel", "given": [],
+                 "when": "The order is cancelled", "then": ["The charge is refunded"]}]},
+            {"id": "REQ-006", "subject": "delivery.quote", "statement": "Quote delivery charges.",
+             "scenarios": [
+                 {"id": "SCN-002", "name": "Over limit", "given": ["A heavy parcel"],
+                  "when": "A quote is requested", "then": ["No quote is offered"]},
+                 {"id": "SCN-001", "name": "At limit", "given": ["Zone A", "A 2 kg parcel"],
+                  "when": "A quote is requested", "then": ["The charge is £5", "Tax is included"]}
+             ]}
+        ]},
+        "design.json": {"emery": 12, "decisions": [
+            {"id": "ADR-002", "title": "Interactive quotes", "context": "Checkout waits.",
+             "decision": "Use HTTP.", "consequences": ["Slow calls delay checkout."]},
+            {"id": "ADR-001", "title": "Currency", "context": "We settle in pounds.",
+             "decision": "Store pence.", "consequences": []}
+        ]},
+        "contracts.json": {"emery": 12, "contracts": [
+            {"id": "CON-002", "name": "Tariffs", "description": "Delivery rates.",
+             "requirements": ["REQ-007", "REQ-006"], "content": "| Zone A | £5 |\n"},
+            {"id": "CON-001", "name": "Currencies", "description": "Allowed currencies.",
+             "requirements": [], "content": "- GBP\n"}
+        ]}
+    })
+}
+
+fn system_target(documents: &Value) -> Provider {
+    let provider = Provider::idle();
+    for (name, document) in documents.as_object().expect("documents") {
+        provider.files.holds_bytes(
+            REVISION,
+            &format!("spec/{name}"),
+            document.to_string().as_bytes(),
+        );
+    }
+    provider
+}
+
+fn read_only(provider: &Provider) {
+    assert!(provider.vcs.calls().contains(&format!("add . {REVISION} {HEAD}")));
+    assert!(provider.vcs.messages().is_empty(), "nothing is committed");
+    assert!(provider.files.writes().is_empty(), "no documents are rewritten");
+    assert!(provider.source.calls().is_empty(), "no extraction");
+    assert!(provider.target.calls().is_empty(), "no build");
+    assert!(provider.target.inits().is_empty(), "no initialisation");
+    assert!(provider.target.verifies().is_empty(), "no verification");
+}
+
+#[tokio::test]
+async fn system_documents() {
+    let documents = system();
+    let provider = system_target(&documents);
+    stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    let before = provider.storage.snapshot().await;
+    for (artifact, expected) in [
+        ("spec", ["REQ-006", "SCN-001: At limit", "The charge is £5", "Tax is included"]),
+        ("design", ["ADR-002", "Use HTTP.", "Consequences", "Slow calls delay checkout."]),
+    ] {
+        let resp = cli_ok(
+            &provider,
+            &["emery", "--format", "json", "show", artifact, "--config", PROJECT_CONFIG],
+        )
+        .await;
+        let envelope = parsed(&resp.stdout);
+        assert_eq!(envelope["revision"], HEAD);
+        assert_eq!(envelope["document"], documents[format!("{artifact}.json")]);
+        let body = envelope["body"].as_str().expect("Markdown");
+        assert!(body.starts_with(&format!("---\nemery: 12\ncommit: {HEAD}\n---\n\n")), "{body}");
+        for text in expected {
+            assert!(body.contains(text), "{body}");
+        }
+    }
+    assert_eq!(provider.storage.snapshot().await, before);
+
+    let config = provider.write_project(
+        "roadmap.toml",
+        concat!(
+            include_str!("build/project.toml"),
+            "\n[roadmap]\nrepository = \"acme/shop\"\nproject = 1\n"
+        ),
+    );
+    for argv in [
+        &["emery", "specify", SOURCE, "--config", PROJECT_CONFIG][..],
+        &["emery", "build", "--config", PROJECT_CONFIG],
+        &["emery", "roadmap", "--config", &config],
+    ] {
+        let envelope = fail(&provider, argv, 1, "spec-unsupported").await;
+        assert!(envelope["message"].as_str().unwrap().contains("grammar 12"), "{envelope}");
+        assert!(envelope["hint"].as_str().unwrap().contains("emery show"), "{envelope}");
+    }
+    read_only(&provider);
+
+    let empty = system_target(&json!({
+        "spec.json": {"emery": 12, "requirements": []},
+        "design.json": {"emery": 12, "decisions": []},
+        "contracts.json": {"emery": 12, "contracts": []}
+    }));
+    let resp = cli_ok(&empty, &["emery", "show", "spec", "--config", PROJECT_CONFIG]).await;
+    assert_eq!(
+        resp.stdout,
+        format!("---\nemery: 12\ncommit: {HEAD}\n---\n\n# Specification\n").as_bytes()
+    );
+    read_only(&empty);
+}
+
+#[tokio::test]
+async fn system_documents_incomplete() {
+    for name in ["spec.json", "design.json", "contracts.json"] {
+        let mut documents = system();
+        documents.as_object_mut().unwrap().remove(name);
+        let provider = system_target(&documents);
+        let envelope = fail(
+            &provider,
+            &["emery", "show", "spec", "--config", PROJECT_CONFIG],
+            1,
+            "spec-incomplete",
+        )
+        .await;
+        assert!(envelope["message"].as_str().unwrap().contains(name), "{envelope}");
+        read_only(&provider);
+    }
+}
+
+#[tokio::test]
+async fn unreadable_contracts() {
+    let provider = system_target(&system());
+    provider.files.holds_bytes(REVISION, "spec/contracts.json", b"{");
+    for artifact in ["spec", "design"] {
+        let envelope = fail(
+            &provider,
+            &["emery", "show", artifact, "--config", PROJECT_CONFIG],
+            1,
+            "spec-malformed",
+        )
+        .await;
+        assert!(envelope["message"].as_str().unwrap().contains("contracts.json"), "{envelope}");
+    }
+    read_only(&provider);
+}
+
+#[tokio::test]
+async fn system_documents_invalid() {
+    let mut cases = vec![
+        ("/spec.json/emery", json!(11), "spec-unsupported", "spec.json"),
+        ("/contracts.json/emery", json!("12"), "spec-unsupported", "contracts.json"),
+        ("/plan.json", json!({}), "spec-ambiguous", "plan.json"),
+        ("/design.json/request", json!(1), "spec-malformed", "request"),
+        ("/spec.json/requirements/0/trigger", json!({}), "spec-malformed", "trigger"),
+        ("/design.json/decisions/0/requirements", json!([]), "spec-malformed", "requirements"),
+        ("/contracts.json/contracts/0/pin", json!("x"), "spec-malformed", "pin"),
+        ("/design.json", json!([12, []]), "spec-malformed", "design.json"),
+        // serde reads a record from an array of its fields in order
+        (
+            "/spec.json/requirements/0",
+            json!(["REQ-007", "delivery.refund", "Refund cancelled orders.", [
+                {"id": "SCN-001", "name": "Cancel", "given": [],
+                 "when": "The order is cancelled", "then": ["The charge is refunded"]}
+            ]]),
+            "spec-malformed",
+            "spec.json",
+        ),
+        (
+            "/spec.json/requirements/1/scenarios/0",
+            json!(["SCN-002", "Over limit", [], "A quote is requested", ["No quote"]]),
+            "spec-malformed",
+            "spec.json",
+        ),
+    ];
+    for (path, value, named) in [
+        ("/spec.json/requirements/0/id", json!("REQ-006"), "REQ-006"),
+        ("/spec.json/requirements/0/id", json!("REQ-new"), "REQ-new"),
+        ("/spec.json/requirements/0/subject", json!(" "), "REQ-007"),
+        ("/spec.json/requirements/0/statement", json!(""), "REQ-007"),
+        ("/spec.json/requirements/0/scenarios", json!([]), "REQ-007"),
+        ("/spec.json/requirements/1/scenarios/0/id", json!("SCN-001"), "SCN-001"),
+        ("/spec.json/requirements/1/scenarios/0/id", json!("SCN-000"), "SCN-000"),
+        ("/spec.json/requirements/1/scenarios/0/name", json!(" "), "SCN-002"),
+        ("/spec.json/requirements/1/scenarios/0/given", json!([" "]), "SCN-002"),
+        ("/spec.json/requirements/1/scenarios/0/when", json!(""), "SCN-002"),
+        ("/spec.json/requirements/1/scenarios/0/then", json!([]), "SCN-002"),
+        ("/spec.json/requirements/1/scenarios/0/then", json!(["ok", " "]), "SCN-002"),
+        ("/spec.json/requirements/1/scenarios/0/extra", json!(""), "extra"),
+        ("/design.json/decisions/0/id", json!("ADR-001"), "ADR-001"),
+        ("/design.json/decisions/0/id", json!("new"), "new"),
+        ("/design.json/decisions/0/context", json!(""), "ADR-002"),
+        ("/contracts.json/contracts/0/id", json!("CON-001"), "CON-001"),
+        ("/contracts.json/contracts/0/id", json!("CON-1"), "CON-1"),
+        ("/contracts.json/contracts", json!([{"id": "CON-001"}]), "name"),
+        ("/contracts.json/contracts/0/content", json!(" \n\t"), "CON-002"),
+        ("/contracts.json/contracts/0/content", json!({"file":"table"}), "contracts.json"),
+        ("/contracts.json/contracts/0/requirements", json!(["REQ-009"]), "REQ-009"),
+        ("/contracts.json/contracts/0/requirements", json!(["REQ-006", "REQ-006"]), "REQ-006"),
+    ] {
+        cases.push((path, value, "spec-malformed", named));
+    }
+    for (path, value, code, named) in cases {
+        let mut documents = system();
+        if let Some(slot) = documents.pointer_mut(path) {
+            *slot = value;
+        } else {
+            let (parent, key) = path.rsplit_once('/').unwrap();
+            documents.pointer_mut(parent).unwrap()[key] = value;
+        }
+        let provider = system_target(&documents);
+        // show the other view, so each refusal proves the whole set is read
+        let artifact = if path.starts_with("/design") { "spec" } else { "design" };
+        let envelope =
+            fail(&provider, &["emery", "show", artifact, "--config", PROJECT_CONFIG], 1, code)
+                .await;
+        let message = envelope["message"].as_str().unwrap();
+        assert!(message.contains(named) && message.contains(HEAD), "{path}: {envelope}");
+        read_only(&provider);
+    }
+}
+
 // A grammar 11 pair at the commit a target resolves to is shown as it
 // stands: `show spec` and `show design` render each document under front
 // matter naming the grammar and the commit, the envelope carrying the typed
@@ -241,8 +459,8 @@ async fn pair_target() {
 // the code that names the recovery: one document alone is incomplete; a
 // document that is not JSON, holds a field the grammar lacks, or breaks a
 // record rule malformed; stamps that differ, or match as no number this
-// reads, unsupported; and a grammar 10 file left beside the pair
-// ambiguous. No hint says to regenerate or start over.
+// reads, unsupported; and a grammar 10 file or a contracts document left
+// beside the pair ambiguous. No hint says to regenerate or start over.
 #[tokio::test]
 #[expect(clippy::too_many_lines, reason = "one table row per pair refusal")]
 async fn pair_refused() {
@@ -376,6 +594,15 @@ async fn pair_refused() {
             ],
             "spec-ambiguous",
             "holds `plan.json` beside the grammar 11 pair",
+        ),
+        (
+            vec![
+                ("spec.json", PAIR_SPEC.to_vec()),
+                ("design.json", PAIR_DESIGN.to_vec()),
+                ("contracts.json", br#"{"emery": 11, "contracts": []}"#.to_vec()),
+            ],
+            "spec-ambiguous",
+            "holds `contracts.json` beside the grammar 11 pair",
         ),
     ];
     for (files, code, named) in cases {

@@ -23,8 +23,8 @@ use super::projection::Binding;
 use super::saved::Stored;
 use super::{LINEAGE, Pin, Pinned};
 use crate::brief::{Brief, Review};
+use crate::id::ItemId;
 use crate::pair::{Decision, Operation, Pair, Requirement, Summary};
-use crate::revision::ItemId;
 
 // The stored shape of a breakdown revision. A change to it moves this
 // stamp, and a revision under another is refused on load.
