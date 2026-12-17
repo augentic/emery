@@ -404,8 +404,8 @@ mod tests {
         let changes = Changes::between(&base, &proposed);
 
         assert_eq!(changes.affected, ["REQ-001", "REQ-999", "REQ-1000"]);
-        assert!(changes.requirements.is_empty());
-        assert!(changes.decisions.is_empty());
+        assert_eq!(changes.requirements, []);
+        assert_eq!(changes.decisions, []);
         assert_eq!(
             changes.contracts,
             [Edit::Change {
