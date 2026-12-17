@@ -5,6 +5,7 @@
 use emery_adapter::source::{Evidence, SourceKind, SourceMetadata};
 use emery_sdk::export::{self, Guest};
 use omnia_sdk::model::{Message, Request, Role};
+use test_programs::boundary::{ENGINE_VAR, HOST_VAR, MODEL_ANSWER};
 
 struct Adapter;
 
@@ -21,12 +22,7 @@ impl Guest for Adapter {
         _: export::AdapterId, _: export::Input,
     ) -> Result<export::Evidence, export::Error> {
         let env = wasip3::cli::environment::get_environment();
-        assert!(env.iter().all(|(name, value)| {
-            !name.starts_with("GITHUB_")
-                && !name.starts_with("EMERY_PROBE_")
-                && !value.contains("emery-probe-sentinel")
-                && !value.contains("emery-env-sentinel")
-        }));
+        assert!(!ENGINE_VAR.reaches(&env) && !HOST_VAR.reaches(&env));
         let reply = Request::builder()
             .messages(vec![Message {
                 role: Role::User,
@@ -37,7 +33,7 @@ impl Guest for Adapter {
             .await
             .expect("model call")
             .expect("scripted reply");
-        assert_eq!(reply.answer, "checked");
+        assert_eq!(reply.answer, MODEL_ANSWER);
         Ok(Evidence { claims: Vec::new() }.into())
     }
 }

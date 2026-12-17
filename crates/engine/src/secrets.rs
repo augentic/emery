@@ -1,9 +1,8 @@
-//! Scans pending working-copy changes before commit, and text bound for GitHub, for credentials.
+//! Scans pending working-copy changes before commit for credentials.
 //!
 //! Flags known credential filenames (such as private keys, `.env`, and
 //! `.npmrc`) and scans remaining file contents or symlink targets for private
-//! key blocks and token prefixes. Text leaving for GitHub is held to the
-//! content rule alone.
+//! key blocks and token prefixes.
 
 use omnia_sdk::Error;
 use omnia_sdk::vcs::{Change, ChangeKind};
@@ -99,7 +98,7 @@ fn named(path: &str) -> Option<Credential> {
 
 // The credential `bytes` carry by their content alone; `None` when they
 // carry none.
-pub fn carried(bytes: &[u8]) -> Option<Credential> {
+fn carried(bytes: &[u8]) -> Option<Credential> {
     if pem_private_key(bytes) {
         return Some(Credential::PemPrivateKey);
     }

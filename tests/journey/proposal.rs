@@ -1,4 +1,4 @@
-//! The order-export journey's project, adapter store and staged first proposal, shared by both journeys.
+//! The order-export journey's project, adapter store and staged first proposal.
 
 use std::fs;
 

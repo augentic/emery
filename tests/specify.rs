@@ -2182,6 +2182,33 @@ async fn config_file() {
     }
 }
 
+// The retired publisher's `[roadmap]` table is an unknown key of the file:
+// staging, review, and build each name it, change nothing, and leave the
+// file as the operator wrote it. Without it, the same file stands.
+#[tokio::test]
+async fn roadmap_table() {
+    let provider = Provider::idle();
+    let body = format!("[roadmap]\nrepository = \"acme/shop\"\nproject = 1\n{TARGET_TABLE}");
+    let config = provider.write_project("emery.toml", &body);
+    for argv in [
+        &["emery", "specify", "--config", &config][..],
+        &["emery", "show", "amendment", "--config", &config][..],
+        &["emery", "build", "--config", &config][..],
+    ] {
+        let envelope = fail(&provider, argv, 1, "bad_request").await;
+        assert_message(&envelope, "unknown field `roadmap`");
+    }
+    assert_eq!(provider.read_project(&config), body.as_bytes());
+    assert!(provider.source.calls().is_empty(), "{:?}", provider.source.calls());
+    assert!(provider.target.calls().is_empty(), "{:?}", provider.target.calls());
+    assert!(provider.vcs.calls().is_empty(), "{:?}", provider.vcs.calls());
+    assert!(provider.model.seen().is_empty(), "{:?}", provider.model.seen());
+
+    provider.write_project(&config, TARGET_TABLE);
+    fail(&provider, &["emery", "show", "amendment", "--config", &config], 2, "nothing-staged")
+        .await;
+}
+
 // A file's `adapter` is an exact package reference, refused at the field
 // otherwise: no path, no bare name, no unversioned or unnamespaced package.
 #[tokio::test]

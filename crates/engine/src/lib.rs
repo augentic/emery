@@ -5,10 +5,7 @@
 //! specification for that target. [`show`] renders current requirements or
 //! decisions, or the proposal staged for the target. [`build`] builds
 //! the proposal staged for a target through a target adapter, and verifies
-//! the tree the build leaves without changing it. [`roadmap`] pins a
-//! target's staged proposal for roadmap review, rechecks that pin, and
-//! drafts and saves a typed work breakdown of it, and publishes it to the
-//! GitHub destination the operator names.
+//! the tree the build leaves without changing it.
 //!
 //! Command-line parsing and presentation are handled outside this crate.
 
@@ -20,9 +17,7 @@ pub mod build;
 mod current;
 mod document;
 pub mod files;
-mod github;
 mod id;
-pub mod roadmap;
 mod secrets;
 pub mod show;
 pub mod specify;

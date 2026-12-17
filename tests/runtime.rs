@@ -12,13 +12,20 @@ use std::process::Command;
 
 use omnia::wasmtime::Engine;
 use omnia::wasmtime::component::Component;
-use omnia::{CompileOptions, Digest, ExitStatus};
+use omnia::{CompileOptions, Digest, ExitStatus, ManifestSource};
 use omnia_test::host::{Backends, Deployment, Run, Scratch, ScriptedModel, scratch};
 use omnia_wasi_blobstore::BlobStoreClient as _;
 use omnia_wasi_otel::WasiOtel;
 use serde_json::Value;
-use test_programs::RUNTIME_SPEC;
+use test_programs::boundary::{ADAPTER, ENGINE_VAR, HOST_VAR, MODEL_ANSWER};
+use test_programs::{ADAPTER_ENVIRONMENT, RUNTIME_BOUNDARY, RUNTIME_SPEC};
 
+#[path = "../src/main.rs"]
+#[expect(
+    dead_code,
+    reason = "the production manifest and host registration run over test backends"
+)]
+mod production;
 #[path = "support/real.rs"]
 mod real;
 use real::{Bundle, Git, emery, link, stored_name};
@@ -2509,5 +2516,61 @@ async fn shared_spec_records() {
         assert_ok(&run);
         let answered: Value = serde_json::from_str(run.stdout.trim()).expect("one specification");
         assert_eq!(answered, sent);
+    }
+}
+
+// The runtime reads guest environments from the process, which this suite
+// must not mutate, so the scenario reruns in a child process holding both
+// variables.
+#[test]
+fn adapter_and_model_boundaries() {
+    let child = Command::new(std::env::current_exe().expect("the test binary"))
+        .args(["--exact", "adapter_and_model_boundaries_with_environment", "--ignored"])
+        .envs([ENGINE_VAR, HOST_VAR].map(|var| (var.name, var.value)))
+        .output()
+        .expect("rerunning the scenario");
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
+// Under the shipped manifest, the engine guest reads the `EMERY_*` variable
+// it inherits and no other host variable, while neither an adapter nor the
+// model sees either.
+#[tokio::test]
+#[ignore = "run by adapter_and_model_boundaries with the environment it sets"]
+async fn adapter_and_model_boundaries_with_environment() {
+    for var in [ENGINE_VAR, HOST_VAR] {
+        assert_eq!(std::env::var(var.name).as_deref(), Ok(var.value));
+    }
+
+    let project = scratch();
+    let store = scratch();
+    fs::copy(ADAPTER_ENVIRONMENT, store.path().join(stored_name(ADAPTER))).unwrap();
+    let mut manifest = production::manifest().into_manifest().unwrap();
+    manifest.guests[0].source = omnia_test::host::precompiled(RUNTIME_BOUNDARY).unwrap();
+    let deployment = Deployment::from(ManifestSource::Inline(manifest))
+        .mount(project.mount(true))
+        .store(store.path());
+    let model = ScriptedModel::answering([MODEL_ANSWER]);
+    let backends = Git::new().backends().await.model(model.clone());
+    let run = deployment
+        .captured()
+        .run(backends, <production::Hooks as omnia::Wiring<Bundle>>::link)
+        .await
+        .unwrap();
+
+    assert_ok(&run);
+    assert!(run.stdout.contains(&format!("{ADAPTER} checked")), "{}", run.stdout);
+    for text in [&run.stdout, &run.stderr, &run.logs] {
+        assert!(!text.contains(HOST_VAR.value));
+    }
+    model.assert_exhausted();
+    let seen = format!("{:?}", model.seen());
+    for var in [ENGINE_VAR, HOST_VAR] {
+        assert!(!seen.contains(var.value), "{} reached the model", var.name);
     }
 }

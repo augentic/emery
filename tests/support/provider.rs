@@ -10,10 +10,10 @@ use emery_adapter::target::{Assignment, Failure, Report, Verdict};
 use emery_engine::vcs::{REVISION, SPECIFICATION};
 use futures::FutureExt as _;
 use futures::executor::block_on;
-use omnia::{Digest, HostCtx, Provides, RegistryConfig, SourceSpec};
+use omnia::{Digest, Provides, RegistryConfig, SourceSpec};
 use omnia_sdk::Error;
 use omnia_sdk::command::Response;
-use omnia_test::host::{Backends, Deployment, Run, Scratch, ScriptedModel, precompiled, scratch};
+use omnia_test::host::{Backends, Deployment, Run, Scratch, ScriptedModel, scratch};
 use omnia_wasi_blobstore::WasiBlobStore;
 use omnia_wasi_keyvalue::WasiKeyValue;
 use omnia_wasi_model::{
@@ -27,7 +27,6 @@ use test_programs::script::{
 };
 
 use super::faults::{Faults, FaultyKeyValue};
-use super::github::{Github, GithubScript, WasiGithub};
 use super::guest::engine_guest;
 use super::prefix::{PrefixedBlobStore, PrefixedKeyValue};
 use super::storage::Storage;
@@ -193,7 +192,6 @@ pub struct Provider {
     pub source: SourceScript,
     pub target: TargetScript,
     pub vcs: VcsScript,
-    pub github: GithubScript,
     pub files: super::files::Files,
     pub storage: Storage,
     // Fails chosen keyvalue reads and deletes of every unscoped run.
@@ -245,7 +243,6 @@ impl Provider {
             source,
             target,
             faults,
-            github,
             ..
         } = self;
         let mut next = Self::answering(answers);
@@ -255,7 +252,6 @@ impl Provider {
         next.source = source;
         next.target = target;
         next.vcs = vcs;
-        next.github = github;
         next.vcs.bind_project(next.project.path());
         next.model_override = self.model_override;
         next
@@ -280,17 +276,13 @@ impl Provider {
         relative.to_owned()
     }
 
+    pub fn read_project(&self, relative: &str) -> Vec<u8> {
+        fs::read(self.project.path().join(relative)).expect("reading the project file")
+    }
+
     pub async fn cli(&self, argv: &[&str]) -> Response {
         let (command, command_args) = deployment_command(argv);
         self.run(self.deployment(engine_guest(), command, command_args)).await
-    }
-
-    // Runs the guest driver compiled at `driver` in the engine guest's place,
-    // with its grants and over the same hosts, `args` its arguments.
-    pub async fn drive(
-        &self, driver: impl AsRef<Path>, args: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Response {
-        self.run(self.deployment(precompile_driver(driver.as_ref()), "emery", args)).await
     }
 
     async fn run(&self, deployment: Deployment) -> Response {
@@ -301,7 +293,6 @@ impl Provider {
             |failing| HostModel::Failing(failing.clone()),
         );
         let captured = deployment.captured();
-        let github = self.github.client();
         let run = if let Some(scope) = &self.store_scope {
             let backends = self
                 .backends
@@ -310,7 +301,7 @@ impl Provider {
                 .vcs(self.vcs.clone())
                 .keyvalue(PrefixedKeyValue::new(scope.clone(), self.storage.keyvalue()))
                 .blobstore(PrefixedBlobStore::new(scope.clone(), self.storage.blobstore()));
-            captured.run(Hosted { backends, github }, link_stores).await.expect("emery runs")
+            captured.run(backends, link_stores).await.expect("emery runs")
         } else {
             let backends = self
                 .backends
@@ -319,7 +310,7 @@ impl Provider {
                 .vcs(self.vcs.clone())
                 .keyvalue(FaultyKeyValue::new(self.faults.clone(), self.storage.keyvalue()))
                 .blobstore(self.storage.blobstore());
-            captured.run(Hosted { backends, github }, link_stores).await.expect("emery runs")
+            captured.run(backends, link_stores).await.expect("emery runs")
         };
         self.ingest_calls();
         self.ingest_target_script();
@@ -355,7 +346,6 @@ impl Provider {
             source: SourceScript::default(),
             target: TargetScript::default(),
             vcs,
-            github: GithubScript::default(),
             files,
             storage,
             faults: Faults::default(),
@@ -515,18 +505,6 @@ impl Provider {
     }
 }
 
-static DRIVERS: Mutex<BTreeMap<PathBuf, SourceSpec>> = Mutex::new(BTreeMap::new());
-
-// The guest driver compiled at `path`, precompiled once per test binary.
-fn precompile_driver(path: &Path) -> SourceSpec {
-    DRIVERS
-        .lock()
-        .expect("drivers")
-        .entry(path.to_path_buf())
-        .or_insert_with(|| precompiled(path).expect("precompiling the driver"))
-        .clone()
-}
-
 pub async fn cli(provider: &Provider, argv: &[&str]) -> Response {
     provider.cli(argv).await
 }
@@ -551,38 +529,12 @@ pub const fn evidence(claims: Vec<Claim>) -> Evidence {
     Evidence { claims }
 }
 
-// A run's backends beside the GitHub host every run links.
-#[derive(Clone)]
-struct Hosted<B> {
-    backends: B,
-    github: Github,
-}
-
-impl<B: omnia::Backends> Provides<WasiGithub> for Hosted<B> {
-    fn borrow(&mut self) -> <WasiGithub as HostCtx>::Borrow<'_> {
-        &mut self.github
-    }
-}
-
-macro_rules! forward {
-    ($($host:ty),+ $(,)?) => {$(
-        impl<B: Provides<$host>> Provides<$host> for Hosted<B> {
-            fn borrow(&mut self) -> <$host as HostCtx>::Borrow<'_> {
-                Provides::<$host>::borrow(&mut self.backends)
-            }
-        }
-    )+};
-}
-
-forward!(WasiModel, WasiKeyValue, WasiBlobStore, WasiOtel, WasiVcs);
-
 fn link_stores<
     B: Provides<WasiModel>
         + Provides<WasiKeyValue>
         + Provides<WasiBlobStore>
         + Provides<WasiOtel>
-        + Provides<WasiVcs>
-        + Provides<WasiGithub>,
+        + Provides<WasiVcs>,
 >(
     deployment: &mut omnia::Deployment<B>,
 ) -> anyhow::Result<()> {
@@ -591,7 +543,6 @@ fn link_stores<
     deployment.host::<WasiBlobStore>()?;
     deployment.host::<WasiOtel>()?;
     deployment.host::<WasiVcs>()?;
-    deployment.host::<WasiGithub>()?;
     Ok(())
 }
 

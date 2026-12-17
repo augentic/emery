@@ -11,7 +11,6 @@ fn main() {
             "Cargo.toml",
             "crates/test-programs/src",
             "crates/test-programs/Cargo.toml",
-            "wit/github",
             "wit/spec",
         ])
         .build()

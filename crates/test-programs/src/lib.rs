@@ -1,14 +1,14 @@
 //! Guest drivers, scripted adapter components, and shared test fixtures.
 //!
-//! Exports scenario and script protocols alongside stub survey fixtures on all
-//! targets, guest I/O helpers on `wasm32`, and compiled artifact paths natively.
+//! Exports scenario and script protocols, the runtime boundary probe's
+//! environment, and stub survey fixtures on all targets, guest I/O helpers
+//! on `wasm32`, and compiled artifact paths natively.
 
+pub mod boundary;
 pub mod protocol;
 pub mod script;
 pub mod stub;
 
-#[cfg(target_arch = "wasm32")]
-pub mod github;
 #[cfg(target_arch = "wasm32")]
 pub mod helpers;
 #[cfg(target_arch = "wasm32")]

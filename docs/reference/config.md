@@ -1,6 +1,6 @@
 # Configuration (`emery.toml`)
 
-This page is the complete reference for the `emery.toml` configuration file, including all `[[source]]`, `[target]`, and `[roadmap]` fields, discovery rules, and how CLI flags layer over configuration entries. It is for developers and operators configuring Emery projects or change files.
+This page is the complete reference for the `emery.toml` configuration file, including all `[[source]]` and `[target]` fields, discovery rules, and how CLI flags layer over configuration entries. It is for developers and operators configuring Emery projects or change files.
 
 ## Contents
 
@@ -13,7 +13,6 @@ This page is the complete reference for the `emery.toml` configuration file, inc
   - [Authority rank defaults](#authority-rank-defaults)
 - [The `[target]` table](#the-target-table)
   - [Target repository modes](#target-repository-modes)
-- [The `[roadmap]` table](#the-roadmap-table)
 - [Validation and error conditions](#validation-and-error-conditions)
 - [Complete example](#complete-example)
 - [See also](#see-also)
@@ -142,38 +141,13 @@ See [Specification lifecycle](../explanation/revision-lifecycle.md#target-reposi
 
 ---
 
-## The `[roadmap]` table
-
-The `[roadmap]` table names the GitHub destination [`emery roadmap`](cli/roadmap.md) publishes a target's work breakdown to. No other command reads it. Both keys are required; neither is inferred from a remote, a checkout path, or the target's name.
-
-| Key | Type | Description |
-| --- | --- | --- |
-| `repository` | `string` | The issue repository, `owner/name`. Its issues are public when it is, whatever the board's visibility. |
-| `project` | `integer` | The number of a Projects v2 board in the organization that owns `repository`, as the board's URL shows it. |
-
-The repository's owner is the board's organization: `repository = "acme/orders-roadmap"` and `project = 7` name the board at `https://github.com/orgs/acme/projects/7`. A board of another organization or of a user cannot be named.
-
-Each target has one roadmap. Once it has published, it keeps its repository and board: a `[roadmap]` naming another, or one GitHub now resolves to another node, is refused with `conflict`.
-
-`emery roadmap` reads the `[target]` and `[roadmap]` tables of `--config [<path>]`, or of the project-root `emery.toml`. A change file lacking either table inherits the project's.
-
-The GitHub token is never configured here. The runtime reads it from the `GITHUB_TOKEN` environment variable, and no guest or adapter sees it.
-
-```toml
-[roadmap]
-repository = "acme/orders-roadmap"
-project = 7
-```
-
----
-
 ## Validation and error conditions
 
 Emery parses the entire configuration file strictly (`#[serde(deny_unknown_fields)]`) before loading any adapters:
 
 | Condition | Error code | Exit code |
 | --- | --- | --- |
-| Unknown TOML key (such as `git`, `url`, `branch`, `remote`, or `registry`) | `bad_request` | `1` |
+| Unknown TOML key (such as `git`, `url`, `branch`, `remote`, or `registry`), or an unknown table such as `[roadmap]` | `bad_request` | `1` |
 | Invalid `adapter` format (missing namespace or `@version`) | `adapter-reference` / `bad_request` | `1` |
 | Duplicate `[[source]] name` entries, or `name = "baseline"` | `bad_request` | `1` |
 | `rank` is `0`, negative, or non-integer | `bad_request` | `1` |
@@ -182,9 +156,9 @@ Emery parses the entire configuration file strictly (`#[serde(deny_unknown_field
 | `repository` set without `revision`, `revision` set without `repository`, or `repository` combined with `description` | `bad_request` | `1` |
 | Two different versions of the same adapter package in one run, or one package pinned to two different `digest` values | `bad_request` | `1` |
 | `[target] name` is not kebab-case | `bad_request` | `1` |
-| No `[roadmap]` table in the file read or the project-root `emery.toml`, for `roadmap` | `bad_request` | `1` |
-| `[roadmap] project` is not a positive number, or `repository` is not `owner/name` | `bad_request` | `1` |
-| No `[target]` table in the file read or the project-root `emery.toml`, for `specify`, `show`, or `roadmap`; no target adapter for `build` | `build-target-required` | `1` |
+| No `[target]` table in the file read or the project-root `emery.toml`, for `specify` or `show`; no target adapter for `build` | `build-target-required` | `1` |
+
+`[roadmap]` is not accepted: Emery no longer publishes to GitHub, so delete the table. Issues, boards and saved breakdowns an earlier build published are left as they are.
 
 ---
 
@@ -232,11 +206,6 @@ digest = "sha256:000000000000000000000000000000000000000000000000000000000000000
 name = "orders-service"
 adapter = "emery:omnia@0.39.0"
 repository = "."
-
-# Where `emery roadmap` publishes the target's work breakdown.
-[roadmap]
-repository = "acme/orders-roadmap"
-project = 7
 ```
 
 ---
@@ -245,5 +214,4 @@ project = 7
 
 - [`emery specify`](cli/specify.md) — proposing a target's next specification and design.
 - [`emery build`](cli/build.md) — building a sealed revision through the `[target]` adapter.
-- [`emery roadmap`](cli/roadmap.md) — publishing a proposal's work breakdown to the `[roadmap]` destination.
 - [Adapters](adapters.md) — package reference syntax and `~/.emery/adapters` store layout.

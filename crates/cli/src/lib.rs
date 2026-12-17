@@ -19,9 +19,6 @@ use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 use emery_engine::build::{BuildInput, BuildOutput, STAGED_LEAK, build};
 use emery_engine::is_retryable;
-use emery_engine::roadmap::{
-    DESTINATION_MOVED, FEEDBACK_LEAK, NO_CREDENTIAL, Request, Reviewed, review,
-};
 use emery_engine::show::{Artifact, PROPOSAL_BASE, ShowInput, ShowOutput, show};
 use emery_engine::specify::{SpecifyInput, SpecifyOutput, specify};
 use omnia_sdk::command::{Format, Render, Response, Shell, Verbosity, completions};
@@ -42,7 +39,6 @@ pub fn router() -> Router {
         .command("specify", specify_command)
         .command("build", build_command)
         .command("show", show_command)
-        .command("roadmap", roadmap_command)
         .command("completions", completions_command)
         .into_router()
         .name(NAME)
@@ -106,11 +102,6 @@ async fn build_command(args: BuildArgs) -> Result<BuildOutput, Error> {
 async fn show_command(args: ShowArgs) -> Result<ShowOutput, Error> {
     INVOKED.set(Some(Invoked::Show));
     show(ShowInput::try_from(args)?).await
-}
-
-async fn roadmap_command(args: RoadmapArgs) -> Result<Reviewed, Error> {
-    INVOKED.set(Some(Invoked::Roadmap));
-    review(Request::try_from(args)?).await
 }
 
 async fn completions_command(args: CompletionsArgs) -> Result<CompletionScript, Error> {
@@ -280,71 +271,12 @@ const SHOW_DESC: &str = "Print an artifact of what is current for a target, or t
     project's target when the named file has none. If that target has no proposal, the \
     command returns `nothing-staged`. Text output contains only the artifact body.";
 
-const ROADMAP_DESC: &str = "Publish the work breakdown of the proposal staged for a target as GitHub issues on a project board.\n\n\
-    The target is the `[target]` table of `--config [<path>]` (default: `emery.toml`), \
-    selected as for `emery show amendment`; the destination is its `[roadmap]` table: the \
-    issue `repository` (`owner/name`) and the `project` number of a Projects v2 board its \
-    owner's organization holds, as the board's URL shows it. Each target has one roadmap, \
-    which keeps that repository and board once it publishes. A change file lacking either \
-    table inherits the project's. GitHub is reached with the token in \
-    `GITHUB_TOKEN`, which the runtime reads and no guest sees. The first call publishes: \
-    Emery asks for no confirmation of the destination. Issues in a public repository are \
-    public whatever the board's visibility.\n\n\
-    With no breakdown saved for the target, the call drafts one, grouped and worded as \
-    any `--feedback` asks. With `--feedback` and a saved breakdown, it refines that \
-    breakdown, keeping each surviving item's issue. Feedback never changes what a \
-    requirement or decision obliges: when it is unclear, or would change one, the call \
-    says what to clarify or to take the change through `emery specify`, and saves and \
-    publishes nothing. After a new `emery specify`, the call carries the saved breakdown \
-    to the staged proposal, guided by any `--feedback`, keeping each issue whose work \
-    continues. Without `--feedback`, a breakdown saved for the staged proposal is \
-    published again without a model turn, resuming a stopped run. Each \
-    item that stands gets one issue, created once and put on the board, or its title and \
-    body updated in place; Emery never overwrites an edit made on GitHub \
-    (`issue-conflict`), and never closes, archives, or deletes an issue. When a new \
-    proposal gives a record ID published as an addition to other work, before that \
-    record was built, the issue published with it is left as it is and the new work gets \
-    an issue of its own. The output names the board, each item's issue and progress, \
-    flagged items, each issue left as it is beside the new work, changes no item covers, \
-    and the issues the revision affects, and says when the issues are public.\n\n\
-    Run one writer per target: `emery roadmap` and `emery specify` for the same target \
-    must not overlap. Nothing here builds, approves a specification, or moves a branch.";
-
 #[derive(Debug, Subcommand)]
 enum Verb {
     Specify(SpecifyArgs),
     Build(BuildArgs),
     Show(ShowArgs),
-    Roadmap(RoadmapArgs),
     Completions(CompletionsArgs),
-}
-
-#[derive(Debug, clap::Args)]
-#[command(
-    about = "Publish the breakdown of the proposal staged for a target as GitHub issues, drafting, reconciling, refining, or resuming it",
-    long_about = ROADMAP_DESC
-)]
-struct RoadmapArgs {
-    /// Guide the draft, or refine the saved breakdown, with this feedback in plain words.
-    #[arg(long, value_name = "TEXT")]
-    feedback: Option<String>,
-    /// Operator-owned config naming the target and its `[roadmap]` destination; the omitted value selects emery.toml.
-    #[arg(long, short = 'c', num_args = 0..=1, default_missing_value = config::CONFIG_FILE)]
-    config: Option<PathBuf>,
-}
-
-impl TryFrom<RoadmapArgs> for Request {
-    type Error = Error;
-
-    fn try_from(args: RoadmapArgs) -> Result<Self, Error> {
-        let feedback = args.feedback.as_deref().map(str::parse).transpose()?;
-        let (target, destination) = config::roadmap(args.config.as_deref())?;
-        Ok(Self {
-            target,
-            destination,
-            feedback,
-        })
-    }
 }
 
 #[derive(Debug, clap::Args)]
@@ -462,7 +394,6 @@ enum Invoked {
     Specify,
     Build,
     Show,
-    Roadmap,
     Completions,
 }
 
@@ -471,11 +402,6 @@ impl Invoked {
 
     fn hint(self, error: &Error) -> Option<&'static str> {
         if let Some(hint) = Self::adoption_hint(error.code()) {
-            return Some(hint);
-        }
-        if self == Self::Roadmap
-            && let Some(hint) = Self::roadmap_hint(error)
-        {
             return Some(hint);
         }
         let hint = match error.code() {
@@ -533,15 +459,6 @@ impl Invoked {
             "secret-detected" => {
                 "inspect the tree the message names under `.emery/vcs/worktrees/`, keep the credential out of what the build writes or of the sources, and re-run"
             }
-            "publish-uncertain" => {
-                "look in the repository, closed issues included, for the item's issue and for its card on the board; publish the same revision again once that settles, and never delete Emery's state to retry"
-            }
-            "projection-missing" => {
-                "publish from the workspace that holds this target's publishing state, or restore that workspace's saved state here; Emery creates nothing over issues it already published"
-            }
-            "issue-conflict" => {
-                "Emery overwrites no edit made on GitHub: restore the issue's title, body and card as Emery last applied them, or refine the breakdown so the item is flagged, then publish again"
-            }
             "spec-rewritten" => {
                 "the build may not write `spec/`; correct the target adapter or its prompt and re-run `emery build`"
             }
@@ -560,33 +477,6 @@ impl Invoked {
             }
             "unavailable" if is_adapter_error(error) => {
                 "check the network and version, or place `<namespace>_<name>@<version>.wasm` in `~/.emery/adapters/`"
-            }
-            _ => return None,
-        };
-        Some(hint)
-    }
-
-    // The hints `emery roadmap` gives in place of, or beside, every verb's.
-    fn roadmap_hint(error: &Error) -> Option<&'static str> {
-        let description = error.description();
-        let hint = match error.code() {
-            "bad_request" if description.contains(NO_CREDENTIAL) => {
-                "export a GitHub token that can write the repository's issues and the board in `GITHUB_TOKEN`, then re-run"
-            }
-            "bad_request" if description.contains(config::NO_ROADMAP) => {
-                "add a `[roadmap]` table with the issue `repository` (`owner/name`) and the board's `project` number to `emery.toml`"
-            }
-            "secret-detected" if description.contains(FEEDBACK_LEAK) => {
-                "remove the credential from `--feedback` and run `emery roadmap` again"
-            }
-            "secret-detected" => {
-                "the credential came from the proposal into the breakdown; remove it from the sources, run `emery specify` again, then `emery roadmap`"
-            }
-            "conflict" if description.contains(DESTINATION_MOVED) => {
-                "restore `repository` and `project` in `[roadmap]` to the repository and board this target published to"
-            }
-            "conflict" => {
-                "another run changed this target's breakdown or publishing state; let it finish, then run `emery roadmap` again"
             }
             _ => return None,
         };
@@ -615,7 +505,7 @@ impl Invoked {
             Self::Specify => {
                 "an adapter is an exact package reference, `namespace:name@version`; a command-line source may instead be the `name` of a configured `[[source]]`"
             }
-            Self::Build | Self::Show | Self::Roadmap | Self::Completions => {
+            Self::Build | Self::Show | Self::Completions => {
                 "an adapter is an exact package reference, `namespace:name@version`"
             }
         }
@@ -626,7 +516,7 @@ impl Invoked {
             Self::Build => {
                 "pass `<adapter>` to `emery build`, or add a `[target]` table to `emery.toml`"
             }
-            Self::Specify | Self::Show | Self::Roadmap | Self::Completions => {
+            Self::Specify | Self::Show | Self::Completions => {
                 "add a `[target]` table to `emery.toml`, or pass `--config <path>` naming one"
             }
         }
