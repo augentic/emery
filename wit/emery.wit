@@ -76,11 +76,20 @@ interface source {
     decision,
     section,
     diagram,
+    /// An exact definition the source requires a replacement to honour.
+    /// Carries the definition verbatim as a `content` extra and the
+    /// requirement claim ids it applies to as a `requirements` extra,
+    /// empty for a system-wide definition. A citation never stands in for
+    /// the content.
     contract,
     /// A runtime capture, carrying a `replay-digest` extra.
     example,
     excerpt,
     %type,
+    /// An inbound surface the source handles. Carries exactly one `route`
+    /// or `message` extra. Evidence of what the source does, never an
+    /// obligation on its replacement.
+    endpoint,
     call,
     region,
     container,
@@ -93,7 +102,8 @@ interface source {
     kind: claim-kind,
     /// The stable claim identifier, a dotted kebab slug such as
     /// `password-reset.expiry`. Required when `kind` is `requirement`,
-    /// `criterion`, `retire`, or `example`; optional on other kinds.
+    /// `criterion`, `retire`, `contract`, or `example`; optional on other
+    /// kinds.
     id: option<string>,
     /// The claim's anchor in the source: `<path>`, `<path>#L<n>`, or
     /// `<path>#L<start>-L<end>`.

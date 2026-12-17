@@ -4,11 +4,12 @@
 
 mod support;
 
-use omnia_test::host::ScriptedModel;
+use omnia_test::host::{ScriptedModel, scratch};
+use serde_json::{Value, json};
 use support::by_file::{
     ByFile, FailKind, ScriptFailures, file_answers, file_invalid, file_retries,
 };
-use support::harness::extract;
+use support::harness::{extract, extract_in};
 use test_programs::protocol::{ExtractScenario, FileSpec, InputSpec, SeamSpec, WorkspaceInput};
 
 // Every SDK driver guest must have a matching test here.
@@ -62,6 +63,7 @@ async fn sdk_extract() {
     files_value().await;
     two_seams_fail().await;
     single_seam_error().await;
+    contract_verbatim().await;
 }
 
 async fn three_seams() {
@@ -396,6 +398,103 @@ async fn single_seam_error() {
     assert_eq!(error.code(), "unavailable");
     assert_eq!(error.description(), "still down");
     assert_eq!(model.seen(), 2);
+    model.assert_exhausted();
+}
+
+// A required definition is copied from the source, never restated. Content
+// the cited lines do not hold, and a definition citing no file of a tree, go
+// back to the model together; content standing verbatim in its lines, or in
+// an inline value, is accepted as answered. A CRLF table copied with the
+// `\n` endings an inlined file shows is the same text.
+async fn contract_verbatim() {
+    const TARIFFS: &str = "# Tariffs\r\n\r\n| Zone | Charge |\r\n| --- | --- |\r\n| A | 500 |\r\n";
+    const TABLE: &str = "| Zone | Charge |\r\n| --- | --- |\r\n| A | 500 |\r\n";
+    let contract = |id: &str, content: &str, path: Option<&str>| {
+        let mut claim = json!({
+            "kind": "contract",
+            "id": id,
+            "content": content,
+            "requirements": ["delivery.quote"],
+        });
+        if let Some(path) = path {
+            claim["path"] = Value::from(path);
+        }
+        claim
+    };
+    let answer = |claims: Vec<Value>| json!({ "claims": claims }).to_string();
+
+    // a tree
+    let model = ScriptedModel::answering([
+        answer(vec![
+            contract(
+                "delivery.tariffs",
+                "| Zone | Price |\n| A | £5.00 |",
+                Some("tariffs.md#L3-L5"),
+            ),
+            contract("delivery.zones", TABLE, None),
+            contract("delivery.outside", TABLE, Some("tariffs.md#L1-L2")),
+            contract("delivery.binary", TABLE, Some("data.bin#L1")),
+            contract("delivery.indented", "  | A | 500 |", Some("tariffs.md#L5")),
+        ]),
+        answer(vec![
+            contract("delivery.tariffs", TABLE, Some("tariffs.md#L3-L5")),
+            contract("delivery.zones", TABLE, Some("tariffs.md")),
+            contract("delivery.reflowed", &TABLE.replace("\r\n", "\n"), Some("tariffs.md#L3-L5")),
+        ]),
+    ]);
+    let project = scratch();
+    project.write("data.bin", [0xff]);
+    project.write("tariffs.md", TARIFFS);
+    let tree = scenario(InputSpec::Workspace(workspace(&[])), vec![SeamSpec::Whole]);
+    let evidence = extract_in(&project, &tree, model.clone()).await.evidence();
+    let exchanges = model.exchanges();
+    let correction = exchanges[0].outcome.as_ref().expect_err("the restated content is refused");
+    for finding in [
+        "- claim 0: `contract` `delivery.tariffs` `content` is not in the source as written",
+        "- claim 1: `contract` `delivery.zones` cites no `path`",
+        "- claim 2: `contract` `delivery.outside` `content` is not in the source",
+        "- claim 3: path `data.bin#L1` is not UTF-8",
+        "- claim 4: `contract` `delivery.indented` `content` is not in the source",
+    ] {
+        assert!(correction.contains(finding), "{finding}: {correction}");
+    }
+    let accepted: Vec<_> =
+        evidence.claims.iter().map(emery_adapter::source::Claim::content).collect();
+    let reflowed = TABLE.replace("\r\n", "\n");
+    assert_eq!(accepted, [Some(TABLE), Some(TABLE), Some(reflowed.as_str())]);
+    model.assert_exhausted();
+
+    // an inline value
+    let model = ScriptedModel::answering([
+        answer(vec![
+            contract("delivery.tariffs", "| A | 525 |", None),
+            contract("delivery.indented", "  | A | 500 |", None),
+        ]),
+        answer(vec![contract("delivery.tariffs", "| A | 500 |", None)]),
+    ]);
+    let evidence = extract(
+        &scenario(
+            InputSpec::Value {
+                name: "brief".to_owned(),
+                text: TARIFFS.to_owned(),
+            },
+            vec![SeamSpec::Whole],
+        ),
+        model.clone(),
+    )
+    .await
+    .evidence();
+    let exchanges = model.exchanges();
+    let correction = exchanges[0].outcome.as_ref().expect_err("the restated content is refused");
+    assert!(
+        correction.contains("`delivery.tariffs` `content` is not in the source"),
+        "{correction}"
+    );
+    assert!(
+        correction.contains("`delivery.indented` `content` is not in the source"),
+        "{correction}"
+    );
+    assert_eq!(evidence.claims[0].content(), Some("| A | 500 |"));
     model.assert_exhausted();
 }
 

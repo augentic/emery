@@ -48,7 +48,8 @@ Every source adapter returns an `Evidence` document containing a list of typed c
 | `requirement` | All source adapters | Observable system behaviour, stated by role (`statement`) under a dotted subject ID (`orders.create`). | `spec.json` requirements |
 | `criterion` | All source adapters | Concrete acceptance condition (`criterion`) paired with a `statement` under a requirement subject. | `spec.json` scenarios |
 | `retire` | Prose adapters (`intent`, `documentation`) | Explicit withdrawal of an existing behaviour, or of a design decision its statement names (`ADR-001`) (`statement` required). | Retires a requirement, or withdraws a decision |
-| `contract` | Code adapters (survey pass) | An observed inbound registration (`route` for HTTP or `message` for topic subscriptions), read by code at the registration. | Evidence for analysis; `specify` writes no contract from it |
+| `endpoint` | Code adapters (survey pass) | An observed inbound surface (`route` for HTTP or `message` for topic subscriptions), read by code at the registration. | Evidence for analysis; it binds nothing |
+| `contract` | Sources that state a required definition | An exact definition the source requires a replacement to honour (`content`, copied verbatim), and the requirement claims it applies to (`requirements`). | Refused (`proposal-unresolved`) until `specify` can author contracts |
 | `decision` | Prose adapters (`intent`, `documentation`) | A source-backed architectural or technology choice. | A decision in `design.json` |
 | `type`, `call`, `excerpt` | Code adapters | Observed data structures, outbound calls and implementation details. | Supporting evidence, not design decisions |
 

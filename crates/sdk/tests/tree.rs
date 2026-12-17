@@ -318,11 +318,11 @@ fn identify_ids() {
     );
 }
 
-// A surface's `contract` carries its trigger under the one extra of its
+// A surface's `endpoint` carries its trigger under the one extra of its
 // kind, which the claim gate reads back as the same trigger; a surface with
-// none carries no contract.
+// none carries no endpoint.
 #[test]
-fn contract_of_a_trigger() {
+fn endpoint_of_a_trigger() {
     let tree = tree(
         Path::new("/svc"),
         &TYPESCRIPT,
@@ -343,11 +343,11 @@ fn contract_of_a_trigger() {
     ];
     tree.identify(&mut surfaces);
 
-    let contracts: Vec<Claim> = surfaces.iter().filter_map(Surface::contract).collect();
-    let extras: Vec<Vec<(&str, &str)>> = contracts
+    let endpoints: Vec<Claim> = surfaces.iter().filter_map(Surface::endpoint).collect();
+    let extras: Vec<Vec<(&str, &str)>> = endpoints
         .iter()
         .map(|claim| {
-            assert_eq!(claim.kind, ClaimKind::Contract);
+            assert_eq!(claim.kind, ClaimKind::Endpoint);
             claim
                 .extras
                 .iter()
@@ -360,13 +360,13 @@ fn contract_of_a_trigger() {
         [vec![("route", "POST /orders")], vec![("message", "orders.cancel-requested")]]
     );
     assert_eq!(
-        contracts
+        endpoints
             .iter()
             .map(|claim| (claim.id.as_deref(), claim.path.as_deref()))
             .collect::<Vec<_>>(),
         [(Some("orders"), Some("src/orders.ts#L1")), (Some("cancel"), Some("src/events.ts#L2-L3"))]
     );
-    let triggers: Vec<Trigger> = contracts
+    let triggers: Vec<Trigger> = endpoints
         .iter()
         .map(|claim| claim.trigger().expect("a trigger").expect("in its grammar"))
         .collect();
@@ -377,7 +377,7 @@ fn contract_of_a_trigger() {
             Trigger::Message("orders.cancel-requested".to_owned())
         ]
     );
-    let evidence = Evidence { claims: contracts };
+    let evidence = Evidence { claims: endpoints };
     assert!(evidence.findings().is_empty(), "{:?}", evidence.findings());
 }
 

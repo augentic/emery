@@ -52,19 +52,19 @@ impl Surface {
         self.ids.first().map(String::as_str)
     }
 
-    /// Returns the `contract` claim for the surface's trigger, where it has one.
+    /// Returns the `endpoint` claim for the surface's trigger, where it has one.
     ///
     /// The claim's `id` is the surface's own, its `path` the surface's
     /// lines in its entry, its `synopsis` the surface's name, and its one
     /// extra the trigger as [`Trigger`] spells it: `route` for a route,
-    /// `message` for a message. The engine binds the trigger to every
-    /// requirement whose id leads with the surface's.
+    /// `message` for a message. It records what the source serves and
+    /// binds no requirement to it.
     #[must_use]
-    pub fn contract(&self) -> Option<Claim> {
+    pub fn endpoint(&self) -> Option<Claim> {
         let trigger = self.trigger.as_ref()?;
         Some(Claim {
             id: self.id().map(str::to_owned),
-            ..Claim::contract(trigger)
+            ..Claim::endpoint(trigger)
                 .at(format!("{}#{}", self.entry, self.lines.anchor()))
                 .with_synopsis(self.name.clone())
         })

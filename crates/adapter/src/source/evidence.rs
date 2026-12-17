@@ -8,8 +8,10 @@
 //! [claim gate](crate#vocabulary). It validates claim identifiers, the
 //! fields required by each claim kind, and the grammar of `path` anchors.
 
+use std::collections::BTreeSet;
 use std::fmt::{self, Display, Formatter};
 
+use fluent_uri::Iri;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -179,10 +181,15 @@ impl Evidence {
     /// Returns every rule the document's claims break, one line each.
     ///
     /// Findings come in claim order and name the claim by its index. An empty
-    /// result means the document passes the claim gate: every id is in the
-    /// grammar, every required extra is present, no refused extra is carried,
-    /// every `path` parses as an [`Anchor`], and every `contract`'s `route`
-    /// or `message` extra parses as a [`Trigger`], one of the two apiece.
+    /// result means the document passes the claim gate:
+    ///
+    /// - every id is in the grammar;
+    /// - every required extra is present and no refused extra is carried;
+    /// - every `path` parses as an [`Anchor`];
+    /// - every `endpoint` carries exactly one `route` or `message` extra
+    ///   that parses as a [`Trigger`];
+    /// - every `contract`'s `content` is non-blank text that is more than a
+    ///   URL, and its `requirements` list distinct claim ids.
     ///
     /// # Examples
     ///
@@ -246,8 +253,7 @@ pub struct Claim {
     pub kind: ClaimKind,
     /// A stable dotted, kebab-case identifier.
     ///
-    /// Requirements, criteria, retirements, and examples require an
-    /// identifier.
+    /// See [`ClaimKind::requires_id`] for the kinds that require one.
     #[schemars(regex(pattern = CLAIM_ID_REGEX))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -269,17 +275,21 @@ pub struct Claim {
 impl Claim {
     /// The extra a `call` names what it reaches in, as `<package>:<member>`.
     pub const CALLEE: &'static str = "callee";
+    /// The extra a `contract` carries its definition in, verbatim.
+    pub const CONTENT: &'static str = "content";
     /// The extra a `criterion` states its condition in.
     pub const CRITERION: &'static str = "criterion";
     /// The extra a `decision` carries its directive in.
     pub const DECISION: &'static str = "decision";
-    /// The extra a `contract` carries its inbound message's name in.
+    /// The extra an `endpoint` carries its inbound message's name in.
     pub const MESSAGE: &'static str = "message";
     /// The extra a `type` carries its declared identifier in.
     pub const NAME: &'static str = "name";
     /// The extra an `example` carries the digest of its capture in.
     pub const REPLAY_DIGEST: &'static str = "replay-digest";
-    /// The extra a `contract` carries its route in, as `METHOD /path`.
+    /// The extra a `contract` lists the requirement claim ids it applies to in.
+    pub const REQUIREMENTS: &'static str = "requirements";
+    /// The extra an `endpoint` carries its route in, as `METHOD /path`.
     pub const ROUTE: &'static str = "route";
     /// The extra a `type` carries its declaration in.
     pub const SIGNATURE: &'static str = "signature";
@@ -328,7 +338,7 @@ impl Claim {
             .with_extra(Self::SIGNATURE, signature)
     }
 
-    /// Returns a `contract` claim reached through `trigger`.
+    /// Returns an `endpoint` claim reached through `trigger`.
     ///
     /// The claim carries the extra of the trigger's kind,
     /// [`ROUTE`](Self::ROUTE) or [`MESSAGE`](Self::MESSAGE), spelled as
@@ -341,19 +351,19 @@ impl Claim {
     /// use emery_adapter::source::Claim;
     ///
     /// let trigger = Trigger::http("post /orders/:id/pay")?;
-    /// let claim = Claim::contract(&trigger).with_id("orders");
+    /// let claim = Claim::endpoint(&trigger).with_id("orders");
     ///
     /// assert_eq!(claim.extra(Claim::ROUTE), Some("POST /orders/{id}/pay"));
     /// assert_eq!(claim.trigger(), Some(Ok(trigger)));
     /// # Ok::<(), emery_adapter::BadRoute>(())
     /// ```
     #[must_use]
-    pub fn contract(trigger: &Trigger) -> Self {
+    pub fn endpoint(trigger: &Trigger) -> Self {
         let key = match trigger {
             Trigger::Http(_) => Self::ROUTE,
             Trigger::Message(_) => Self::MESSAGE,
         };
-        Self::new(ClaimKind::Contract).with_extra(key, trigger.to_string())
+        Self::new(ClaimKind::Endpoint).with_extra(key, trigger.to_string())
     }
 
     /// Returns the claim with its `id` set.
@@ -455,6 +465,39 @@ impl Claim {
     #[must_use]
     pub fn decision(&self) -> Option<&str> {
         self.extra(Self::DECISION)
+    }
+
+    /// Returns the `content` extra as text, a `contract`'s definition.
+    #[must_use]
+    pub fn content(&self) -> Option<&str> {
+        self.extra(Self::CONTENT)
+    }
+
+    /// Returns the `requirements` extra, the requirement claim ids a `contract` applies to.
+    ///
+    /// `None` when the claim carries no such extra, or one that is not a
+    /// list of strings. An empty list is a system-wide definition.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use emery_adapter::source::{Claim, ClaimKind};
+    /// use serde_json::json;
+    ///
+    /// let claim = Claim::new(ClaimKind::Contract)
+    ///     .with_id("delivery.tariffs")
+    ///     .with_extra(Claim::CONTENT, "| Zone | Charge |\n| A | 500 |\n")
+    ///     .with_extra(Claim::REQUIREMENTS, json!(["delivery.quote"]));
+    /// assert_eq!(claim.requirements(), Some(vec!["delivery.quote"]));
+    /// ```
+    #[must_use]
+    pub fn requirements(&self) -> Option<Vec<&str>> {
+        self.extras
+            .get(Self::REQUIREMENTS)?
+            .as_array()?
+            .iter()
+            .map(serde_json::Value::as_str)
+            .collect()
     }
 
     /// Returns the design decisions a `retire` withdraws, each once in the order its statement names them.
@@ -612,13 +655,25 @@ impl Claim {
             findings.push(format!("- claim {index}: path `{path}` {bad}"));
         }
 
-        // the trigger grammar
-        if kind == ClaimKind::Contract
-            && let Some(Err(bad)) = self.trigger()
-        {
-            let spelled =
-                |key: &str| self.extras.get(key).map_or_else(String::new, ToString::to_string);
-            findings.push(match &bad {
+        // kind-specific grammar
+        match kind {
+            ClaimKind::Contract => findings.extend(self.definition(index, label)),
+            ClaimKind::Endpoint => findings.extend(self.endpoint_finding(index, label)),
+            _ => {}
+        }
+
+        findings
+    }
+
+    fn endpoint_finding(&self, index: usize, label: &str) -> Option<String> {
+        let spelled =
+            |key: &str| self.extras.get(key).map_or_else(String::new, ToString::to_string);
+        match self.trigger() {
+            Some(Ok(_)) => None,
+            None => Some(format!(
+                "- claim {index}: `endpoint` `{label}` requires a `route` or a `message`"
+            )),
+            Some(Err(bad)) => Some(match &bad {
                 BadTrigger::Route(_) => {
                     format!("- claim {index}: route {} {bad}", spelled(Self::ROUTE))
                 }
@@ -626,9 +681,52 @@ impl Claim {
                     format!("- claim {index}: message {} {bad}", spelled(Self::MESSAGE))
                 }
                 BadTrigger::Both => format!("- claim {index}: {bad}"),
-            });
+            }),
         }
+    }
 
+    // A missing extra is the required-extras finding already. A citation,
+    // a URL, or blank text is no definition, so `content` must carry one.
+    fn definition(&self, index: usize, label: &str) -> Vec<String> {
+        let mut findings = Vec::new();
+        match self.extras.get(Self::CONTENT) {
+            Some(serde_json::Value::String(text)) if text.trim().is_empty() => {
+                findings.push(format!("- claim {index}: `contract` `{label}` has blank `content`"));
+            }
+            Some(serde_json::Value::String(text)) if only_url(text) => {
+                findings.push(format!(
+                    "- claim {index}: `contract` `{label}` `content` is only a URL; carry the \
+                     definition itself, verbatim"
+                ));
+            }
+            None | Some(serde_json::Value::String(_)) => {}
+            Some(_) => {
+                findings
+                    .push(format!("- claim {index}: `contract` `{label}` `content` is not text"));
+            }
+        }
+        if self.extras.contains_key(Self::REQUIREMENTS) {
+            match self.requirements() {
+                None => findings.push(format!(
+                    "- claim {index}: `contract` `{label}` `requirements` is not a list of claim ids"
+                )),
+                Some(ids) => {
+                    let mut seen = BTreeSet::new();
+                    for id in ids {
+                        if !is_claim_id(id) {
+                            findings.push(format!(
+                                "- claim {index}: `contract` `{label}` requirement `{id}` does not \
+                                 match `{CLAIM_ID_REGEX}`"
+                            ));
+                        } else if !seen.insert(id) {
+                            findings.push(format!(
+                                "- claim {index}: `contract` `{label}` names requirement `{id}` twice"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         findings
     }
 
@@ -645,7 +743,7 @@ impl Claim {
     ///
     /// `None` when the claim carries neither; `Some(Err(_))` when it carries
     /// both, or one outside its grammar or that is not a string, which
-    /// [`Evidence::findings`] reports for a `contract`.
+    /// [`Evidence::findings`] reports for an `endpoint`.
     #[must_use]
     pub fn trigger(&self) -> Option<Result<Trigger, BadTrigger>> {
         let route = self.extras.get(Self::ROUTE);
@@ -663,6 +761,17 @@ impl Claim {
             (None, Some(_)) => Err(BadMessage::Empty.into()),
         })
     }
+}
+
+// A URL that names a resource: one with an authority (`https://host/…`) or
+// under a scheme that names one without (`mailto:`). A compact definition
+// such as `HH:mm:ss` parses as an IRI too, so parsing alone decides nothing.
+fn only_url(text: &str) -> bool {
+    const SCHEMES: [&str; 4] = ["mailto", "urn", "tel", "data"];
+    Iri::parse(text.trim()).is_ok_and(|iri| {
+        iri.has_authority()
+            || SCHEMES.iter().any(|scheme| iri.scheme().as_str().eq_ignore_ascii_case(scheme))
+    })
 }
 
 // `is_kebab` refuses the empty segment an empty value or a doubled dot
@@ -714,7 +823,7 @@ pub enum ClaimKind {
     Section,
     /// Diagram.
     Diagram,
-    /// API contract.
+    /// Exact definition the source requires a replacement to honour.
     Contract,
     /// Runtime capture.
     Example,
@@ -722,6 +831,8 @@ pub enum ClaimKind {
     Excerpt,
     /// Type declaration.
     Type,
+    /// Inbound surface the source's code handles, observed and never binding.
+    Endpoint,
     /// Call site.
     Call,
     /// Code region.
@@ -735,12 +846,15 @@ pub enum ClaimKind {
 impl ClaimKind {
     /// Returns whether claims of this kind require an identifier.
     ///
-    /// Requirements, criteria, retirements, and examples require one. Each
-    /// names the subject it states, checks, or withdraws, or the capture it
-    /// records.
+    /// Requirements, criteria, retirements, contracts, and examples require
+    /// one. Each names the subject it states, checks, or withdraws, the
+    /// definition it carries, or the capture it records.
     #[must_use]
     pub const fn requires_id(self) -> bool {
-        matches!(self, Self::Requirement | Self::Criterion | Self::Retire | Self::Example)
+        matches!(
+            self,
+            Self::Requirement | Self::Criterion | Self::Retire | Self::Contract | Self::Example
+        )
     }
 
     /// Returns whether claims of this kind state, check, or withdraw a subject's behaviour.
@@ -756,13 +870,15 @@ impl ClaimKind {
     /// Returns the extras a complete claim of this kind must carry.
     ///
     /// Requirements and retirements need [`Claim::STATEMENT`], criteria
-    /// [`Claim::CRITERION`], examples [`Claim::REPLAY_DIGEST`], and other
-    /// kinds none.
+    /// [`Claim::CRITERION`], contracts [`Claim::CONTENT`] and
+    /// [`Claim::REQUIREMENTS`], examples [`Claim::REPLAY_DIGEST`], and
+    /// other kinds none.
     #[must_use]
     pub const fn required_extras(self) -> &'static [&'static str] {
         match self {
             Self::Requirement | Self::Retire => &[Claim::STATEMENT],
             Self::Criterion => &[Claim::CRITERION],
+            Self::Contract => &[Claim::CONTENT, Claim::REQUIREMENTS],
             Self::Example => &[Claim::REPLAY_DIGEST],
             _ => &[],
         }
@@ -772,14 +888,24 @@ impl ClaimKind {
     ///
     /// A retirement withdraws a behaviour and carries its `statement` alone:
     /// a [`Claim::CRITERION`], [`Claim::CALLEE`], [`Claim::SIGNATURE`],
-    /// [`Claim::ROUTE`], or [`Claim::MESSAGE`] extra on it is another kind's
-    /// claim. Other kinds refuse none.
+    /// [`Claim::ROUTE`], [`Claim::MESSAGE`], [`Claim::CONTENT`], or
+    /// [`Claim::REQUIREMENTS`] extra on it is another kind's claim. A
+    /// contract refuses [`Claim::ROUTE`] and [`Claim::MESSAGE`], which
+    /// observe an `endpoint` rather than define one. Other kinds refuse
+    /// none.
     #[must_use]
     pub const fn refused_extras(self) -> &'static [&'static str] {
         match self {
-            Self::Retire => {
-                &[Claim::CRITERION, Claim::CALLEE, Claim::SIGNATURE, Claim::ROUTE, Claim::MESSAGE]
-            }
+            Self::Retire => &[
+                Claim::CRITERION,
+                Claim::CALLEE,
+                Claim::SIGNATURE,
+                Claim::ROUTE,
+                Claim::MESSAGE,
+                Claim::CONTENT,
+                Claim::REQUIREMENTS,
+            ],
+            Self::Contract => &[Claim::ROUTE, Claim::MESSAGE],
             _ => &[],
         }
     }
