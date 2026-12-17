@@ -347,10 +347,8 @@ fn compare<R: Record>(base: &[R], proposed: &[R]) -> Vec<Edit<R>> {
 #[cfg(test)]
 mod tests {
     use emery_adapter::spec::{Contract, Decision, Requirement, Scenario};
-    use emery_adapter::target::{Item, Operation};
-    use serde_json::json;
 
-    use super::Changes;
+    use super::{Changes, Edit};
     use crate::blueprint::Blueprint;
 
     fn requirement(id: &str, action: &str) -> Requirement {
@@ -406,17 +404,14 @@ mod tests {
         let changes = Changes::between(&base, &proposed);
 
         assert_eq!(changes.affected, ["REQ-001", "REQ-999", "REQ-1000"]);
-        assert_eq!(changes.summary().to_string(), "1 change: change CON-001");
+        assert!(changes.requirements.is_empty());
+        assert!(changes.decisions.is_empty());
         assert_eq!(
-            changes.operations(),
-            [Operation::Change {
-                old: Item::Contract(base.contracts()[0].clone())
+            changes.contracts,
+            [Edit::Change {
+                old: base.contracts()[0].clone(),
+                new: proposed.contracts()[0].clone(),
             }]
-        );
-        assert_eq!(
-            serde_json::to_value(&changes).unwrap(),
-            json!([{"operation": "change", "id": "CON-001",
-                    "old": base.contracts()[0], "new": proposed.contracts()[0]}])
         );
     }
 
