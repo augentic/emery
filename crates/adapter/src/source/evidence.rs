@@ -23,10 +23,13 @@ use crate::{BadMessage, BadPath, BadRoute, BadTrigger, Trigger, beneath, is_keba
 /// claim gate enforces it again in code.
 pub const CLAIM_ID_REGEX: &str = "^[a-z0-9]+(-[a-z0-9]+)*(\\.[a-z0-9]+(-[a-z0-9]+)*)*$";
 
+// A numbered id (`REQ-001`) or a change request's placeholder (`REQ-NEW-1`).
+// The engine decides whether a record holds it.
 fn record_id(word: &str) -> bool {
     ["ADR-", "CON-", "REQ-"]
         .into_iter()
         .find_map(|prefix| word.strip_prefix(prefix))
+        .map(|rest| rest.strip_prefix("NEW-").unwrap_or(rest))
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
@@ -526,8 +529,11 @@ impl Claim {
 
     /// Returns the record IDs explicitly targeted by a withdrawal, excluding references in its explanation.
     ///
-    /// A record ID is a requirement's (`REQ-NNN`), a decision's (`ADR-NNN`),
-    /// or a contract's (`CON-NNN`).
+    /// A record ID is numbered, or the placeholder a change request's addition carries:
+    ///
+    /// - a requirement: `REQ-NNN` or `REQ-NEW-1`.
+    /// - a decision: `ADR-NNN` or `ADR-NEW-1`.
+    /// - a contract: `CON-NNN` or `CON-NEW-1`.
     ///
     /// # Examples
     ///

@@ -3315,6 +3315,13 @@ const SCENARIOS_CSV_COUNT: &str = r#"{"requirements": [
     {"subject": "orders.export-csv", "scenarios": [{"name": "Download the CSV export",
      "given": ["an operator has export permission"], "when": "the operator downloads the CSV export",
      "then": ["they receive their visible orders as CSV"]}]}]}"#;
+// Withdrawals naming the additions `refine_named` refines.
+const WITHDRAW_CSV: &str = "Withdraw REQ-NEW-2.";
+const EXTRACT_WITHDRAW_CSV: &str = r#"{"claims": [
+    {"kind": "retire", "id": "orders.export-addition", "statement": "Withdraw REQ-NEW-2."}]}"#;
+const WITHDRAW_DECISION: &str = "Withdraw ADR-NEW-1.";
+const EXTRACT_WITHDRAW_DECISION: &str = r#"{"claims": [
+    {"kind": "retire", "id": "orders.export-body", "statement": "Withdraw ADR-NEW-1."}]}"#;
 const ENCODE: &str = "Encode exports as UTF-8.";
 const EXTRACT_ENCODE: &str = r#"{"claims": [{"kind": "decision", "id": "orders.export-encoding",
     "decision": "Encode exports as UTF-8."}]}"#;
@@ -3677,7 +3684,32 @@ async fn refine_additions(store: &changes::Changes) {
     let items = &encoded[0]["output"]["request"]["work-items"];
     assert_eq!(items[3], item("item-1", ENCODE, json!(["ADR-NEW-2"])));
 
+    refine_named(store, &counted["request"]).await;
     refine_unnamed(store, &counted["request"]).await;
+}
+
+// `request`, holding `REQ-NEW-1`, `REQ-NEW-2` and `ADR-NEW-1`, refined by
+// withdrawals naming a placeholder under a claim id no subject shares: each
+// withdraws its addition with no grouping turn.
+async fn refine_named(store: &changes::Changes, request: &Value) {
+    use serde_json::json;
+
+    let model = ScriptedModel::answering([EXTRACT_WITHDRAW_CSV, EXTRACT_WITHDRAW_DECISION]);
+    let named = store
+        .author(
+            json!([refining(WITHDRAW_CSV, request), refining(WITHDRAW_DECISION, request)]),
+            &model,
+        )
+        .await;
+    model.assert_exhausted();
+    let requirements = &request["proposed"]["requirements"];
+    let retired = &named[0]["output"];
+    assert_eq!(retired["changes"], json!([{"operation": "retire", "id": "REQ-NEW-2"}]));
+    assert_eq!(retired["request"]["proposed"]["requirements"], json!([requirements[0]]));
+    let withdrawn = &named[1]["output"];
+    assert_eq!(withdrawn["changes"], json!([{"operation": "retire", "id": "ADR-NEW-1"}]));
+    assert_eq!(withdrawn["request"]["proposed"]["decisions"], json!([]));
+    assert_eq!(withdrawn["request"]["proposed"]["requirements"], *requirements);
 }
 
 // `request`, its one work item naming only the CSV addition, refined to

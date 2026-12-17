@@ -775,6 +775,46 @@ async fn decision_withdrawn() {
     assert_message(&envelope, "withdraws ADR-001, ADR-002; one withdrawal names one decision");
 }
 
+// A change request's placeholder names a record as a numbered id does, and
+// a specification `specify` reads holds none, so no withdrawal naming one
+// is put to the grouping turn.
+#[tokio::test]
+async fn placeholder_withdrawal() {
+    for (claim, code, fragment) in [
+        (
+            retire("orders.export-xml", "Withdraw REQ-NEW-1."),
+            "retire-unmatched",
+            "`orders.export-xml` from `intent` withdraws no standing requirement: Withdraw \
+             REQ-NEW-1.",
+        ),
+        (
+            retire("orders.export-response", "Withdraw ADR-NEW-1."),
+            "retire-unmatched",
+            "`orders.export-response` from `intent` (ADR-NEW-1) withdraws a decision the current \
+             design does not hold",
+        ),
+        (
+            retire("orders.export-csv", "Withdraw the contract CON-NEW-1."),
+            "proposal-unresolved",
+            "`orders.export-csv` from `intent` withdraws contract `CON-NEW-1`",
+        ),
+        (
+            retire("orders.export-xml", "XML export goes, per ADR-NEW-1."),
+            "proposal-unresolved",
+            "`orders.export-xml` from `intent` mentions ADR-NEW-1 without identifying what is \
+             withdrawn",
+        ),
+    ] {
+        let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
+        provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![claim])));
+        let envelope =
+            fail_claimed(&provider, &argv(&over_current(&["intent"])), 1, code, TARGET).await;
+        assert_message(&envelope, fragment);
+        assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is staged");
+        provider.model.assert_exhausted();
+    }
+}
+
 // A criterion alone redrafts the scenarios of the requirement it covers,
 // which keeps its id, statement, and subject; the replaced scenario keeps
 // its id.
