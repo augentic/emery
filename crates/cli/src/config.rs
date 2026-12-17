@@ -15,6 +15,17 @@ use omnia_sdk::{Error, bad_request};
 // The config file a run naming no adapters looks for at the project root.
 pub const CONFIG_FILE: &str = "emery.toml";
 
+/// Returns the configured change store name, defaulting to `local`.
+///
+/// # Errors
+///
+/// Returns an [`Error`] if the selected configuration cannot be read or decoded.
+pub fn change_store(config: Option<&Path>) -> Result<String, Error> {
+    Ok(ConfigFile::load(config)?
+        .and_then(|file| file.change)
+        .map_or_else(|| "local".to_owned(), |change| change.store))
+}
+
 // Positional sources, `--description` values, and an optional `--config` path.
 //
 // Each argv source is selected by an adapter reference or by the name of a
@@ -212,6 +223,13 @@ struct ConfigFile {
     path: PathBuf,
     source: Vec<SourceEntry>,
     target: Option<TargetEntry>,
+    change: Option<ChangeEntry>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeEntry {
+    store: String,
 }
 
 impl ConfigFile {

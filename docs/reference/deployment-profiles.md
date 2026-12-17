@@ -21,12 +21,13 @@ This page is the reference for how the `emery` runtime binds WebAssembly System 
 
 ## Host capability bindings
 
-A deployment profile is defined by a single `omnia::runtime!` macro invocation (in [`src/main.rs`](../../src/main.rs) for the shipped binary). It binds the engine guest's capability imports (`wasi:keyvalue`, `wasi:blobstore`, `omnia:vcs`, `omnia:plugins/loader`, and `omnia:model`) and declares filesystem mounts without changing any engine crate code.
+A deployment profile is defined by a single `omnia::runtime!` macro invocation (in [`src/main.rs`](../../src/main.rs) for the shipped binary). It binds the engine guest's capability imports and declares filesystem mounts without changing any engine crate code.
 
-| Capability | Guest trait (`emery-engine`) | Shipped host implementation (`src/main.rs`) |
+| Capability | Guest API (`emery-engine`) | Shipped host implementation (`src/main.rs`) |
 | --- | --- | --- |
 | Key-value store (`wasi:keyvalue`) | `omnia_sdk::StateStore` | `omnia_filesystem::Client` at `.emery/storage/keyvalue/` |
 | Blob store (`wasi:blobstore`) | `omnia_sdk::BlobStore` | `omnia_filesystem::Client` at `.emery/storage/blobstore/` |
+| Change store (`emery:change/store`) | `emery_engine::change::Store` | `WasiChange` opens `emery-change-local` over the filesystem key-value and blob stores. |
 | Version control (`omnia:vcs`) | `omnia_sdk::Vcs` | `omnia_git::Client` (invokes host `git` subprocesses) |
 | Plugin loader (`omnia:plugins/loader`) | `omnia_sdk::Plugins` | Host Wasmtime loader reading `~/.emery/adapters` and routing `emery` -> `augentic.io` |
 | Language model (`omnia:model`) | `omnia_sdk::Model` | `omnia_cursor::Client`, or with `--features genai` the backend `EMERY_MODEL` names (`omnia_genai::Client` by default) |
@@ -45,6 +46,14 @@ The engine accesses staged proposals exclusively through `StateStore` and `BlobS
 | Proposal documents | `BlobStore` | `staged` | `<id>/<run>/spec.json`, `<id>/<run>/design.json`, `<id>/<run>/contracts.json`, `<id>/<run>/citations.json` | The proposed specification and the claims behind each record it touches, written by run `<run>` before the record that names them. |
 
 Only a `ready` record makes a proposal buildable. If an earlier build of Emery staged a proposal without a run number, `build` and `show amendment` report `nothing-staged`. Run `emery specify` again to stage it under the current format.
+
+The [local change store](config.md#the-change-table) uses the same storage root but separate records. The default bucket holds a store-wide `change-number` counter and one `change.<number>` pointer per request. Each pointer names an immutable version in the `changes` blob container. The host writes the whole version before replacing the pointer conditionally. A competing edit or interrupted write can leave an unreferenced blob, never a partially visible request. A failed creation can leave a gap in the numbers.
+
+The engine lists open requests by target. Editing, abandoning or completing one requires its observed version. Every mutation advances the version, even an edit restoring earlier content. Completed and abandoned requests remain readable but cannot be edited or built.
+
+If the reply to a completion is lost, the engine can retry the same delivery without reading the request again. The store accepts the version immediately before or after completion without another write. An older version or a different delivery conflicts.
+
+Reading an unknown number returns `not-found`. Missing or inconsistent data behind a pointer returns `incomplete`. An `interrupted` save can be retried with the observed version. On `conflict`, read the request again before editing. `too-large` reports the actual and maximum byte counts. The store does not fall back to another backend on `denied` or `unavailable`.
 
 > [!NOTE]
 > A target's specification does **not** live in `.emery/storage/`. What is current lives in the target Git repository under `spec/` on the target's result branch `emery/<target>`. Nothing in `.emery/storage/` decides it.
@@ -70,7 +79,7 @@ All local state created by Emery inside your project directory sits under `.emer
 
 | Path | Lifecycle | Purpose |
 | --- | --- | --- |
-| `.emery/storage/` | Persistent cache | Holds at most one proposal per target, with the base it is bound to. Deleting it loses at most the proposals. |
+| `.emery/storage/` | Persistent state | Deleting it loses staged proposals and all locally saved requests, including completed and abandoned ones. |
 | `.emery/vcs/repos/<key>` | Persistent cache | Bare/cached Git clones for remote `[[source]] repository` URLs (keyed by normalized URL hash). |
 | `.emery/vcs/repos/<name>` | Persistent repo | Target Git repository when `[target] repository` is a URL clone or omitted (engine-managed repo). When omitted, this directory holds the target's specification and its result branch—do not delete it unless you want to discard them. |
 | `.emery/vcs/revision` | Ephemeral worktree | Temporary Git worktree used to read `spec/` at the current commit. Removed immediately after use. |
@@ -87,7 +96,7 @@ The shipped profile compiles in one grant table for the engine guest and one, `[
 | Mounts | `.`, writable | `.`, writable, for the tree a source adapter reads or a target adapter builds in |
 | Hosts | `*`, for a `repository` cloned from any host | `*`, for the egress a target adapter's worker grant names |
 | Guests | `*`, since an adapter is any package the project names | none |
-| Interfaces | `wasi:cli`, `wasi:clocks`, `wasi:random`, `wasi:filesystem`, `wasi:io`, `omnia:otel`, `omnia:keyvalue`, `omnia:blobstore`, `omnia:vcs`, `omnia:plugins`, `omnia:model`, `emery:adapter` | `wasi:cli`, `wasi:clocks`, `wasi:random`, `wasi:filesystem`, `wasi:io`, `omnia:otel`, `omnia:model`, `emery:adapter` |
+| Interfaces | `wasi:cli`, `wasi:clocks`, `wasi:random`, `wasi:filesystem`, `wasi:io`, `omnia:otel`, `omnia:keyvalue`, `omnia:blobstore`, `omnia:vcs`, `omnia:plugins`, `omnia:model`, `emery:adapter`, `emery:change` | `wasi:cli`, `wasi:clocks`, `wasi:random`, `wasi:filesystem`, `wasi:io`, `omnia:otel`, `omnia:model`, `emery:adapter` |
 
 Three consequences follow:
 

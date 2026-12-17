@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
+pub use config::change_store;
 use emery_engine::build::{BuildInput, BuildOutput, STAGED_LEAK, build};
 use emery_engine::is_retryable;
 use emery_engine::show::{Artifact, PROPOSAL_BASE, ShowInput, ShowOutput, show};

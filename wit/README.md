@@ -1,6 +1,6 @@
 # `emery:adapter` WIT Contract
 
-This directory contains [`emery.wit`](emery.wit), the WebAssembly Interface Types (WIT) contract between the Emery engine and all source and target adapters, published as the `emery:adapter` package. [`spec/spec.wit`](spec/spec.wit) holds the `emery:spec` package, the record types of a system specification described [below](#shared-specification-records-emeryspec). [`change/change.wit`](change/change.wit) holds the `emery:change` package, the record types of a [change request](#change-requests-emerychange).
+This directory contains [`emery.wit`](emery.wit), the WebAssembly Interface Types (WIT) contract between the Emery engine and all source and target adapters, published as the `emery:adapter` package. [`spec/spec.wit`](spec/spec.wit) holds the `emery:spec` package, the record types of a system specification described [below](#shared-specification-records-emeryspec). [`change/change.wit`](change/change.wit) holds the `emery:change` package, the record types of a [change request](#change-requests-emerychange) and the store interface that saves it.
 
 ## Contract structure
 
@@ -40,7 +40,7 @@ Rust bindings of a data-only interface need `generate_unused_types: true`, since
 
 ## Change requests (`emery:change`)
 
-`change/change.wit` defines a request to change one target's system specification. Like `emery:spec`, the package is data only: one `types` interface with no function and no world. It imports `specification` from `emery:spec/types@0.1.0`, so it resolves beside `spec/spec.wit`. Adapters never see it, and it declares no store operation.
+`change/change.wit` defines a request to change one target's system specification (`types`) and the host interface that saves it (`store`). The `imports` world brings both into the engine guest. `types` imports `specification` from `emery:spec/types@0.1.0`, so it resolves beside `spec/spec.wit`. Neither adapter world imports the change store.
 
 - **`request`:** The target, the commit the request was reconciled against (`authored-at`), a title, the author's intent, notes, two affected sets, work items and citations.
 - **The two affected sets:** `base` holds the original of each record the request changes or retires, under its permanent ID. `proposed` holds each replacement under the same ID, and each addition under a placeholder (`REQ-NEW-1`, `ADR-NEW-1`, `CON-NEW-1`). Every record travels whole. A record outside both sets is untouched. Additions, changes and retirements are derived by kind and ID, never stored.
@@ -51,11 +51,19 @@ The engine binds the package once as `emery_engine::change`, natively and on `wa
 
 A request has a digest, encoded as the `request` docs in `change.wit` state. The engine computes it from the typed request, so it is the same whatever stored the request. It is not the proposal ID, which binds a target, a base commit and a complete specification.
 
+The engine opens a `store` resource by name. `create` assigns a positive number. `read` returns the whole request with its number, digest, state and opaque version. `list` pages through open requests for one target in number order. Pass the returned cursor with the same target for the next page.
+
+Editing, abandoning or completing an open request requires its current version. Each mutation advances the version, even an edit that restores earlier content. A completed or abandoned request stays readable but cannot be edited or built.
+
+If the reply to `complete` is lost, repeat the call with the same change number, request digest, approved proposal ID and verified commit. Use either the version supplied to `complete` or the resulting version. Both retries succeed without another write. An older version or a different delivery returns `conflict`.
+
+See [the storage boundary](../docs/reference/deployment-profiles.md#the-storage-boundary) for local persistence and failure semantics.
+
 ---
 
 ## Publishing
 
-Publishing is manual. `emery:change` is not published, since only the engine binds it. `emery:adapter` imports `emery:spec`, so publish `emery:spec` first, at the version `emery.wit` imports. Registry versions are immutable: always bump the `package` declaration of a changed package first, and never overwrite an existing version.
+Publishing is manual. `emery:change` is internal to the engine and host and is not published. `emery:adapter` imports `emery:spec`, so publish `emery:spec` first, at the version `emery.wit` imports. Registry versions are immutable: always bump the `package` declaration of a changed package first, and never overwrite an existing version.
 
 1. Install [`wkg`](https://github.com/bytecodealliance/wasm-pkg-tools) and configure the `emery` namespace in `~/.config/wasm-pkg/config.toml` with a GitHub token that has `packages: write` permission:
 

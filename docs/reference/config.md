@@ -1,6 +1,6 @@
 # Configuration (`emery.toml`)
 
-This page is the complete reference for the `emery.toml` configuration file, including all `[[source]]` and `[target]` fields, discovery rules, and how CLI flags layer over configuration entries. It is for developers and operators configuring Emery projects or change files.
+This page covers the `[[source]]`, `[target]` and `[change]` tables in `emery.toml`, file discovery and how CLI flags layer over configuration entries.
 
 ## Contents
 
@@ -13,6 +13,7 @@ This page is the complete reference for the `emery.toml` configuration file, inc
   - [Authority rank defaults](#authority-rank-defaults)
 - [The `[target]` table](#the-target-table)
   - [Target repository modes](#target-repository-modes)
+- [The `[change]` table](#the-change-table)
 - [Validation and error conditions](#validation-and-error-conditions)
 - [Complete example](#complete-example)
 - [See also](#see-also)
@@ -138,6 +139,21 @@ The single `[target]` table names the target [`emery specify`](cli/specify.md) p
 | Omitted | `.emery/vcs/repos/<name>` | A local Git repository Emery keeps at `.emery/vcs/repos/<name>`. `emery specify` creates it when it is absent or has no commit, with a first commit holding an empty specification; while it has no result branch over that empty specification, the target is new. Your project directory does not need to be a Git repository. |
 
 See [Specification lifecycle](../explanation/revision-lifecycle.md#target-repository-modes) for details on how Emery manages target repositories.
+
+---
+
+## The `[change]` table
+
+The optional `[change]` table names the store for requests to edit the specification. Omitting the table is equivalent to:
+
+```toml
+[change]
+store = "local"
+```
+
+`store` is required when the table is present. The shipped host offers only `local`. Opening an unavailable store fails without falling back to another. The table accepts no credentials, permissions, provider locations or other keys.
+
+The [local store](deployment-profiles.md#the-storage-boundary) keeps independently numbered requests under `.emery/storage/`. The limit is 8 MiB (8,388,608 bytes) per request in compact JSON. The engine exposes this store separately from staging. No current CLI command saves a numbered request. This setting does not change which proposal `specify`, `show amendment` or `build` uses.
 
 ---
 

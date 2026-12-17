@@ -1,0 +1,19 @@
+[package]
+name = "emery-change-local"
+description = "Local change requests over Omnia keyvalue and blobstore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+omnia.workspace = true
+omnia-wasi-blobstore.workspace = true
+omnia-wasi-keyvalue.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

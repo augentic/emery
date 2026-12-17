@@ -1,8 +1,4 @@
-/// The `emery:change` records: a request to change a target's system specification.
-///
-/// The package is data only. It declares no function and no world, so a
-/// consumer imports `types` into its own world and binds no store or
-/// adapter operation.
+/// Requests to change a target's system specification and the store that keeps them.
 package emery:change@0.1.0;
 
 /// The record types of a change request.
@@ -90,4 +86,71 @@ interface types {
     /// The claims behind the records; may be empty.
     citations: list<citation>,
   }
+}
+
+/// A store keeps each request whole and checks the version on every mutation.
+interface store {
+  use types.{request};
+
+  /// A positive number unique within the opened store.
+  type id = u64;
+  /// Opaque. Only equality with the observed version has meaning.
+  type version = string;
+
+  /// The exact request and proposal delivered by one verified commit.
+  record delivery {
+    id: id,
+    digest: string,
+    proposal: string,
+    commit: string,
+  }
+
+  /// Only an open request can change or be built.
+  variant state { open, completed(delivery), abandoned }
+
+  /// One complete version, including the engine's digest of the request.
+  record entry {
+    id: id,
+    version: version,
+    state: state,
+    request: request,
+    digest: string,
+  }
+
+  record summary { id: id, version: version, title: string }
+  record page { changes: list<summary>, next: option<string> }
+
+  /// Actual and maximum compact request JSON sizes in bytes.
+  record size { actual: u64, maximum: u64 }
+
+  variant failure {
+    denied,
+    unavailable,
+    not-found,
+    invalid(string),
+    conflict,
+    /// An existing entry cannot be read whole.
+    incomplete,
+    /// Nothing was published. The same write may be retried.
+    interrupted,
+    too-large(size),
+  }
+
+  resource store {
+    create: async func(request: request, digest: string) -> result<entry, failure>;
+    read: async func(id: id) -> result<entry, failure>;
+    /// Open requests in number order. Resume with the cursor for this target.
+    %list: async func(target: string, cursor: option<string>, limit: u32) -> result<page, failure>;
+    update: async func(id: id, expected: version, request: request, digest: string) -> result<entry, failure>;
+    abandon: async func(id: id, expected: version) -> result<_, failure>;
+    /// An identical retry with the version immediately before or after completion is a no-op.
+    complete: async func(built: delivery, expected: version) -> result<_, failure>;
+  }
+
+  open: async func(name: string) -> result<store, failure>;
+}
+
+world imports {
+  import types;
+  import store;
 }

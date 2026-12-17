@@ -58,6 +58,7 @@ A build turn can edit files inside its worktree, including `emery.toml`. To ensu
 The Emery engine and every source or target adapter are compiled to `wasm32-wasip3` components:
 
 - **No ambient host access:** Guests cannot spawn processes, open network sockets, or read environment variables unless explicitly provided through typed WIT interfaces.
+- **Change requests (`emery:change/store`):** Only the engine guest can open a change store. The host grants no adapter this interface. The [project setting](../reference/config.md#the-change-table) names a store, not a provider to install or a permission to grant. The local backend needs neither a network connection nor credentials. This interface restriction does not isolate the storage files from an adapter with the [writable project mount](../reference/deployment-profiles.md#what-each-guest-may-reach).
 - **Host-mediated Git (`omnia:vcs`):** Guests never hold Git credentials, host filesystem paths, or `git` subprocesses. The engine passes deployment-local relative paths (such as `.`, `.emery/vcs/repos/<name>`, or `.emery/vcs/worktrees/<target>.<n>`) to the `omnia:vcs` host capability, which resolves them against the project mount and invokes `git` on the host.
 
 ---

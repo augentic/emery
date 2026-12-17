@@ -25,7 +25,9 @@ Emery keeps proposed specifications apart from current ones:
 1. **Proposals (`.emery/storage/`):** At most one per target: the system specification [`emery specify`](../reference/cli/specify.md) last proposed for it, awaiting review.
 2. **What is current (`spec/` on the result branch `emery/<target>`):** The target's [system specification](../glossary.md#system-specification), as three JSON documents under `spec/` in its repository.
 
-`emery specify` reads what is current and writes only a proposal; it never writes the target's repository. [`emery build`](../reference/cli/build.md) builds that proposal over what is current, in a working copy of its own, and writes neither. Bare [`emery show`](../reference/cli/show.md) reads what is current alone. Nothing in `.emery/storage/` ever decides what is current, so deleting it loses at most the proposals staged there.
+`emery specify` reads what is current and stages a proposal. [`emery build`](../reference/cli/build.md) builds that proposal over what is current, in a working copy of its own. Bare [`emery show`](../reference/cli/show.md) reads what is current alone.
+
+The engine can also save independent, numbered requests to edit the specification. These are inputs to a future proposal, not staged proposals. Claiming a staging slot does not replace a request. Deleting [local storage](../reference/deployment-profiles.md#the-storage-boundary) loses both the staged proposals and any saved local requests, but does not change what is current in Git.
 
 ---
 

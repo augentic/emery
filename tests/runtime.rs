@@ -20,6 +20,8 @@ use serde_json::Value;
 use test_programs::boundary::{ADAPTER, ENGINE_VAR, HOST_VAR, MODEL_ANSWER};
 use test_programs::{ADAPTER_ENVIRONMENT, RUNTIME_BOUNDARY, RUNTIME_CHANGE, RUNTIME_SPEC};
 
+#[path = "support/changes.rs"]
+mod changes;
 #[path = "../src/main.rs"]
 #[expect(
     dead_code,
@@ -2805,6 +2807,159 @@ async fn change_round_trip() {
             "unknown field `emery`, expected one of `target`, `authored-at`, `title`, `intent`, `notes`, `base`, `proposed`, `work-items`, `citations`",
         ]
     );
+}
+
+#[tokio::test]
+async fn two_local_changes() {
+    use serde_json::json;
+
+    let store = changes::Changes::new();
+    let first = change_142();
+    let second = scheduled();
+    let other = edited(&[("/target", json!("another"))]);
+    let created = store
+        .run(json!([
+            {"Create": first}, {"Create": other}, {"Create": second},
+            {"Read": 4}, {"List": ["orders", null, 1]},
+        ]))
+        .await;
+    let one = &created[0]["Ok"]["entry"];
+    let two = &created[2]["Ok"]["entry"];
+    assert_eq!(one["id"], 1, "{created}");
+    assert_eq!(created[0]["Ok"]["open"], true);
+    assert_eq!(one["request"], first);
+    assert_eq!(created[1]["Ok"]["entry"]["id"], 2);
+    assert_eq!(two["id"], 3);
+    assert_eq!(created[3], json!({"Err":"NotFound"}));
+    let page = &created[4]["Ok"];
+    assert_eq!(page["changes"], json!([{"id":1,"title":first["title"],"version":one["version"]}]));
+    assert!(page["next"].is_string());
+
+    // reopen explicitly over the same storage
+    store.roots.project.write("emery.toml", "[change]\nstore = \"local\"\n");
+    let listed = store
+        .run(json!([
+            {"List":["orders",page["next"],1]}, {"Read":1},
+            {"Update":[1,one["version"],other]},
+        ]))
+        .await;
+    assert_eq!(
+        listed[0]["Ok"],
+        json!({"changes":[{"id":3,"title":second["title"],"version":two["version"]}],"next":null})
+    );
+    assert_eq!(listed[1], created[0]);
+    let conflict = json!({"Err":"Conflict"});
+    assert_eq!(listed[2], conflict);
+
+    // interrupt after the immutable write, then retry the same edit
+    let edit = json!({"Update":[1,one["version"],second]});
+    store.faults.interrupt("change.1");
+    let interrupted = store.run(json!([edit, {"Read":1}, edit])).await;
+    assert_eq!(interrupted[0], json!({"Err":"Interrupted"}));
+    assert_eq!(interrupted[1], created[0]);
+    let updated = &interrupted[2]["Ok"]["entry"];
+    assert_eq!(updated["request"], second);
+    let restored = store.run(json!([{"Update":[1,updated["version"],first]}])).await;
+    let version = &restored[0]["Ok"]["entry"]["version"];
+    assert_ne!(version, &one["version"]);
+    assert_ne!(version, &updated["version"]);
+
+    let rival = edited(&[("/title", json!("Another edit"))]);
+    let winner = store.race(1, version, &second, &rival).await;
+    let current = &winner["Ok"]["entry"];
+    let delivery = json!({"id":1,"digest":current["digest"],"proposal":"a".repeat(64),"commit":"b".repeat(40)});
+    let mut wrong = delivery.clone();
+    wrong["digest"] = one["digest"].clone();
+    let closed = store
+        .run(json!([
+            {"Read":1}, {"Read":3}, edit, {"Abandon":[1,version]}, {"Complete":[delivery,version]},
+            {"Complete":[wrong,current["version"]]}, {"Complete":[delivery,current["version"]]},
+            {"Abandon":[3,two["version"]]}, {"Read":1}, {"Read":3}, {"List":["orders",null,10]},
+        ]))
+        .await;
+    assert_eq!(closed[0], winner);
+    assert_eq!(closed[1], created[2]);
+    for index in 2..6 {
+        assert_eq!(closed[index], conflict);
+    }
+    assert_eq!(closed[6], json!({"Ok":null}));
+    assert_eq!(closed[7], json!({"Ok":null}));
+    let done = &closed[8]["Ok"]["entry"];
+    let abandoned = &closed[9]["Ok"]["entry"];
+    assert_eq!(closed[8]["Ok"]["open"], false);
+    assert_eq!(closed[9]["Ok"]["open"], false);
+    assert_eq!(done["state"], json!({"Completed":delivery}));
+    assert_eq!(abandoned["state"], "Abandoned");
+    assert_ne!(done["version"], current["version"]);
+    assert_ne!(abandoned["version"], two["version"]);
+    assert_eq!(closed[10]["Ok"], json!({"changes":[],"next":null}));
+
+    let mut different = delivery.clone();
+    different["commit"] = json!("c".repeat(40));
+    let mut not_built = delivery.clone();
+    not_built["id"] = json!(3);
+    not_built["digest"] = two["digest"].clone();
+    let repeat = store
+        .run(json!([
+            {"Complete":[delivery,current["version"]]}, {"Complete":[delivery,done["version"]]},
+            {"Complete":[delivery,version]}, {"Complete":[different,current["version"]]},
+            {"Complete":[different,done["version"]]},
+            {"Update":[1,done["version"],first]}, {"Abandon":[1,done["version"]]},
+            {"Update":[3,abandoned["version"],first]}, {"Complete":[not_built,abandoned["version"]]},
+            {"Read":1}, {"Read":3},
+        ]))
+        .await;
+    assert_eq!(repeat[0], json!({"Ok":null}));
+    assert_eq!(repeat[1], json!({"Ok":null}));
+    for index in 2..9 {
+        assert_eq!(repeat[index], conflict);
+    }
+    assert_eq!(repeat[9], closed[8]);
+    assert_eq!(repeat[10], closed[9]);
+
+    change_failures().await;
+}
+
+// A store of its own, since these cases damage what they save.
+async fn change_failures() {
+    use serde_json::json;
+
+    let store = changes::Changes::new();
+    let request = change_142();
+    let invalid = edited(&[("/authored-at", json!("bad"))]);
+    let created = store
+        .run(json!([
+            {"Create":invalid}, {"Oversized":request}, {"Create":request}, {"Create":scheduled()},
+        ]))
+        .await;
+    assert!(created[0]["Err"]["Invalid"].is_string());
+    let maximum = 8 * 1024 * 1024;
+    assert_eq!(
+        created[1]["Err"]["TooLarge"],
+        json!({"actual":maximum + request.to_string().len(),"maximum":maximum})
+    );
+    assert_eq!(created[2]["Ok"]["entry"]["id"], 1);
+    assert_eq!(created[3]["Ok"]["entry"]["id"], 2);
+
+    // missing and inconsistent bytes behind published pointers
+    let blobs = store.storage.get_container("changes".into()).await.unwrap();
+    let first = blobs.list_objects("1/".into(), None).await.unwrap().objects.remove(0);
+    let second = blobs.list_objects("2/".into(), None).await.unwrap().objects.remove(0);
+    blobs.write_data(first.name, b"{}".to_vec().into(), None).await.unwrap().unwrap();
+    blobs.delete_object(second.name, None).await.unwrap().unwrap();
+    assert_eq!(
+        store.run(json!([{"Read":1},{"Read":2}])).await,
+        json!([{"Err":"Incomplete"},{"Err":"Incomplete"}])
+    );
+    store.faults.fail_read("change.1");
+    assert_eq!(store.run(json!([{"Read":1}])).await[0], json!({"Err":"Unavailable"}));
+
+    // refuse unknown stores, unsupported settings and adapter access
+    store.roots.project.write("emery.toml", "[change]\nstore = \"unknown\"\n");
+    assert_eq!(store.run(json!([])).await, json!({"failure":"Unavailable"}));
+    store.roots.project.write("emery.toml", "[change]\nstore = \"local\"\ncredentials = true\n");
+    assert!(store.run(json!([])).await["config"].as_str().unwrap().contains("credentials"));
+    store.adapter().await;
 }
 
 // The runtime reads guest environments from the process, which this suite

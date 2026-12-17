@@ -26,6 +26,7 @@ wasip3.workspace = true
 wit-bindgen.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+emery-cli.workspace = true
 emery-engine.workspace = true
 
 [build-dependencies]
@@ -61,6 +62,11 @@ crate-type = ["cdylib"]
 [[example]]
 name = "runtime_spec"
 path = "programs/runtime/spec.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "runtime_store"
+path = "programs/runtime/store.rs"
 crate-type = ["cdylib"]
 
 [[example]]

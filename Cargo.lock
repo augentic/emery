@@ -1086,6 +1086,7 @@ version = "0.39.0"
 dependencies = [
  "anyhow",
  "emery-adapter",
+ "emery-change-local",
  "emery-cli",
  "emery-engine",
  "emery-sdk",
@@ -1125,6 +1126,17 @@ dependencies = [
  "strum 0.28.0",
  "tempfile",
  "wit-bindgen 0.64.0",
+]
+
+[[package]]
+name = "emery-change-local"
+version = "0.39.0"
+dependencies = [
+ "omnia",
+ "omnia-wasi-blobstore",
+ "omnia-wasi-keyvalue",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4541,6 +4553,7 @@ name = "test-programs"
 version = "0.39.0"
 dependencies = [
  "emery-adapter",
+ "emery-cli",
  "emery-engine",
  "emery-prose",
  "emery-sdk",
