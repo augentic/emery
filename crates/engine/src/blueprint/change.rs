@@ -9,7 +9,7 @@
 //! Each carries the whole record as each side holds it. A record both hold
 //! equal is no change, and neither is the order the records stand in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
 
 use emery_adapter::spec::{Contract, Decision, Requirement};
@@ -82,22 +82,24 @@ impl Display for Summary {
     }
 }
 
-// The records a proposal adds, changes, or retires against the
-// specification it was drafted over. It is derived from the two whenever it
-// is needed and never stored.
+// Only edits count as changes. A contract edit can also affect requirements
+// the proposal leaves untouched. Both lists are derived, never stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Changes {
     requirements: Vec<Edit<Requirement>>,
     decisions: Vec<Edit<Decision>>,
     contracts: Vec<Edit<Contract>>,
+    affected: Vec<String>,
 }
 
 impl Changes {
     pub fn between(base: &Blueprint, proposed: &Blueprint) -> Self {
+        let contracts = compare(base.contracts(), proposed.contracts());
         Self {
             requirements: compare(base.requirements(), proposed.requirements()),
             decisions: compare(base.decisions(), proposed.decisions()),
-            contracts: compare(base.contracts(), proposed.contracts()),
+            affected: affected(&contracts, base, proposed),
+            contracts,
         }
     }
 
@@ -171,14 +173,6 @@ impl Display for Changes {
 trait Record: Clone + PartialEq + Serialize {
     fn id(&self) -> &str;
 
-    // The order records are compared and listed in: by number, so `REQ-1000`
-    // follows `REQ-999`. A specification holds only canonical ids of one
-    // prefix per kind, each number padded to at least three digits, so a
-    // longer id has the larger number and ids of one length sort as text.
-    fn key(&self) -> (usize, &str) {
-        (self.id().len(), self.id())
-    }
-
     // The record as a section beneath an edit's `##` heading: its own
     // heading at `###`, its parts below it.
     fn write_nested(&self, f: &mut Formatter<'_>) -> fmt::Result;
@@ -225,6 +219,14 @@ enum Edit<R> {
 }
 
 impl<R: Record> Edit<R> {
+    const fn sides(&self) -> Sides<'_, R> {
+        match self {
+            Self::Add { new } => (None, Some(new)),
+            Self::Change { old, new } => (Some(old), Some(new)),
+            Self::Retire { old } => (Some(old), None),
+        }
+    }
+
     fn operation(&self, item: impl Fn(&R) -> Item) -> target::Operation {
         match self {
             Self::Add { new } => target::Operation::Add {
@@ -250,11 +252,7 @@ impl<R: Record> Edit<R> {
 
 impl<R: Record> Serialize for Edit<R> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let (old, new) = match self {
-            Self::Add { new } => (None, Some(new)),
-            Self::Change { old, new } => (Some(old), Some(new)),
-            Self::Retire { old } => (Some(old), None),
-        };
+        let (old, new) = self.sides();
         Entry {
             change: self.change(),
             old,
@@ -298,15 +296,39 @@ struct Entry<'a, R> {
 // A record as the base and the proposal each hold it, either absent.
 type Sides<'a, R> = (Option<&'a R>, Option<&'a R>);
 
+// Canonical ids of one kind sort by number when compared by length first:
+// `REQ-1000` follows `REQ-999`.
+const fn key(id: &str) -> (usize, &str) {
+    (id.len(), id)
+}
+
+// An empty scope covers every requirement on that side. An absent contract
+// covers none.
+fn affected(contracts: &[Edit<Contract>], base: &Blueprint, proposed: &Blueprint) -> Vec<String> {
+    let mut ids = BTreeSet::new();
+    for edit in contracts {
+        let (old, new) = edit.sides();
+        for (contract, side) in [(old, base), (new, proposed)] {
+            let Some(contract) = contract else { continue };
+            if contract.requirements.is_empty() {
+                ids.extend(side.requirements().iter().map(|requirement| key(&requirement.id)));
+            } else {
+                ids.extend(contract.requirements.iter().map(|id| key(id)));
+            }
+        }
+    }
+    ids.into_iter().map(|(_, id)| id.to_owned()).collect()
+}
+
 // Each record of either side matched by its id, in id order. A valid
 // specification holds each id once per document.
 fn compare<R: Record>(base: &[R], proposed: &[R]) -> Vec<Edit<R>> {
     let mut sides: BTreeMap<(usize, &str), Sides<'_, R>> = BTreeMap::new();
     for record in base {
-        sides.entry(record.key()).or_default().0 = Some(record);
+        sides.entry(key(record.id())).or_default().0 = Some(record);
     }
     for record in proposed {
-        sides.entry(record.key()).or_default().1 = Some(record);
+        sides.entry(key(record.id())).or_default().1 = Some(record);
     }
     sides
         .into_values()
@@ -324,22 +346,22 @@ fn compare<R: Record>(base: &[R], proposed: &[R]) -> Vec<Edit<R>> {
 
 #[cfg(test)]
 mod tests {
-    use emery_adapter::spec::{Decision, Requirement, Scenario};
+    use emery_adapter::spec::{Contract, Decision, Requirement, Scenario};
 
-    use super::Changes;
+    use super::{Changes, Edit};
     use crate::blueprint::Blueprint;
 
-    fn requirement(id: &str) -> Requirement {
+    fn requirement(id: &str, action: &str) -> Requirement {
         Requirement {
             id: id.to_owned(),
-            subject: format!("orders.{}", id.to_lowercase()),
-            statement: "Orders are exported.".to_owned(),
+            subject: format!("delivery.{}", action.to_lowercase()),
+            statement: format!("{action} a delivery."),
             scenarios: vec![Scenario {
                 id: "SCN-001".to_owned(),
-                name: "Export".to_owned(),
+                name: action.to_owned(),
                 given: Vec::new(),
-                when: "The caller exports".to_owned(),
-                then: vec!["The orders are listed".to_owned()],
+                when: format!("The caller selects {action}"),
+                then: vec![format!("{action} completes")],
             }],
         }
     }
@@ -354,12 +376,92 @@ mod tests {
         }
     }
 
+    fn tariff(id: &str, requirements: &[&str], price: u32) -> Contract {
+        Contract {
+            id: id.to_owned(),
+            name: "Delivery tariffs".to_owned(),
+            description: "Charge in minor units for a 2 kg parcel.".to_owned(),
+            requirements: requirements.iter().map(|id| (*id).to_owned()).collect(),
+            content: format!("| Zone | Charge |\n| --- | --- |\n| A | {price} |\n"),
+        }
+    }
+
+    fn delivery(id: &str, scope: &[&str], price: u32) -> Blueprint {
+        let requirements = vec![
+            requirement("REQ-001", "Quote"),
+            requirement("REQ-999", "Charge"),
+            requirement("REQ-1000", "Refund"),
+            requirement("REQ-002", "Track"),
+        ];
+        let contracts = vec![tariff(id, scope, price), tariff("CON-003", &["REQ-002"], 100)];
+        Blueprint::new(requirements, vec![decision("ADR-001")], contracts).expect("a specification")
+    }
+
+    #[test]
+    fn tariff_consumers() {
+        let priced = |price| delivery("CON-001", &["REQ-1000", "REQ-001", "REQ-999"], price);
+        let (base, proposed) = (priced(500), priced(525));
+        let changes = Changes::between(&base, &proposed);
+
+        assert_eq!(changes.affected, ["REQ-001", "REQ-999", "REQ-1000"]);
+        assert_eq!(changes.requirements, []);
+        assert_eq!(changes.decisions, []);
+        assert_eq!(
+            changes.contracts,
+            [Edit::Change {
+                old: base.contracts()[0].clone(),
+                new: proposed.contracts()[0].clone(),
+            }]
+        );
+    }
+
+    #[test]
+    fn scope_changes() {
+        let scoped = |ids: &[&str]| delivery("CON-001", ids, 500);
+        let quote = scoped(&["REQ-001"]);
+        let charge = scoped(&["REQ-999"]);
+        let both = scoped(&["REQ-001", "REQ-999"]);
+        for (base, proposed) in [(&quote, &charge), (&both, &quote), (&quote, &both)] {
+            let changes = Changes::between(base, proposed);
+            assert_eq!(changes.affected, ["REQ-001", "REQ-999"]);
+        }
+        assert_eq!(Changes::between(&both, &both).affected, [] as [&str; 0]);
+    }
+
+    #[test]
+    fn overlapping_contracts() {
+        let base = delivery("CON-001", &["REQ-001", "REQ-999"], 500);
+        let proposed = delivery("CON-002", &["REQ-999", "REQ-1000"], 525);
+        let changes = Changes::between(&base, &proposed);
+        assert_eq!(changes.affected, ["REQ-001", "REQ-999", "REQ-1000"]);
+    }
+
+    #[test]
+    fn system_wide_scope() {
+        let system = |other, scope: &[&str]| {
+            Blueprint::new(
+                vec![requirement("REQ-001", "Quote"), other],
+                Vec::new(),
+                vec![tariff("CON-001", scope, 500)],
+            )
+            .expect("a specification")
+        };
+        let base = |scope: &[&str]| system(requirement("REQ-002", "Charge"), scope);
+        let proposed = |scope: &[&str]| system(requirement("REQ-003", "Refund"), scope);
+
+        let narrowed = Changes::between(&base(&[]), &proposed(&["REQ-001"]));
+        assert_eq!(narrowed.affected, ["REQ-001", "REQ-002"]);
+        let widened = Changes::between(&base(&["REQ-001"]), &proposed(&[]));
+        assert_eq!(widened.affected, ["REQ-001", "REQ-003"]);
+    }
+
     // `specify` carries records in the baseline's order, so a reorder alone
     // never reaches the CLI; the comparison must still read it as no change.
     #[test]
     fn reordered() {
         let records = |reverse: bool| {
-            let mut requirements = vec![requirement("REQ-001"), requirement("REQ-002")];
+            let mut requirements =
+                vec![requirement("REQ-001", "Quote"), requirement("REQ-002", "Charge")];
             let mut decisions = vec![decision("ADR-001"), decision("ADR-002")];
             if reverse {
                 requirements.reverse();
