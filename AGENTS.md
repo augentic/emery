@@ -18,9 +18,11 @@ During implementation, leave changes uncommitted. A maintainer’s invocation of
 
 This authorization does not include pushing directly to `main` or a release branch, force-pushing, merging or closing the pull request, enabling auto-merge, or deleting a branch. Outside `/merge`, do not commit, push, or open a pull request without explicit maintainer authorization for the named work.
 
+Leave `RELEASES.md` to the release workflows. Describe user-visible changes, breaking changes and migration steps in the PR summary. Review generated notes on the release branch before publication.
+
 ## Issues
 
-Use [`/define`](.agents/skills/define/SKILL.md) and the [Emery glossary](https://github.com/augentic/emery/blob/main/docs/glossary.md). Name any shared conflict files the change touches in Scope: `wit/emery.wit`, `Cargo.lock` and `RELEASES.md`.
+Use [`/define`](.agents/skills/define/SKILL.md) and the [Emery glossary](https://github.com/augentic/emery/blob/main/docs/glossary.md). Name any shared conflict files the change touches in Scope: `wit/emery.wit` and `Cargo.lock`.
 
 - Plan breaking, cross-repository, security and multi-area changes with the maintainer, whether labelled or not. No label is required to request a local plan.
 - Follow the [Augentic security policy](https://github.com/augentic/.github/blob/main/SECURITY.md). Report suspected vulnerabilities privately; do not put advisory details in an issue.

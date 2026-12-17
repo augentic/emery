@@ -50,9 +50,9 @@ Three surfaces version independently—never force them to share a version numbe
 
 ## Release lines
 
-Releases live on durable `release-X.Y.Z` branches driven by the shared `augentic/toolkit` workflows. `main` always carries the next unreleased version and an `Unreleased` heading in `RELEASES.md`.
+Releases live on durable `release-X.Y.Z` branches driven by the shared `augentic/toolkit` workflows. On `main`, leave the `Unreleased` section of `RELEASES.md` empty. Describe breaking changes and migration steps in the pull request summary.
 
-1. **Cut:** Dispatch **Create Release** on `main`. This pushes `release-X.Y.Z` from the current tip and opens a pull request bumping `main` to the next unreleased version and resetting `RELEASES.md`. Merge that pull request, and edit release notes on the `release-X.Y.Z` branch.
+1. **Cut:** Dispatch **Create Release** on `main`. It generates `RELEASES.md` on `release-X.Y.Z` from pull requests since the previous tag. Merge the version-bump pull request to advance `main` and update the archive.
 2. **Stabilize:** On `release-X.Y.Z`, verify that `cargo build --locked` resolves cleanly (ensure any `[patch.crates-io]` git entries point to pushed commits, never local paths) and cherry-pick any fixes from `main`.
 3. **Publish:** Dispatch **Publish Release** on `release-X.Y.Z`. This runs CI, builds the platform archives, dates `RELEASES.md`, pushes tag `vX.Y.Z`, creates the GitHub Release with the archives attached, and runs the crates.io publish job. Afterward, publish the `wasm-pkg` packages manually ([Publishing the wasm-pkg packages](#publishing-the-wasm-pkg-packages)).
 4. **Patch:** For bug fixes or security patches on an existing `release-X.Y.Z` branch, land the fix on `main` first (when applicable), cherry-pick it to `release-X.Y.Z`, dispatch **Create Patch** on `release-X.Y.Z` (which bumps `X.Y.Z` to `X.Y.Z+1` and prepares `RELEASES.md`), and then dispatch **Publish Release** on `release-X.Y.Z`.
@@ -71,7 +71,7 @@ Every release follows one of three ordering shapes so adapters are never publish
 | **Host-only** | CLI, lifecycle, or engine guest changes; WIT unchanged | Cut and publish engine release; republish adapters only when their minimum `emery-version` rises |
 | **Adapter-only** | Adapter prompts, surveys, or target checks change; WIT unchanged | Cut and publish in `emery-adapters`; engine remains unchanged |
 
-Include a compatibility line in each `RELEASES.md` entry showing the tested pair:
+Before publishing a release or patch, review `RELEASES.md` on the release branch. Check for late backports, resolve and remove `### Needs Review`, and verify the compatibility line against the tested pair:
 
 ```text
 engine 0.28.x  ↔  adapters 0.5.x  (WIT emery:adapter@0.1.0, emery-version ≥ 0.28.0)
