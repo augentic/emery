@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
 
-use emery_adapter::spec::{Contract, Decision, Requirement};
+use emery_adapter::spec::{Contract, Decision, Requirement, Specification};
 use emery_adapter::target::{self, Item};
 use serde::ser::{SerializeSeq as _, Serializer};
 use serde::{Deserialize, Serialize};
@@ -57,6 +57,32 @@ impl Display for Change {
 pub struct Summary(pub Vec<Change>);
 
 impl Summary {
+    // Every record `proposed` adds, changes, or retires against `base`. Either
+    // side may hold some records alone, as a change request's affected sets
+    // do. Each side must hold an ID once.
+    #[must_use]
+    pub(crate) fn between(base: &Specification, proposed: &Specification) -> Self {
+        Self::of(
+            &compare(&base.requirements, &proposed.requirements),
+            &compare(&base.decisions, &proposed.decisions),
+            &compare(&base.contracts, &proposed.contracts),
+        )
+    }
+
+    fn of(
+        requirements: &[Edit<Requirement>], decisions: &[Edit<Decision>],
+        contracts: &[Edit<Contract>],
+    ) -> Self {
+        Self(
+            requirements
+                .iter()
+                .map(Edit::change)
+                .chain(decisions.iter().map(Edit::change))
+                .chain(contracts.iter().map(Edit::change))
+                .collect(),
+        )
+    }
+
     /// Returns whether the summary lists no change.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
@@ -104,14 +130,7 @@ impl Changes {
     }
 
     pub fn summary(&self) -> Summary {
-        Summary(
-            self.requirements
-                .iter()
-                .map(Edit::change)
-                .chain(self.decisions.iter().map(Edit::change))
-                .chain(self.contracts.iter().map(Edit::change))
-                .collect(),
-        )
+        Summary::of(&self.requirements, &self.decisions, &self.contracts)
     }
 
     // The same list as a target adapter is assigned it, each change and

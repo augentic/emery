@@ -40,6 +40,18 @@ pub fn numbered_id(text: &str, prefix: &str) -> Result<NonZeroU32, BadId> {
     Ok(number)
 }
 
+// Whether `text` is the placeholder an addition carries in a change request
+// until resolution numbers it: the prefix, `NEW-`, then a positive integer with
+// no leading zero. The integer is only a name, so it has no upper bound. No
+// placeholder parses as a numbered id.
+pub fn is_placeholder(text: &str, prefix: &str) -> bool {
+    let Some(digits) = text.strip_prefix(prefix).and_then(|rest| rest.strip_prefix("NEW-")) else {
+        return false;
+    };
+    digits.starts_with(|first: char| matches!(first, '1'..='9'))
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 // The id a record of a specification the engine read or built carries.
 // Such a specification holds only canonical ids, so a malformed one is the
 // engine's fault and is raised, never passed over.
