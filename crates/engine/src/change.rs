@@ -114,6 +114,13 @@ pub enum Refusal {
     /// This includes a contract naming a requirement that is not a
     /// permanent ID or an addition the request makes.
     Record(String),
+    /// A contract in `proposed` names a requirement the request retires.
+    Retired {
+        /// The contract.
+        contract: String,
+        /// The requirement it names.
+        requirement: String,
+    },
     /// `proposed` holds a permanent ID that `base` lacks, so no original stands behind it.
     NoOriginal(String),
     /// Both sides hold the record identically, so the request does not change it.
@@ -166,6 +173,10 @@ impl Display for Refusal {
             ),
             Self::Duplicate { side, id } => write!(f, "`{side}` holds `{id}` more than once"),
             Self::Record(reason) => f.write_str(reason),
+            Self::Retired {
+                contract,
+                requirement,
+            } => write!(f, "`{contract}` names `{requirement}`, which the request retires"),
             Self::NoOriginal(id) => write!(f, "`proposed` holds `{id}`, which `base` lacks"),
             Self::Unchanged(id) => write!(f, "`base` and `proposed` hold `{id}` identically"),
             Self::NoWorkItem => f.write_str("the request holds no work item"),
@@ -201,7 +212,8 @@ impl Request {
     /// - each record keeps the rules a specification holds it to, and no
     ///   record stands identically on both sides;
     /// - a contract names permanent requirement IDs or additions in
-    ///   `proposed`;
+    ///   `proposed`, and a contract in `proposed` names no requirement the
+    ///   request retires;
     /// - it has a work item, work item IDs are distinct, and every
     ///   dependency names another item without a cycle;
     /// - each work item and citation names a record the request holds.
@@ -225,11 +237,11 @@ impl Request {
         // the records
         let base = ids(Side::Base, &self.base)?;
         let proposed = ids(Side::Proposed, &self.proposed)?;
-        validate(Side::Base, &self.base, &proposed)?;
-        validate(Side::Proposed, &self.proposed, &proposed)?;
         originals(&self.base.requirements, &self.proposed.requirements, REQUIREMENT, |r| &r.id)?;
         originals(&self.base.decisions, &self.proposed.decisions, DECISION, |d| &d.id)?;
         originals(&self.base.contracts, &self.proposed.contracts, CONTRACT, |c| &c.id)?;
+        validate(Side::Base, &self.base, &base, &proposed)?;
+        validate(Side::Proposed, &self.proposed, &base, &proposed)?;
 
         // the work items and citations
         let known = |id: &str| base.contains(id) || proposed.contains(id);
@@ -328,8 +340,11 @@ fn ids(side: Side, records: &Specification) -> Result<BTreeSet<&str>, Refusal> {
 
 // Each record of one side held to a specification's rules. A contract may
 // name a permanent requirement ID, or on the proposed side an addition the
-// request makes.
-fn validate(side: Side, records: &Specification, proposed: &BTreeSet<&str>) -> Result<(), Refusal> {
+// request makes. On the proposed side it may not name a requirement only
+// `base` holds, since the request retires it.
+fn validate(
+    side: Side, records: &Specification, base: &BTreeSet<&str>, proposed: &BTreeSet<&str>,
+) -> Result<(), Refusal> {
     let refused = |refusal: blueprint::Refusal| Refusal::Record(refusal.to_string());
     for requirement in &records.requirements {
         blueprint::validate_requirement(requirement).map_err(refused)?;
@@ -341,8 +356,15 @@ fn validate(side: Side, records: &Specification, proposed: &BTreeSet<&str>) -> R
         numbered_id(id, REQUIREMENT).is_ok()
             || (side == Side::Proposed && is_placeholder(id, REQUIREMENT) && proposed.contains(id))
     };
+    let retired = |id: &str| side == Side::Proposed && base.contains(id) && !proposed.contains(id);
     for contract in &records.contracts {
         blueprint::validate_contract(contract, known).map_err(refused)?;
+        if let Some(requirement) = contract.requirements.iter().find(|id| retired(id)) {
+            return Err(Refusal::Retired {
+                contract: contract.id.clone(),
+                requirement: requirement.clone(),
+            });
+        }
     }
     Ok(())
 }

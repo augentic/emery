@@ -2676,6 +2676,7 @@ fn broken_requests() -> Vec<Value> {
         edited(&[("/proposed/requirements/0/id", json!("REQ-004"))]),
         edited(&[("/proposed/requirements/0", change_142()["base"]["requirements"][1].clone())]),
         edited(&[("/proposed/contracts/1/requirements", json!(["REQ-NEW-2"]))]),
+        edited(&[("/proposed/contracts/0/requirements", json!(["REQ-002", "REQ-001"]))]),
         edited(&[("/proposed/requirements/1/scenarios", json!([]))]),
         edited(&[("/base/requirements/1/id", json!("REQ-001"))]),
         edited(&[("/authored-at", json!("HEAD"))]),
@@ -2716,6 +2717,8 @@ async fn change_round_trip() {
             ("/proposed/contracts/1/requirements/0", json!(large)),
             ("/work-items/2/records/0", json!(large)),
         ]),
+        // a contract may name a requirement the request leaves untouched
+        edited(&[("/proposed/contracts/0/requirements", json!(["REQ-002", "REQ-003"]))]),
     ];
     let refused = broken_requests();
     let texts: Vec<String> = [change_142.to_string(), pretty]
@@ -2756,15 +2759,16 @@ async fn change_round_trip() {
     }
     assert_ne!(answers[2]["digest"], answers[3]["digest"]);
 
-    // items may share a record, a placeholder has no upper bound, and an addition no item names is reported
-    for (answer, sent) in answers[4..6].iter().zip(&accepted[2..]) {
+    // items may share a record, a placeholder has no upper bound, a contract
+    // may name an untouched requirement, and an addition no item names is reported
+    for (answer, sent) in answers[4..7].iter().zip(&accepted[2..]) {
         assert_eq!(answer["request"], *sent);
         assert_eq!(answer["uncovered"], json!([{"operation": "add", "id": "CON-NEW-1"}]));
     }
 
     // every other request is refused, naming what breaks the rule, a decode
     // error without its position in the text
-    let refusals: Vec<&str> = answers[6..]
+    let refusals: Vec<&str> = answers[7..]
         .iter()
         .map(|answer| {
             let malformed =
@@ -2792,6 +2796,7 @@ async fn change_round_trip() {
             "`proposed` holds `REQ-004`, which `base` lacks",
             "`base` and `proposed` hold `REQ-002` identically",
             "`CON-NEW-1` names unknown requirement `REQ-NEW-2`",
+            "`CON-003` names `REQ-001`, which the request retires",
             "`REQ-NEW-1` states no scenario",
             "`base` holds `REQ-001` more than once",
             "`authored-at` `HEAD` is not a full commit ID",
