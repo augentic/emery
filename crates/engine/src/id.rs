@@ -59,6 +59,106 @@ pub fn held<T: FromStr<Err = BadId>>(text: &str) -> Result<T, omnia_sdk::Error> 
     text.parse().map_err(|bad: BadId| server_error!("the specification holds a {bad}"))
 }
 
+// A numbered id type whose records a change adds, permanently or under a
+// placeholder.
+pub trait Numbered: Copy + Ord + Display + FromStr<Err = BadId> {
+    const PREFIX: &'static str;
+    const FIRST: Self;
+
+    fn next(self) -> Option<Self>;
+}
+
+// A record's key while a change is reconciled: the permanent id Git holds it
+// under, or the placeholder an addition carries in a change request, which
+// renders as `REQ-NEW-1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Key<T> {
+    Held(T),
+    New(NonZeroU32),
+}
+
+impl<T: Numbered> Key<T> {
+    const fn permanent(self) -> Option<T> {
+        match self {
+            Self::Held(id) => Some(id),
+            Self::New(_) => None,
+        }
+    }
+
+    const fn placeholder(self) -> Option<NonZeroU32> {
+        match self {
+            Self::Held(_) => None,
+            Self::New(number) => Some(number),
+        }
+    }
+
+    fn next(self) -> Option<Self> {
+        match self {
+            Self::Held(id) => id.next().map(Self::Held),
+            Self::New(number) => number.checked_add(1).map(Self::New),
+        }
+    }
+}
+
+impl<T: Numbered> FromStr for Key<T> {
+    type Err = BadId;
+
+    fn from_str(text: &str) -> Result<Self, BadId> {
+        if let Ok(id) = text.parse() {
+            return Ok(Self::Held(id));
+        }
+        let number = text
+            .strip_prefix(T::PREFIX)
+            .and_then(|rest| rest.strip_prefix("NEW-"))
+            .filter(|_| is_placeholder(text, T::PREFIX))
+            .and_then(|digits| digits.parse().ok());
+        number.map(Self::New).ok_or_else(|| BadId(text.to_owned()))
+    }
+}
+
+impl<T: Numbered> Display for Key<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Held(id) => id.fmt(f),
+            Self::New(number) => write!(f, "{}NEW-{number}", T::PREFIX),
+        }
+    }
+}
+
+// How a change numbers the records it adds.
+#[derive(Debug, Clone, Copy)]
+pub enum Numbering<T> {
+    // Permanently, above every id the change holds and every id the target's
+    // history held (`used`), so a retired id is never reused.
+    Permanent(Option<T>),
+    // Under placeholders, above every placeholder the change holds, so an
+    // addition keeps its placeholder across refinements.
+    Placeholder,
+}
+
+impl<T: Numbered> Numbering<T> {
+    // The keys in order the change adds records under, beside the keys it
+    // holds.
+    pub fn free(self, held: impl IntoIterator<Item = Key<T>>) -> impl Iterator<Item = Key<T>> {
+        let first = match self {
+            Self::Permanent(used) => held
+                .into_iter()
+                .filter_map(Key::permanent)
+                .chain(used)
+                .max()
+                .map_or(Some(T::FIRST), T::next)
+                .map(Key::Held),
+            Self::Placeholder => held
+                .into_iter()
+                .filter_map(Key::placeholder)
+                .max()
+                .map_or(Some(NonZeroU32::MIN), |number| number.checked_add(1))
+                .map(Key::New),
+        };
+        std::iter::successors(first, |key| key.next())
+    }
+}
+
 // One identifier type over a `NonZeroU32` behind a fixed prefix: rendered
 // padded to three digits, parsed only from that rendering, and stored as the
 // string.
@@ -70,8 +170,6 @@ macro_rules! numbered {
         pub struct $name(NonZeroU32);
 
         impl $name {
-            const PREFIX: &str = $prefix;
-
             /// The first id, numbered one.
             pub const FIRST: Self = Self(NonZeroU32::MIN);
 
@@ -127,6 +225,15 @@ macro_rules! numbered {
         impl Display for $name {
             fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
                 write!(f, "{}{:03}", Self::PREFIX, self.0)
+            }
+        }
+
+        impl Numbered for $name {
+            const PREFIX: &'static str = $prefix;
+            const FIRST: Self = Self::FIRST;
+
+            fn next(self) -> Option<Self> {
+                self.next()
             }
         }
     };

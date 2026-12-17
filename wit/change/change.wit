@@ -66,10 +66,9 @@ interface types {
   record request {
     /// The kebab-case name of the target the request changes.
     target: string,
-    /// The full ID of the commit the request was reconciled against.
+    /// The full ID of the commit the request was first reconciled against.
     ///
-    /// It records what the originals were read from. It is no pin on the
-    /// next build.
+    /// Refining the request keeps it. It is no pin on the next build.
     authored-at: string,
     /// The request's title.
     title: string,
@@ -77,7 +76,10 @@ interface types {
     intent: string,
     /// Explanation for a person to read; may be empty.
     notes: list<string>,
-    /// The affected records as they stood at `authored-at`.
+    /// The affected records as Git held them when each first entered the request.
+    ///
+    /// A refinement reads a newly affected original at the commit it
+    /// reconciles against, which may follow `authored-at`.
     base: specification,
     /// The affected records as they should stand afterwards.
     proposed: specification,

@@ -3222,6 +3222,520 @@ async fn intervening_delivery() {
     );
 }
 
+const ORDER_SPEC: &str = include_str!("../design/order-export/current/spec/spec.json");
+const ORDER_DESIGN: &str = include_str!("../design/order-export/current/spec/design.json");
+const ORDER_CONTRACTS: &str = include_str!("../design/order-export/current/spec/contracts.json");
+
+// The words of each authoring run, and what the mock source extracts from them.
+const RETIRE_CSV: &str = "Retire CSV export. Keep JSON export and its permission check.";
+const EXTRACT_RETIRE_CSV: &str = r#"{"claims": [
+    {"kind": "retire", "id": "orders.export-csv", "statement": "Retire CSV export."},
+    {"kind": "requirement", "id": "orders.export-json",
+     "statement": "An authorized operator can download their visible orders as JSON."},
+    {"kind": "requirement", "id": "orders.export-permission",
+     "statement": "Only an operator with export permission may download an order export."}]}"#;
+const COUNT: &str = "Show how many orders the JSON export returned, including zero.";
+const EXTRACT_COUNT: &str = r#"{"claims": [
+    {"kind": "requirement", "id": "orders.export-json",
+     "statement": "An authorized operator can download their visible orders as JSON and see how many were included."},
+    {"kind": "criterion", "id": "orders.export-json.count",
+     "criterion": "The export reports how many orders it contains, including zero."}]}"#;
+// The zero count drafted before the count of two, which takes the next id.
+const SCENARIOS_COUNT: &str = r#"{"requirements": [{"subject": "orders.export-json", "scenarios": [
+    {"name": "Count no visible orders",
+     "given": ["an operator has export permission", "no orders are visible to them"],
+     "when": "the operator downloads the JSON export",
+     "then": ["it contains no orders", "it reports a count of 0"]},
+    {"name": "Count two visible orders",
+     "given": ["an operator has export permission", "two orders are visible to them"],
+     "when": "the operator downloads the JSON export",
+     "then": ["it contains those two orders", "it reports a count of 2"]}]}]}"#;
+const EMPTY: &str = "Say so when an export finds no orders.";
+const EXTRACT_EMPTY: &str = r#"{"claims": [{"kind": "criterion", "id": "orders.export-json.empty",
+    "criterion": "An export with no visible orders says that no orders were found."}]}"#;
+// An addition listed before the replacement of `SCN-002`, which keeps its id.
+const SCENARIOS_EMPTY: &str = r#"{"requirements": [{"subject": "orders.export-json", "scenarios": [
+    {"name": "Count one visible order",
+     "given": ["an operator has export permission", "one order is visible to them"],
+     "when": "the operator downloads the JSON export",
+     "then": ["it contains that order", "it reports a count of 1"]},
+    {"replaces": {"scenario": "SCN-002", "source": "intent", "claim": "orders.export-json.empty"},
+     "name": "Report an empty export",
+     "given": ["an operator has export permission", "no orders are visible to them"],
+     "when": "the operator downloads the JSON export",
+     "then": ["it contains no orders", "it reports a count of 0", "it says that no orders were found"]}]}]}"#;
+const SCHEDULE: &str = "Schedule recurring exports every day.";
+const EXTRACT_SCHEDULE: &str = r#"{"claims": [{"kind": "requirement", "id": "orders.export-schedule",
+    "statement": "An operator can have the order export run every day."}]}"#;
+// The claim apart from both standing requirements the request leaves.
+const GROUPING_ALONE: &str = r#"{"groups": [{"claims": [0], "classes": [[0]]},
+    {"claims": [1], "classes": [[1]]}, {"claims": [2], "classes": [[2]]}]}"#;
+// No source says whether every operator or only those who opt in get the export.
+const SCENARIOS_SCHEDULE: &str = r#"{"requirements": [{"subject": "orders.export-schedule", "scenarios": [
+    {"name": "Run the daily export", "given": ["an operator has export permission"],
+     "when": "a day passes", "then": ["[unknown]"]}]}]}"#;
+const EXTRACT_CSV_AGAIN: &str = r#"{"claims": [{"kind": "retire", "id": "orders.export-csv", "statement": "Retire CSV export."}]}"#;
+const EXTRACT_PERMISSION: &str = r#"{"claims": [
+    {"kind": "requirement", "id": "orders.export-permission",
+     "statement": "Only an operator with export permission may download an order export."},
+    {"kind": "requirement", "id": "orders.export-permission",
+     "statement": "Any operator may download an order export."}]}"#;
+// Both claims beside `REQ-003`, in classes of their own.
+const GROUPING_PERMISSION: &str = r#"{"groups": [{"claims": [0, 1, 3], "classes": [[0, 3], [1]]},
+    {"claims": [2], "classes": [[2]]}]}"#;
+const EXTRACT_FRESH: &str = r#"{"claims": [{"kind": "requirement", "id": "orders.export-json",
+    "statement": "An authorized operator can download their visible orders as JSON."}]}"#;
+const SCENARIOS_FRESH: &str = r#"{"requirements": [{"subject": "orders.export-json", "scenarios": [
+    {"name": "Download the JSON export", "given": ["an operator has export permission"],
+     "when": "the operator downloads the JSON export",
+     "then": ["they receive their visible orders as JSON"]}]}]}"#;
+
+const DROP_JSON: &str = "Drop JSON export.";
+const EXTRACT_DROP_JSON: &str = r#"{"claims": [
+    {"kind": "retire", "id": "orders.export-json", "statement": "Drop JSON export."}]}"#;
+const DECIDE: &str = "Return JSON exports as one object with an orders array.";
+const EXTRACT_DECIDE: &str = r#"{"claims": [{"kind": "decision", "id": "orders.export-response",
+    "decision": "Return JSON exports as one object with an orders array."}]}"#;
+const DECISION_DECIDE: &str = r#"{"decisions": [{"title": "JSON export response",
+    "context": "Clients read one body per export.",
+    "decision": "Return a JSON object with an orders array."}]}"#;
+const CSV_COUNT: &str = "Add CSV export, and count the JSON export's orders.";
+const EXTRACT_CSV_COUNT: &str = r#"{"claims": [
+    {"kind": "requirement", "id": "orders.export-csv",
+     "statement": "An authorized operator can download their visible orders as CSV."},
+    {"kind": "criterion", "id": "orders.export-json.count",
+     "criterion": "The export reports how many orders it contains."}]}"#;
+// The CSV claim apart from the JSON export the request adds.
+const GROUPING_CSV: &str =
+    r#"{"groups": [{"claims": [0], "classes": [[0]]}, {"claims": [1], "classes": [[1]]}]}"#;
+const SCENARIOS_CSV_COUNT: &str = r#"{"requirements": [
+    {"subject": "orders.export-json", "scenarios": [{"name": "Count two visible orders",
+     "given": ["an operator has export permission", "two orders are visible to them"],
+     "when": "the operator downloads the JSON export", "then": ["it reports a count of 2"]}]},
+    {"subject": "orders.export-csv", "scenarios": [{"name": "Download the CSV export",
+     "given": ["an operator has export permission"], "when": "the operator downloads the CSV export",
+     "then": ["they receive their visible orders as CSV"]}]}]}"#;
+const ENCODE: &str = "Encode exports as UTF-8.";
+const EXTRACT_ENCODE: &str = r#"{"claims": [{"kind": "decision", "id": "orders.export-encoding",
+    "decision": "Encode exports as UTF-8."}]}"#;
+const DECISION_ENCODE: &str = r#"{"decisions": [{"title": "Export encoding",
+    "context": "Clients decode every export the same way.", "decision": "Encode exports as UTF-8."}]}"#;
+const AUDIT: &str = "Record each refused export.";
+const EXTRACT_AUDIT: &str = r#"{"claims": [{"kind": "criterion", "id": "orders.export-permission.audit",
+    "criterion": "A refused export is recorded."}]}"#;
+const SCENARIOS_AUDIT: &str = r#"{"requirements": [{"subject": "orders.export-permission", "scenarios": [
+    {"name": "Record a refused export", "given": ["an operator does not have export permission"],
+     "when": "the operator requests an order export", "then": ["the refusal is recorded"]}]}]}"#;
+
+// One authoring run of the `intent` source over `words`, refining `change`
+// where it names one.
+fn authoring(words: &str, target: &str, change: Option<u64>) -> Value {
+    serde_json::json!({"Author": {
+        "input": {
+            "sources": [{"name": "intent", "adapter": SOURCE, "content": {"value": words}}],
+            "target": {"name": target, "repository": null},
+        },
+        "change": change,
+    }})
+}
+
+// `authoring` over a request given whole rather than read from the store.
+fn refining(words: &str, request: &Value) -> Value {
+    let target = request["target"].as_str().expect("the request's target");
+    let mut run = authoring(words, target, None);
+    run["Author"]["input"]["request"] = request.clone();
+    run
+}
+
+// A requirement of the order-export specification, as Git holds it.
+fn order_requirement(index: usize) -> Value {
+    let spec: Value = serde_json::from_str(ORDER_SPEC).expect("the order-export specification");
+    spec["requirements"][index].clone()
+}
+
+// The order-export conditions of a scenario: export permission, then `condition`.
+fn permitted(condition: &str) -> Value {
+    serde_json::json!(["an operator has export permission", condition])
+}
+
+// Asserts the authoring `answer` is a refusal with `code` whose message holds `fragment`.
+fn declined(answer: &Value, code: &str, fragment: &str) {
+    assert_eq!(answer["code"], code, "{answer}");
+    let message = answer["message"].as_str().unwrap_or_default();
+    assert!(message.contains(fragment), "expected `{fragment}` in: {answer}");
+}
+
+// Authoring refines one request over the order-export specification:
+// earlier edits stand, untouched requirements stay out of it, additions take
+// placeholders, and a refusal saves nothing.
+#[tokio::test]
+async fn refine_order_export() {
+    use serde_json::json;
+
+    let store = changes::Changes::new();
+    let roots = &store.roots;
+    roots.stored(SOURCE, MOCK_SOURCE);
+    let repo = roots.repo();
+    fs::create_dir_all(repo.join("spec")).expect("creating `spec/`");
+    fs::write(repo.join("spec/spec.json"), ORDER_SPEC).expect("writing the specification");
+    fs::write(repo.join("spec/design.json"), ORDER_DESIGN).expect("writing the design");
+    fs::write(repo.join("spec/contracts.json"), ORDER_CONTRACTS).expect("writing the contracts");
+    let authored_at = roots.git.seal(&repo, "the order-export specification");
+
+    // a new request withdraws CSV and keeps what the source restates
+    let model = ScriptedModel::answering([EXTRACT_RETIRE_CSV]);
+    let opened =
+        store.author(json!([authoring(RETIRE_CSV, "target", None), {"Read": 1}]), &model).await;
+    model.assert_exhausted();
+    let first = json!({
+        "target": "target",
+        "authored-at": authored_at,
+        "title": RETIRE_CSV,
+        "intent": RETIRE_CSV,
+        "notes": [],
+        "base": {"requirements": [order_requirement(0)], "decisions": [], "contracts": []},
+        "proposed": {"requirements": [], "decisions": [], "contracts": []},
+        "work-items": [{"id": "item-1", "title": RETIRE_CSV, "description": RETIRE_CSV,
+            "records": ["REQ-001"], "depends-on": []}],
+        "citations": [
+            {"record-id": "REQ-001", "source": "intent", "claim": "orders.export-csv", "path": null}],
+    });
+    assert_eq!(
+        opened[0],
+        json!({"output": {"request": first, "changes": [{"operation": "retire", "id": "REQ-001"}],
+            "uncovered": []}, "saved": {"Ok": 1}}),
+        "{opened}"
+    );
+    assert_eq!(opened[1]["Ok"]["request"], first);
+
+    // the count extends `REQ-002` beside the withdrawal; `REQ-003` stays out
+    let model = ScriptedModel::answering([EXTRACT_COUNT, SCENARIOS_COUNT]);
+    let counted =
+        store.author(json!([authoring(COUNT, "target", Some(1)), {"Read": 1}]), &model).await;
+    model.assert_exhausted();
+    assert_eq!(counted[0]["output"]["changes"], json!([{"operation": "change", "id": "REQ-002"}]));
+    assert_eq!(counted[0]["saved"], json!({"Ok": 1}));
+    let second = counted[1]["Ok"]["request"].clone();
+    assert_eq!(counted[0]["output"]["request"], second);
+    let download = order_requirement(1)["scenarios"][0].clone();
+    let mut json_export = order_requirement(1);
+    json_export["statement"] = json!(
+        "An authorized operator can download their visible orders as JSON and see how many were included."
+    );
+    json_export["scenarios"] = json!([download,
+        {"id": "SCN-002", "name": "Count no visible orders", "given": permitted("no orders are visible to them"),
+         "when": "the operator downloads the JSON export",
+         "then": ["it contains no orders", "it reports a count of 0"]},
+        {"id": "SCN-003", "name": "Count two visible orders", "given": permitted("two orders are visible to them"),
+         "when": "the operator downloads the JSON export",
+         "then": ["it contains those two orders", "it reports a count of 2"]}]);
+    assert_eq!(
+        second["base"],
+        json!({"requirements": [order_requirement(0), order_requirement(1)], "decisions": [],
+            "contracts": []})
+    );
+    assert_eq!(
+        second["proposed"],
+        json!({"requirements": [json_export], "decisions": [], "contracts": []})
+    );
+    for field in ["target", "authored-at", "title", "intent", "notes"] {
+        assert_eq!(second[field], first[field], "{field}");
+    }
+    assert_eq!(
+        second["work-items"],
+        json!([first["work-items"][0],
+            {"id": "item-2", "title": COUNT, "description": COUNT, "records": ["REQ-002"],
+             "depends-on": []}])
+    );
+    assert_eq!(
+        second["citations"],
+        json!([first["citations"][0],
+            {"record-id": "REQ-002", "source": "intent", "claim": "orders.export-json", "path": null},
+            {"record-id": "REQ-002", "source": "intent", "claim": "orders.export-json.count",
+             "path": null}])
+    );
+
+    refine_further(&store, &first, &second, &counted[1]).await;
+    refine_additions(&store).await;
+    refine_stale(&store, &counted[1]).await;
+}
+
+// Refinements of the two requests `refine_order_export` saved: a revision
+// beside an earlier one, each refusal, and a new target's request. `saved`
+// is change 1 as the store holds it.
+async fn refine_further(store: &changes::Changes, first: &Value, second: &Value, saved: &Value) {
+    use serde_json::json;
+
+    // a criterion alone revises a scenario under its id beside a new one;
+    // the run's item shares `REQ-002`, and the withdrawal no item names is reported
+    let mut uncovered = second.clone();
+    uncovered["work-items"] = json!([second["work-items"][1]]);
+    let model = ScriptedModel::answering([
+        EXTRACT_EMPTY,
+        SCENARIOS_EMPTY,
+        EXTRACT_SCHEDULE,
+        GROUPING_ALONE,
+        SCENARIOS_SCHEDULE,
+        EXTRACT_CSV_AGAIN,
+        GROUPING_ALONE,
+        EXTRACT_PERMISSION,
+        GROUPING_PERMISSION,
+        EXTRACT_FRESH,
+        SCENARIOS_FRESH,
+    ]);
+    let mut unknown = first.clone();
+    unknown["work-items"][0]["records"] = json!(["REQ-009"]);
+    let refined = store
+        .author(
+            json!([
+                refining(EMPTY, &uncovered),
+                authoring(SCHEDULE, "target", Some(1)),
+                authoring("Retire CSV export.", "target", Some(1)),
+                authoring("Only operators with permission may export; any operator may export.", "target", Some(1)),
+                refining("Count exports.", &unknown),
+                authoring("Export orders as JSON.", "fresh", None),
+                {"Read": 1},
+            ]),
+            &model,
+        )
+        .await;
+    model.assert_exhausted();
+    let revised = &refined[0]["output"];
+    assert_eq!(refined[0]["saved"], json!({"Ok": 2}));
+    assert_eq!(revised["changes"], json!([{"operation": "change", "id": "REQ-002"}]));
+    assert_eq!(revised["uncovered"], json!([{"operation": "retire", "id": "REQ-001"}]));
+    let request = &revised["request"];
+    assert_eq!(request["base"], second["base"]);
+    let mut scenarios = second["proposed"]["requirements"][0]["scenarios"].clone();
+    scenarios[1] = json!({"id": "SCN-002", "name": "Report an empty export",
+        "given": permitted("no orders are visible to them"), "when": "the operator downloads the JSON export",
+        "then": ["it contains no orders", "it reports a count of 0", "it says that no orders were found"]});
+    scenarios.as_array_mut().expect("scenarios").push(json!({"id": "SCN-004",
+        "name": "Count one visible order", "given": permitted("one order is visible to them"),
+        "when": "the operator downloads the JSON export",
+        "then": ["it contains that order", "it reports a count of 1"]}));
+    let revision = &request["proposed"]["requirements"][0];
+    assert_eq!(revision["scenarios"], scenarios);
+    for field in ["id", "subject", "statement"] {
+        assert_eq!(revision[field], second["proposed"]["requirements"][0][field], "{field}");
+    }
+    assert_eq!(
+        request["work-items"],
+        json!([second["work-items"][1],
+            {"id": "item-3", "title": EMPTY, "description": EMPTY, "records": ["REQ-002"],
+             "depends-on": []}])
+    );
+    assert_eq!(
+        request["citations"][3],
+        json!({"record-id": "REQ-002", "source": "intent", "claim": "orders.export-json.empty",
+            "path": null})
+    );
+
+    // scheduling is a new requirement, under a placeholder, with no evidenced
+    // outcome, so the author is asked rather than an outcome invented
+    declined(
+        &refined[1],
+        "proposal-unresolved",
+        "`orders.export-schedule` (REQ-NEW-1): scenario `SCN-001` states no outcome a source evidences",
+    );
+    // the request already withdraws CSV
+    declined(
+        &refined[2],
+        "retire-unmatched",
+        "`orders.export-csv` from `intent` withdraws a behaviour no requirement of the current specification states",
+    );
+    declined(
+        &refined[3],
+        "proposal-unresolved",
+        "`orders.export-permission` (REQ-003) is in conflict between sources tied at the top rank",
+    );
+    declined(
+        &refined[4],
+        "bad_request",
+        "the request to refine is invalid: work item `item-1` names `REQ-009`, which the request does not hold",
+    );
+
+    // a new target's request holds additions alone
+    let fresh = &refined[5]["output"]["request"];
+    assert_eq!(refined[5]["saved"], json!({"Ok": 3}));
+    let repo = store.roots.project.path().join(".emery/vcs/repos/fresh");
+    assert_eq!(fresh["authored-at"], store.roots.git.head(&repo));
+    assert_eq!(fresh["base"], json!({"requirements": [], "decisions": [], "contracts": []}));
+    let mut addition = order_requirement(1);
+    addition["id"] = json!("REQ-NEW-1");
+    assert_eq!(
+        fresh["proposed"],
+        json!({"requirements": [addition], "decisions": [], "contracts": []})
+    );
+
+    // no refusal touched change 1
+    assert_eq!(refined[6], *saved);
+}
+
+// Refinements of change 3, the new target's request, whose records are all
+// additions: placeholders kept, shared and allocated above the request's
+// own, a decision added, and edits leaving the request.
+async fn refine_additions(store: &changes::Changes) {
+    use serde_json::json;
+
+    let model = ScriptedModel::answering([
+        EXTRACT_DROP_JSON,
+        EXTRACT_DECIDE,
+        DECISION_DECIDE,
+        EXTRACT_CSV_COUNT,
+        GROUPING_CSV,
+        SCENARIOS_CSV_COUNT,
+        EXTRACT_CSV_AGAIN,
+    ]);
+    let before = store.author(json!([{"Read": 3}]), &ScriptedModel::default()).await;
+    let fresh = &before[0]["Ok"]["request"];
+    let runs = store
+        .author(
+            json!([
+                authoring(DROP_JSON, "fresh", Some(3)),
+                {"Read": 3},
+                authoring(DECIDE, "fresh", Some(3)),
+                authoring(CSV_COUNT, "fresh", Some(3)),
+                authoring("Retire CSV export.", "fresh", Some(3)),
+                {"Read": 3},
+            ]),
+            &model,
+        )
+        .await;
+    model.assert_exhausted();
+
+    // undoing the request's one edit is refused, leaving it as stored
+    declined(&runs[0], "bad_request", "the sources undo every edit the request holds");
+    assert_eq!(runs[1], before[0]);
+
+    // a decision takes the first decision placeholder
+    let decided = &runs[2]["output"];
+    assert_eq!(decided["changes"], json!([{"operation": "add", "id": "ADR-NEW-1"}]));
+    let decision = json!({"id": "ADR-NEW-1", "title": "JSON export response",
+        "context": "Clients read one body per export.",
+        "decision": "Return a JSON object with an orders array.", "consequences": []});
+    assert_eq!(decided["request"]["proposed"]["decisions"], json!([decision]));
+
+    // a requirement takes the placeholder above the request's, and a
+    // criterion revises the earlier addition under its own placeholder
+    let counted = &runs[3]["output"];
+    assert_eq!(
+        counted["changes"],
+        json!([{"operation": "change", "id": "REQ-NEW-1"}, {"operation": "add", "id": "REQ-NEW-2"}])
+    );
+    let requirements = &counted["request"]["proposed"]["requirements"];
+    assert_eq!(requirements[0]["id"], "REQ-NEW-1");
+    assert_eq!(requirements[0]["scenarios"][1]["id"], "SCN-002");
+    assert_eq!(requirements[1]["id"], "REQ-NEW-2");
+    assert_eq!(requirements[1]["scenarios"][0]["id"], "SCN-001");
+    assert_eq!(counted["request"]["work-items"][2]["records"], json!(["REQ-NEW-1", "REQ-NEW-2"]));
+
+    // withdrawing the CSV addition drops it, its citations and its place in
+    // the work items; the JSON addition and the decision stand
+    let retired = &runs[4]["output"];
+    assert_eq!(runs[4]["saved"], json!({"Ok": 3}), "{}", runs[4]);
+    assert_eq!(retired["changes"], json!([{"operation": "retire", "id": "REQ-NEW-2"}]));
+    let request = &runs[5]["Ok"]["request"];
+    assert_eq!(*request, retired["request"]);
+    assert_eq!(request["base"], json!({"requirements": [], "decisions": [], "contracts": []}));
+    assert_eq!(
+        request["proposed"],
+        json!({"requirements": [requirements[0]], "decisions": [decision], "contracts": []})
+    );
+    for field in ["authored-at", "title", "intent"] {
+        assert_eq!(request[field], fresh[field], "{field}");
+    }
+    let item = |id: &str, words: &str, records: Value| {
+        json!({"id": id, "title": words, "description": words, "records": records,
+            "depends-on": []})
+    };
+    assert_eq!(
+        request["work-items"],
+        json!([
+            fresh["work-items"][0],
+            item("item-2", DECIDE, json!(["ADR-NEW-1"])),
+            item("item-3", CSV_COUNT, json!(["REQ-NEW-1"]))
+        ])
+    );
+    let cited = |record: &str, claim: &str| json!({"record-id": record, "source": "intent", "claim": claim, "path": null});
+    assert_eq!(
+        request["citations"],
+        json!([
+            cited("REQ-NEW-1", "orders.export-json"),
+            cited("ADR-NEW-1", "orders.export-response"),
+            cited("REQ-NEW-1", "orders.export-json.count")
+        ])
+    );
+
+    // the run's item takes the first free number when the next would overflow
+    let mut highest = request.clone();
+    highest["work-items"][0]["id"] = json!("item-18446744073709551615");
+    let model = ScriptedModel::answering([EXTRACT_ENCODE, DECISION_ENCODE]);
+    let encoded = store.author(json!([refining(ENCODE, &highest)]), &model).await;
+    model.assert_exhausted();
+    assert_eq!(encoded[0]["saved"], json!({"Ok": 4}), "{}", encoded[0]);
+    let items = &encoded[0]["output"]["request"]["work-items"];
+    assert_eq!(items[3], item("item-1", ENCODE, json!(["ADR-NEW-2"])));
+}
+
+// Change 1 refined after Git changes a record it does not hold, then after
+// Git rewords an original it holds, then the storage every run left.
+// `saved` is change 1 as the store holds it.
+async fn refine_stale(store: &changes::Changes, saved: &Value) {
+    use serde_json::json;
+
+    let roots = &store.roots;
+    let repo = roots.repo();
+    let mut spec: Value = serde_json::from_str(ORDER_SPEC).expect("the order-export specification");
+
+    // a newly affected original is read as Git holds it now; `authored-at` stays
+    let permission = "Only an operator with export permission may download any order export.";
+    spec["requirements"][2]["statement"] = json!(permission);
+    fs::write(repo.join("spec/spec.json"), serde_json::to_string_pretty(&spec).unwrap() + "\n")
+        .expect("rewording `REQ-003`");
+    roots.git.committed(&repo, "spec/spec.json", "reword REQ-003");
+    let model = ScriptedModel::answering([EXTRACT_AUDIT, SCENARIOS_AUDIT]);
+    let audited =
+        store.author(json!([authoring(AUDIT, "target", Some(1)), {"Read": 1}]), &model).await;
+    model.assert_exhausted();
+    let request = &audited[1]["Ok"]["request"];
+    assert_eq!(audited[0]["output"]["request"], *request);
+    assert_eq!(request["authored-at"], saved["Ok"]["request"]["authored-at"]);
+    let original = &request["base"]["requirements"][2];
+    assert_eq!(original["id"], "REQ-003");
+    assert_eq!(original["statement"], permission);
+    assert_eq!(request["proposed"]["requirements"][1]["statement"], permission);
+    let saved = &audited[1];
+
+    // an original Git has since changed is stale
+    spec["requirements"][1]["statement"] = json!("An operator can download orders as JSON.");
+    fs::write(repo.join("spec/spec.json"), serde_json::to_string_pretty(&spec).unwrap() + "\n")
+        .expect("rewording `REQ-002`");
+    roots.git.committed(&repo, "spec/spec.json", "reword REQ-002");
+    let idle = ScriptedModel::default();
+    let stale =
+        store.author(json!([authoring(COUNT, "target", Some(1)), {"Read": 1}]), &idle).await;
+    idle.assert_exhausted();
+    declined(
+        &stale[0],
+        "proposal-unresolved",
+        "`REQ-002` changed in Git since the request was reconciled",
+    );
+    assert_eq!(stale[1], *saved);
+
+    // authoring never writes the staging slot
+    let mut stack = vec![roots.project.path().join(".emery/storage")];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).expect("reading storage") {
+            let path = entry.expect("a storage entry").path();
+            assert!(!path.to_string_lossy().contains("staged"), "{}", path.display());
+            if path.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+}
+
 // The runtime reads guest environments from the process, which this suite
 // must not mutate, so the scenario reruns in a child process holding both
 // variables.

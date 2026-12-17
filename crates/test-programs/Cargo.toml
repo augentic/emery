@@ -50,6 +50,11 @@ path = "programs/adapter/script_target.rs"
 crate-type = ["cdylib"]
 
 [[example]]
+name = "runtime_author"
+path = "programs/runtime/author.rs"
+crate-type = ["cdylib"]
+
+[[example]]
 name = "runtime_boundary"
 path = "programs/runtime/boundary.rs"
 crate-type = ["cdylib"]

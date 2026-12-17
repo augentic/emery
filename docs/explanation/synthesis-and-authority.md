@@ -9,6 +9,7 @@ This page explains how Emery extracts claims from your sources, groups them into
   - [Typed claim kinds](#typed-claim-kinds)
 - [2. Grouping claims into requirements](#2-grouping-claims-into-requirements)
   - [How a change matches existing records](#how-a-change-matches-existing-records)
+  - [How a change request is refined](#how-a-change-request-is-refined)
 - [3. Authority ranks and reconciliation](#3-authority-ranks-and-reconciliation)
   - [Default and custom ranks](#default-and-custom-ranks)
   - [Requirement statuses: `agreed`, `divergence`, and `conflict`](#requirement-statuses-agreed-divergence-and-conflict)
@@ -75,6 +76,20 @@ Against an existing specification, Emery includes the target's current requireme
 - A claim that matches no standing requirement is added under a new ID, above the highest that kind held anywhere in the target's history.
 - Two standing requirements are never merged into one group, and a `retire` claim that matches no standing record is refused with `retire-unmatched`.
 - A requirement no claim touches is carried through byte for byte.
+
+### How a change request is refined
+
+A change request holds only the records it edits: each original as Git holds it, and each replacement or addition. Authoring a request uses the same matching, with one difference. The claims are matched against the current specification with the request's earlier edits already applied. No command authors a request yet; these rules describe the engine's authoring step.
+
+- **Earlier edits stand.** A record the request withdrew stays withdrawn, and a revised record keeps its revision until a claim touches it again. A `retire` of a record the request already withdrew matches nothing and is refused with `retire-unmatched`.
+- **Untouched records stay out.** A record that ends as Git holds it is in neither set, so a request to retire CSV export and count JSON orders never carries the permission requirement.
+- **Additions take placeholders.** A new requirement or decision is added as `REQ-NEW-1` or `ADR-NEW-1`, above the request's highest placeholder of its kind, and keeps it on every later refinement. A placeholder is never a permanent ID, and the model assigns neither.
+- **Scenario IDs are kept, never renumbered.** A rewritten scenario keeps its `SCN-NNN` only when a winning claim or covering criterion supports the rewrite. A new scenario takes the next ID, and the order the model lists them in decides nothing.
+- **Each run is one work item.** The run's words (each source's inline text, or the source's name and path) title a work item naming the records the run changed. Several items may name one record. A new request also takes its title and intent from its first run.
+- **Stale originals are refused.** Each original the request holds must still match Git byte for byte, or the run is refused with `proposal-unresolved`, naming the record. Refining keeps the commit the request was first reconciled against. A record the refinement newly touches is read as Git holds it now.
+- **Edits can leave the request.** A run that withdraws an addition, or puts a record back as Git holds it, drops that record from the request, with its citations and its place in each work item. A work item left naming nothing goes. A run that would leave the request no edit at all is refused: abandon the request instead.
+
+Every refusal `emery specify` makes applies, and a refused run saves nothing. Authoring never touches the proposal `emery specify` stages.
 
 ---
 

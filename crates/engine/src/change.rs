@@ -10,10 +10,12 @@
 //!   it.
 //! - [`Request::resolve`] applies a request to what is current for its
 //!   target, as a complete proposal, a [`Resolution`].
+//! - [`author`] drafts a request from configured sources, or refines one.
 //!
 //! In JSON, each field is named as in the WIT, and a record with an unknown
 //! field is refused.
 
+mod author;
 mod resolve;
 #[cfg(target_arch = "wasm32")]
 mod store;
@@ -56,6 +58,7 @@ use emery_adapter::spec::{Contract, Decision, Requirement, Specification};
 use omnia_sdk::Error;
 use sha2::{Digest as _, Sha256};
 
+pub use self::author::{AuthorInput, AuthorOutput, author};
 pub use self::generated::emery::change::types::{
     Citation, RecordId, Request, WorkItem, WorkItemId,
 };
