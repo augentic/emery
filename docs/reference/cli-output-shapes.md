@@ -197,7 +197,7 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
     {
       "name": "count of two",
       "obligation": "REQ-002",
-      "scenario": 2,
+      "scenario": "SCN-002",
       "command": "node --test exports.test.mjs",
       "status": "passed",
       "output": "ok 3 - reports a count of 2"
@@ -222,7 +222,7 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | `uncovered` | `string[]` | Optional | The assignment's record IDs the build did not report satisfied. |
 | `written` | `string[]` | Published | The paths the build changed, read from the tree rather than the report, sorted. The proposed documents are not among them. |
 | `candidate` | `string` | Published | The commit verification judged; the same commit as `result`. |
-| `checks` | `Check[]` | Published | Every check the verification reported, each passed: `{ name, obligation, scenario, command, status, output }`, `scenario` (1-based) omitted for a check of a record as a whole. |
+| `checks` | `Check[]` | Published | Every check the verification reported, each passed: `{ name, obligation, scenario, command, status, output }`, `scenario` (the `SCN-NNN` of the requirement's scenario) omitted for a check of a record as a whole. |
 
 ---
 

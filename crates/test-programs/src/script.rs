@@ -296,15 +296,11 @@ impl TargetScriptState {
                         let check = verdict
                             .checks
                             .iter_mut()
-                            .find(|check| {
-                                check.obligation == failure.obligation
-                                    && check.scenario == failure.scenario
-                            })
+                            .find(|check| check.judged() == failure.judged())
                             .ok_or_else(|| {
                                 omnia_sdk::server_error!(
-                                    "no scripted check for `{}` scenario {:?}",
-                                    failure.obligation,
-                                    failure.scenario
+                                    "no scripted check for {}",
+                                    failure.judged()
                                 )
                             })?;
                         *check = failure;
@@ -327,7 +323,7 @@ pub fn passing(assignment: &Assignment) -> Verdict {
             .map(|judged| Check {
                 name: format!("scripted check of {judged}"),
                 obligation: judged.id.to_owned(),
-                scenario: judged.scenario,
+                scenario: judged.scenario.map(ToOwned::to_owned),
                 command: "scripted".to_owned(),
                 status: Status::Passed,
                 output: "ok".to_owned(),

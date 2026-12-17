@@ -55,7 +55,7 @@ The adapter is assigned the proposal's change list against the specification it 
 - each it **changes**, with the record as the base held it;
 - each it **retires**, with the record as the base held it.
 
-The proposed specification comes whole beside them, for reference: requirements with their named scenarios, decisions, and contracts. A check still names a scenario by its 1-based position. On a target's **first build** — no result branch yet, over an existing specification — every record the change list leaves alone is **kept**: the build keeps it standing and the verification judges it too. Once a result exists, a build keeps nothing.
+The proposed specification comes whole beside them, for reference: requirements with their named scenarios, decisions, and contracts. A check names a scenario by its requirement and its `SCN-NNN`, never by its position, so reordering or inserting a scenario never changes which one a check judges. On a target's **first build** — no result branch yet, over an existing specification — every record the change list leaves alone is **kept**: the build keeps it standing and the verification judges it too. Once a result exists, a build keeps nothing.
 
 ### The build and its verification
 

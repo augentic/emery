@@ -113,11 +113,11 @@ fn files(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
     entries.iter().map(|(path, content)| ((*path).to_owned(), (*content).to_owned())).collect()
 }
 
-fn check(obligation: &str, scenario: Option<u32>, status: Status, output: &str) -> Check {
+fn check(obligation: &str, scenario: Option<&str>, status: Status, output: &str) -> Check {
     Check {
         name: "count".to_owned(),
         obligation: obligation.to_owned(),
-        scenario,
+        scenario: scenario.map(ToOwned::to_owned),
         command: "npm test".to_owned(),
         status,
         output: output.to_owned(),
@@ -665,9 +665,9 @@ async fn first_build_kept_broken() {
     let broken = Verdict {
         checks: vec![
             check("REQ-001", None, Status::Passed, "csv answers 404"),
-            check("REQ-002", Some(1), Status::Passed, "ok"),
-            check("REQ-002", Some(2), Status::Passed, "count of 2"),
-            check("REQ-002", Some(3), Status::Passed, "count of 0"),
+            check("REQ-002", Some("SCN-001"), Status::Passed, "ok"),
+            check("REQ-002", Some("SCN-002"), Status::Passed, "count of 2"),
+            check("REQ-002", Some("SCN-003"), Status::Passed, "count of 0"),
             check("ADR-001", None, Status::Passed, "integer orderCount"),
             check("REQ-003", None, Status::Failed, "a denied operator received orders"),
         ],
@@ -750,7 +750,12 @@ async fn verify_repaired() {
     committing(&provider, TREE);
     provider.vcs.commits.script(TREE, Ok(Some(REPAIRED.to_owned())));
     let failed = Verdict {
-        checks: vec![check("REQ-002", Some(2), Status::Failed, "expected count 2, got undefined")],
+        checks: vec![check(
+            "REQ-002",
+            Some("SCN-002"),
+            Status::Failed,
+            "expected count 2, got undefined",
+        )],
     };
     provider.target.verdict(Ok(failed.clone()));
 
@@ -827,7 +832,12 @@ async fn repair_retried() {
     committing(&provider, TREE);
     provider.vcs.commits.script(TREE, Ok(Some(REPAIRED.to_owned())));
     let failed = Verdict {
-        checks: vec![check("REQ-002", Some(2), Status::Failed, "expected count 2, got undefined")],
+        checks: vec![check(
+            "REQ-002",
+            Some("SCN-002"),
+            Status::Failed,
+            "expected count 2, got undefined",
+        )],
     };
     provider.target.verdict(Ok(failed.clone()));
     provider.target.reports();
@@ -870,7 +880,12 @@ async fn repair_refused() {
     let (provider, _) = order_export().await;
     committing(&provider, TREE);
     provider.target.verdict(Ok(Verdict {
-        checks: vec![check("REQ-002", Some(2), Status::Failed, "expected count 2, got undefined")],
+        checks: vec![check(
+            "REQ-002",
+            Some("SCN-002"),
+            Status::Failed,
+            "expected count 2, got undefined",
+        )],
     }));
     provider.target.reports();
     provider.target.fails(bad_request!("the layout cannot hold the repair"));
@@ -884,8 +899,8 @@ async fn repair_refused() {
         "message",
         &format!(
             "the repair of candidate `{CANDIDATE}` in repository `.`\n\nthe verification of \
-             candidate `{CANDIDATE}` did not pass:\n- `REQ-002` scenario 2: `count` failed: \
-             expected count 2, got undefined"
+             candidate `{CANDIDATE}` did not pass:\n- `REQ-002` scenario `SCN-002`: `count` \
+             failed: expected count 2, got undefined"
         ),
     );
     assert_eq!(provider.target.calls().len(), 2, "a build and its refused repair");
@@ -955,7 +970,7 @@ async fn verify_failed() {
     }));
     provider.target.verdict(Ok(Verdict {
         checks: vec![
-            check("REQ-002", Some(2), Status::Failed, "expected count 2, got undefined"),
+            check("REQ-002", Some("SCN-002"), Status::Failed, "expected count 2, got undefined"),
             check("REQ-003", None, Status::Skipped, ""),
         ],
     }));
@@ -965,11 +980,12 @@ async fn verify_failed() {
 
     for line in [
         format!("the verification of proposal `{id}` did not pass:"),
-        "- `REQ-002` scenario 2: `count` failed: expected count 2, got undefined".to_owned(),
+        "- `REQ-002` scenario `SCN-002`: `count` failed: expected count 2, got undefined"
+            .to_owned(),
         "- `REQ-003` (kept): `count` was skipped".to_owned(),
         "- `REQ-001` has no check".to_owned(),
-        "- `REQ-002` scenario 1 has no check".to_owned(),
-        "- `REQ-002` scenario 3 has no check".to_owned(),
+        "- `REQ-002` scenario `SCN-001` has no check".to_owned(),
+        "- `REQ-002` scenario `SCN-003` has no check".to_owned(),
         "- `ADR-001` has no check".to_owned(),
         "- `CON-001` has no check".to_owned(),
         format!(
@@ -1005,6 +1021,122 @@ async fn verify_failed() {
     );
     assert_eq!(calls_with(&provider, &format!("remove {TREE}")).len(), 3);
     assert!(provider.vcs.calls().ends_with(&[format!("pending {TREE}")]), "the copy stays");
+}
+
+// The order-export amendment staged over a published result holding a
+// contract, with the export's scenarios reversed and the permission rule,
+// which holds an `SCN-001` too, reworded.
+async fn reordered() -> Provider {
+    let mut proposed: Value = serde_json::from_slice(PROPOSED_SPEC).expect("the proposed spec");
+    proposed["requirements"][0]["scenarios"]
+        .as_array_mut()
+        .expect("the export's scenarios")
+        .reverse();
+    proposed["requirements"][1]["statement"] =
+        json!("Only an operator with export permission may download any order export.");
+    let spec = serde_json::to_vec_pretty(&proposed).expect("JSON");
+
+    let provider = over_result(CURRENT_SPEC, CURRENT_DESIGN);
+    provider.files.holds_bytes(REVISION, "spec/contracts.json", TARIFF.as_bytes());
+    let documents = [spec.as_slice(), PROPOSED_DESIGN, TARIFF.as_bytes()];
+    stage_contracts(&provider.storage, TARGET, PUBLISHED, Some(PUBLISHED), documents).await;
+    committing(&provider, TREE);
+    provider
+}
+
+// A proposal that reorders a changed requirement's scenarios and changes a
+// second requirement holding the same `SCN-001` names each scenario by its
+// requirement and id, never its position: the assignment carries both
+// documents' records whole, a check of one requirement's `SCN-001` never
+// judges the other's, the repair is handed the failures by id, and the
+// published checks name them. A check naming a scenario its requirement
+// does not hold breaks the verdict gate.
+#[tokio::test]
+async fn scenario_identity() {
+    // the repaired build publishes
+    let provider = reordered().await;
+    provider.vcs.commits.script(TREE, Ok(Some(REPAIRED.to_owned())));
+    let failed = check("REQ-002", Some("SCN-003"), Status::Failed, "expected count 0, got 1");
+    provider.target.verdict(Ok(Verdict {
+        checks: vec![
+            check("REQ-001", None, Status::Passed, "csv answers 404"),
+            failed.clone(),
+            check("REQ-002", Some("SCN-002"), Status::Passed, "count of 2"),
+            check("REQ-003", Some("SCN-001"), Status::Passed, "denied"),
+            check("ADR-001", None, Status::Passed, "integer orderCount"),
+        ],
+    }));
+
+    let resp =
+        cli_ok(&provider, &["emery", "--format", "json", "build", "--config", PROJECT_CONFIG])
+            .await;
+
+    let (_, assignment, _) = &provider.target.calls()[0];
+    assert_eq!(
+        operations(assignment),
+        [
+            (Action::Retire, "REQ-001", true),
+            (Action::Change, "REQ-002", true),
+            (Action::Change, "REQ-003", true),
+            (Action::Change, "ADR-001", true),
+        ]
+    );
+    let contracts: Vec<&str> =
+        assignment.specification.contracts.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(contracts, ["CON-001"], "the untouched contract is carried whole");
+    let judged: Vec<String> = assignment.judged().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        judged,
+        [
+            "`REQ-001`",
+            "`REQ-002` scenario `SCN-003`",
+            "`REQ-002` scenario `SCN-002`",
+            "`REQ-002` scenario `SCN-001`",
+            "`REQ-003` scenario `SCN-001`",
+            "`ADR-001`",
+        ]
+    );
+    let handed = provider.target.handed();
+    assert_eq!(
+        handed[1].0,
+        [
+            Failure::Check(failed),
+            Failure::Unjudged {
+                obligation: "REQ-002".to_owned(),
+                scenario: Some("SCN-001".to_owned()),
+            },
+        ],
+        "`REQ-003`'s `SCN-001` never judges `REQ-002`'s"
+    );
+    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
+    assert_eq!(envelope["candidate"], REPAIRED, "{envelope}");
+    let named: Vec<(&str, Option<&str>)> = envelope["checks"]
+        .as_array()
+        .expect("the checks")
+        .iter()
+        .map(|check| (check["obligation"].as_str().unwrap_or(""), check["scenario"].as_str()))
+        .collect();
+    for scenario in ["SCN-003", "SCN-002", "SCN-001"] {
+        assert!(named.contains(&("REQ-002", Some(scenario))), "{scenario}: {envelope}");
+    }
+    assert!(named.contains(&("REQ-003", Some("SCN-001"))), "{envelope}");
+
+    // a scenario another requirement holds is unknown to this one
+    let provider = reordered().await;
+    provider.target.verdict(Ok(Verdict {
+        checks: vec![check("REQ-003", Some("SCN-002"), Status::Passed, "ok")],
+    }));
+
+    let envelope =
+        fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 3, "server_error").await;
+
+    assert_text(&envelope, "message", "returned an invalid verdict");
+    assert_text(
+        &envelope,
+        "message",
+        "names scenario `SCN-002`, which `REQ-003` does not hold; it holds `SCN-001`",
+    );
+    assert_eq!(calls_with(&provider, "label "), [] as [String; 0]);
 }
 
 // A verdict whose check judges a record outside the assignment breaks the

@@ -96,7 +96,7 @@ What a build and its verification are held to: the [proposal](#proposal)'s chang
 
 ### Verdict
 
-What a verification answers: one check per check it ran or skipped, each naming the record — and, for a requirement, the 1-based scenario — it judges, the command, and how it ended (`passed`, `failed`, or `skipped`). It carries no pass of its own. Emery passes it only when no check failed or was skipped, every scenario of an added or changed requirement, every retired requirement, every added or changed decision or contract, and every kept requirement has a check, and the verification changed no file the candidate it judged tracks.
+What a verification answers: one check per check it ran or skipped, each naming the record — and, for a requirement, the scenario by its ID (`SCN-001`), never its position — it judges, the command, and how it ended (`passed`, `failed`, or `skipped`). It carries no pass of its own. Emery passes it only when no check failed or was skipped, every scenario of an added or changed requirement, every retired requirement, every added or changed decision or contract, and every kept requirement has a check, and the verification changed no file the candidate it judged tracks.
 
 ### Seam
 

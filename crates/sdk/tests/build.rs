@@ -148,10 +148,8 @@ async fn request_shape() {
              the proposed specification below states it.\n\n## Proposed \
              specification\n\nThe whole specification the proposal makes current, for \
              reference; the operations above are the work.\n\n### REQ-001: \
-             orders.create\n\nOrders are created.\n\nScenario 1 (`SCN-001`): \
-             orders.create\n- **WHEN** an order is placed\n- **THEN** it is created\n\n### \
-             REQ-002: orders.list\n\nOrders are listed.\n\nScenario 1 (`SCN-001`): \
-             orders.list\n- **WHEN** the orders are asked for\n- **THEN** each is \
+             orders.create\n\nOrders are created.\n\nScenario `SCN-001`: orders.create\n- **WHEN** an order is placed\n- **THEN** it is created\n\n### \
+             REQ-002: orders.list\n\nOrders are listed.\n\nScenario `SCN-001`: orders.list\n- **WHEN** the orders are asked for\n- **THEN** each is \
              listed\n\n## Proposed design\n\nThe whole design the proposal makes current, for \
              reference: decisions the build respects. It holds no decision.\n\n## Proposed \
              contracts\n\nThe exact definitions the implementation honours, each with the \
@@ -195,7 +193,9 @@ async fn request_shape() {
 }
 
 // A changed contract reaches the brief verbatim, as the base held it and as
-// the proposal holds it, its trailing whitespace included.
+// the proposal holds it, its trailing whitespace included, under the rule
+// that a definition binds and only what nothing fixes is the adapter's to
+// choose.
 #[tokio::test]
 async fn contract_definition() {
     let project = scratch();
@@ -222,6 +222,18 @@ async fn contract_definition() {
     for content in [old, new] {
         assert!(user.contains(&format!("Definition, verbatim:\n\n{content}")), "{user}");
     }
+    assert!(
+        user.contains(
+            "A contract's definition binds exactly: a route, a topic, a field, or a schema it \
+             states is the one the code implements. A detail no contract or decision fixes is \
+             yours to choose, by the prompt's conventions before your own judgement; a contract \
+             that defines only a response leaves its route free within the decisions. Never \
+             record such a choice in the specification. Where you cannot tell what an \
+             obligation requires, or the layout cannot satisfy it, leave its id out of `covered` \
+             rather than guess."
+        ),
+        "{user}"
+    );
     model.assert_exhausted();
 }
 
@@ -237,14 +249,14 @@ async fn repair_brief() {
         Failure::Check(Check {
             name: "lists orders".to_owned(),
             obligation: "REQ-002".to_owned(),
-            scenario: Some(1),
+            scenario: Some("SCN-001".to_owned()),
             command: "cargo test".to_owned(),
             status: Status::Failed,
             output: "expected 2 orders, got 0".to_owned(),
         }),
         Failure::Unjudged {
             obligation: "REQ-001".to_owned(),
-            scenario: Some(1),
+            scenario: Some("SCN-001".to_owned()),
         },
     ];
     let scenario = BuildScenario::new(assignment()).with_failures(failures);
@@ -257,8 +269,8 @@ async fn repair_brief() {
             "It holds no contract.\n\n## Failed verification\n\nThe previous build of this \
              assignment was committed and verified, and its verdict did not pass. The tree holds \
              what that build wrote, on the same base. Repair it so each of these passes, and \
-             keep what already works:\n\n- `REQ-002` scenario 1: `lists orders` failed: \
-             expected 2 orders, got 0\n- `REQ-001` scenario 1 has no check\n\nImplement every \
+             keep what already works:\n\n- `REQ-002` scenario `SCN-001`: `lists orders` failed: \
+             expected 2 orders, got 0\n- `REQ-001` scenario `SCN-001` has no check\n\nImplement every \
              operation above"
         ),
         "{user}"

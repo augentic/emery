@@ -13,8 +13,8 @@ use test_programs::protocol::{VERIFY_WORKSPACE, VerifyCheck, VerifyOutcome, Veri
 
 // One passing check per scenario `assignment()` adds.
 const PASSED: &str = r#"{"checks":[
-    {"name":"create","obligation":"REQ-001","scenario":1,"command":"cargo test create","status":"passed","output":"ok"},
-    {"name":"list","obligation":"REQ-002","scenario":1,"command":"cargo test list","status":"passed","output":"ok"}]}"#;
+    {"name":"create","obligation":"REQ-001","scenario":"SCN-001","command":"cargo test create","status":"passed","output":"ok"},
+    {"name":"list","obligation":"REQ-002","scenario":"SCN-001","command":"cargo test list","status":"passed","output":"ok"}]}"#;
 
 // A check of a record outside `assignment()`, beside the passing ones.
 const STRAY: &str = r#"{"checks":[
@@ -22,8 +22,8 @@ const STRAY: &str = r#"{"checks":[
 
 // The same checks, the second failed.
 const FAILED: &str = r#"{"checks":[
-    {"name":"create","obligation":"REQ-001","scenario":1,"command":"cargo test create","status":"passed","output":"ok"},
-    {"name":"list","obligation":"REQ-002","scenario":1,"command":"cargo test list","status":"failed","output":"1 failed"}]}"#;
+    {"name":"create","obligation":"REQ-001","scenario":"SCN-001","command":"cargo test create","status":"passed","output":"ok"},
+    {"name":"list","obligation":"REQ-002","scenario":"SCN-001","command":"cargo test list","status":"failed","output":"1 failed"}]}"#;
 
 async fn ask(model: &ScriptedModel, project: &Scratch) -> DriverRun<VerifyOutcome> {
     verify(project, &VerifyScenario::new(assignment()), model.clone()).await
@@ -87,7 +87,8 @@ async fn request_shape() {
     );
     assert!(
         user.contains(
-            "Each of these needs at least one check: `REQ-001` scenario 1, `REQ-002` scenario 1."
+            "Each of these needs at least one check: `REQ-001` scenario `SCN-001`, `REQ-002` \
+             scenario `SCN-001`."
         ),
         "{user}"
     );
@@ -139,12 +140,15 @@ async fn write_refused() {
 async fn unmet_verdict() {
     let project = scratch();
     let model = ScriptedModel::answering([r#"{"checks":[
-        {"name":"create","obligation":"REQ-001","scenario":1,"command":"cargo test create","status":"skipped","output":""}]}"#]);
+        {"name":"create","obligation":"REQ-001","scenario":"SCN-001","command":"cargo test create","status":"skipped","output":""}]}"#]);
 
     let verdict = ask(&model, &project).await.verdict();
     assert_eq!(
         verdict.unmet(&assignment()),
-        ["- `REQ-001` scenario 1: `create` was skipped", "- `REQ-002` scenario 1 has no check"]
+        [
+            "- `REQ-001` scenario `SCN-001`: `create` was skipped",
+            "- `REQ-002` scenario `SCN-001` has no check",
+        ]
     );
     assert_eq!(model.exchanges().len(), 1, "no correction is put");
     model.assert_exhausted();
@@ -160,8 +164,8 @@ async fn gate_findings() {
     let model = ScriptedModel::answering([
         r#"{"checks":[
             {"name":"stray","obligation":"REQ-009","command":"cargo test","status":"passed","output":""},
-            {"name":"create","obligation":"REQ-001","scenario":2,"command":"cargo test","status":"passed","output":""},
-            {"name":"","obligation":"REQ-002","scenario":1,"command":" ","status":"passed","output":""}]}"#,
+            {"name":"create","obligation":"REQ-001","scenario":"SCN-002","command":"cargo test","status":"passed","output":""},
+            {"name":"","obligation":"REQ-002","scenario":"SCN-001","command":" ","status":"passed","output":""}]}"#,
         PASSED,
     ]);
 
@@ -173,7 +177,8 @@ async fn gate_findings() {
     for finding in [
         "- check `stray` judges `REQ-009`, which is not one of the assignment's records; they \
          are REQ-001, REQ-002",
-        "- check `create` names scenario 2, but `REQ-001` holds 1 numbered from 1",
+        "- check `create` names scenario `SCN-002`, which `REQ-001` does not hold; it holds \
+         `SCN-001`",
         "- check 3 has no `name`",
         "- check 3 names no `command`",
     ] {
@@ -185,14 +190,14 @@ async fn gate_findings() {
 
 // The order-export verdict is held to its retirement as a whole, the
 // scenarios of the changed requirement, the changed decision, and the kept
-// rule; a retired requirement's scenario numbers its old record's.
+// rule; a retired requirement's scenario is its old record's.
 #[tokio::test]
 async fn order_export_verdict() {
     let project = scratch();
     let model = ScriptedModel::answering([r#"{"checks":[
-        {"name":"csv gone","obligation":"REQ-001","scenario":1,"command":"curl /orders/export/csv","status":"passed","output":"404"},
-        {"name":"two","obligation":"REQ-002","scenario":1,"command":"npm test -- two","status":"passed","output":"ok"},
-        {"name":"none","obligation":"REQ-002","scenario":2,"command":"npm test -- none","status":"passed","output":"ok"},
+        {"name":"csv gone","obligation":"REQ-001","scenario":"SCN-001","command":"curl /orders/export/csv","status":"passed","output":"404"},
+        {"name":"two","obligation":"REQ-002","scenario":"SCN-001","command":"npm test -- two","status":"passed","output":"ok"},
+        {"name":"none","obligation":"REQ-002","scenario":"SCN-002","command":"npm test -- none","status":"passed","output":"ok"},
         {"name":"integer","obligation":"ADR-001","command":"npm test -- count","status":"passed","output":"ok"}]}"#]);
     let scenario = VerifyScenario::new(order_export());
 
@@ -201,8 +206,8 @@ async fn order_export_verdict() {
     let user = &model.seen()[0].messages[0];
     assert!(
         user.contains(
-            "Each of these needs at least one check: `REQ-001`, `REQ-002` scenario 1, `REQ-002` \
-             scenario 2, `ADR-001`, `REQ-003`."
+            "Each of these needs at least one check: `REQ-001`, `REQ-002` scenario \
+             `SCN-001`, `REQ-002` scenario `SCN-002`, `ADR-001`, `REQ-003`."
         ),
         "{user}"
     );

@@ -152,7 +152,7 @@ impl Assignment {
         self.operations.iter().find(|operation| operation.id() == id)
     }
 
-    /// Returns the scenarios a check of the requirement `id` numbers, as the side it judges holds them.
+    /// Returns the scenarios a check of the requirement `id` names, as the side it judges holds them.
     ///
     /// A retired requirement's are its old record's; any other's are the
     /// proposal's. `None` when `id` names no requirement of either side.
@@ -186,10 +186,9 @@ impl Assignment {
                 Operation::Retire { .. } => {}
                 Operation::Add { .. } | Operation::Change { .. } => match self.requirement(id) {
                     Some(requirement) if !requirement.scenarios.is_empty() => {
-                        let count = u32::try_from(requirement.scenarios.len()).unwrap_or(u32::MAX);
-                        judged.extend((1..=count).map(|scenario| Judged {
+                        judged.extend(requirement.scenarios.iter().map(|scenario| Judged {
                             id,
-                            scenario: Some(scenario),
+                            scenario: Some(scenario.id.as_str()),
                         }));
                     }
                     Some(_) => judged.push(whole(id)),
@@ -211,19 +210,19 @@ impl Assignment {
 
 /// One record, or one scenario of a requirement, a verification must check.
 ///
-/// It displays as `` `REQ-002` scenario 1 `` or `` `ADR-001` ``.
+/// It displays as `` `REQ-002` scenario `SCN-001` `` or `` `ADR-001` ``.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Judged<'a> {
     /// The record's id.
     pub id: &'a str,
-    /// The 1-based scenario of the requirement, `None` for the record as a whole.
-    pub scenario: Option<u32>,
+    /// The id of the requirement's scenario, `SCN-NNN`, `None` for the record as a whole.
+    pub scenario: Option<&'a str>,
 }
 
 impl Display for Judged<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self.scenario {
-            Some(scenario) => write!(f, "`{}` scenario {scenario}", self.id),
+            Some(scenario) => write!(f, "`{}` scenario `{scenario}`", self.id),
             None => write!(f, "`{}`", self.id),
         }
     }
