@@ -23,7 +23,7 @@ pub use emery_adapter::source::SourceContent;
 use emery_adapter::source::{
     self as source_adapter, ClaimKind, Evidence, SourceInput, SourceKind, SourceMetadata,
 };
-use emery_adapter::spec::{Contract, Requirement, Scenario};
+use emery_adapter::spec::{Contract, Requirement, Scenario, Specification};
 use futures::future;
 use omnia_sdk::{Error, bad_request, server_error};
 use serde::{Deserialize, Serialize};
@@ -41,9 +41,10 @@ use crate::blueprint::{Blueprint, Changes};
 pub use crate::blueprint::{Change, Operation, Summary};
 use crate::brief::Brief;
 use crate::current::Current;
+use crate::id::{AdrId, Key, Numbering};
 pub use crate::id::{BadId, ReqId};
 use crate::store::{self, Binding, Citations, Cited};
-use crate::vcs::{SourceClone, TargetRef, Used, WorkingCopy};
+use crate::vcs::{SourceClone, TargetRef, WorkingCopy};
 use crate::{Rank, preopen_path, vcs};
 
 /// Proposes the next system specification for the target `input` names, staging it for that target.
@@ -146,14 +147,6 @@ use crate::{Rank, preopen_path, vcs};
 /// A loader's or a source's error keeps its own class and code.
 pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
     let bound = Bound::all(input.sources)?;
-    if bound.iter().any(|source| source.name() == BASELINE) {
-        return Err(bad_request!(
-            "source `{BASELINE}` is the current specification's own name; name the source otherwise"
-        ));
-    }
-    let adapters = SourceAdapters::new(
-        bound.iter().map(|source| (&source.adapter, source.digest.as_deref())),
-    )?;
     let target = input.target.ok_or_else(|| store::target_required("`emery specify`"))?;
 
     // what is current for the target, read before any load so a target no
@@ -171,20 +164,24 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
     let Extracted {
         extracts,
         repositories,
-    } = Bound::extract_all(&bound, adapters).await?;
-
-    // a required definition, which no run authors yet
-    let definitions = definitions(&extracts)?;
-    if !definitions.is_empty() {
-        return Err(unresolved_refusal(&definitions));
-    }
+    } = Bound::extract_all(&bound).await?;
 
     // the proposal
     let bootstrap = current.is_new(&repo);
     let Drafted {
-        blueprint,
+        proposed,
         mut citations,
-    } = draft(base, bootstrap, &extracts, used).await?;
+    } = draft(
+        &base.clone().into_specification(),
+        bootstrap,
+        &extracts,
+        Numbering::Permanent(used.requirement),
+        Numbering::Permanent(used.decision),
+    )
+    .await?;
+    let blueprint =
+        Blueprint::new(proposed.requirements, proposed.decisions, proposed.contracts)
+            .map_err(|refusal| server_error!("the proposed specification is invalid: {refusal}"))?;
 
     // a citation explains a record the proposal changes, and no other: a
     // redraft can reproduce its base
@@ -208,24 +205,26 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
     })
 }
 
-// The proposed specification and what explains each record it touched.
-struct Drafted {
-    blueprint: Blueprint,
-    citations: Citations,
+// The proposed records and what explains each record they touched.
+pub(crate) struct Drafted {
+    pub(crate) proposed: Specification,
+    pub(crate) citations: Citations,
 }
 
-// Drafts the specification `extracts` propose over `base`, `used` holding
-// the highest ids the target's history held. The scenario and decision
-// turns run together; a refusal names everything unresolved at once.
-async fn draft(
-    base: &Blueprint, bootstrap: bool, extracts: &[Extract], used: Used,
+// Drafts the records `extracts` propose over `base`, adding requirements
+// and decisions under the keys `requirements` and `decisions` number. The
+// scenario and decision turns run together; a refusal names everything
+// unresolved at once. Every contract stands as `base` holds it.
+pub(crate) async fn draft(
+    base: &Specification, bootstrap: bool, extracts: &[Extract], requirements: Numbering<ReqId>,
+    decisions: Numbering<AdrId>,
 ) -> Result<Drafted, Error> {
-    let mut intents = Intents::of(extracts, base.decisions())?;
+    let mut intents = Intents::of(extracts, &base.decisions)?;
 
     // the requirements, each claim matched to what it lands on
-    let grouping = GroupingBrief::new(extracts, (!bootstrap).then_some(base.requirements()))?;
+    let grouping = GroupingBrief::new(extracts, (!bootstrap).then_some(&base.requirements))?;
     let bases = grouping.derive().await?;
-    let mut change_set = ChangeSet::derive(base.requirements(), bases, used.requirement)?;
+    let mut change_set = ChangeSet::derive(&base.requirements, bases, requirements)?;
     change_set.retire_by_scope(extracts);
     let ChangeSet {
         changes,
@@ -235,10 +234,10 @@ async fn draft(
     unresolved.append(&mut intents.unresolved);
 
     // the scenarios and the decisions, drafted together
-    let drafted_by_id: BTreeMap<ReqId, &basis::Basis<'_>> =
+    let drafted_by_id: BTreeMap<Key<ReqId>, &basis::Basis<'_>> =
         drafted.iter().map(|basis| (basis.id, basis)).collect();
     let chunks = SpecBrief::chunked(extracts, &drafted, bootstrap);
-    let brief = intents.brief(base.decisions());
+    let brief = intents.brief(&base.decisions);
     let (drafts, edits) =
         future::try_join(future::try_join_all(chunks.into_iter().map(Brief::judge)), async {
             match brief {
@@ -248,7 +247,7 @@ async fn draft(
         })
         .await?;
     let Proposed {
-        requirements,
+        requirements: proposed,
         retired,
         mut citations,
     } = Proposed::of(
@@ -260,21 +259,21 @@ async fn draft(
 
     // the design, then the contracts as they stand, none naming a
     // requirement the change retires
-    let decisions = intents.assemble(
-        base.decisions(),
-        edits,
-        used.decision,
-        &mut citations,
-        &mut unresolved,
-    )?;
-    unresolved.extend(orphaned(base.contracts(), &retired)?);
+    let decisions =
+        intents.assemble(&base.decisions, edits, decisions, &mut citations, &mut unresolved)?;
+    unresolved.extend(orphaned(&base.contracts, &retired)?);
     if !unresolved.is_empty() {
         return Err(unresolved_refusal(&unresolved));
     }
 
-    let blueprint = Blueprint::new(requirements, decisions, base.contracts().to_vec())
-        .map_err(|refusal| server_error!("the proposed specification is invalid: {refusal}"))?;
-    Ok(Drafted { blueprint, citations })
+    Ok(Drafted {
+        proposed: Specification {
+            requirements: proposed,
+            decisions,
+            contracts: base.contracts.clone(),
+        },
+        citations,
+    })
 }
 
 // Each `contract` claim of the run, named with its source and the
@@ -298,8 +297,8 @@ fn definitions(extracts: &[Extract]) -> Result<Vec<String>, Error> {
                 ids => format!("`{}`", ids.join("`, `")),
             };
             gaps.push(format!(
-                "`{id}` from `{}` requires an exact definition for {covered}, which `specify` \
-                 cannot author as a contract yet",
+                "`{id}` from `{}` requires an exact definition for {covered}, which Emery cannot \
+                 author as a contract yet",
                 extract.source
             ));
         }
@@ -312,7 +311,7 @@ fn definitions(extracts: &[Extract]) -> Result<Vec<String>, Error> {
 // link would widen the contract unseen. Each such retirement is a gap the
 // operator resolves.
 fn orphaned(
-    contracts: &[Contract], retired: &BTreeMap<ReqId, Vec<Cited>>,
+    contracts: &[Contract], retired: &BTreeMap<Key<ReqId>, Vec<Cited>>,
 ) -> Result<Vec<String>, Error> {
     let mut gaps = Vec::new();
     for contract in contracts {
@@ -337,7 +336,7 @@ fn orphaned(
 // touched.
 struct Proposed {
     requirements: Vec<Requirement>,
-    retired: BTreeMap<ReqId, Vec<Cited>>,
+    retired: BTreeMap<Key<ReqId>, Vec<Cited>>,
     citations: Citations,
 }
 
@@ -346,8 +345,8 @@ impl Proposed {
     // takes the scenarios `drafts` hold under its id. A scenario stating no
     // evidenced outcome is a gap, added to `unresolved`.
     fn of(
-        changes: &[reconcile::Change<'_>], drafted: &BTreeMap<ReqId, &basis::Basis<'_>>,
-        mut drafts: BTreeMap<ReqId, Vec<Scenario>>, unresolved: &mut Vec<String>,
+        changes: &[reconcile::Change<'_>], drafted: &BTreeMap<Key<ReqId>, &basis::Basis<'_>>,
+        mut drafts: BTreeMap<Key<ReqId>, Vec<Scenario>>, unresolved: &mut Vec<String>,
     ) -> Result<Self, Error> {
         let mut proposed = Self {
             requirements: Vec::with_capacity(changes.len()),
@@ -406,7 +405,7 @@ pub(crate) fn unresolved_refusal(unresolved: &[String]) -> Error {
     Error::bad_request(
         "proposal-unresolved",
         format!(
-            "the sources leave the proposal unresolved, so nothing was staged:\n{}",
+            "the sources leave the proposal unresolved, so nothing was staged or saved:\n{}",
             listed.join("\n")
         ),
     )
@@ -649,6 +648,9 @@ pub(crate) struct Bound {
 }
 
 impl Bound {
+    // Binds every source, refusing a malformed or repeated name, one named
+    // `baseline`, and adapter references no run can load together, before
+    // anything loads.
     pub(crate) fn all(sources: Vec<SourceConfig>) -> Result<Vec<Self>, Error> {
         if sources.is_empty() {
             return Err(Error::bad_request("specify-source-required", "no sources"));
@@ -658,32 +660,49 @@ impl Bound {
         let mut bound = Vec::with_capacity(sources.len());
         for source in sources {
             let entry = source.into_bound()?;
+            if entry.input.name == BASELINE {
+                return Err(bad_request!(
+                    "source `{BASELINE}` is the current specification's own name; name the \
+                     source otherwise"
+                ));
+            }
             if !names.insert(entry.input.name.clone()) {
                 return Err(bad_request!("source `{}` appears twice", entry.input.name));
             }
             bound.push(entry);
         }
+        Self::adapters(&bound)?;
 
         Ok(bound)
     }
 
+    fn adapters(bound: &[Self]) -> Result<SourceAdapters<'_>, Error> {
+        SourceAdapters::new(bound.iter().map(|source| (&source.adapter, source.digest.as_deref())))
+    }
+
     // The name the run binds the source under.
-    pub(crate) fn name(&self) -> &str {
+    fn name(&self) -> &str {
         &self.input.name
     }
 
     // Loads every source's adapter, reads each repository source in a
     // working copy that lasts the extraction, and extracts every source at
     // once; the first failure ends the run and the copies go whether or not
-    // extraction succeeded.
-    async fn extract_all(bound: &[Self], adapters: SourceAdapters<'_>) -> Result<Extracted, Error> {
-        let loaded = adapters.load().await?;
+    // extraction succeeded. A `contract` claim is then refused, since no run
+    // authors a contract yet.
+    pub(crate) async fn extract_all(bound: &[Self]) -> Result<Extracted, Error> {
+        let loaded = Self::adapters(bound)?.load().await?;
         let checkouts = Checkouts::prepare(bound).await?;
         let extracted =
             future::try_join_all(bound.iter().map(|source| source.extract(&loaded))).await;
         let removed = checkouts.remove().await;
         let extracts = extracted?;
         let repositories = removed?;
+
+        let definitions = definitions(&extracts)?;
+        if !definitions.is_empty() {
+            return Err(unresolved_refusal(&definitions));
+        }
         Ok(Extracted {
             extracts,
             repositories,

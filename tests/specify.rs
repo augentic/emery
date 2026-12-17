@@ -649,7 +649,7 @@ async fn observed_and_required() {
             .await;
     for fragment in [
         "`orders.export-response` from `docs` requires an exact definition for \
-         `orders.export-json`, which `specify` cannot author as a contract yet",
+         `orders.export-json`, which Emery cannot author as a contract yet",
         "`orders.export-headers` from `docs` requires an exact definition for every requirement",
         "`orders.export-time` from `docs` requires an exact definition",
     ] {

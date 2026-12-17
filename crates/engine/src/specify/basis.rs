@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::Rank;
 use crate::brief::{Brief, Review};
-use crate::id::{self, ReqId};
+use crate::id::{self, Key, ReqId};
 use crate::specify::{Extract, reconcile};
 use crate::store::Cited;
 
@@ -397,7 +397,7 @@ impl Display for GroupingBrief<'_> {
 
 enum Withdrawal {
     Decision,
-    Requirement(Option<ReqId>),
+    Requirement(Option<Key<ReqId>>),
 }
 
 fn withdrawal(
@@ -415,8 +415,8 @@ fn withdrawal(
     // the behavioural withdrawal its id would otherwise make it
     if let Some(contract) = records.iter().find(|name| name.starts_with("CON-")) {
         return Err(super::unresolved_refusal(&[format!(
-            "`{id}` from `{source}` withdraws contract `{contract}`, and `emery specify` edits \
-             no contract; leave the withdrawal out of the source"
+            "`{id}` from `{source}` withdraws contract `{contract}`, and Emery edits no \
+             contract yet; leave the withdrawal out of the source"
         )]));
     }
     if records.iter().any(|name| name.starts_with("ADR-")) {
@@ -435,8 +435,10 @@ fn withdrawal(
     match records.as_slice() {
         [] => Ok(Withdrawal::Requirement(None)),
         [name] => {
-            let target =
-                name.parse::<ReqId>().ok().filter(|_| requirements.iter().any(|r| r.id == *name));
+            let target = name
+                .parse::<Key<ReqId>>()
+                .ok()
+                .filter(|_| requirements.iter().any(|r| r.id == *name));
             Ok(Withdrawal::Requirement(Some(target.ok_or_else(unmatched)?)))
         }
         _ => Err(super::unresolved_refusal(&[format!(
@@ -479,7 +481,7 @@ impl Grouping {
     // grouping.
     fn baseline(contributors: &[Contributor<'_>]) -> Self {
         let mut groups: Vec<Group> = Vec::new();
-        let subjects: BTreeMap<ReqId, &str> =
+        let subjects: BTreeMap<Key<ReqId>, &str> =
             contributors.iter().filter_map(|c| Some((c.record?, c.id))).collect();
         let addressed: BTreeSet<&str> =
             contributors.iter().filter_map(|c| subjects.get(&c.target?).copied()).collect();
@@ -569,9 +571,10 @@ impl Grouping {
         Self { groups }
     }
 
-    // Ordered by each group's earliest claim and numbered from `REQ-001` in
-    // that order. The grouping was verified to place every contributor exactly
-    // once, so an index it misses or repeats is the engine's own defect.
+    // Ordered by each group's earliest claim and keyed from `REQ-001` in
+    // that order, a key the change set replaces with the one each takes.
+    // The grouping was verified to place every contributor exactly once,
+    // so an index it misses or repeats is the engine's own defect.
     fn bases<'a>(
         &self, contributors: Vec<Contributor<'a>>, criteria: &[Criterion<'a>],
     ) -> Result<Vec<Basis<'a>>, Error> {
@@ -601,7 +604,7 @@ impl Grouping {
         groups.sort_by_key(|(first, _)| *first);
         groups
             .into_iter()
-            .zip(ReqId::sequence())
+            .zip(ReqId::sequence().map(Key::Held))
             .map(|((_, classes), id)| Basis::of(id, classes, criteria))
             .collect()
     }
@@ -636,8 +639,9 @@ pub enum Status {
 // Contributors are grouped by agreement, with the winning class first.
 #[derive(Debug)]
 pub struct Basis<'a> {
-    // The requirement identifier, assigned from `REQ-001`.
-    pub id: ReqId,
+    // The requirement's key: provisional from the grouping, then the one
+    // the change set gives it.
+    pub id: Key<ReqId>,
     // The heading derived from the highest-authority claim identifier.
     pub subject: &'a str,
     // The reconciliation outcome.
@@ -652,7 +656,7 @@ pub struct Basis<'a> {
 
 impl<'a> Basis<'a> {
     fn of(
-        id: ReqId, mut classes: Vec<Vec<Contributor<'a>>>, criteria: &[Criterion<'a>],
+        id: Key<ReqId>, mut classes: Vec<Vec<Contributor<'a>>>, criteria: &[Criterion<'a>],
     ) -> Result<Self, Error> {
         // refuse an empty class, so every class below has a lead
         if classes.is_empty() || classes.iter().any(Vec::is_empty) {
@@ -712,7 +716,7 @@ impl<'a> Basis<'a> {
     // change sources alone, while coverage stands as the grouping settled
     // it. Returns `None` when only the baseline contributed.
     #[must_use]
-    pub fn amended(mut self, id: ReqId, scenarios: &'a [Scenario]) -> Option<Self> {
+    pub fn amended(mut self, id: Key<ReqId>, scenarios: &'a [Scenario]) -> Option<Self> {
         for class in &mut self.classes {
             class.retain(|member| member.record.is_none());
         }
@@ -734,7 +738,7 @@ impl<'a> Basis<'a> {
     // change touched, drafted anew under its own id: its statement is the
     // standing one, and its scenarios the criterion's.
     #[must_use]
-    pub fn redrafted(self, id: ReqId, scenarios: &'a [Scenario]) -> Self {
+    pub fn redrafted(self, id: Key<ReqId>, scenarios: &'a [Scenario]) -> Self {
         Self {
             id,
             scenarios,
@@ -743,8 +747,8 @@ impl<'a> Basis<'a> {
     }
 
     // The standing records among the contributors, in index order.
-    pub fn records(&self) -> Vec<ReqId> {
-        let mut records: Vec<(usize, ReqId)> = self
+    pub fn records(&self) -> Vec<Key<ReqId>> {
+        let mut records: Vec<(usize, Key<ReqId>)> = self
             .classes
             .iter()
             .flatten()
@@ -766,7 +770,7 @@ impl<'a> Basis<'a> {
     // Claims in a requirement's class say what it states, or only that it
     // stays. They are left out, so the basis states the requirement as it
     // stands: its statement and its subject.
-    pub fn defer_to(&mut self, id: ReqId) -> bool {
+    pub fn defer_to(&mut self, id: Key<ReqId>) -> bool {
         let defers = self.status != Status::Conflict
             && self.classes[0].iter().any(|member| member.record == Some(id));
         if !defers {
@@ -857,10 +861,10 @@ pub struct Contributor<'a> {
     pub synopsis: Option<&'a str>,
     pub withdraws: bool,
     // An explicit withdrawal is matched by this record rather than the source's claim ID.
-    pub target: Option<ReqId>,
+    pub target: Option<Key<ReqId>>,
     // The standing requirement this contributor is, from `BASELINE`; `None`
     // for a claim of the run's sources.
-    pub record: Option<ReqId>,
+    pub record: Option<Key<ReqId>>,
     // Position in source order, used to break authority ties.
     pub index: usize,
 }

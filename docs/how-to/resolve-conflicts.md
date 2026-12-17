@@ -62,7 +62,7 @@ When sources disagree on a requirement, one of two things happens:
 - **Conflict (tie at the top rank):** Two or more disagreeing sources share the top rank (for example, two `documentation` sources both at `rank = 2`). Emery refuses to guess. The run stages nothing and fails with `proposal-unresolved`, naming every conflicted requirement with each competing statement, its sources, kind, and rank:
 
   ```text
-  error proposal-unresolved: the sources leave the proposal unresolved, so nothing was staged:
+  error proposal-unresolved: the sources leave the proposal unresolved, so nothing was staged or saved:
   - `greeting.behaviour` (REQ-001) is in conflict between sources tied at the top rank: docs (documentation, rank 2, `greeting.behaviour`): GET /greeting returns the static string 'hello, world'. | rfc (documentation, rank 2, `greeting.behaviour`): GET /greeting returns the static string 'howdy'.
     hint: correct the named sources, or change a source's `rank` in `emery.toml`, then re-run `emery specify` with the same configuration
   ```

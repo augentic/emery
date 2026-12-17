@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::brief::{Brief, Review};
-use crate::id::{self, ReqId, ScnId};
+use crate::id::{self, Key, ReqId, ScnId};
 use crate::specify::basis::{Basis, Contributor};
 use crate::specify::sections::{self, BasesSection};
 use crate::specify::{Extract, shape};
@@ -98,7 +98,7 @@ impl<'a> SpecBrief<'a> {
 
 impl Brief for SpecBrief<'_> {
     type Answer = SpecAnswer;
-    type Output = Vec<(ReqId, Vec<Scenario>)>;
+    type Output = Vec<(Key<ReqId>, Vec<Scenario>)>;
 
     const NAME: &'static str = "spec-draft";
     const PROSE: &'static [&'static str] = &["scenarios.md", "authority.md"];

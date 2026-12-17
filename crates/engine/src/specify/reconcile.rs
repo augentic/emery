@@ -26,7 +26,7 @@ use emery_adapter::spec::Requirement;
 use omnia_sdk::{Error, server_error};
 
 use crate::Rank;
-use crate::id::{self, ReqId};
+use crate::id::{self, Key, Numbering, ReqId};
 use crate::specify::basis::{BASELINE, Basis, Contributor};
 use crate::specify::{Extract, Scope};
 use crate::store::Cited;
@@ -70,7 +70,7 @@ pub enum Class {
 // that touched it: none for one the change leaves alone, which is the one
 // kind a source read whole retires by its silence.
 pub struct Change<'a> {
-    pub id: ReqId,
+    pub id: Key<ReqId>,
     pub class: Class,
     pub base: Option<&'a Requirement>,
     pub sources: Vec<Cited>,
@@ -87,14 +87,14 @@ pub struct ChangeSet<'a> {
 }
 
 impl<'a> ChangeSet<'a> {
-    // New requirements take ids above every id `requirements` and the
-    // target's history (`used`) hold, so a retired id is never reused.
+    // New requirements take the keys `numbering` frees beside those
+    // `requirements` hold.
     //
     // # Errors
     //
     // `retire-unmatched` when a `retire` matches no standing requirement.
     pub fn derive(
-        requirements: &'a [Requirement], bases: Vec<Basis<'a>>, used: Option<ReqId>,
+        requirements: &'a [Requirement], bases: Vec<Basis<'a>>, numbering: Numbering<ReqId>,
     ) -> Result<Self, Error> {
         let unmatched: Vec<&Contributor<'_>> = bases
             .iter()
@@ -105,13 +105,13 @@ impl<'a> ChangeSet<'a> {
             return Err(retire_unmatched(&unmatched));
         }
 
-        let held: Vec<ReqId> = requirements
+        let held: Vec<Key<ReqId>> = requirements
             .iter()
             .map(|requirement| id::held(&requirement.id))
             .collect::<Result<_, _>>()?;
         let mut placing = Placing {
             requirements,
-            free: Box::new(ReqId::free_after(held.clone().into_iter().chain(used))),
+            free: Box::new(numbering.free(held.clone())),
             set: Self {
                 changes: Vec::with_capacity(bases.len()),
                 drafted: Vec::new(),
@@ -128,7 +128,7 @@ impl<'a> ChangeSet<'a> {
             }
         }
         let mut set = placing.set;
-        let order: BTreeMap<ReqId, usize> =
+        let order: BTreeMap<Key<ReqId>, usize> =
             held.into_iter().enumerate().map(|(position, id)| (id, position)).collect();
         set.changes.sort_by_key(|change| {
             (order.get(&change.id).copied().unwrap_or(usize::MAX), change.id)
@@ -189,19 +189,19 @@ impl<'a> ChangeSet<'a> {
 // A change set as `derive` places each group of the grouping into it.
 struct Placing<'a> {
     requirements: &'a [Requirement],
-    free: Box<dyn Iterator<Item = ReqId> + 'a>,
+    free: Box<dyn Iterator<Item = Key<ReqId>> + 'a>,
     set: ChangeSet<'a>,
 }
 
 impl<'a> Placing<'a> {
-    fn base(&self, id: ReqId) -> Result<&'a Requirement, Error> {
+    fn base(&self, id: Key<ReqId>) -> Result<&'a Requirement, Error> {
         let id = id.to_string();
         self.requirements.iter().find(|requirement| requirement.id == id).ok_or_else(|| {
             server_error!("standing requirement {id} is not in the current specification")
         })
     }
 
-    fn keep(&mut self, records: &[ReqId]) -> Result<(), Error> {
+    fn keep(&mut self, records: &[Key<ReqId>]) -> Result<(), Error> {
         for &id in records {
             let base = self.base(id)?;
             self.set.changes.push(kept(id, base));
@@ -211,7 +211,7 @@ impl<'a> Placing<'a> {
 
     // Standing requirements no claim of the run states: each kept, unless a
     // criterion covers the one requirement, whose scenarios are redrafted.
-    fn standing(&mut self, basis: Basis<'a>, records: &[ReqId]) -> Result<(), Error> {
+    fn standing(&mut self, basis: Basis<'a>, records: &[Key<ReqId>]) -> Result<(), Error> {
         match (records, basis.covered()) {
             ([id], true) => {
                 let base = self.base(*id)?;
@@ -261,7 +261,7 @@ impl<'a> Placing<'a> {
 
     // Claims beside one standing requirement: it is retired, kept, or changed
     // under its id by what they say.
-    fn matched(&mut self, mut basis: Basis<'a>, id: ReqId) -> Result<(), Error> {
+    fn matched(&mut self, mut basis: Basis<'a>, id: Key<ReqId>) -> Result<(), Error> {
         let base = self.base(id)?;
         if basis.withdraws() {
             self.set.changes.push(Change {
@@ -335,7 +335,7 @@ impl<'a> Placing<'a> {
 
     // Claims beside two or more standing requirements sharing a subject: no
     // record can be told for them, so each stands and the operator says.
-    fn ambiguous(&mut self, basis: &Basis<'a>, records: &[ReqId]) -> Result<(), Error> {
+    fn ambiguous(&mut self, basis: &Basis<'a>, records: &[Key<ReqId>]) -> Result<(), Error> {
         let claims: Vec<String> = basis
             .contributors()
             .filter(|member| member.record.is_none())
@@ -362,7 +362,7 @@ fn sources(basis: &Basis<'_>) -> Vec<Cited> {
         .collect()
 }
 
-const fn kept(id: ReqId, base: &Requirement) -> Change<'_> {
+const fn kept(id: Key<ReqId>, base: &Requirement) -> Change<'_> {
     Change {
         id,
         class: Class::Kept,
@@ -371,13 +371,13 @@ const fn kept(id: ReqId, base: &Requirement) -> Change<'_> {
     }
 }
 
-fn listed(records: &[ReqId]) -> String {
+fn listed(records: &[Key<ReqId>]) -> String {
     records.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
 }
 
 // A conflict as the operator resolves it: the subject, the record where
 // one stands, and each competing class with its sources and rank.
-fn conflict(basis: &Basis<'_>, record: Option<ReqId>) -> String {
+fn conflict(basis: &Basis<'_>, record: Option<Key<ReqId>>) -> String {
     let at = record.map_or_else(|| "a new requirement".to_owned(), |id| id.to_string());
     format!(
         "`{}` ({at}) is in conflict between sources tied at the top rank: {}",

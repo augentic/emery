@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::brief::{Brief, Review};
-use crate::id::{self, AdrId};
+use crate::id::{self, AdrId, Key, Numbering};
 use crate::specify::Extract;
 use crate::store::{Citations, Cited};
 
@@ -51,7 +51,7 @@ impl Display for Support<'_> {
 
 pub struct Intents<'a> {
     claims: Vec<Support<'a>>,
-    withdrawals: BTreeMap<AdrId, Vec<Support<'a>>>,
+    withdrawals: BTreeMap<Key<AdrId>, Vec<Support<'a>>>,
     pub unresolved: Vec<String>,
 }
 
@@ -76,7 +76,7 @@ impl<'a> Intents<'a> {
                 }
                 let cited = support.cited();
                 match named.as_slice() {
-                    [name] => match name.parse::<AdrId>() {
+                    [name] => match name.parse::<Key<AdrId>>() {
                         Ok(id) if design.iter().any(|d| d.id == *name) => {
                             intents.withdrawals.entry(id).or_default().push(support);
                         }
@@ -110,13 +110,13 @@ impl<'a> Intents<'a> {
         })
     }
 
-    // New decisions take ids above every id `base` and the target's history
-    // (`used`) hold.
+    // New decisions take the keys `numbering` frees beside those `base`
+    // holds.
     pub fn assemble(
-        self, base: &[Decision], edits: Vec<DecisionDraft>, used: Option<AdrId>,
+        self, base: &[Decision], edits: Vec<DecisionDraft>, numbering: Numbering<AdrId>,
         citations: &mut Citations, unresolved: &mut Vec<String>,
     ) -> Result<Vec<Decision>, Error> {
-        let mut choices: BTreeMap<AdrId, Vec<Choice<'_>>> = self
+        let mut choices: BTreeMap<Key<AdrId>, Vec<Choice<'_>>> = self
             .withdrawals
             .into_iter()
             .map(|(id, support)| {
@@ -129,11 +129,11 @@ impl<'a> Intents<'a> {
                 )
             })
             .collect();
-        let held: Vec<(AdrId, &Decision)> = base
+        let held: Vec<(Key<AdrId>, &Decision)> = base
             .iter()
             .map(|decision| Ok((id::held(&decision.id)?, decision)))
             .collect::<Result<_, Error>>()?;
-        let mut free = AdrId::free_after(held.iter().map(|(id, _)| *id).chain(used));
+        let mut free = numbering.free(held.iter().map(|(id, _)| *id));
         for edit in edits {
             let support =
                 edit.indices(self.claims.len())
@@ -162,7 +162,7 @@ impl<'a> Intents<'a> {
         }
 
         let mut decisions = Vec::new();
-        let existing: BTreeSet<AdrId> = held.iter().map(|(id, _)| *id).collect();
+        let existing: BTreeSet<Key<AdrId>> = held.iter().map(|(id, _)| *id).collect();
         let added: Vec<_> = choices.keys().copied().filter(|id| !existing.contains(id)).collect();
         let standing = held.iter().map(|&(id, decision)| (id, Some(decision)));
         for (id, standing) in standing.chain(added.into_iter().map(|id| (id, None))) {
@@ -199,7 +199,7 @@ struct Choice<'a> {
 }
 
 impl Choice<'_> {
-    fn resolve(id: AdrId, choices: Vec<Self>, unresolved: &mut Vec<String>) -> Option<Self> {
+    fn resolve(id: Key<AdrId>, choices: Vec<Self>, unresolved: &mut Vec<String>) -> Option<Self> {
         let top = choices.iter().flat_map(|c| &c.support).map(|s| s.extract.rank).min()?;
         let mut winners =
             choices.into_iter().filter(|c| c.support.iter().any(|s| s.extract.rank == top));
@@ -343,7 +343,7 @@ impl DecisionDraft {
 
     // The standing decision's consequences stand with it; a new one states
     // none.
-    fn apply(self, id: AdrId, standing: Option<&Decision>) -> Decision {
+    fn apply(self, id: Key<AdrId>, standing: Option<&Decision>) -> Decision {
         let text = |value: Option<String>, base: Option<&str>| {
             value.map_or_else(|| base.unwrap_or_default().to_owned(), |s| s.trim().to_owned())
         };
