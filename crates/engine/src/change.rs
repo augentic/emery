@@ -8,10 +8,13 @@
 //!   with no Git commit or store to consult.
 //! - [`Request::digest`] identifies the typed request, whatever store held
 //!   it.
+//! - [`Request::resolve`] applies a request to what is current for its
+//!   target, as a complete proposal, a [`Resolution`].
 //!
 //! In JSON, each field is named as in the WIT, and a record with an unknown
 //! field is refused.
 
+mod resolve;
 #[cfg(target_arch = "wasm32")]
 mod store;
 
@@ -49,21 +52,18 @@ use std::fmt::{self, Display, Formatter};
 
 use anyhow::Context as _;
 use emery_adapter::is_kebab;
-use emery_adapter::spec::Specification;
+use emery_adapter::spec::{Contract, Decision, Requirement, Specification};
 use omnia_sdk::Error;
 use sha2::{Digest as _, Sha256};
 
 pub use self::generated::emery::change::types::{
     Citation, RecordId, Request, WorkItem, WorkItemId,
 };
+pub use self::resolve::Resolution;
 #[cfg(target_arch = "wasm32")]
 pub use self::store::{Delivery, Entry, Failure, Id, Page, Size, State, Store, Summary, Version};
-use crate::blueprint;
+use crate::blueprint::{self, Record};
 use crate::id::{is_placeholder, numbered_id};
-
-const REQUIREMENT: &str = "REQ-";
-const DECISION: &str = "ADR-";
-const CONTRACT: &str = "CON-";
 
 /// One side of a change request: the records before the change, or after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,9 +232,9 @@ impl Request {
         // the records
         let base = ids(Side::Base, &self.base)?;
         let proposed = ids(Side::Proposed, &self.proposed)?;
-        originals(&self.base.requirements, &self.proposed.requirements, REQUIREMENT, |r| &r.id)?;
-        originals(&self.base.decisions, &self.proposed.decisions, DECISION, |d| &d.id)?;
-        originals(&self.base.contracts, &self.proposed.contracts, CONTRACT, |c| &c.id)?;
+        originals(&self.base.requirements, &self.proposed.requirements)?;
+        originals(&self.base.decisions, &self.proposed.decisions)?;
+        originals(&self.base.contracts, &self.proposed.contracts)?;
         validate(Side::Base, &self.base, &base, &proposed)?;
         validate(Side::Proposed, &self.proposed, &base, &proposed)?;
 
@@ -311,9 +311,9 @@ fn is_commit(id: &str) -> bool {
 // The record IDs one side holds, every kind in one set, since each kind's
 // prefix sets its IDs apart.
 fn ids(side: Side, records: &Specification) -> Result<BTreeSet<&str>, Refusal> {
-    let requirements = records.requirements.iter().map(|r| (r.id.as_str(), REQUIREMENT));
-    let decisions = records.decisions.iter().map(|d| (d.id.as_str(), DECISION));
-    let contracts = records.contracts.iter().map(|c| (c.id.as_str(), CONTRACT));
+    let requirements = records.requirements.iter().map(|r| (r.id.as_str(), Requirement::PREFIX));
+    let decisions = records.decisions.iter().map(|d| (d.id.as_str(), Decision::PREFIX));
+    let contracts = records.contracts.iter().map(|c| (c.id.as_str(), Contract::PREFIX));
     let mut seen = BTreeSet::new();
     for (id, prefix) in requirements.chain(decisions).chain(contracts) {
         let placeholder = side == Side::Proposed && is_placeholder(id, prefix);
@@ -348,8 +348,10 @@ fn validate(
         blueprint::validate_decision(decision).map_err(refused)?;
     }
     let known = |id: &str| {
-        numbered_id(id, REQUIREMENT).is_ok()
-            || (side == Side::Proposed && is_placeholder(id, REQUIREMENT) && proposed.contains(id))
+        numbered_id(id, Requirement::PREFIX).is_ok()
+            || (side == Side::Proposed
+                && is_placeholder(id, Requirement::PREFIX)
+                && proposed.contains(id))
     };
     let retired = |id: &str| side == Side::Proposed && base.contains(id) && !proposed.contains(id);
     for contract in &records.contracts {
@@ -366,14 +368,14 @@ fn validate(
 
 // Each permanent record of one kind in `proposed` stands beside a different
 // original in `base`.
-fn originals<R: PartialEq>(
-    base: &[R], proposed: &[R], prefix: &str, id: impl Fn(&R) -> &String,
-) -> Result<(), Refusal> {
+fn originals<R: Record>(base: &[R], proposed: &[R]) -> Result<(), Refusal> {
     for record in proposed {
-        let key = id(record);
-        match base.iter().find(|original| id(original) == key) {
-            None if !is_placeholder(key, prefix) => return Err(Refusal::NoOriginal(key.clone())),
-            Some(original) if original == record => return Err(Refusal::Unchanged(key.clone())),
+        let id = record.id();
+        match base.iter().find(|original| original.id() == id) {
+            None if !is_placeholder(id, R::PREFIX) => {
+                return Err(Refusal::NoOriginal(id.to_owned()));
+            }
+            Some(original) if original == record => return Err(Refusal::Unchanged(id.to_owned())),
             _ => {}
         }
     }

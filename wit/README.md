@@ -49,7 +49,7 @@ Rust bindings of a data-only interface need `generate_unused_types: true`, since
 
 The engine binds the package once as `emery_engine::change`, natively and on `wasm32`, mapping `emery:spec/types` onto `emery_adapter::spec` (`with:`). JSON fields carry the WIT names, and an unknown field is refused. The engine checks what WIT cannot express, such as permanent originals, placeholder kinds, references and work item dependencies. It reports the operations no work item names.
 
-A request has a digest, encoded as the `request` docs in `change.wit` state. The engine computes it from the typed request, so it is the same whatever stored the request. It is not the proposal ID, which binds a target, a base commit and a complete specification.
+A request has a digest, encoded as the `request` docs in `change.wit` state. The engine computes it from the typed request, so it is the same whatever stored the request. It is not the proposal ID, which binds a target, a base commit and a complete specification. The engine resolves a request against what is current for its target into that complete specification; [the specification lifecycle](../docs/explanation/revision-lifecycle.md#resolving-a-change-request) explains how.
 
 The engine opens a `store` resource by name. `create` assigns a positive number. `read` returns the whole request with its number, digest, state and opaque version. `list` pages through open requests for one target in number order. Pass the returned cursor with the same target for the next page.
 

@@ -60,6 +60,11 @@ path = "programs/runtime/change.rs"
 crate-type = ["cdylib"]
 
 [[example]]
+name = "runtime_resolve"
+path = "programs/runtime/resolve.rs"
+crate-type = ["cdylib"]
+
+[[example]]
 name = "runtime_spec"
 path = "programs/runtime/spec.rs"
 crate-type = ["cdylib"]

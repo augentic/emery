@@ -17,7 +17,7 @@ use emery_adapter::target::{self, Item};
 use serde::ser::{SerializeSeq as _, Serializer};
 use serde::{Deserialize, Serialize};
 
-use super::{Blueprint, markdown};
+use super::{Blueprint, Record, markdown};
 
 /// What a proposal does to one requirement, decision, or contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::Display)]
@@ -133,6 +133,12 @@ impl Changes {
         Summary::of(&self.requirements, &self.decisions, &self.contracts)
     }
 
+    // The requirements a contract edit reaches, in id order, whether or not
+    // the proposal edits them.
+    pub fn affected(&self) -> &[String] {
+        &self.affected
+    }
+
     // The same list as a target adapter is assigned it, each change and
     // retirement carrying the record as the base held it.
     pub fn operations(&self) -> Vec<target::Operation> {
@@ -188,41 +194,28 @@ impl Display for Changes {
     }
 }
 
-// A record a specification document holds under a stable id.
-trait Record: Clone + PartialEq + Serialize {
-    fn id(&self) -> &str;
-
+// A record as an edit projects it: whole in JSON, and in Markdown beneath
+// the edit's heading.
+trait Section: Record + Serialize {
     // The record as a section beneath an edit's `##` heading: its own
     // heading at `###`, its parts below it.
     fn write_nested(&self, f: &mut Formatter<'_>) -> fmt::Result;
 }
 
-impl Record for Requirement {
-    fn id(&self) -> &str {
-        &self.id
-    }
-
+impl Section for Requirement {
     // a requirement's projection already opens at `###`, as `show spec` has it
     fn write_nested(&self, f: &mut Formatter<'_>) -> fmt::Result {
         markdown::requirement(f, self)
     }
 }
 
-impl Record for Decision {
-    fn id(&self) -> &str {
-        &self.id
-    }
-
+impl Section for Decision {
     fn write_nested(&self, f: &mut Formatter<'_>) -> fmt::Result {
         markdown::decision(f, self, 3)
     }
 }
 
-impl Record for Contract {
-    fn id(&self) -> &str {
-        &self.id
-    }
-
+impl Section for Contract {
     fn write_nested(&self, f: &mut Formatter<'_>) -> fmt::Result {
         markdown::contract(f, self, 3)
     }
@@ -237,7 +230,7 @@ enum Edit<R> {
     Retire { old: R },
 }
 
-impl<R: Record> Edit<R> {
+impl<R: Section> Edit<R> {
     const fn sides(&self) -> Sides<'_, R> {
         match self {
             Self::Add { new } => (None, Some(new)),
@@ -269,7 +262,7 @@ impl<R: Record> Edit<R> {
     }
 }
 
-impl<R: Record> Serialize for Edit<R> {
+impl<R: Section> Serialize for Edit<R> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let (old, new) = self.sides();
         Entry {
@@ -281,7 +274,7 @@ impl<R: Record> Serialize for Edit<R> {
     }
 }
 
-impl<R: Record> Display for Edit<R> {
+impl<R: Section> Display for Edit<R> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Add { new } => {
@@ -341,7 +334,7 @@ fn affected(contracts: &[Edit<Contract>], base: &Blueprint, proposed: &Blueprint
 
 // Each record of either side matched by its id, in id order. A valid
 // specification holds each id once per document.
-fn compare<R: Record>(base: &[R], proposed: &[R]) -> Vec<Edit<R>> {
+fn compare<R: Section>(base: &[R], proposed: &[R]) -> Vec<Edit<R>> {
     let mut sides: BTreeMap<(usize, &str), Sides<'_, R>> = BTreeMap::new();
     for record in base {
         sides.entry(key(record.id())).or_default().0 = Some(record);

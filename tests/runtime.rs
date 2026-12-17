@@ -18,7 +18,9 @@ use omnia_wasi_blobstore::BlobStoreClient as _;
 use omnia_wasi_otel::WasiOtel;
 use serde_json::Value;
 use test_programs::boundary::{ADAPTER, ENGINE_VAR, HOST_VAR, MODEL_ANSWER};
-use test_programs::{ADAPTER_ENVIRONMENT, RUNTIME_BOUNDARY, RUNTIME_CHANGE, RUNTIME_SPEC};
+use test_programs::{
+    ADAPTER_ENVIRONMENT, RUNTIME_BOUNDARY, RUNTIME_CHANGE, RUNTIME_RESOLVE, RUNTIME_SPEC,
+};
 
 #[path = "support/changes.rs"]
 mod changes;
@@ -2960,6 +2962,264 @@ async fn change_failures() {
     store.roots.project.write("emery.toml", "[change]\nstore = \"local\"\ncredentials = true\n");
     assert!(store.run(json!([])).await["config"].as_str().unwrap().contains("credentials"));
     store.adapter().await;
+}
+
+// The permission requirement change 142 leaves untouched, its denial
+// outcome as given.
+fn permission(denied: &str) -> Value {
+    serde_json::json!({"id": "REQ-003", "subject": "orders.export-permission",
+        "statement": "Only an operator with export permission can export orders.",
+        "scenarios": [
+            {"id": "SCN-001", "name": "Refuse without permission", "given": [],
+             "when": "an operator without export permission requests an export", "then": [denied]},
+            {"id": "SCN-002", "name": "Allow with permission", "given": [],
+             "when": "an operator with export permission requests an export",
+             "then": ["the export proceeds"]}]})
+}
+
+// The order export's standing records, which each commit of its history
+// holds a selection of beside its one decision.
+struct OrderExport {
+    csv: Value,
+    export: Value,
+    response: Value,
+    decision: Value,
+}
+
+impl OrderExport {
+    fn new() -> Self {
+        let base = change_142()["base"].clone();
+        Self {
+            csv: base["requirements"][0].clone(),
+            export: base["requirements"][1].clone(),
+            response: base["contracts"][0].clone(),
+            decision: serde_json::json!({"id": "ADR-001", "title": "JSON exports",
+                "context": "Clients read JSON.", "decision": "Export orders as JSON.",
+                "consequences": []}),
+        }
+    }
+
+    // Writes the three documents under `spec/` of `at`, holding
+    // `requirements`, the decision and `contracts`, and commits them alone.
+    fn commit(
+        &self, git: &Git, at: &Path, requirements: &[Value], contracts: &[Value], message: &str,
+    ) -> String {
+        let documents = [
+            ("spec", "requirements", requirements),
+            ("design", "decisions", std::slice::from_ref(&self.decision)),
+            ("contracts", "contracts", contracts),
+        ];
+        fs::create_dir_all(at.join("spec")).expect("creating `spec/`");
+        for (name, key, list) in documents {
+            let mut text = serde_json::to_string_pretty(&serde_json::json!({ key: list }))
+                .expect("a document");
+            text.push('\n');
+            fs::write(at.join(format!("spec/{name}.json")), text).expect("writing a document");
+        }
+        if !at.join(".git").exists() {
+            git.run(at, &["init", "--quiet"]);
+        }
+        git.committed(at, "spec", message)
+    }
+
+    // Printing, and the contract naming it, added and then retired, so
+    // `REQ-004` and `CON-004` stand in history alone. Returns the commit
+    // that retires them.
+    fn authored(&self, git: &Git, at: &Path) -> String {
+        let print = serde_json::json!({"id": "REQ-004", "subject": "orders.print",
+            "statement": "An operator can print their orders.",
+            "scenarios": [{"id": "SCN-001", "name": "Print", "given": [],
+                "when": "the operator prints", "then": ["their orders are printed"]}]});
+        let layout = serde_json::json!({"id": "CON-004", "name": "Print layout",
+            "description": "The page layout.", "requirements": ["REQ-004"],
+            "content": "A4, portrait."});
+        let standing = [self.csv.clone(), self.export.clone(), permission(REFUSED)];
+        let printed = [standing.as_slice(), &[print]].concat();
+        let response = std::slice::from_ref(&self.response);
+        self.commit(git, at, &printed, &[self.response.clone(), layout], "printing");
+        self.commit(git, at, &standing, response, "retire printing")
+    }
+
+    // A delivery that lands a daily export, `REQ-005`, and logs a denied
+    // export. Returns its commit.
+    fn delivered(&self, git: &Git, at: &Path) -> String {
+        let daily = serde_json::json!({"id": "REQ-005", "subject": "orders.export-daily",
+            "statement": "An operator receives a daily export of their orders.",
+            "scenarios": [{"id": "SCN-001", "name": "Receive the daily export", "given": [],
+                "when": "a day ends", "then": ["the operator receives that day's orders"]}]});
+        let requirements = [self.csv.clone(), self.export.clone(), permission(LOGGED), daily];
+        let response = std::slice::from_ref(&self.response);
+        self.commit(git, at, &requirements, response, "daily exports")
+    }
+}
+
+// The permission's denial outcome before the delivery, and after it.
+const REFUSED: &str = "the export is refused";
+const LOGGED: &str = "the export is refused and logged";
+
+// `request` narrowed to one work item over `records`, holding `base` and
+// `proposed` as its requirements, with no decision, contract or citation.
+fn narrowed(request: &Value, records: &[&str], base: &[Value], proposed: &[Value]) -> Value {
+    let mut request = request.clone();
+    request["base"] = serde_json::json!({"requirements": base, "decisions": [], "contracts": []});
+    request["proposed"] =
+        serde_json::json!({"requirements": proposed, "decisions": [], "contracts": []});
+    request["work-items"] = serde_json::json!([{"id": "one", "title": "One",
+        "description": "One edit.", "records": records, "depends-on": []}]);
+    request["citations"] = serde_json::json!([]);
+    request
+}
+
+// One run of the resolving guest over the project's own checkout, the
+// target `orders`, with an answer per request.
+async fn resolved(roots: &Roots, backends: &Bundle, requests: &[Value]) -> Vec<Value> {
+    let scenario = serde_json::json!({
+        "target": {"name": "orders", "repository": "."},
+        "requests": requests,
+    });
+    let guest = omnia_test::host::precompiled(RUNTIME_RESOLVE).expect("precompiling the resolver");
+    let run = Deployment::new()
+        .guest("resolve", guest)
+        .command("resolve")
+        .mount(roots.project.mount(true))
+        .args([scenario.to_string()])
+        .captured()
+        .run(backends.clone(), link)
+        .await
+        .expect("the resolver runs");
+    assert_ok(&run);
+    let answers: Vec<Value> = serde_json::from_str(run.stdout.trim()).expect("one answer each");
+    assert_eq!(answers.len(), requests.len());
+    answers
+}
+
+// Change 142, with daily scheduling, is authored over the order export.
+// Another delivery then lands a daily export and logs denied exports.
+// Each resolution reads Git alone: no model turn is scripted.
+#[tokio::test]
+async fn intervening_delivery() {
+    use serde_json::json;
+
+    let roots = Roots::new();
+    let backends = roots.backends().await;
+    let (git, at) = (&roots.git, roots.project.path());
+    let orders = OrderExport::new();
+    let authored = orders.authored(git, at);
+
+    // change 142 with its schedule, the scenario numbered as a draft left it
+    let mut request = scheduled();
+    request["authored-at"] = json!(authored);
+    request["proposed"]["requirements"][1]["scenarios"][0]["id"] = json!("SCN-004");
+
+    // resolved over the commit it was authored at
+    let answers = resolved(&roots, &backends, std::slice::from_ref(&request)).await;
+    let first = &answers[0]["resolution"];
+    assert_eq!(first["base"], json!(authored), "{}", answers[0]);
+    assert_eq!(first["numbered"], json!({"CON-NEW-1": "CON-005", "REQ-NEW-1": "REQ-005"}));
+    assert_eq!(first["intervening"], json!([]));
+
+    // the same request over the delivery: regrouped, with another price,
+    // editing the other scenario of the permission, authored at a commit the
+    // repository lacks or one unrelated to the current commit, already
+    // delivered, and retiring what an untouched contract names
+    let delivered = orders.delivered(git, at);
+    let (refused, logged) = (permission(REFUSED), permission(LOGGED));
+    let mut regrouped = request.clone();
+    regrouped["work-items"].as_array_mut().expect("work items").swap(0, 1);
+    let mut repriced = request.clone();
+    repriced["proposed"]["contracts"][0]["content"] = json!("A JSON object with a `count`.");
+    let mut competing = request.clone();
+    let mut audited = refused.clone();
+    audited["scenarios"][1]["then"] = json!(["the export proceeds and is audited"]);
+    competing["base"]["requirements"].as_array_mut().expect("originals").push(refused.clone());
+    competing["proposed"]["requirements"].as_array_mut().expect("replacements").push(audited);
+    let mut unknown = request.clone();
+    unknown["authored-at"] = json!("f".repeat(40));
+    let mut unrelated = request.clone();
+    unrelated["authored-at"] = json!(git.forged(at, None, "unrelated"));
+    let landed = narrowed(&request, &["REQ-003"], &[refused], std::slice::from_ref(&logged));
+    let orphaning = narrowed(&request, &["REQ-002"], std::slice::from_ref(&orders.export), &[]);
+    let answers = resolved(
+        &roots,
+        &backends,
+        &[request, regrouped, repriced, competing, unknown, unrelated, landed, orphaning],
+    )
+    .await;
+
+    // resolved over the delivery: the change list stands, its additions
+    // numbered above it, and the approval is new
+    let moved = &answers[0]["resolution"];
+    assert_eq!(moved["base"], json!(delivered), "{}", answers[0]);
+    assert_ne!(moved["proposal"], first["proposal"]);
+    assert_eq!(moved["numbered"], json!({"CON-NEW-1": "CON-005", "REQ-NEW-1": "REQ-006"}));
+    assert_eq!(
+        moved["changes"],
+        json!([
+            {"operation": "retire", "id": "REQ-001"},
+            {"operation": "change", "id": "REQ-002"},
+            {"operation": "add", "id": "REQ-006"},
+            {"operation": "change", "id": "CON-003"},
+            {"operation": "add", "id": "CON-005"},
+        ])
+    );
+    assert_eq!(moved["affected"], json!(["REQ-002", "REQ-006"]));
+    assert_eq!(moved["intervening"], json!(["REQ-005"]));
+
+    // the delivery's records stand untouched, the schedule's scenario starts
+    // at one, and its contract names its number
+    let specification = &moved["specification"];
+    let ids: Vec<&Value> = specification["requirements"]
+        .as_array()
+        .expect("requirements")
+        .iter()
+        .map(|r| &r["id"])
+        .collect();
+    assert_eq!(ids, ["REQ-002", "REQ-003", "REQ-005", "REQ-006"]);
+    assert_eq!(specification["requirements"][1], logged);
+    assert_eq!(specification["requirements"][3]["scenarios"][0]["id"], "SCN-001");
+    assert_eq!(specification["decisions"], json!([orders.decision]));
+    assert_eq!(specification["contracts"][1]["id"], "CON-005");
+    assert_eq!(specification["contracts"][1]["requirements"], json!(["REQ-006"]));
+
+    // regrouping the work keeps the approval, a new price does not
+    assert_eq!(answers[1]["resolution"], *moved);
+    let repriced = &answers[2]["resolution"];
+    assert_eq!(repriced["changes"], moved["changes"]);
+    assert_ne!(repriced["proposal"], moved["proposal"]);
+
+    // an edit to another scenario of a requirement the delivery changed
+    // conflicts
+    let conflict = &answers[3]["refused"];
+    assert_eq!(conflict["code"], "proposal-unresolved", "{}", answers[3]);
+    let message = conflict["message"].as_str().expect("a message");
+    assert!(message.contains(&format!("`REQ-003` at commit `{delivered}` differs")), "{message}");
+
+    // authoring history the repository lacks, or that the current commit
+    // does not descend from, asks for the request to be reconciled again
+    for (answer, why) in [(&answers[4], "no longer holds"), (&answers[5], "does not descend from")]
+    {
+        let refused = &answer["refused"];
+        assert_eq!(refused["code"], "revision-not-found", "{answer}");
+        assert_eq!(refused["exit-code"], 2);
+        let message = refused["message"].as_str().expect("a message");
+        assert!(message.contains(why) && message.contains("reconcile the request"), "{message}");
+    }
+
+    // an edit the delivery already made changes nothing
+    let landed = &answers[6]["resolution"];
+    assert_eq!(landed["changes"], json!([]), "{}", answers[6]);
+    assert_eq!(landed["specification"]["requirements"][2], logged);
+
+    // retiring a requirement an untouched contract names breaks the link
+    let orphaned = &answers[7]["refused"];
+    assert_eq!(orphaned["code"], "proposal-unresolved", "{}", answers[7]);
+    assert!(
+        orphaned["message"]
+            .as_str()
+            .expect("a message")
+            .contains("`CON-003` names unknown requirement `REQ-002`"),
+        "{orphaned}"
+    );
 }
 
 // The runtime reads guest environments from the process, which this suite

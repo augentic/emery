@@ -1,7 +1,7 @@
 //! Defines the numbered identifiers specification records carry.
 //!
 //! [`ReqId`] numbers requirements, [`ScnId`] the scenarios of one
-//! requirement, and [`AdrId`] design decisions. Each is assigned from one
+//! requirement, [`AdrId`] design decisions, and [`ConId`] contracts. Each is assigned from one
 //! in the order the engine fixes, rendered behind its own prefix, and stored
 //! as that rendering. A requirement's subject is a dotted claim id, and its
 //! stem is the first segment.
@@ -165,6 +165,11 @@ numbered! {
     AdrId, "ADR-"
 }
 
+// A contract identifier rendered as `CON-NNN`.
+numbered! {
+    ConId, "CON-"
+}
+
 // The ids in order above the highest id `used` holds, or from `FIRST` when
 // `used` is empty, for an id type whose values an amendment never reuses.
 macro_rules! permanent {
@@ -182,7 +187,7 @@ macro_rules! permanent {
     };
 }
 
-permanent!(ReqId, ScnId, AdrId);
+permanent!(ReqId, ScnId, AdrId, ConId);
 
 pub fn stem(id: &str) -> &str {
     id.split_once('.').map_or(id, |(stem, _)| stem)

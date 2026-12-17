@@ -11,6 +11,8 @@ fn main() {
             "Cargo.toml",
             "crates/test-programs/src",
             "crates/test-programs/Cargo.toml",
+            // the runtime guests drive the engine itself
+            "crates/engine/src",
             "wit/change",
             "wit/spec",
         ])
