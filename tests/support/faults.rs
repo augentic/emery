@@ -1,5 +1,9 @@
-//! A keyvalue view that fails the reads of chosen keys, rejects their conditional writes, or
-//! lets a later run claim them in between.
+//! A keyvalue view that injects faults at chosen keys:
+//!
+//! - failed reads;
+//! - rejected or interrupted conditional writes;
+//! - two writers held at publication;
+//! - a later run's claim in between.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
@@ -10,9 +14,7 @@ use omnia_wasi_keyvalue::{
     Bucket, Entry, FutureResult, KeyValueClient, Lifetime, Precondition, Revision,
 };
 
-// The keys whose reads fail, whose conditional writes another writer wins,
-// and the records a later run writes over them, shared by every run of one
-// provider.
+// Shared by every run of one provider.
 #[derive(Clone, Debug, Default)]
 pub struct Faults(Arc<Mutex<Set>>);
 
@@ -20,6 +22,8 @@ pub struct Faults(Arc<Mutex<Set>>);
 struct Set {
     reads: BTreeSet<String>,
     writes: BTreeSet<String>,
+    interrupt: BTreeSet<String>,
+    race: BTreeMap<String, Arc<tokio::sync::Barrier>>,
     after_write: BTreeMap<String, Vec<u8>>,
     after_read: BTreeMap<String, Vec<u8>>,
     after_nth_write: BTreeMap<String, Overwrite>,
@@ -35,6 +39,20 @@ struct Overwrite {
 }
 
 impl Faults {
+    // Fail the next conditional write before it reaches storage.
+    pub fn interrupt(&self, key: &str) {
+        self.0.lock().expect("faults").interrupt.insert(key.to_owned());
+    }
+
+    // Hold both writers at publication, after they have read the same version.
+    pub fn race(&self, key: &str) {
+        self.0
+            .lock()
+            .expect("faults")
+            .race
+            .insert(key.to_owned(), Arc::new(tokio::sync::Barrier::new(2)));
+    }
+
     // A read of `key` fails, as an unreachable store does.
     pub fn fail_read(&self, key: &str) {
         self.0.lock().expect("faults").reads.insert(key.to_owned());
@@ -162,6 +180,19 @@ impl Bucket for FaultyBucket {
         let faults = self.faults.clone();
         async move {
             let conditional = when.is_some();
+            if conditional {
+                let race = {
+                    let mut set = faults.0.lock().expect("faults");
+                    if set.interrupt.remove(&key) {
+                        anyhow::bail!("interrupted writing `{key}`");
+                    }
+                    set.race.get(&key).cloned()
+                };
+                if let Some(barrier) = race {
+                    barrier.wait().await;
+                    faults.0.lock().expect("faults").race.remove(&key);
+                }
+            }
             let written = inner.set(key.clone(), value, lifetime, when).await?;
             if conditional
                 && written.is_ok()

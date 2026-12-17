@@ -12,6 +12,9 @@
 //! In JSON, each field is named as in the WIT, and a record with an unknown
 //! field is refused.
 
+#[cfg(target_arch = "wasm32")]
+mod store;
+
 mod generated {
     #![allow(
         missing_docs,
@@ -22,20 +25,10 @@ mod generated {
     )]
 
     wit_bindgen::generate!({
-        inline: "
-            package emery:requests;
-
-            world requests {
-                import emery:change/types@0.1.0;
-            }
-        ",
         // `emery:spec` first, so the request's `use` of it resolves
         path: ["../../wit/spec", "../../wit/change"],
-        world: "emery:requests/requests",
+        world: "emery:change/imports",
         generate_all,
-        // no function of the world uses the records, so each is generated
-        // by request
-        generate_unused_types: true,
         // one Rust type stands for each specification record, in the engine
         // and every adapter
         with: {
@@ -63,7 +56,9 @@ use sha2::{Digest as _, Sha256};
 pub use self::generated::emery::change::types::{
     Citation, RecordId, Request, WorkItem, WorkItemId,
 };
-use crate::blueprint::{self, Summary};
+#[cfg(target_arch = "wasm32")]
+pub use self::store::{Delivery, Entry, Failure, Id, Page, Size, State, Store, Summary, Version};
+use crate::blueprint;
 use crate::id::{is_placeholder, numbered_id};
 
 const REQUIREMENT: &str = "REQ-";
@@ -225,7 +220,7 @@ impl Request {
     /// # Errors
     ///
     /// Returns the [`Refusal`] for the first rule the request breaks.
-    pub fn check(&self) -> Result<Summary, Refusal> {
+    pub fn check(&self) -> Result<blueprint::Summary, Refusal> {
         // the target and the commit
         if !is_kebab(&self.target) {
             return Err(Refusal::Target(self.target.clone()));
@@ -286,8 +281,8 @@ impl Request {
             .iter()
             .flat_map(|item| item.records.iter().map(String::as_str))
             .collect();
-        let operations = Summary::between(&self.base, &self.proposed).0;
-        Ok(Summary(
+        let operations = blueprint::Summary::between(&self.base, &self.proposed).0;
+        Ok(blueprint::Summary(
             operations.into_iter().filter(|change| !named.contains(change.id.as_str())).collect(),
         ))
     }
