@@ -212,57 +212,20 @@ Keep the useful checks from the work breakdown: group related records, validate 
 
 ## WIT data model for review
 
-The package name and fully typed grammar are agreed. **The following draft is for discussion**, not a shipped interface. It shows what would live in `wit/change/change.wit`.
+The package name and fully typed grammar are agreed. The grammar, `emery:change/types`, is defined in [`wit/change/change.wit`](../wit/change/change.wit) and described in [its README](../wit/README.md#change-requests-emerychange). **The `store` draft below is for discussion**, not a shipped interface.
 
 **One grammar, two scopes.** Both the target adapter and the change store use [`emery:spec/types`](0006-system-specification.md#shared-wit-grammar). A change contains only the affected records; a proposal contains them all. The store imports no adapter operations. Contracts replace the pair's bound-data blocks.
 
-`types` adds `citation`, `work-item` and `change`. `store` handles persistence, state transitions, pagination and destination confirmation. A backend must not silently truncate a listing or write to an unconfirmed remote destination.
+`types` adds `citation`, `work-item` and `request`. `store` handles persistence, state transitions, pagination and destination confirmation. A backend must not silently truncate a listing or write to an unconfirmed remote destination.
 
 ```wit
 package emery:change@0.1.0;
 
-/// The change grammar: the affected records before and after the change.
-interface types {
-  use emery:spec/types@0.1.0.{specification};
-
-  /// A requirement, decision or contract ID, or a change-local placeholder.
-  type record-id = string;
-  type work-item-id = string;
-
-  /// A claim behind one record of the change. It explains; it binds nothing.
-  record citation {
-    record-id: record-id,
-    source: string,
-    claim: string,
-    path: option<string>,
-  }
-
-  record work-item {
-    id: work-item-id,
-    title: string,
-    description: string,
-    records: list<record-id>,
-    depends-on: list<work-item-id>,
-  }
-
-  record change {
-    emery: u32,
-    target: string,
-    /// Git commit used for reconciliation, not a pin on the next build.
-    authored-at: string,
-    title: string,
-    intent: string,
-    notes: list<string>,
-    base: specification,
-    proposed: specification,
-    work-items: list<work-item>,
-    citations: list<citation>,
-  }
-}
+// `interface types` is defined in wit/change/change.wit.
 
 /// Where changes are kept. Nothing here is part of the change grammar.
 interface store {
-  use types.{change};
+  use types.{request};
 
   type id = string;
   type version = string;
@@ -280,7 +243,7 @@ interface store {
     id: id,
     version: version,
     state: state,
-    change: change,
+    request: request,
   }
 
   record summary { id: id, version: version, title: string }
@@ -298,11 +261,11 @@ interface store {
   }
 
   resource store {
-    create: async func(change: change) -> result<entry, failure>;
+    create: async func(request: request) -> result<entry, failure>;
     read: async func(id: id) -> result<entry, failure>;
     /// Open changes for the target.
     %list: async func(target: string, cursor: option<string>) -> result<page, failure>;
-    update: async func(id: id, expected: version, change: change) -> result<entry, failure>;
+    update: async func(id: id, expected: version, request: request) -> result<entry, failure>;
     abandon: async func(id: id, expected: version) -> result<_, failure>;
     complete: async func(built: delivery, expected: version) -> result<_, failure>;
   }
@@ -324,11 +287,11 @@ For 142, the IDs below stand for whole records. Both change-side `decisions` lis
 | Where | Requirements | Contracts |
 | --- | --- | --- |
 | Current system in Git | `REQ-001`, `REQ-002`, `REQ-003` | `CON-003` |
-| `change.base` | `REQ-001`, `REQ-002` | `CON-003` |
-| `change.proposed` | `REQ-002` with count scenarios | `CON-003` with `orderCount` |
+| `request.base` | `REQ-001`, `REQ-002` | `CON-003` |
+| `request.proposed` | `REQ-002` with count scenarios | `CON-003` with `orderCount` |
 | Resolved proposal | Updated `REQ-002`, unchanged `REQ-003` | Updated `CON-003` |
 
-`REQ-001` is retired because it appears only in `change.base`. The count work item names `REQ-002` and `CON-003`. Had the team included daily scheduling, only `change.proposed` would contain `REQ-NEW-1`. The work item, citations and any contract applying to that new requirement would use the same placeholder.
+`REQ-001` is retired because it appears only in `request.base`. The count work item names `REQ-002` and `CON-003`. Had the team included daily scheduling, only `request.proposed` would contain `REQ-NEW-1`. The work item, citations and any contract applying to that new requirement would use the same placeholder.
 
 The engine checks what WIT cannot express:
 
@@ -343,7 +306,7 @@ Backends must preserve the order of each list, because the order of additions de
 | --- | --- |
 | `store.id` | The request in the opened store, stable across amendments and after closure. |
 | `version` | The backend's opaque token for the state read. An update must check it. |
-| `delivery.digest` | The exact `types.change` value the engine built, including work items. Exclude store metadata. |
+| `delivery.digest` | The [digest](../wit/change/change.wit) of the exact `types.request` value the engine built, including work items. Exclude store metadata. |
 | `delivery.proposal` | The proposal ID: the target, base commit and complete specification the reviewer approved. |
 
 Regrouping work items can change the version and digest without invalidating approval. To retry `complete`, read the change again, compare its digest with the saved delivery and pass the freshly observed version. A different digest leaves the newer request open. Repeating the same delivery must finish outstanding updates without closing anything twice or rebuilding.
@@ -354,8 +317,7 @@ Start with [one specification format and the adapter boundary](0006-system-speci
 
 ## Open questions
 
-- **What does a placeholder look like?** An added record's `id` holds one, so the field carries two kinds of value. The engine must tell a placeholder from a permanent ID, and a reader of an issue must not mistake one for the other. `REQ-NEW-1` above is only an example.
-- **Digest and recovery.** How is a typed change encoded deterministically across backends? Where can a retry find the receipt if it runs on another machine?
+- **Recovery.** Where can a retry find the receipt if it runs on another machine? The placeholder form and the digest's encoding are settled in [`wit/change/change.wit`](../wit/change/change.wit).
 - **Store failures.** What detail must `incomplete` carry to distinguish an inconsistent read from a resumable write? How should a backend report a change too large for its native records?
 - **Should a work item become a build assignment?** Start with one assignment for the whole change. Smaller model turns may help, but shared records, dependencies and retries need a rule first. Any intermediate work stays private until the complete change passes verification.
 - **Can GitHub refuse a write over a competing edit?** Emery's issue update carries no precondition today, and whether GitHub's API offers one is `[unknown]`. Without one, an edit made between Emery's check and its write can be lost, so decide how a lost edit is found afterwards.

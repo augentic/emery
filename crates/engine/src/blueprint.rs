@@ -200,18 +200,13 @@ impl Blueprint {
         let mut decisions = Ids::new("ADR-", None);
         for decision in self.decisions() {
             decisions.add(&decision.id)?;
-            filled(&decision.id, "title", &decision.title)?;
-            filled(&decision.id, "context", &decision.context)?;
-            filled(&decision.id, "decision", &decision.decision)?;
-            for line in &decision.consequences {
-                filled(&decision.id, "consequences", line)?;
-            }
+            validate_decision(decision)?;
         }
 
         let mut contracts = Ids::new("CON-", None);
         for contract in self.contracts() {
             contracts.add(&contract.id)?;
-            validate_contract(contract, &requirements)?;
+            validate_contract(contract, |id| requirements.contains(id))?;
         }
         Ok(())
     }
@@ -349,7 +344,10 @@ fn part<T: Part>(bytes: Option<&[u8]>) -> Result<T, Refusal> {
     })
 }
 
-fn validate_requirement(requirement: &Requirement) -> Result<(), Refusal> {
+// The rules below hold a record whatever holds it: a whole specification or
+// the records a change request affects. Its own ID is the holder's to check,
+// and so is which requirement IDs a contract may name (`known`).
+pub fn validate_requirement(requirement: &Requirement) -> Result<(), Refusal> {
     filled(&requirement.id, "subject", &requirement.subject)?;
     filled(&requirement.id, "statement", &requirement.statement)?;
     if requirement.scenarios.is_empty() {
@@ -388,13 +386,23 @@ fn validate_scenario(scenario: &Scenario, requirement: &str) -> Result<(), Refus
     Ok(())
 }
 
-fn validate_contract(contract: &Contract, requirements: &Ids<'_>) -> Result<(), Refusal> {
+pub fn validate_decision(decision: &Decision) -> Result<(), Refusal> {
+    filled(&decision.id, "title", &decision.title)?;
+    filled(&decision.id, "context", &decision.context)?;
+    filled(&decision.id, "decision", &decision.decision)?;
+    for line in &decision.consequences {
+        filled(&decision.id, "consequences", line)?;
+    }
+    Ok(())
+}
+
+pub fn validate_contract(contract: &Contract, known: impl Fn(&str) -> bool) -> Result<(), Refusal> {
     filled(&contract.id, "name", &contract.name)?;
     filled(&contract.id, "description", &contract.description)?;
     filled(&contract.id, "content", &contract.content)?;
     let mut seen = BTreeSet::new();
     for id in &contract.requirements {
-        if !requirements.contains(id) {
+        if !known(id) {
             return Err(Refusal::UnknownRequirement {
                 contract: contract.id.clone(),
                 requirement: id.clone(),

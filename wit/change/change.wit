@@ -1,0 +1,93 @@
+/// The `emery:change` records: a request to change a target's system specification.
+///
+/// The package is data only. It declares no function and no world, so a
+/// consumer imports `types` into its own world and binds no store or
+/// adapter operation.
+package emery:change@0.1.0;
+
+/// The record types of a change request.
+///
+/// WIT cannot express every rule a request keeps. A consumer checks the
+/// rules each record's docs state.
+interface types {
+  use emery:spec/types@0.1.0.{specification};
+
+  /// A requirement, decision or contract identifier, permanent or a placeholder.
+  ///
+  /// A permanent identifier is the one the record holds in Git, `REQ-001`.
+  /// A placeholder names a record the request adds: `REQ-NEW-`, `ADR-NEW-` or
+  /// `CON-NEW-` and then a positive integer with no leading zero, as in
+  /// `REQ-NEW-1`. It is unique within its kind. A scenario never carries one.
+  type record-id = string;
+
+  /// A work item identifier, unique within its request.
+  type work-item-id = string;
+
+  /// A claim behind one record of the request. It explains and binds nothing.
+  record citation {
+    /// The record the claim stands behind.
+    record-id: record-id,
+    /// The name of the source the claim was extracted from.
+    source: string,
+    /// The claim's identifier within that source.
+    claim: string,
+    /// Where in the source the claim anchors, `src/orders.ts#L12-L34`.
+    path: option<string>,
+  }
+
+  /// One part of the work, grouping records of the request by identifier.
+  ///
+  /// Several items may name one record. An item holds no copy of a record.
+  record work-item {
+    /// The item's identifier.
+    id: work-item-id,
+    /// The item's title, for a person to read.
+    title: string,
+    /// What the item covers, for a person to read.
+    description: string,
+    /// The records the item groups, each in `base` or `proposed`.
+    records: list<record-id>,
+    /// The items of the request that must be done first.
+    depends-on: list<work-item-id>,
+  }
+
+  /// A request to change one target's system specification.
+  ///
+  /// It carries the affected records alone, each whole on each side:
+  ///
+  /// - `base` holds originals, under permanent identifiers.
+  /// - `proposed` holds their replacements under the same identifiers, and
+  ///   additions under placeholders.
+  ///
+  /// A record only `base` holds is retired. A record outside both is
+  /// untouched. Each list keeps its order, since additions are numbered in
+  /// the order `proposed` holds them.
+  ///
+  /// A request's digest identifies it whatever stored it. It is lowercase hex
+  /// SHA-256 over `emery change\n` and then the request's compact JSON: each
+  /// field named and placed as declared here, and each list in its order. It
+  /// covers work items and citations, so regrouping the work changes it.
+  record request {
+    /// The kebab-case name of the target the request changes.
+    target: string,
+    /// The full ID of the commit the request was reconciled against.
+    ///
+    /// It records what the originals were read from. It is no pin on the
+    /// next build.
+    authored-at: string,
+    /// The request's title.
+    title: string,
+    /// What the author asked for, in their words.
+    intent: string,
+    /// Explanation for a person to read; may be empty.
+    notes: list<string>,
+    /// The affected records as they stood at `authored-at`.
+    base: specification,
+    /// The affected records as they should stand afterwards.
+    proposed: specification,
+    /// The parts of the work, one or more.
+    work-items: list<work-item>,
+    /// The claims behind the records; may be empty.
+    citations: list<citation>,
+  }
+}

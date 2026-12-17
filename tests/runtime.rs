@@ -18,7 +18,7 @@ use omnia_wasi_blobstore::BlobStoreClient as _;
 use omnia_wasi_otel::WasiOtel;
 use serde_json::Value;
 use test_programs::boundary::{ADAPTER, ENGINE_VAR, HOST_VAR, MODEL_ANSWER};
-use test_programs::{ADAPTER_ENVIRONMENT, RUNTIME_BOUNDARY, RUNTIME_SPEC};
+use test_programs::{ADAPTER_ENVIRONMENT, RUNTIME_BOUNDARY, RUNTIME_CHANGE, RUNTIME_SPEC};
 
 #[path = "../src/main.rs"]
 #[expect(
@@ -2517,6 +2517,289 @@ async fn shared_spec_records() {
         let answered: Value = serde_json::from_str(run.stdout.trim()).expect("one specification");
         assert_eq!(answered, sent);
     }
+}
+
+// The digest of `change_142`, recomputed outside the engine: SHA-256 over
+// `emery change\n` and its compact JSON with fields in WIT order.
+const CHANGE_DIGEST: &str = "be0250047d2e9cb074dc8001d13b24d98212e3a30c2e9db55158dd71d62cd9cf";
+
+// How many work items `chained` links into one cycle: enough to exhaust the
+// guest's stack were the dependency search recursive.
+const CHAIN: usize = 20_000;
+
+// Order-export change 142 from RFC 0005: retire CSV export, and count the
+// orders a JSON export returns under `CON-003`, as two work items.
+fn change_142() -> Value {
+    let scenario = |id: &str, name: &str, given: &[&str], then: &str| {
+        serde_json::json!({
+            "then": [then], "when": "the operator downloads the JSON export", "given": given,
+            "name": name, "id": id,
+        })
+    };
+    let permitted = "an operator has export permission";
+    let download = scenario(
+        "SCN-001",
+        "Download the JSON export",
+        &[permitted],
+        "they receive their visible orders as JSON",
+    );
+    let json_export = |statement: &str, scenarios: Vec<Value>| {
+        serde_json::json!({"scenarios": scenarios, "statement": statement, "subject": "orders.export-json",
+            "id": "REQ-002"})
+    };
+    let response = |content: &str| {
+        serde_json::json!({"id": "CON-003", "name": "Order export response",
+            "description": "The JSON body the client requires.", "requirements": ["REQ-002"],
+            "content": content})
+    };
+    serde_json::json!({
+        "work-items": [
+            {"id": "csv", "title": "Retire CSV export", "description": "Withdraw the CSV download.",
+             "records": ["REQ-001"], "depends-on": []},
+            {"id": "count", "title": "Count exported orders", "description": "Report the count.",
+             "records": ["REQ-002", "CON-003"], "depends-on": []}],
+        "target": "orders",
+        "authored-at": "0123456789abcdef0123456789abcdef01234567",
+        "title": "Retire CSV and count exported orders",
+        "intent": "Retire CSV export. Keep JSON export and its permission check. Show how many orders the JSON export returned, including zero.",
+        "notes": ["Permissions stay as they are."],
+        "base": {
+            "requirements": [
+                {"id": "REQ-001", "subject": "orders.export-csv",
+                 "statement": "An authorized operator can download their visible orders as CSV.",
+                 "scenarios": [{"id": "SCN-001", "name": "Download the CSV export", "given": [permitted],
+                     "when": "the operator downloads the CSV export",
+                     "then": ["they receive their visible orders as CSV"]}]},
+                json_export("An authorized operator can download their visible orders as JSON.",
+                    vec![download.clone()])],
+            "decisions": [],
+            "contracts": [response("A JSON object with an `orders` array.")]},
+        "proposed": {
+            "requirements": [json_export(
+                "An authorized operator can download their visible orders as JSON and see how many were included.",
+                vec![
+                    download,
+                    scenario("SCN-002", "Count two visible orders",
+                        &[permitted, "two orders are visible to them"],
+                        "it contains those two orders and reports a count of 2"),
+                    scenario("SCN-003", "Count no visible orders",
+                        &[permitted, "no orders are visible to them"],
+                        "it contains no orders and reports a count of 0"),
+                ])],
+            "decisions": [],
+            "contracts": [response(
+                "A JSON object with an `orders` array and an integer `orderCount` equal to its length.")]},
+        "citations": [
+            {"record-id": "REQ-002", "source": "intent", "claim": "orders.export-json", "path": null},
+            {"record-id": "CON-003", "source": "design-note", "claim": "orders.response",
+             "path": "notes/export.md#L3"}]
+    })
+}
+
+// Change 142 with daily scheduling added under placeholders, as RFC 0005
+// says it would stand had the team included it. `csv` also names `REQ-002`,
+// so two items share it, and no item names `CON-NEW-1`.
+fn scheduled() -> Value {
+    let mut request = change_142();
+    request["work-items"][0]["records"] = serde_json::json!(["REQ-001", "REQ-002"]);
+    let push = |list: &mut Value, value: Value| list.as_array_mut().expect("a list").push(value);
+    push(
+        &mut request["work-items"],
+        serde_json::json!(
+        {"id": "schedule", "title": "Schedule exports", "description": "Export every day.",
+         "records": ["REQ-NEW-1"], "depends-on": ["count"]}),
+    );
+    push(
+        &mut request["proposed"]["requirements"],
+        serde_json::json!(
+        {"id": "REQ-NEW-1", "subject": "orders.export-schedule",
+         "statement": "An operator can have their orders exported every day.",
+         "scenarios": [{"id": "SCN-001", "name": "Export daily", "given": [], "when": "a day passes",
+             "then": ["the operator receives that day's export"]}]}),
+    );
+    push(
+        &mut request["proposed"]["contracts"],
+        serde_json::json!(
+        {"id": "CON-NEW-1", "name": "Export schedule", "description": "When exports run.",
+         "requirements": ["REQ-NEW-1"], "content": "Daily at 02:00 UTC."}),
+    );
+    request
+}
+
+// `scheduled` with each edit applied: the pointer to a value and what
+// replaces it.
+fn edited(edits: &[(&str, Value)]) -> Value {
+    let mut request = scheduled();
+    for (pointer, value) in edits {
+        *request.pointer_mut(pointer).unwrap_or_else(|| panic!("no `{pointer}`")) = value.clone();
+    }
+    request
+}
+
+// `scheduled` with `CHAIN` more work items, each depending on the next and
+// the last on the first.
+fn chained() -> Value {
+    let mut request = scheduled();
+    let items = request["work-items"].as_array_mut().expect("work items");
+    for link in 0..CHAIN {
+        items.push(serde_json::json!(
+            {"id": format!("link-{link:05}"), "title": "Link", "description": "One link of a chain.",
+             "records": ["REQ-001"], "depends-on": [format!("link-{:05}", (link + 1) % CHAIN)]}));
+    }
+    request
+}
+
+// Requests the check refuses, each `scheduled` with one rule broken, in the
+// order `change_round_trip` expects their refusals.
+fn broken_requests() -> Vec<Value> {
+    use serde_json::json;
+
+    let mut stamped = scheduled();
+    stamped["emery"] = json!(1);
+    vec![
+        edited(&[("/work-items/1/records/1", json!("REQ-009"))]),
+        edited(&[("/citations/0/record-id", json!("ADR-001"))]),
+        edited(&[("/work-items/2/depends-on", json!(["later"]))]),
+        edited(&[("/work-items/2/depends-on", json!(["schedule"]))]),
+        edited(&[
+            ("/work-items/0/depends-on", json!(["schedule"])),
+            ("/work-items/1/depends-on", json!(["csv"])),
+        ]),
+        chained(),
+        edited(&[("/work-items/2/id", json!("count"))]),
+        edited(&[("/work-items", json!([]))]),
+        edited(&[("/base/requirements/0/id", json!("REQ-NEW-2"))]),
+        edited(&[("/proposed/requirements/1/id", json!("ADR-NEW-1"))]),
+        edited(&[("/proposed/requirements/1/id", json!("REQ-NEW-01"))]),
+        edited(&[("/proposed/requirements/1/id", json!("REQ-NEW-0"))]),
+        edited(&[("/proposed/requirements/1/id", json!("REQ-NEW-1a"))]),
+        edited(&[("/proposed/requirements/0/id", json!("REQ-004"))]),
+        edited(&[("/proposed/requirements/0", change_142()["base"]["requirements"][1].clone())]),
+        edited(&[("/proposed/contracts/1/requirements", json!(["REQ-NEW-2"]))]),
+        edited(&[("/proposed/requirements/1/scenarios", json!([]))]),
+        edited(&[("/base/requirements/1/id", json!("REQ-001"))]),
+        edited(&[("/authored-at", json!("HEAD"))]),
+        edited(&[("/target", json!("Orders"))]),
+        edited(&[("/proposed/requirements/0/scenarios/0", json!({"trigger": "GET /orders"}))]),
+        stamped,
+    ]
+}
+
+// One run answers every request in order. The guest decodes each request's
+// text through the engine's `emery:change/types` bindings, so a field the
+// package lacks, adds or renames fails the round trip. Change 142 arrives
+// twice: compact with keys in alphabetical order, and pretty-printed with
+// keys in WIT order, so the pinned digest is taken over the typed request,
+// not its text.
+#[tokio::test]
+async fn change_round_trip() {
+    use emery_engine::change::Request;
+    use serde_json::json;
+
+    let change_142 = change_142();
+    let typed: Request = serde_json::from_value(change_142.clone()).expect("change 142 decodes");
+    let pretty = serde_json::to_string_pretty(&typed).expect("change 142 encodes");
+    assert_ne!(pretty, change_142.to_string());
+
+    let mut moved = change_142.clone();
+    moved["work-items"][0]["records"] = json!(["REQ-001", "CON-003"]);
+    moved["work-items"][1]["records"] = json!(["REQ-002"]);
+    let mut reordered = change_142.clone();
+    reordered["work-items"].as_array_mut().unwrap().swap(0, 1);
+    let large = "REQ-NEW-4294967296";
+    let accepted = [
+        moved,
+        reordered,
+        scheduled(),
+        edited(&[
+            ("/proposed/requirements/1/id", json!(large)),
+            ("/proposed/contracts/1/requirements/0", json!(large)),
+            ("/work-items/2/records/0", json!(large)),
+        ]),
+    ];
+    let refused = broken_requests();
+    let texts: Vec<String> = [change_142.to_string(), pretty]
+        .into_iter()
+        .chain(accepted.iter().chain(&refused).map(Value::to_string))
+        .collect();
+
+    let guest = omnia_test::host::precompiled(RUNTIME_CHANGE).expect("precompiling the consumer");
+    let run = Deployment::new()
+        .guest("change", guest)
+        .command("change")
+        .args([serde_json::to_string(&texts).expect("the requests encode")])
+        .captured()
+        .run(Backends::defaults().await.model(ScriptedModel::default()), |deployment| {
+            deployment.host::<WasiOtel>()?;
+            Ok(())
+        })
+        .await
+        .expect("the consumer runs");
+    assert_ok(&run);
+    let answers: Vec<Value> = serde_json::from_str(run.stdout.trim()).expect("one answer each");
+    assert_eq!(answers.len(), texts.len());
+
+    // change 142 round-trips from either spelling, digests to the vector, and every operation is covered
+    assert_eq!(
+        answers[0],
+        json!({"request": change_142, "digest": CHANGE_DIGEST, "uncovered": []})
+    );
+    assert_eq!(answers[1], answers[0]);
+
+    // moving a record between work items, or reordering them, changes the digest, not the records
+    for (answer, sent) in answers[2..4].iter().zip(&accepted) {
+        assert_eq!(answer["request"], *sent);
+        assert_eq!(answer["request"]["base"], change_142["base"]);
+        assert_eq!(answer["request"]["proposed"], change_142["proposed"]);
+        assert_eq!(answer["uncovered"], json!([]));
+        assert_ne!(answer["digest"], CHANGE_DIGEST);
+    }
+    assert_ne!(answers[2]["digest"], answers[3]["digest"]);
+
+    // items may share a record, a placeholder has no upper bound, and an addition no item names is reported
+    for (answer, sent) in answers[4..6].iter().zip(&accepted[2..]) {
+        assert_eq!(answer["request"], *sent);
+        assert_eq!(answer["uncovered"], json!([{"operation": "add", "id": "CON-NEW-1"}]));
+    }
+
+    // every other request is refused, naming what breaks the rule, a decode
+    // error without its position in the text
+    let refusals: Vec<&str> = answers[6..]
+        .iter()
+        .map(|answer| {
+            let malformed =
+                answer["malformed"].as_str().and_then(|error| error.split(" at line ").next());
+            answer["refused"].as_str().or(malformed).expect("a refusal")
+        })
+        .collect();
+    assert_eq!(refusals.len(), refused.len());
+    assert_eq!(
+        refusals,
+        [
+            "work item `count` names `REQ-009`, which the request does not hold",
+            "claim `intent:orders.export-json` is cited for `ADR-001`, which the request does not hold",
+            "work item `schedule` depends on unknown work item `later`",
+            "work item `schedule` depends on itself",
+            "work item `count` depends on itself",
+            "work item `link-00000` depends on itself",
+            "work item `count` occurs more than once",
+            "the request holds no work item",
+            "`base` holds `REQ-NEW-2`, which is no permanent ID of its kind",
+            "`proposed` holds `ADR-NEW-1`, which is no permanent ID or placeholder of its kind",
+            "`proposed` holds `REQ-NEW-01`, which is no permanent ID or placeholder of its kind",
+            "`proposed` holds `REQ-NEW-0`, which is no permanent ID or placeholder of its kind",
+            "`proposed` holds `REQ-NEW-1a`, which is no permanent ID or placeholder of its kind",
+            "`proposed` holds `REQ-004`, which `base` lacks",
+            "`base` and `proposed` hold `REQ-002` identically",
+            "`CON-NEW-1` names unknown requirement `REQ-NEW-2`",
+            "`REQ-NEW-1` states no scenario",
+            "`base` holds `REQ-001` more than once",
+            "`authored-at` `HEAD` is not a full commit ID",
+            "target `Orders` is not kebab-case",
+            "unknown field `trigger`, expected one of `id`, `name`, `given`, `when`, `then`",
+            "unknown field `emery`, expected one of `target`, `authored-at`, `title`, `intent`, `notes`, `base`, `proposed`, `work-items`, `citations`",
+        ]
+    );
 }
 
 // The runtime reads guest environments from the process, which this suite

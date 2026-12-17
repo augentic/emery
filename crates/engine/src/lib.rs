@@ -14,6 +14,7 @@ mod authority;
 mod blueprint;
 mod brief;
 pub mod build;
+pub mod change;
 mod current;
 mod document;
 pub mod files;
