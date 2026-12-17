@@ -1103,8 +1103,6 @@ dependencies = [
  "omnia-wasi-model",
  "omnia-wasi-otel",
  "omnia-wasi-vcs",
- "reqwest 0.13.5",
- "serde",
  "serde_json",
  "sha2 0.11.3",
  "shlex",
@@ -4543,7 +4541,6 @@ name = "test-programs"
 version = "0.39.0"
 dependencies = [
  "emery-adapter",
- "emery-engine",
  "emery-prose",
  "emery-sdk",
  "futures",

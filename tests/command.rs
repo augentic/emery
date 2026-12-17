@@ -50,7 +50,7 @@ async fn route_budget() {
     let help = cli(&provider, &["emery", "--help"]).await;
     assert_eq!(help.exit, 0);
     let help = String::from_utf8_lossy(&help.stdout);
-    assert_eq!(verbs(&help), ["build", "completions", "help", "roadmap", "show", "specify"]);
+    assert_eq!(verbs(&help), ["build", "completions", "help", "show", "specify"]);
     for gone in ["init", "plan", "slice", "system", "journal", "debt", "adapter", "apply", "amend"]
     {
         assert!(
@@ -146,6 +146,40 @@ async fn old_flags() {
         envelope["message"].as_str().is_some_and(|message| message.contains("budget")),
         "{envelope}"
     );
+}
+
+// The publisher is gone from the grammar, not aliased or kept as a mode, and
+// a run that names it reaches no model, storage, or version control.
+#[tokio::test]
+async fn roadmap_removed() {
+    let provider = Provider::idle();
+    let before = provider.storage.snapshot().await;
+    for argv in [
+        &["emery", "roadmap"][..],
+        &["emery", "roadmap", "--config", PROJECT_CONFIG][..],
+        &["emery", "roadmap", "--feedback", "split the CSV work"][..],
+        &["emery", "show", "amendment", "--feedback", "split"][..],
+    ] {
+        let response = cli(&provider, argv).await;
+        assert_eq!(response.exit, USAGE_EXIT, "{argv:?}");
+        assert!(response.stdout.is_empty(), "{argv:?}");
+        let stderr = String::from_utf8_lossy(&response.stderr);
+        assert!(!stderr.trim_start().starts_with('{'), "no envelope: {stderr}");
+    }
+    assert_eq!(provider.storage.snapshot().await, before);
+    assert!(provider.model.seen().is_empty(), "{:?}", provider.model.seen());
+    assert!(provider.source.calls().is_empty(), "{:?}", provider.source.calls());
+    assert!(provider.target.calls().is_empty(), "{:?}", provider.target.calls());
+    assert!(provider.vcs.calls().is_empty(), "{:?}", provider.vcs.calls());
+
+    let help = cli_ok(&provider, &["emery", "--help"]).await;
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(!help.contains("roadmap") && !help.contains("--feedback"), "{help}");
+    let completions = cli_ok(&provider, &["emery", "completions", "zsh"]).await;
+    let completions = String::from_utf8_lossy(&completions.stdout);
+    for gone in ["roadmap", "--feedback"] {
+        assert!(!completions.contains(gone), "{gone}: {completions}");
+    }
 }
 
 // The runtime reads the verbosity flags from argv before the guest runs, so the

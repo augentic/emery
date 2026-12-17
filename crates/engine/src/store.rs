@@ -22,7 +22,7 @@
 //! - [`proposal`] reads one back whole, its documents held to its id, so a
 //!   document rewritten beneath the engine is refused rather than served.
 //! - [`Eligible`] holds a staged proposal to what is current for its target,
-//!   the rule [`build`](crate::build) and [`roadmap`](crate::roadmap) share.
+//!   the rule [`build`](crate::build) applies.
 //!
 //! Another target's slot is never read or written.
 
@@ -460,7 +460,7 @@ fn assemble(
 }
 
 // The proposal staged for a target, held to what is current for it: the
-// rule `build` and the roadmap review apply before they act on a proposal.
+// rule `build` applies before it acts on a proposal.
 pub struct Eligible {
     pub current: Current,
     pub standing: Standing,
@@ -516,14 +516,6 @@ impl Eligible {
             standing,
             proposal,
         })
-    }
-
-    // Roadmap can only act on a proposal that has not been published.
-    pub fn pending(self) -> Result<(Current, Blueprint, Proposal), Error> {
-        match self.standing {
-            Standing::Pending(base) => Ok((self.current, base, self.proposal)),
-            Standing::Published(_) => Err(stale(&self.proposal, &self.current)),
-        }
     }
 }
 
