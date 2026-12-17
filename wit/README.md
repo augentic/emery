@@ -53,7 +53,9 @@ A request has a digest, encoded as the `request` docs in `change.wit` state. The
 
 The engine opens a `store` resource by name. `create` assigns a positive number. `read` returns the whole request with its number, digest, state and opaque version. `list` pages through open requests for one target in number order. Pass the returned cursor with the same target for the next page.
 
-`update`, `abandon` and `complete` require the version just read. A stale version returns `conflict`. Each mutation advances the version, even an edit that restores earlier content. A completed or abandoned request stays readable but cannot be edited or built. Repeating `complete` with the current version and the same number, request digest, approved proposal ID and verified commit succeeds without changing the version. A different delivery conflicts.
+Editing, abandoning or completing an open request requires its current version. Each mutation advances the version, even an edit that restores earlier content. A completed or abandoned request stays readable but cannot be edited or built.
+
+If the reply to `complete` is lost, repeat the call with the same change number, request digest, approved proposal ID and verified commit. Use either the version supplied to `complete` or the resulting version. Both retries succeed without another write. An older version or a different delivery returns `conflict`.
 
 See [the storage boundary](../docs/reference/deployment-profiles.md#the-storage-boundary) for local persistence and failure semantics.
 

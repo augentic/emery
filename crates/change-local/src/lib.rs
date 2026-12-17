@@ -280,22 +280,33 @@ impl Store {
         self.save(record).await.map(drop)
     }
 
-    /// Records the exact delivery once, accepting a repeat at the current version.
+    /// Records the exact delivery once.
+    ///
+    /// An identical retry succeeds without a write at either the version used
+    /// to complete the request or the resulting version.
     ///
     /// # Errors
     ///
-    /// Returns [`Failure::Conflict`] on a stale version, different digest, abandonment
+    /// Returns [`Failure::Conflict`] on any other version, different digest, abandonment
     /// or different delivery, or a storage [`Failure`].
     pub async fn complete(&self, built: Delivery, expected: &str) -> Result<(), Failure> {
-        let mut record = self.observed(built.id, expected).await?;
+        let (mut record, version) = self.load(built.id).await?;
         if record.digest != built.digest {
             return Err(Failure::Conflict);
         }
         match record.state {
-            State::Open => record.state = State::Completed(built),
-            State::Completed(delivery) if delivery == built => return Ok(()),
-            _ => return Err(Failure::Conflict),
+            State::Open if version == expected => {
+                record.previous = Some(version);
+                record.state = State::Completed(built);
+                self.save(record).await.map(drop)
+            }
+            State::Completed(delivery)
+                if delivery == built
+                    && (version == expected || record.previous.as_deref() == Some(expected)) =>
+            {
+                Ok(())
+            }
+            _ => Err(Failure::Conflict),
         }
-        self.save(record).await.map(drop)
     }
 }

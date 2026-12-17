@@ -49,7 +49,9 @@ Only a `ready` record makes a proposal buildable. If an earlier build of Emery s
 
 The [local change store](config.md#the-change-table) uses the same storage root but separate records. The default bucket holds a store-wide `change-number` counter and one `change.<number>` pointer per request. Each pointer names an immutable version in the `changes` blob container. The host writes the whole version before replacing the pointer conditionally. A competing edit or interrupted write can leave an unreferenced blob, never a partially visible request. A failed creation can leave a gap in the numbers.
 
-The engine lists open requests by target. Editing, abandoning or completing one requires its observed version. Every mutation advances the version, even an edit restoring earlier content. Completed and abandoned requests remain readable but cannot be edited or built. Repeating the same delivery with the current version succeeds without changing it.
+The engine lists open requests by target. Editing, abandoning or completing one requires its observed version. Every mutation advances the version, even an edit restoring earlier content. Completed and abandoned requests remain readable but cannot be edited or built.
+
+If the reply to a completion is lost, the engine can retry the same delivery without reading the request again. The store accepts the version immediately before or after completion without another write. An older version or a different delivery conflicts.
 
 Reading an unknown number returns `not-found`. Missing or inconsistent data behind a pointer returns `incomplete`. An `interrupted` save can be retried with the observed version. On `conflict`, read the request again before editing. `too-large` reports the actual and maximum byte counts. The store does not fall back to another backend on `denied` or `unavailable`.
 

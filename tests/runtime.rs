@@ -2901,18 +2901,21 @@ async fn two_local_changes() {
     not_built["digest"] = two["digest"].clone();
     let repeat = store
         .run(json!([
-            {"Complete":[delivery,done["version"]]}, {"Complete":[different,done["version"]]},
+            {"Complete":[delivery,current["version"]]}, {"Complete":[delivery,done["version"]]},
+            {"Complete":[delivery,version]}, {"Complete":[different,current["version"]]},
+            {"Complete":[different,done["version"]]},
             {"Update":[1,done["version"],first]}, {"Abandon":[1,done["version"]]},
             {"Update":[3,abandoned["version"],first]}, {"Complete":[not_built,abandoned["version"]]},
             {"Read":1}, {"Read":3},
         ]))
         .await;
     assert_eq!(repeat[0], json!({"Ok":null}));
-    for index in 1..6 {
+    assert_eq!(repeat[1], json!({"Ok":null}));
+    for index in 2..9 {
         assert_eq!(repeat[index], conflict);
     }
-    assert_eq!(repeat[6], closed[8]);
-    assert_eq!(repeat[7], closed[9]);
+    assert_eq!(repeat[9], closed[8]);
+    assert_eq!(repeat[10], closed[9]);
 
     change_failures().await;
 }

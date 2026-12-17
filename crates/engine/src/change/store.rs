@@ -101,7 +101,9 @@ impl Store {
         self.0.abandon(id, expected).await
     }
 
-    /// Completes the observed version with its exact delivery, allowing identical repeats.
+    /// Completes the observed version with its exact delivery.
+    ///
+    /// An identical retry accepts the version immediately before or after completion.
     ///
     /// # Errors
     ///

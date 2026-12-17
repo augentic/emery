@@ -143,7 +143,7 @@ interface store {
     %list: async func(target: string, cursor: option<string>, limit: u32) -> result<page, failure>;
     update: async func(id: id, expected: version, request: request, digest: string) -> result<entry, failure>;
     abandon: async func(id: id, expected: version) -> result<_, failure>;
-    /// An identical delivery at the current version is a no-op.
+    /// An identical retry with the version immediately before or after completion is a no-op.
     complete: async func(built: delivery, expected: version) -> result<_, failure>;
   }
 
