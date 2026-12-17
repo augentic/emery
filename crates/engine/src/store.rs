@@ -193,7 +193,7 @@ pub struct Proposal {
 
 // A proposal's id: a digest over the target, the commit it was drafted
 // over, and the three documents as stored, each framed by its length.
-fn identify<T: AsRef<[u8]>>(binding: &Binding, documents: &Documents<T>) -> String {
+pub fn identify<T: AsRef<[u8]>>(binding: &Binding, documents: &Documents<T>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"emery proposal\n");
     let bodies = documents.named().into_iter().map(|(_, body)| body.as_ref());

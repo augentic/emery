@@ -85,6 +85,52 @@ impl Part for Contracts {
     const NAME: &'static str = "contracts.json";
 }
 
+// A record a specification holds under a permanent ID of its kind.
+pub trait Record: Clone + PartialEq {
+    // What every ID of the kind starts with.
+    const PREFIX: &'static str;
+
+    fn id(&self) -> &str;
+
+    fn id_mut(&mut self) -> &mut String;
+}
+
+impl Record for Requirement {
+    const PREFIX: &'static str = "REQ-";
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn id_mut(&mut self) -> &mut String {
+        &mut self.id
+    }
+}
+
+impl Record for Decision {
+    const PREFIX: &'static str = "ADR-";
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn id_mut(&mut self) -> &mut String {
+        &mut self.id
+    }
+}
+
+impl Record for Contract {
+    const PREFIX: &'static str = "CON-";
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn id_mut(&mut self) -> &mut String {
+        &mut self.id
+    }
+}
+
 // Why documents read as no blueprint.
 #[derive(Debug)]
 pub enum Refusal {
@@ -191,19 +237,19 @@ impl Blueprint {
     }
 
     fn validate(&self) -> Result<(), Refusal> {
-        let mut requirements = Ids::new("REQ-", None);
+        let mut requirements = Ids::new(Requirement::PREFIX, None);
         for requirement in self.requirements() {
             requirements.add(&requirement.id)?;
             validate_requirement(requirement)?;
         }
 
-        let mut decisions = Ids::new("ADR-", None);
+        let mut decisions = Ids::new(Decision::PREFIX, None);
         for decision in self.decisions() {
             decisions.add(&decision.id)?;
             validate_decision(decision)?;
         }
 
-        let mut contracts = Ids::new("CON-", None);
+        let mut contracts = Ids::new(Contract::PREFIX, None);
         for contract in self.contracts() {
             contracts.add(&contract.id)?;
             validate_contract(contract, |id| requirements.contains(id))?;

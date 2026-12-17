@@ -17,7 +17,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::blueprint::Blueprint;
 use crate::files;
-use crate::id::{AdrId, ReqId};
+use crate::id::{AdrId, ConId, ReqId};
 
 /// The directory beneath the project root that holds every clone and working copy.
 pub const ROOT: &str = ".emery/vcs";
@@ -63,7 +63,7 @@ fn is_not_found(error: &Error) -> bool {
     matches!(error.kind(), ErrorKind::NotFound) || error.code() == "not-found"
 }
 
-/// The highest requirement and decision ids a target's `spec/` ever held, by kind.
+/// The highest requirement, decision and contract ids a target's `spec/` ever held, by kind.
 ///
 /// A new record takes an id above these, so an id a retired record held is
 /// never given to another.
@@ -73,6 +73,8 @@ pub struct Used {
     pub requirement: Option<ReqId>,
     /// The highest decision id; `None` when no commit held one.
     pub decision: Option<AdrId>,
+    /// The highest contract id; `None` when no commit held one.
+    pub contract: Option<ConId>,
 }
 
 impl Used {
@@ -80,7 +82,12 @@ impl Used {
     // not held to the rules a current specification keeps, and an id is all
     // this reads.
     fn read(&mut self, at: &str, commit: &str) -> Result<(), Error> {
-        for (name, records) in [("spec.json", "requirements"), ("design.json", "decisions")] {
+        let documents = [
+            ("spec.json", "requirements"),
+            ("design.json", "decisions"),
+            ("contracts.json", "contracts"),
+        ];
+        for (name, records) in documents {
             let Some(bytes) = files::read_optional(at, &format!("{SPECIFICATION}/{name}"))? else {
                 continue;
             };
@@ -103,6 +110,8 @@ impl Used {
                     self.requirement = self.requirement.max(Some(id));
                 } else if let Ok(id) = id.parse::<AdrId>() {
                     self.decision = self.decision.max(Some(id));
+                } else if let Ok(id) = id.parse::<ConId>() {
+                    self.contract = self.contract.max(Some(id));
                 }
             }
         }
@@ -591,6 +600,21 @@ impl BuildRepo {
             .resolve(format!("{commit}^"))
             .await
             .map_err(|error| self.subject().refusal(error))
+    }
+
+    /// Whether the repository holds `commit`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`omnia_sdk::ErrorKind::ServerError`] when the capability fails.
+    pub async fn holds(&self, commit: &str) -> Result<bool, Error> {
+        let found = self
+            .open()
+            .await?
+            .resolve(format!("{commit}^{{commit}}"))
+            .await
+            .map_err(|error| self.subject().refusal(error))?;
+        Ok(found.is_some())
     }
 
     /// Whether `descendant` descends from `ancestor` in the repository.

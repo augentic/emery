@@ -14,6 +14,7 @@ This page explains where a target's specification lives, what decides which docu
   - [Selecting your own commit](#selecting-your-own-commit)
 - [What a target holds](#what-a-target-holds)
 - [Record identity](#record-identity)
+- [Resolving a change request](#resolving-a-change-request)
 - [See also](#see-also)
 
 ---
@@ -133,6 +134,27 @@ Requirements (`REQ-NNN`), their scenarios (`SCN-NNN`), decisions (`ADR-NNN`) and
 - carries every record no claim touches, and every contract, through byte for byte;
 - keeps a matched record's ID, whatever else changes about it, and a replaced scenario's ID; a new scenario takes the next ID above the highest its requirement holds;
 - allocates new IDs per kind above the highest that kind held in `spec/` anywhere in the history reachable from the base commit, through every parent, so an ID a retired record held is never given to another. A new target's history is its first commit, which holds no ID.
+
+---
+
+## Resolving a change request
+
+A change request ([`emery:change`](https://github.com/augentic/emery/blob/main/wit/README.md#change-requests-emerychange)) holds only the records it edits, each as it stood at the commit it was authored at (`authored-at`), beside its replacement. The target may have moved since. Resolving the request applies it to what is current and yields a complete proposal deterministically. No source is read again and no model is asked.
+
+Each original the request holds is compared byte for byte with the record of the same ID that is current:
+
+- **Equal to the original:** the replacement stands, or the record retires.
+- **Equal to the replacement already, or already retired:** the edit is no change.
+- **Anything else:** a conflict. Two edits to different scenarios of one requirement conflict too, since the whole record is compared. Nothing is merged.
+
+Every record the request does not hold stands as it is current. Additions take IDs in the order the request holds them, per kind, above the highest ID of that kind in the history reachable from the current commit, as [Record identity](#record-identity) describes. An added requirement's scenarios are numbered from `SCN-001`, and a contract naming an addition names its new ID. The whole result is then held to every rule a specification keeps, so a retirement that leaves an untouched contract naming a missing requirement is a conflict too.
+
+Resolution refuses rather than guess:
+
+- Conflicts and broken links fail with `proposal-unresolved`, naming each one. The author reconciles the request.
+- An `authored-at` commit the repository no longer holds, or one the current commit does not descend from, fails with `revision-not-found`. The request must be reconciled against the current commit.
+
+Resolution writes nothing and never moves `authored-at`; only reconciling the request does. The proposal ID covers the target, the current commit and the three documents. A new base or changed contract content therefore needs a new approval, even when the edits are identical. Regrouping the request's work items alone does not. Records Git added since `authored-at` are listed beside the request's additions for review, never matched to them automatically.
 
 ---
 
