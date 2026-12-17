@@ -3195,14 +3195,14 @@ async fn intervening_delivery() {
     assert!(message.contains(&format!("`REQ-003` at commit `{delivered}` differs")), "{message}");
 
     // authoring history the repository lacks, or that the current commit
-    // does not descend from, asks for the request to be reconciled again
+    // does not descend from, asks for the request to be authored again
     for (answer, why) in [(&answers[4], "no longer holds"), (&answers[5], "does not descend from")]
     {
         let refused = &answer["refused"];
         assert_eq!(refused["code"], "revision-not-found", "{answer}");
         assert_eq!(refused["exit-code"], 2);
         let message = refused["message"].as_str().expect("a message");
-        assert!(message.contains(why) && message.contains("reconcile the request"), "{message}");
+        assert!(message.contains(why) && message.contains("author it again"), "{message}");
     }
 
     // an edit the delivery already made changes nothing
@@ -3676,6 +3676,28 @@ async fn refine_additions(store: &changes::Changes) {
     assert_eq!(encoded[0]["saved"], json!({"Ok": 4}), "{}", encoded[0]);
     let items = &encoded[0]["output"]["request"]["work-items"];
     assert_eq!(items[3], item("item-1", ENCODE, json!(["ADR-NEW-2"])));
+
+    refine_unnamed(store, &counted["request"]).await;
+}
+
+// `request`, its one work item naming only the CSV addition, refined to
+// withdraw that addition, which would leave its other edits unnamed.
+async fn refine_unnamed(store: &changes::Changes, request: &Value) {
+    use serde_json::json;
+
+    let mut uncovered = request.clone();
+    uncovered["work-items"] = json!([{"id": "item-1", "title": CSV_COUNT, "description": CSV_COUNT,
+        "records": ["REQ-NEW-2"], "depends-on": []}]);
+    let mut run = authoring("Retire CSV export.", "fresh", None);
+    run["Author"]["input"]["request"] = uncovered;
+    let model = ScriptedModel::answering([EXTRACT_CSV_AGAIN]);
+    let orphaned = store.author(json!([run]), &model).await;
+    model.assert_exhausted();
+    declined(
+        &orphaned[0],
+        "bad_request",
+        "the sources leave no work item naming `ADR-NEW-1`, `REQ-NEW-1`, so nothing was saved",
+    );
 }
 
 // Change 1 refined after Git changes a record it does not hold, then after
@@ -3706,6 +3728,21 @@ async fn refine_stale(store: &changes::Changes, saved: &Value) {
     assert_eq!(original["statement"], permission);
     assert_eq!(request["proposed"]["requirements"][1]["statement"], permission);
     let saved = &audited[1];
+
+    // an `authored-at` the repository no longer holds, or the current
+    // commit does not descend from, cannot be refined
+    let elsewhere = roots.git.forged(&repo, None, "elsewhere");
+    let idle = ScriptedModel::default();
+    for (authored, why) in
+        [("0".repeat(40), "no longer holds"), (elsewhere, "does not descend from")]
+    {
+        let mut moved = saved["Ok"]["request"].clone();
+        moved["authored-at"] = json!(authored);
+        let unreachable = store.author(json!([refining(COUNT, &moved)]), &idle).await;
+        declined(&unreachable[0], "revision-not-found", why);
+        declined(&unreachable[0], "revision-not-found", "abandon the request and author it again");
+    }
+    idle.assert_exhausted();
 
     // an original Git has since changed is stale
     spec["requirements"][1]["statement"] = json!("An operator can download orders as JSON.");

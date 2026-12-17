@@ -74,7 +74,7 @@ impl Request {
     /// - Returns [`omnia_sdk::ErrorKind::NotFound`] with code
     ///   `revision-not-found` when the repository no longer holds the
     ///   `authored-at` commit, or the current commit does not descend from
-    ///   it. The request must be reconciled again. With code
+    ///   it. The request must be authored again. With code
     ///   `spec-not-generated` when the target has no commit.
     /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when version control or
     ///   serialisation fails.
@@ -162,7 +162,8 @@ impl Request {
                 "revision-not-found",
                 format!(
                     "the change request for target `{}` was authored at commit `{authored}`, which \
-                     {why}; reconcile the request against the current commit",
+                     {why}; abandon the request and author it again over the current \
+                     specification",
                     self.target
                 ),
             )

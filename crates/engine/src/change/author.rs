@@ -19,7 +19,7 @@ use crate::current::Current;
 use crate::id::Numbering;
 use crate::specify::{Bound, Drafted, Extracted, SourceConfig, draft};
 use crate::store::{self, Citations};
-use crate::vcs::TargetRef;
+use crate::vcs::{BuildRepo, TargetRef};
 
 /// The sources one authoring run reads, the target, and the request it refines.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,7 +86,11 @@ pub struct AuthorOutput {
 ///   - an original the request holds differs from the current record of its
 ///     ID, or a contract names a requirement the result lacks, each named,
 ///     with code `proposal-unresolved`;
-///   - the run leaves the request no record to change.
+///   - the run leaves the request no record to change, or no work item.
+/// - Returns [`omnia_sdk::ErrorKind::NotFound`] with code
+///   `revision-not-found` when the repository no longer holds the refined
+///   request's `authored-at` commit, or the current commit does not descend
+///   from it.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`],
 ///   [`omnia_sdk::ErrorKind::BadGateway`] or
 ///   [`omnia_sdk::ErrorKind::NotFound`] as `specify` does.
@@ -116,7 +120,10 @@ pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
     };
     let git = blueprint.clone().into_specification();
     let before = match &input.request {
-        Some(request) => applied(request, &git)?,
+        Some(request) => {
+            reachable(&repo, request, &commit).await?;
+            applied(request, &git)?
+        }
         None => git.clone(),
     };
 
@@ -161,6 +168,14 @@ pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
     }
     cite(&mut request.citations, &held, citations);
     group(&mut request.work_items, &held, &changes, &words);
+    if request.work_items.is_empty() {
+        let records: Vec<String> = held.iter().map(|id| format!("`{id}`")).collect();
+        return Err(bad_request!(
+            "the sources leave no work item naming {}, so nothing was saved; name them in a work \
+             item of the request first",
+            records.join(", ")
+        ));
+    }
     let uncovered = request
         .check()
         .map_err(|refusal| server_error!("the authored request is invalid: {refusal}"))?;
@@ -169,6 +184,28 @@ pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
         changes,
         uncovered,
     })
+}
+
+// Refuses a request whose `authored-at` the repository no longer holds, or
+// that `commit`, the current one, does not descend from. Refining keeps
+// `authored-at`, so no later refinement could resolve it.
+async fn reachable(repo: &BuildRepo, request: &Request, commit: &str) -> Result<(), Error> {
+    let authored = &request.authored_at;
+    let why = if !repo.holds(authored).await? {
+        format!("`{}` no longer holds", repo.path())
+    } else if !repo.descends(authored, commit).await? {
+        format!("the current commit `{commit}` does not descend from")
+    } else {
+        return Ok(());
+    };
+    Err(Error::not_found(
+        "revision-not-found",
+        format!(
+            "the change request for target `{}` was authored at commit `{authored}`, which {why}; \
+             abandon the request and author it again over the current specification",
+            request.target
+        ),
+    ))
 }
 
 // What the author asked for in this run: each source's inline text, or
