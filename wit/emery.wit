@@ -160,7 +160,7 @@ world source-adapter {
 /// The target adapter contract: its records, `metadata`, and `run`.
 interface target {
   use types.{ adapter-id, error };
-  use emery:spec/types@0.1.0.{ requirement, decision, contract, specification };
+  use emery:spec/types@0.1.0.{ scenario-id, requirement, decision, contract, specification };
 
   /// What a target adapter declares about itself, as compiled-in
   /// constants: the host version requirement.
@@ -242,10 +242,10 @@ interface target {
     name: string,
     /// The id of the record it judges, `REQ-NNN`, `ADR-NNN`, or `CON-NNN`.
     obligation: string,
-    /// The 1-based scenario of that requirement it exercises, absent
-    /// when it exercises none in particular. A retired requirement's
-    /// scenarios are its old record's.
-    scenario: option<u32>,
+    /// The id of the scenario of that requirement it exercises, `SCN-NNN`,
+    /// absent when it exercises none in particular. A retired
+    /// requirement's scenarios are its old record's.
+    scenario: option<scenario-id>,
     /// The command run.
     command: string,
     status: status,
@@ -264,8 +264,9 @@ interface target {
   record unjudged {
     /// The id of the record, `REQ-NNN`, `ADR-NNN`, or `CON-NNN`.
     obligation: string,
-    /// The 1-based scenario, absent for the record as a whole.
-    scenario: option<u32>,
+    /// The id of the scenario, `SCN-NNN`, absent for the record as a
+    /// whole.
+    scenario: option<scenario-id>,
   }
 
   /// One reason a verdict did not pass its assignment.

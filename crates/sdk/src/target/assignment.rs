@@ -156,8 +156,8 @@ impl Display for Record<'_, Requirement> {
         let heading = "#".repeat(*level);
         write!(f, "{heading} {}: {}", requirement.id, requirement.subject)?;
         write!(f, "\n\n{}", requirement.statement)?;
-        for (number, scenario) in (1..).zip(&requirement.scenarios) {
-            write!(f, "\n\nScenario {number} (`{}`): {}", scenario.id, scenario.name)?;
+        for scenario in &requirement.scenarios {
+            write!(f, "\n\nScenario `{}`: {}", scenario.id, scenario.name)?;
             for line in &scenario.given {
                 write!(f, "\n- **GIVEN** {line}")?;
             }

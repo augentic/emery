@@ -100,7 +100,7 @@ The failed candidate is never published and never built on, since publishing a c
 
 ## Who decides the verdict
 
-A verdict is one result per check: the record it judges, the 1-based scenario for a requirement check, the command, how it ended (`passed`, `failed`, or `skipped`), and the tail of its output. It carries no pass or fail of its own.
+A verdict is one result per check: the record it judges, the scenario's ID (`SCN-NNN`) for a requirement check, the command, how it ended (`passed`, `failed`, or `skipped`), and the tail of its output. It carries no pass or fail of its own.
 
 The engine decides it. A verdict passes only when no check failed or was skipped, and every record the assignment needs judged has a check:
 

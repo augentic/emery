@@ -5,7 +5,7 @@
 //! pass of its own:
 //!
 //! - [`Verdict::findings`] is the verdict gate: each check names one of the
-//!   assignment's records, and a scenario that record holds.
+//!   assignment's records, and a scenario that record holds, by its id.
 //! - [`Verdict::unmet`] decides it: a failed or skipped check, and a record
 //!   the assignment needs judged that no check judges, each keep it from
 //!   passing. [`Verdict::failures`] answers the same reasons typed, as a
@@ -16,6 +16,7 @@ use std::fmt::{self, Display};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::spec::ScenarioId;
 use crate::target::{Assignment, Judged};
 
 /// What a verification of the tree found: one result per check.
@@ -37,17 +38,28 @@ pub struct Check {
     pub name: String,
     /// The id of the record it judges, `REQ-NNN`, `ADR-NNN`, or `CON-NNN`.
     pub obligation: String,
-    /// The 1-based scenario of that requirement it exercises, absent when it
-    /// exercises none in particular. A retired requirement's scenarios are
-    /// its old record's.
+    /// The id of the scenario of that requirement it exercises, `SCN-NNN`,
+    /// absent when it exercises none in particular. A retired requirement's
+    /// scenarios are its old record's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scenario: Option<u32>,
+    pub scenario: Option<ScenarioId>,
     /// The command run.
     pub command: String,
     /// How the check ended, as its run showed: `skipped` where it did not run.
     pub status: Status,
     /// The tail of the command's output.
     pub output: String,
+}
+
+impl Check {
+    /// Returns the record, or scenario of one, the check judges.
+    #[must_use]
+    pub fn judged(&self) -> Judged<'_> {
+        Judged {
+            id: &self.obligation,
+            scenario: self.scenario.as_deref(),
+        }
+    }
 }
 
 /// One reason a verdict does not pass its assignment.
@@ -63,26 +75,35 @@ pub enum Failure {
     Unjudged {
         /// The id of the record, `REQ-NNN`, `ADR-NNN`, or `CON-NNN`.
         obligation: String,
-        /// The 1-based scenario of that requirement, absent for the record as a whole.
+        /// The id of the scenario of that requirement, `SCN-NNN`, absent for the record as a whole.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        scenario: Option<u32>,
+        scenario: Option<ScenarioId>,
     },
 }
 
 impl Failure {
+    /// Returns the record, or scenario of one, the failure is about.
+    #[must_use]
+    pub fn judged(&self) -> Judged<'_> {
+        match self {
+            Self::Check(check) => check.judged(),
+            Self::Unjudged { obligation, scenario } => Judged {
+                id: obligation,
+                scenario: scenario.as_deref(),
+            },
+        }
+    }
+
     /// Returns the failure as one line for a person to read, a record `assignment` keeps marked `(kept)`.
     ///
-    /// It reads as `` `REQ-002` scenario 2: `count` failed: expected 2 ``, or
+    /// It reads as `` `REQ-002` scenario `SCN-002`: `count` failed: expected 2 ``, or
     /// `` `ADR-001` has no check ``.
     #[must_use]
     pub fn describe<'a>(&'a self, assignment: &'a Assignment) -> impl Display + 'a {
         fmt::from_fn(move |f| {
-            let (id, scenario) = match self {
-                Self::Check(check) => (check.obligation.as_str(), check.scenario),
-                Self::Unjudged { obligation, scenario } => (obligation.as_str(), *scenario),
-            };
-            write!(f, "{}", Judged { id, scenario })?;
-            if assignment.keep.iter().any(|kept| kept == id) {
+            let judged = self.judged();
+            write!(f, "{judged}")?;
+            if assignment.keep.iter().any(|kept| kept == judged.id) {
                 f.write_str(" (kept)")?;
             }
             match self {
@@ -118,7 +139,7 @@ impl Verdict {
     /// An empty result means the verdict passes the gate: every check names
     /// a command and one of the assignment's
     /// [`obligations`](Assignment::obligations), and a check naming a
-    /// scenario names one that requirement holds. The gate says nothing of
+    /// a scenario names one that requirement holds by its id. The gate says nothing of
     /// whether the verdict passes; [`unmet`](Self::unmet) does.
     ///
     /// # Examples
@@ -168,20 +189,20 @@ impl Verdict {
                 ));
                 continue;
             }
-            let Some(scenario) = check.scenario else { continue };
+            let Some(scenario) = &check.scenario else { continue };
             match assignment.scenarios(&check.obligation) {
                 None => findings.push(format!(
-                    "- {label} names scenario {scenario}, but `{}` is no requirement and has none",
+                    "- {label} names scenario `{scenario}`, but `{}` is no requirement and has none",
                     check.obligation
                 )),
-                Some(scenarios)
-                    if scenario == 0
-                        || usize::try_from(scenario).map_or(true, |n| n > scenarios.len()) =>
-                {
+                Some(scenarios) if !scenarios.iter().any(|held| &held.id == scenario) => {
+                    let held: Vec<String> =
+                        scenarios.iter().map(|held| format!("`{}`", held.id)).collect();
                     findings.push(format!(
-                        "- {label} names scenario {scenario}, but `{}` holds {} numbered from 1",
+                        "- {label} names scenario `{scenario}`, which `{}` does not hold; it holds \
+                         {}",
                         check.obligation,
-                        scenarios.len()
+                        if held.is_empty() { "none".to_owned() } else { held.join(", ") }
                     ));
                 }
                 Some(_) => {}
@@ -253,14 +274,14 @@ impl Verdict {
 
         // what the assignment needs judged and nothing judged
         for required in assignment.judged() {
-            let judged = self.checks.iter().any(|check| {
-                check.obligation == required.id
-                    && (required.scenario.is_none() || check.scenario == required.scenario)
+            let judged = self.checks.iter().map(Check::judged).any(|ran| {
+                ran.id == required.id
+                    && required.scenario.is_none_or(|scenario| ran.scenario == Some(scenario))
             });
             if !judged {
                 failures.push(Failure::Unjudged {
                     obligation: required.id.to_owned(),
-                    scenario: required.scenario,
+                    scenario: required.scenario.map(ToOwned::to_owned),
                 });
             }
         }

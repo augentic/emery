@@ -27,7 +27,7 @@ Answer with one JSON object holding `checks`, one entry per check:
 
 - `name` — the check, for a person to read.
 - `obligation` — the id it judges, `REQ-NNN`, `ADR-NNN` or `CON-NNN`.
-- `scenario` — the 1-based scenario it exercises, for a scenario check; omitted otherwise.
+- `scenario` — the id of the scenario it exercises, `SCN-NNN` as the specification states it, for a scenario check; omitted otherwise. Never a position.
 - `command` — the command you ran.
 - `status` — `passed` or `failed` as the command's own outcome showed, `skipped` when you did not run it.
 - `output` — the tail of what it printed.
@@ -36,9 +36,9 @@ Answer with one JSON object holding `checks`, one entry per check:
 {
   "checks": [
     {
-      "name": "REQ-001 scenario 1 is written",
+      "name": "REQ-001 scenario SCN-001 is written",
       "obligation": "REQ-001",
-      "scenario": 1,
+      "scenario": "SCN-001",
       "command": "grep -q 'the response is `hello`' build/REQ-001.md",
       "status": "passed",
       "output": ""

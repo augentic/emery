@@ -879,7 +879,14 @@ impl Display for Brief<'_> {
              call's two tools alone: {TOOLS_RULE} Write the files you have ready together in one \
              `write_files` call, and make a change within a file through `edit_files`. Change \
              code and tests as the prompt describes, never `spec/`, which the engine writes, and \
-             change nothing the assignment does not ask for.\n\n",
+             change nothing the assignment does not ask for.\n\n\
+             A contract's definition binds exactly: a route, a topic, a field, or a schema it \
+             states is the one the code implements. A detail no contract or decision fixes is \
+             yours to choose, by the prompt's conventions before your own judgement; a contract \
+             that defines only a response leaves its route free within the decisions. Never \
+             record such a choice in the specification. Where you cannot tell what an \
+             obligation requires, or the layout cannot satisfy it, leave its id out of `covered` \
+             rather than guess.\n\n",
             proposal = assignment.proposal,
             adapter = self.adapter_id,
             base = assignment::base(assignment),
@@ -986,12 +993,12 @@ impl Display for VerifyBrief<'_> {
             "The prompt's references are available through this call's `read_doc` tool \
              (`list_docs` enumerates them); load referenced bodies on demand.\n\n\
              Answer with one JSON object matching the verdict schema: `checks` lists every check \
-             you ran or meant to run. Each names the record it judges as `obligation`, the \
-             1-based `scenario` of that requirement it exercises where it exercises one, the \
-             `command` run, its `status`, and the tail of its `output`. `status` is `passed` or \
-             `failed` as the command's own outcome showed, and `skipped` for a check you did \
-             not run; a check you did not run is never `passed`. Report what ran rather than \
-             what the tree should hold.",
+             you ran or meant to run. Each names the record it judges as `obligation`, the id \
+             (`SCN-NNN`) of the `scenario` of that requirement it exercises where it exercises \
+             one, never its position, the `command` run, its `status`, and the tail of its \
+             `output`. `status` is `passed` or `failed` as the command's own outcome showed, and \
+             `skipped` for a check you did not run; a check you did not run is never `passed`. \
+             Report what ran rather than what the tree should hold.",
         )
     }
 }

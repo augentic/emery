@@ -50,7 +50,7 @@ const WRITE_GREETING: &str = r##"{"files": [
 const REPORT_GREETING: &str =
     r#"{"covered": ["REQ-001"], "written": ["build/index.md", "build/REQ-001.md"]}"#;
 const VERDICT_GREETING: &str = r#"{"checks": [{"name": "greeting answers", "obligation": "REQ-001",
-    "scenario": 1, "command": "grep -q hello build/REQ-001.md", "status": "passed", "output": ""}]}"#;
+    "scenario": "SCN-001", "command": "grep -q hello build/REQ-001.md", "status": "passed", "output": ""}]}"#;
 // The welcome a proposal adds over the greeting specification, built on first use:
 // its file, then a verification of its scenario and of the kept greeting.
 const WRITE_WELCOME: &str = r##"{"files": [
@@ -58,7 +58,7 @@ const WRITE_WELCOME: &str = r##"{"files": [
 const REPORT_WELCOME: &str =
     r#"{"covered": ["REQ-002", "REQ-001"], "written": ["build/REQ-002.md"]}"#;
 const VERDICT_WELCOME: &str = r#"{"checks": [
-    {"name": "welcome answers", "obligation": "REQ-002", "scenario": 1,
+    {"name": "welcome answers", "obligation": "REQ-002", "scenario": "SCN-001",
      "command": "grep -q welcome build/REQ-002.md", "status": "passed", "output": ""},
     {"name": "greeting stands", "obligation": "REQ-001",
      "command": "test -f spec/spec.json", "status": "passed", "output": ""}]}"#;
@@ -86,7 +86,7 @@ const SCENARIOS_REWORD: &str = r#"{"requirements": [{"subject": "greeting.behavi
     {"name": "Answer a request", "given": [], "when": "it is requested", "then": ["it answers"]}]}]}"#;
 const REPORT_REWORD: &str = r#"{"covered": ["REQ-001"], "written": []}"#;
 const VERDICT_REWORD: &str = r#"{"checks": [{"name": "greeting answers", "obligation": "REQ-001",
-    "scenario": 1, "command": "test -f spec/spec.json", "status": "passed", "output": ""}]}"#;
+    "scenario": "SCN-001", "command": "test -f spec/spec.json", "status": "passed", "output": ""}]}"#;
 // A token spelled as a symbolic link's target: the text a commit stores of the link.
 const TOKEN: &str = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
@@ -1211,7 +1211,7 @@ async fn repair_scaffolded() {
         {"path": "build/index.md", "content": "# Index\n\n- REQ-001\n"},
         {"path": "build/REQ-001.md", "content": "# REQ-001\n\nWHEN `/greeting` is requested THEN the response is `hello`\n"}]}"##;
     const FAILED: &str = r#"{"checks": [{"name": "greeting answers", "obligation": "REQ-001",
-        "scenario": 1, "command": "grep -q hello build/REQ-001.md", "status": "failed",
+        "scenario": "SCN-001", "command": "grep -q hello build/REQ-001.md", "status": "failed",
         "output": "no greeting"}]}"#;
     const REPAIRED: &str = r#"{"covered": ["REQ-001"], "written": []}"#;
 
@@ -1392,7 +1392,7 @@ async fn build_repaired() {
             REPORT_BARE.to_owned()
         }
         1 => r#"{"checks": [
-            {"name": "welcome answers", "obligation": "REQ-002", "scenario": 1,
+            {"name": "welcome answers", "obligation": "REQ-002", "scenario": "SCN-001",
              "command": "grep -q welcome build/REQ-002.md", "status": "failed",
              "output": "no welcome"},
             {"name": "greeting stands", "obligation": "REQ-001",
@@ -1421,7 +1421,7 @@ async fn build_repaired() {
     let brief = &model.seen()[2].messages[0];
     assert!(brief.contains("## Failed verification"), "{brief}");
     assert!(
-        brief.contains("- `REQ-002` scenario 1: `welcome answers` failed: no welcome"),
+        brief.contains("- `REQ-002` scenario `SCN-001`: `welcome answers` failed: no welcome"),
         "{brief}"
     );
     assert!(!model.seen()[0].messages[0].contains("## Failed verification"));
@@ -1645,7 +1645,7 @@ async fn editorial_candidate() {
     assert_ok(&run);
     model.assert_exhausted();
     let receipt: Value = serde_json::from_str(&run.stdout).expect("one JSON receipt");
-    assert_eq!(receipt["checks"][0]["scenario"], 1, "the scenario is judged: {receipt}");
+    assert_eq!(receipt["checks"][0]["scenario"], "SCN-001", "the scenario is judged: {receipt}");
     assert_eq!(receipt["written"], serde_json::json!([]), "{receipt}");
     let candidate = receipt["candidate"].as_str().expect("the candidate");
     assert_eq!(
