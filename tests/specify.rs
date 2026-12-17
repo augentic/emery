@@ -641,6 +641,7 @@ async fn observed_and_required() {
             requirement("orders.export-json", "Operators can download orders as JSON."),
             contract("orders.export-response"),
             contract("orders.export-headers").with_extra(Claim::REQUIREMENTS, json!([])),
+            contract("orders.export-time").with_extra(Claim::CONTENT, "HH:mm:ss"),
         ])),
     );
     let envelope =
@@ -650,6 +651,7 @@ async fn observed_and_required() {
         "`orders.export-response` from `docs` requires an exact definition for \
          `orders.export-json`, which `specify` cannot author as a contract yet",
         "`orders.export-headers` from `docs` requires an exact definition for every requirement",
+        "`orders.export-time` from `docs` requires an exact definition",
     ] {
         assert_message(&envelope, fragment);
     }

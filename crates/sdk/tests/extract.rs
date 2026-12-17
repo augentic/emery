@@ -404,7 +404,8 @@ async fn single_seam_error() {
 // A required definition is copied from the source, never restated. Content
 // the cited lines do not hold, and a definition citing no file of a tree, go
 // back to the model together; content standing verbatim in its lines, or in
-// an inline value, is accepted as answered.
+// an inline value, is accepted as answered. A CRLF table copied with the
+// `\n` endings an inlined file shows is the same text.
 async fn contract_verbatim() {
     const TARIFFS: &str = "# Tariffs\r\n\r\n| Zone | Charge |\r\n| --- | --- |\r\n| A | 500 |\r\n";
     const TABLE: &str = "| Zone | Charge |\r\n| --- | --- |\r\n| A | 500 |\r\n";
@@ -434,11 +435,11 @@ async fn contract_verbatim() {
             contract("delivery.outside", TABLE, Some("tariffs.md#L1-L2")),
             contract("delivery.binary", TABLE, Some("data.bin#L1")),
             contract("delivery.indented", "  | A | 500 |", Some("tariffs.md#L5")),
-            contract("delivery.reflowed", &TABLE.replace("\r\n", "\n"), Some("tariffs.md")),
         ]),
         answer(vec![
             contract("delivery.tariffs", TABLE, Some("tariffs.md#L3-L5")),
             contract("delivery.zones", TABLE, Some("tariffs.md")),
+            contract("delivery.reflowed", &TABLE.replace("\r\n", "\n"), Some("tariffs.md#L3-L5")),
         ]),
     ]);
     let project = scratch();
@@ -454,14 +455,13 @@ async fn contract_verbatim() {
         "- claim 2: `contract` `delivery.outside` `content` is not in the source",
         "- claim 3: path `data.bin#L1` is not UTF-8",
         "- claim 4: `contract` `delivery.indented` `content` is not in the source",
-        "- claim 5: `contract` `delivery.reflowed` `content` is not in the source",
     ] {
         assert!(correction.contains(finding), "{finding}: {correction}");
     }
-    assert_eq!(evidence.claims.len(), 2);
-    for claim in &evidence.claims {
-        assert_eq!(claim.content(), Some(TABLE));
-    }
+    let accepted: Vec<_> =
+        evidence.claims.iter().map(emery_adapter::source::Claim::content).collect();
+    let reflowed = TABLE.replace("\r\n", "\n");
+    assert_eq!(accepted, [Some(TABLE), Some(TABLE), Some(reflowed.as_str())]);
     model.assert_exhausted();
 
     // an inline value

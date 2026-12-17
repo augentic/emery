@@ -693,7 +693,7 @@ impl Claim {
             Some(serde_json::Value::String(text)) if text.trim().is_empty() => {
                 findings.push(format!("- claim {index}: `contract` `{label}` has blank `content`"));
             }
-            Some(serde_json::Value::String(text)) if Iri::parse(text.trim()).is_ok() => {
+            Some(serde_json::Value::String(text)) if only_url(text) => {
                 findings.push(format!(
                     "- claim {index}: `contract` `{label}` `content` is only a URL; carry the \
                      definition itself, verbatim"
@@ -761,6 +761,17 @@ impl Claim {
             (None, Some(_)) => Err(BadMessage::Empty.into()),
         })
     }
+}
+
+// A URL that names a resource: one with an authority (`https://host/…`) or
+// under a scheme that names one without (`mailto:`). A compact definition
+// such as `HH:mm:ss` parses as an IRI too, so parsing alone decides nothing.
+fn only_url(text: &str) -> bool {
+    const SCHEMES: [&str; 4] = ["mailto", "urn", "tel", "data"];
+    Iri::parse(text.trim()).is_ok_and(|iri| {
+        iri.has_authority()
+            || SCHEMES.iter().any(|scheme| iri.scheme().as_str().eq_ignore_ascii_case(scheme))
+    })
 }
 
 // `is_kebab` refuses the empty segment an empty value or a doubled dot

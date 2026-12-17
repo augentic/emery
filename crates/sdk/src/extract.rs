@@ -63,7 +63,8 @@ const NEAREST: usize = 16;
 /// - A `requirement`'s `path` must overlap one of the seam's `anchors` when
 ///   it has them.
 /// - A `contract`'s `content` must occur verbatim in the cited lines or
-///   inline value, including whitespace and line endings. On a workspace
+///   inline value, including whitespace. A `\r\n` line ending may be
+///   copied as `\n`, as an inlined file shows it. On a workspace
 ///   it must cite a readable UTF-8 file.
 ///
 /// Rejected responses may be corrected until the host's round limit is
@@ -549,7 +550,10 @@ struct Citation<'a> {
 // Blank or missing content is the claim gate's finding.
 fn copied(index: usize, claim: &Claim, held: &str) -> Option<String> {
     let content = claim.content()?;
-    if content.trim().is_empty() || held.contains(content) {
+    if content.trim().is_empty()
+        || held.contains(content)
+        || held.replace("\r\n", "\n").contains(content)
+    {
         return None;
     }
     Some(format!(
