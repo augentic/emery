@@ -11,12 +11,14 @@ mod reconciliation;
 
 use emery_adapter::Trigger;
 use emery_adapter::source::{Claim, ClaimKind, Evidence, SourceContent};
+use emery_adapter::spec::Decision;
 use emery_engine::STAGED_CONTAINER;
 use emery_engine::vcs::{REVISION, SPECIFICATION};
 use omnia_sdk::{bad_gateway, bad_request};
 use omnia_test::host::Backends;
 use omnia_wasi_vcs::Error;
 use serde_json::{Value, json};
+use support::layout::laid_out;
 use support::provider::{Provider, Rendezvous, claim, digest, evidence, requirement, retire};
 use support::storage::{container_empty, project_staged, staged, staged_document};
 use support::store::{self as staging, EMPTY_CONTRACTS, drafting, ready, record, slot};
@@ -195,8 +197,17 @@ fn holding(answers: &[&str], spec: &[u8], design: &[u8]) -> Provider {
 }
 
 // A provider over the project checkout, whose head holds the three
-// documents under `spec/`, and no result branch.
-fn holding_contracts(answers: &[&str], [spec, design, contracts]: [&[u8]; 3]) -> Provider {
+// documents under `spec/`, laid out as Emery writes them, and no result
+// branch.
+fn holding_contracts(answers: &[&str], documents: [&[u8]; 3]) -> Provider {
+    holding_bytes(
+        answers,
+        documents.map(|document| laid_out(&parsed(document))).each_ref().map(Vec::as_slice),
+    )
+}
+
+// A provider whose head holds the three documents byte for byte.
+fn holding_bytes(answers: &[&str], [spec, design, contracts]: [&[u8]; 3]) -> Provider {
     let provider = Provider::answering(answers.iter().copied());
     provider.files.holds_bytes(REVISION, &format!("{SPECIFICATION}/spec.json"), spec);
     provider.files.holds_bytes(REVISION, &format!("{SPECIFICATION}/design.json"), design);
@@ -538,6 +549,45 @@ async fn decision_only() {
     assert_eq!(design, PROPOSED_DESIGN, "the decision is revised under ADR-001");
     assert_changes(&resp.stdout, "1 change: change ADR-001");
     provider.model.assert_exhausted();
+}
+
+// A document Git holds in another layout than Emery writes is refused
+// before any source runs, even when no claim touches it: a proposal would
+// otherwise restage it reformatted.
+#[tokio::test]
+async fn compact_document() {
+    let decisions: Vec<Decision> =
+        serde_json::from_value(parsed(CURRENT_DESIGN)["decisions"].take()).expect("decisions");
+    let compact =
+        format!(r#"{{"decisions":{}}}"#, serde_json::to_string(&decisions).expect("JSON"));
+    let indented = String::from_utf8_lossy(CURRENT_DESIGN).replace("\n  ", "\n    ");
+
+    for (design, line) in [(compact.as_bytes(), 1), (indented.as_bytes(), 2)] {
+        let documents = [CURRENT_SPEC, design, EXPORT_CONTRACTS.as_bytes()];
+        let mut provider = holding_bytes(&[], documents);
+        let charges = json!(["orders.export-csv", "orders.export-json"]);
+        let claim = contract("orders.export-charges", RAISED_CHARGES, charges);
+        provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![claim])));
+
+        let envelope =
+            fail(&provider, &argv(&over_current(&["intent"])), 1, "spec-malformed").await;
+
+        assert_message(
+            &envelope,
+            &format!(
+                "`design.json` is not a specification document: line {line} is not laid out as \
+                 Emery writes it"
+            ),
+        );
+        let hint = envelope["hint"].as_str().unwrap_or("");
+        assert!(hint.contains("restore the named document to the layout Emery writes"), "{hint}");
+        assert!(provider.source.calls().is_empty(), "no source adapter runs");
+        provider.model.assert_exhausted();
+        let calls = provider.vcs.calls();
+        assert!(calls.contains(&format!("add . {REVISION} {HEAD}")), "{calls:?}");
+        assert!(!calls.iter().any(|call| call.contains(HISTORY)), "no history is read");
+        assert!(provider.vcs.messages().is_empty(), "nothing is committed");
+    }
 }
 
 // A decision names no requirement, so it stands when every requirement

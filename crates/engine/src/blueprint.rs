@@ -9,6 +9,8 @@
 //! - A document is the format or malformed. An unknown field, such as a
 //!   format version, or a field given twice refuses the whole
 //!   specification.
+//! - [`Blueprint::laid_out`] holds documents to the one layout Emery writes.
+//!   Reading one in any layout is not the same as accepting it as a base.
 //! - Markdown is a `Display` projection and is never parsed back.
 //! - [`Changes`] is what a proposed specification adds, changes, or retires
 //!   against the one it was drafted over, derived by record id and never
@@ -27,7 +29,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub use self::change::{Change, Changes, Operation, Summary};
-use crate::document::{canonical, exact};
+use crate::document::{canonical, exact, laid_out};
 use crate::id::{BadId, numbered_id};
 
 // The names of the three documents under `spec/`, in the order a specification holds them.
@@ -188,6 +190,14 @@ impl Blueprint {
         };
         blueprint.validate()?;
         Ok(Some(blueprint))
+    }
+
+    // Refuses a document whose bytes, those this specification was read
+    // from, are not what `documents` writes of it.
+    pub fn laid_out(&self, documents: Documents<&[u8]>) -> Result<(), Refusal> {
+        layout(&self.requirements, documents.spec)?;
+        layout(&self.design, documents.design)?;
+        layout(&self.contracts, documents.contracts)
     }
 
     pub fn requirements(&self) -> &[Requirement] {
@@ -385,6 +395,13 @@ impl<'a> Ids<'a> {
 fn part<T: Part>(bytes: Option<&[u8]>) -> Result<T, Refusal> {
     let bytes = bytes.ok_or(Refusal::Missing(T::NAME))?;
     exact(bytes).map_err(|reason| Refusal::Malformed {
+        document: T::NAME,
+        reason,
+    })
+}
+
+fn layout<T: Part>(document: &T, bytes: &[u8]) -> Result<(), Refusal> {
+    laid_out(document, bytes).map_err(|reason| Refusal::Malformed {
         document: T::NAME,
         reason,
     })

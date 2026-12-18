@@ -538,7 +538,7 @@ impl Invoked {
                 "restore the missing document in `spec/` on a branch you own, then re-run"
             }
             "spec-malformed" => {
-                "correct the named record of `spec/` on a branch you own, then re-run; `emery show` output is never a source"
+                "correct the named record, or restore the named document to the layout Emery writes, in `spec/` on a branch you own, then re-run; `emery show` output is never a source"
             }
             "spec-ambiguous" => {
                 "remove what the description names from `spec/` on a branch you own, verify that commit, then re-run"

@@ -15,7 +15,7 @@
 
 use omnia_sdk::{Error, bad_request};
 
-use crate::blueprint::{Blueprint, DOCUMENTS, Documents};
+use crate::blueprint::{Blueprint, DOCUMENTS, Documents, Refusal};
 use crate::files::{self, Entry, EntryKind};
 use crate::vcs::{BuildRepo, REVISION, SPECIFICATION, WorkingCopy};
 
@@ -88,7 +88,14 @@ impl Current {
             return Ok(current);
         };
 
+        // what is current is the base a proposal keeps byte for byte, so it
+        // stands as Emery writes it; a past commit is read in any layout
         current.base = Base::at(repo, &commit).await?;
+        if let Base::Blueprint { blueprint, documents } = &current.base {
+            blueprint
+                .laid_out(documents.each_ref().map(Vec::as_slice))
+                .map_err(|refusal| refused(&refusal, &commit))?;
+        }
         current.commit = Some(commit);
         tracing::info!(
             target = %current.target,
@@ -272,9 +279,8 @@ fn classify(at: &str, commit: &str) -> Result<Base, Error> {
     let documents = Documents::try_from_fn(document)?;
     let others: Vec<&Entry> =
         entries.iter().filter(|entry| !DOCUMENTS.contains(&entry.name.as_str())).collect();
-    let located = |why: &str| format!("`{SPECIFICATION}/` at commit `{commit}`: {why}");
     let read = Blueprint::read(documents.each_ref().map(Option::as_deref))
-        .map_err(|refusal| Error::bad_request(refusal.code(), located(&refusal.to_string())))?;
+        .map_err(|refusal| refused(&refusal, commit))?;
     match (read, others.as_slice()) {
         (Some(blueprint), []) => Ok(Base::Blueprint {
             blueprint,
@@ -291,6 +297,13 @@ fn classify(at: &str, commit: &str) -> Result<Base, Error> {
             listed(others)
         ))),
     }
+}
+
+fn refused(refusal: &Refusal, commit: &str) -> Error {
+    Error::bad_request(
+        refusal.code(),
+        format!("`{SPECIFICATION}/` at commit `{commit}`: {refusal}"),
+    )
 }
 
 fn ambiguous(description: String) -> Error {

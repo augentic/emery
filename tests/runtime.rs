@@ -24,6 +24,8 @@ use test_programs::{
 
 #[path = "support/changes.rs"]
 mod changes;
+#[path = "support/layout.rs"]
+mod layout;
 #[path = "../src/main.rs"]
 #[expect(
     dead_code,
@@ -32,6 +34,7 @@ mod changes;
 mod production;
 #[path = "support/real.rs"]
 mod real;
+use layout::laid_out;
 use real::{Bundle, Git, emery, link, stored_name};
 
 // The mocks `build.rs` emits, raw wasm in every profile.
@@ -143,12 +146,8 @@ fn spec_of(requirements: &[(u32, &str)]) -> String {
             })
         })
         .collect();
-    let mut text = serde_json::to_string_pretty(&serde_json::json!({
-        "requirements": requirements,
-    }))
-    .expect("JSON");
-    text.push('\n');
-    text
+    let document = serde_json::json!({ "requirements": requirements });
+    String::from_utf8(laid_out(&document)).expect("UTF-8")
 }
 
 impl Git {
@@ -3011,9 +3010,7 @@ impl OrderExport {
         ];
         fs::create_dir_all(at.join("spec")).expect("creating `spec/`");
         for (name, key, list) in documents {
-            let mut text = serde_json::to_string_pretty(&serde_json::json!({ key: list }))
-                .expect("a document");
-            text.push('\n');
+            let text = laid_out(&serde_json::json!({ key: list }));
             fs::write(at.join(format!("spec/{name}.json")), text).expect("writing a document");
         }
         if !at.join(".git").exists() {
@@ -3220,6 +3217,43 @@ async fn intervening_delivery() {
             .contains("`CON-003` names unknown requirement `REQ-002`"),
         "{orphaned}"
     );
+}
+
+// A request authored over a commit whose documents are compact is refused
+// while that commit is current, and resolves once a later commit lays them
+// out as Emery writes them: only what is current is held to the layout.
+#[tokio::test]
+async fn compact_authored() {
+    use serde_json::json;
+
+    let roots = Roots::new();
+    let backends = roots.backends().await;
+    let (git, at) = (&roots.git, roots.project.path());
+    let orders = OrderExport::new();
+    orders.authored(git, at);
+    for name in ["spec", "design", "contracts"] {
+        let path = at.join(format!("spec/{name}.json"));
+        let document: Value =
+            serde_json::from_slice(&fs::read(&path).expect("a document")).expect("JSON");
+        fs::write(&path, document.to_string()).expect("compacting a document");
+    }
+    let compact = git.committed(at, "spec", "compact");
+    let mut request = scheduled();
+    request["authored-at"] = json!(compact);
+    request["proposed"]["requirements"][1]["scenarios"][0]["id"] = json!("SCN-004");
+
+    let answers = resolved(&roots, &backends, std::slice::from_ref(&request)).await;
+    let refused = &answers[0]["refused"];
+    assert_eq!(refused["code"], "spec-malformed", "{}", answers[0]);
+    let message = refused["message"].as_str().expect("a message");
+    assert!(message.contains(&format!("`spec/` at commit `{compact}`")), "{message}");
+    assert!(message.contains("not laid out as Emery writes it"), "{message}");
+
+    let standing = [orders.csv.clone(), orders.export.clone(), permission(REFUSED)];
+    let response = std::slice::from_ref(&orders.response);
+    let restored = orders.commit(git, at, &standing, response, "restore the layout");
+    let answers = resolved(&roots, &backends, &[request]).await;
+    assert_eq!(answers[0]["resolution"]["base"], json!(restored), "{}", answers[0]);
 }
 
 const ORDER_SPEC: &str = include_str!("../design/order-export/current/spec/spec.json");
@@ -3745,8 +3779,7 @@ async fn refine_stale(store: &changes::Changes, saved: &Value) {
     // a newly affected original is read as Git holds it now; `authored-at` stays
     let permission = "Only an operator with export permission may download any order export.";
     spec["requirements"][2]["statement"] = json!(permission);
-    fs::write(repo.join("spec/spec.json"), serde_json::to_string_pretty(&spec).unwrap() + "\n")
-        .expect("rewording `REQ-003`");
+    fs::write(repo.join("spec/spec.json"), laid_out(&spec)).expect("rewording `REQ-003`");
     roots.git.committed(&repo, "spec/spec.json", "reword REQ-003");
     let model = ScriptedModel::answering([EXTRACT_AUDIT, SCENARIOS_AUDIT]);
     let audited =
@@ -3778,8 +3811,7 @@ async fn refine_stale(store: &changes::Changes, saved: &Value) {
 
     // an original Git has since changed is stale
     spec["requirements"][1]["statement"] = json!("An operator can download orders as JSON.");
-    fs::write(repo.join("spec/spec.json"), serde_json::to_string_pretty(&spec).unwrap() + "\n")
-        .expect("rewording `REQ-002`");
+    fs::write(repo.join("spec/spec.json"), laid_out(&spec)).expect("rewording `REQ-002`");
     roots.git.committed(&repo, "spec/spec.json", "reword REQ-002");
     let idle = ScriptedModel::default();
     let stale =

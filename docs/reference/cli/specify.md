@@ -68,7 +68,7 @@ Emery reads `spec/` at the tip of the target's result branch `emery/<target>` wh
 | The empty specification of a new target's first commit, with no result branch | A **new target**. Every requirement and decision is new, and the sources must state at least one requirement. |
 | A [system specification](../../glossary.md#system-specification) | The specification is the base the proposal changes. |
 | Code and no `spec/` | Refused `target-unmanaged`. |
-| A missing document, a record breaking the format's rules, a field the format lacks (such as a version), or something beside the three documents | Refused `spec-incomplete`, `spec-malformed`, or `spec-ambiguous`. |
+| A missing document, a record breaking the format's rules, a field the format lacks (such as a version), a document in another [layout](../../glossary.md#system-specification) than Emery writes, or something beside the three documents | Refused `spec-incomplete`, `spec-malformed`, or `spec-ambiguous`. |
 
 The checkout is held to the branch too: a repository whose head holds commits the result branch lacks is refused `checkout-ahead`, or `checkout-diverged` where the branch holds commits the head lacks as well. Each refusal comes before any source is extracted, and none suggests regenerating, starting over, or deleting `spec/`.
 
@@ -185,7 +185,7 @@ A target with no result branch yet, a new target included, reads `  base <commit
 | `proposal-unresolved` | `1` | The sources conflict, cover a requirement no record or several records match, leave a gap, or retire a requirement a contract names or a contract. | Review the named claims and ranks. `specify` cannot withdraw contracts yet. |
 | `retire-unmatched` | `1` | A `retire` withdraws a requirement or decision the target does not hold. | Compare the claim against `emery show spec` and `emery show design`, then reword or drop the withdrawal. |
 | `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
-| `spec-incomplete` / `spec-malformed` / `spec-ambiguous` | `1` | Missing documents, broken records, a field the format lacks, or unexpected entries in `spec/`. | Restore a complete, valid set on a branch you own, then select that commit. |
+| `spec-incomplete` / `spec-malformed` / `spec-ambiguous` | `1` | Missing documents, broken records, a field the format lacks, a document laid out otherwise than Emery writes it, or unexpected entries in `spec/`. | Restore a complete, valid set on a branch you own, then select that commit. |
 | `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |
 | `bad_request` | `1` | In the repository Emery keeps, the result branch stands at its first commit, holding the empty specification: Git named the repository's initial branch `emery/<target>` (`init.defaultBranch`), so the first commit made the result branch. | Rename the branch with the `git -C <repository> branch -m emery/<target> main` the message names, then run again. |
 | `adapter-reference` | `1` | An adapter argument is not an exact `namespace:name@version` reference, or a source given by name matches no configured `[[source]]`. | Specify the full reference (for example, `emery:typescript@1.2.0`), or the `name` of a `[[source]]` in the config file. |

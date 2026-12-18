@@ -5,6 +5,7 @@
 pub mod faults;
 pub mod files;
 pub mod guest;
+pub mod layout;
 pub mod prefix;
 pub mod provider;
 pub mod storage;

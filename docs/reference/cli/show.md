@@ -39,7 +39,7 @@ emery show amendment                 # read the proposal emery specify staged fo
 
 `spec` and `design` read the tip of the target's result branch `emery/<target>` if it exists. Otherwise they read the commit the repository stands at. Nothing in `.emery/storage/` decides it.
 
-Both commands validate the whole [system specification](../../glossary.md#system-specification), `spec.json`, `design.json` and `contracts.json` together under `spec/`. A missing `contracts.json` is an error, not an empty list of contracts. A document carrying a field the format lacks, such as a version, or a field given twice, is malformed. A contract referencing an unknown requirement prevents either view. Neither command renders contract content or rewrites the files.
+Both commands validate the whole [system specification](../../glossary.md#system-specification), `spec.json`, `design.json` and `contracts.json` together under `spec/`. A missing `contracts.json` is an error, not an empty list of contracts. A document carrying a field the format lacks, such as a version, or a field given twice, is malformed, and so is a document not laid out exactly as Emery writes it. A contract referencing an unknown requirement prevents either view. Neither command renders contract content or rewrites the files.
 
 ### Reviewing a proposal (`emery show amendment`)
 
@@ -98,7 +98,7 @@ For `amendment`, `revision` is the proposal ID and `document` holds `target`, `b
 | `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
 | `nothing-staged` | `2` | `emery show amendment` was run with no proposal staged for the target. | Run `emery specify` first. |
 | `revision-not-found` | `2` | `emery show amendment`: the target repository no longer holds the commit the proposal was drafted over, which the message names. Otherwise, the target `repository` URL could not be found. | Run `emery specify` again to propose against what is current; otherwise check `repository` in `emery.toml`. |
-| `spec-incomplete` / `spec-malformed` / `spec-ambiguous` | `1` | A missing document, an invalid record, link or field, or an unexpected entry in `spec/`. | Restore a complete, valid set of documents on a branch you own, then select that commit. |
+| `spec-incomplete` / `spec-malformed` / `spec-ambiguous` | `1` | A missing document, an invalid record, link or field, a document laid out otherwise than [Emery writes it](../../glossary.md#system-specification), or an unexpected entry in `spec/`. | Restore a complete, valid set of documents on a branch you own, then select that commit. |
 | `server_error` | `3` | A staged proposal's documents are missing, corrupted, or fail their ID. | Run `emery specify` again. |
 
 ---
