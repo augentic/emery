@@ -163,7 +163,7 @@ Instead of being lost, concrete technologies become design decisions in `design.
   2. A verbatim `decision` claim (*"Publish each order event to Kafka"*).
 - The engine's decision turn reads the design's standing decisions and the run's `decision` claims, and answers each decision a claim states: its title, its context, and the choice.
   - A clarification of the same choice keeps its ID and its consequences.
-  - A choice that supersedes a standing one retires it. The replacement takes a new ID and states no consequence. A `retire` of the same decision agrees with the supersession.
+  - A choice that supersedes a standing one retires it. The replacement takes a new ID and states no consequence. A `retire` of the same decision agrees with the supersession on the retirement. Replacements are ranked among themselves, and two different ones tied at the top rank refuse the run.
   - A new decision states no consequence either. Consequences are never acceptance criteria.
 - A decision names no requirement. One no claim touches is kept byte for byte, and retiring a requirement retires no decision.
 

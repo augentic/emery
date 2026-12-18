@@ -1075,6 +1075,37 @@ async fn decision_supersession() {
     provider.model.assert_exhausted();
 }
 
+// A higher-ranked `retire` agrees with every supersession on the
+// retirement and lends no rank to a replacement: two different
+// replacements tied below it conflict, in either order the model lists
+// them.
+#[tokio::test]
+async fn decision_replacements_tied() {
+    let replacing = |claim: usize, decision: &str| {
+        json!({"claims": [claim], "supersedes": "ADR-001", "title": decision,
+               "context": "Large exports exhaust a client's memory.", "decision": decision})
+    };
+    let streamed = replacing(0, "Stream orders as newline-delimited JSON.");
+    let paged = replacing(1, "Page orders a hundred at a time.");
+    for order in [[&streamed, &paged], [&paged, &streamed]] {
+        let answer = json!({ "decisions": order }).to_string();
+        let mut provider = holding(&[&answer], CURRENT_SPEC, CURRENT_DESIGN);
+        let withdrawn = retire("orders.export-response", "Withdraw ADR-001.");
+        provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![withdrawn])));
+        for (source, text) in [("docs", "Stream orders."), ("wiki", "Page orders.")] {
+            provider.source.evidence.insert(source.to_owned(), Ok(evidence(vec![decision(text)])));
+        }
+
+        let envelope = unresolved(&provider, &["intent", "docs", "wiki"]).await;
+
+        assert_message(
+            &envelope,
+            "the replacement of ADR-001 is in conflict between sources tied at the top rank",
+        );
+        provider.model.assert_exhausted();
+    }
+}
+
 // A `retire` whose statement names a decision withdraws that decision and
 // no behaviour, with no turn spent; one naming a decision or a behaviour
 // the specification does not hold is `retire-unmatched`, and one naming two

@@ -174,11 +174,8 @@ impl<'a> Intents<'a> {
                 }
             };
             let candidates = choices.entry(id).or_default();
-            if let Some(agree) = candidates.iter_mut().find(|c| c.record.agrees(&record)) {
+            if let Some(agree) = candidates.iter_mut().find(|c| c.record == record) {
                 agree.support.extend(support);
-                if agree.record == Fate::Withdrawn {
-                    agree.record = record;
-                }
             } else {
                 candidates.push(Choice { record, support });
             }
@@ -193,24 +190,20 @@ impl<'a> Intents<'a> {
             let (record, sources) = match choices.remove(&id) {
                 None => (standing.cloned(), Vec::new()),
                 Some(candidates) => {
-                    let Some(winner) = Choice::resolve(id, candidates, unresolved) else {
+                    let (verdicts, offered) = Fate::split(candidates);
+                    let Some(winner) = Choice::resolve(id, verdicts, unresolved) else {
                         continue;
                     };
-                    let record = match winner.record {
-                        Fate::Withdrawn => None,
-                        Fate::Stands(decision) => Some(decision),
-                        Fate::Superseded(replacement) => {
-                            let stated = winner
-                                .support
-                                .iter()
-                                .filter(|support| support.claim.kind == ClaimKind::Decision);
-                            replacements.push((replacement, stated.copied().collect::<Vec<_>>()));
-                            None
-                        }
-                    };
-                    let changed = record.as_ref() != standing;
+
+                    // a retirement that wins takes the replacement that wins
+                    // among the supersessions alone
+                    if winner.record.is_none() && !offered.is_empty() {
+                        let what = format!("the replacement of {id}");
+                        replacements.extend(Choice::resolve(what, offered, unresolved));
+                    }
+                    let changed = winner.record.as_ref() != standing;
                     (
-                        record,
+                        winner.record,
                         if changed {
                             winner.support.into_iter().map(Support::cited).collect()
                         } else {
@@ -226,7 +219,11 @@ impl<'a> Intents<'a> {
         }
 
         // each replacement of a superseded decision, numbered once it won
-        for (mut replacement, support) in replacements {
+        for Choice {
+            record: mut replacement,
+            support,
+        } in replacements
+        {
             let id = free.next().ok_or_else(|| server_error!("the decision ids are exhausted"))?;
             replacement.id = id.to_string();
             citations
@@ -247,13 +244,37 @@ enum Fate {
 }
 
 impl Fate {
-    // A withdrawal agrees with a supersession: both retire the decision,
-    // and the supersession also states its replacement.
-    fn agrees(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Withdrawn, Self::Superseded(_)) | (Self::Superseded(_), Self::Withdrawn) => true,
-            _ => self == other,
+    // What the choices for one standing decision say of it, `None` retiring
+    // it, and apart from that the replacements its supersessions offer. A
+    // withdrawal and a supersession agree on the retirement; the
+    // replacements compete among themselves alone.
+    fn split<'a>(
+        choices: Vec<Choice<'a, Self>>,
+    ) -> (Vec<Choice<'a, Option<Decision>>>, Vec<Choice<'a, Decision>>) {
+        let mut verdicts: Vec<Choice<'a, Option<Decision>>> = Vec::new();
+        let mut offered = Vec::new();
+        for Choice { record, support } in choices {
+            let verdict = match record {
+                Self::Withdrawn => None,
+                Self::Stands(decision) => Some(decision),
+                Self::Superseded(replacement) => {
+                    offered.push(Choice {
+                        record: replacement,
+                        support: support.clone(),
+                    });
+                    None
+                }
+            };
+            if let Some(agree) = verdicts.iter_mut().find(|c| c.record == verdict) {
+                agree.support.extend(support);
+            } else {
+                verdicts.push(Choice {
+                    record: verdict,
+                    support,
+                });
+            }
         }
+        (verdicts, offered)
     }
 }
 
