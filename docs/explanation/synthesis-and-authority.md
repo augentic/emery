@@ -127,7 +127,7 @@ Resolve a conflict by correcting the contradicting source or by giving one sourc
 A contract is an exact definition the customer requires, such as a tariff table or a response schema. It becomes one only when a source states it as a `contract` claim. An observed `endpoint` or `type` never does, and neither does a `decision` claim that prescribes the same thing.
 
 - **Identity is matched, content is copied.** A contract turn tells which standing contract each claim states, by its `CON-NNN`, or names and describes a new obligation. It never writes the definition. A contract keeps its ID when its values change or it moves to other requirements. A different obligation takes a new ID, above the highest any commit in the target's history held.
-- **Scope is resolved by code.** Each requirement claim ID a claim covers names the requirement a `requirement` claim of that ID states, or else the one requirement of the proposal under that subject. A `criterion` or a `retire` under that ID names nothing, even when it loses. One that names none, or two, refuses the run with `proposal-unresolved`. An empty list makes the contract system-wide.
+- **Scope is resolved by code.** Each requirement claim ID a claim covers names the requirement a `requirement` claim of that ID states, or else the one requirement of the proposal under that subject. A `criterion` or a `retire` under that ID names nothing, even when it loses. One that names none, or two, refuses the run with `proposal-unresolved` when the claim is top-ranked; a lower-ranked claim loses whatever it covers. An empty list makes the contract system-wide.
 - **Authority before bytes.** The definitions stated for one contract are ranked like requirement claims, and the top-ranked one wins. Two at the top rank that differ in content or in scope are a conflict, which refuses the run with `proposal-unresolved`. A winner equal to the standing contract changes nothing.
 - **Untouched records stay.** A tariff edit changes one row of the contract's content. The requirements it names, and every decision, stay byte for byte.
 
@@ -163,7 +163,7 @@ Instead of being lost, concrete technologies become design decisions in `design.
   2. A verbatim `decision` claim (*"Publish each order event to Kafka"*).
 - The engine's decision turn reads the design's standing decisions and the run's `decision` claims, and answers each decision a claim states: its title, its context, and the choice.
   - A clarification of the same choice keeps its ID and its consequences.
-  - A choice that supersedes a standing one retires it. The replacement takes a new ID and states no consequence.
+  - A choice that supersedes a standing one retires it. The replacement takes a new ID and states no consequence. A `retire` of the same decision agrees with the supersession.
   - A new decision states no consequence either. Consequences are never acceptance criteria.
 - A decision names no requirement. One no claim touches is kept byte for byte, and retiring a requirement retires no decision.
 

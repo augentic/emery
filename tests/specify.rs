@@ -962,6 +962,30 @@ async fn contract_scope_withdrawal() {
     provider.model.assert_exhausted();
 }
 
+// A lower-ranked contract claim loses whatever it covers, so a requirement
+// claim id it names that resolves to nothing leaves the run resolved when a
+// higher-ranked claim's definition wins.
+#[tokio::test]
+async fn contract_scope_outranked() {
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, EXPORT_CONTRACTS.as_bytes()];
+    let standing = r#"{"contracts": [{"claims": [0, 1], "id": "CON-001"}]}"#;
+    let both = json!(["orders.export-csv", "orders.export-json"]);
+    let claims = vec![
+        ("intent", contract("orders.export-charges", RAISED_CHARGES, both)),
+        ("docs", contract("orders.export-charges", CHARGES, json!(["orders.export-xml"]))),
+    ];
+    let provider = defining(standing, documents, claims);
+
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent", "docs"]))).await;
+
+    assert_changes(&resp.stdout, "1 change: change CON-001");
+    assert_eq!(
+        String::from_utf8_lossy(&staged_contracts(&provider).await),
+        EXPORT_CONTRACTS.replace("| CSV | 500 |", "| CSV | 525 |")
+    );
+    provider.model.assert_exhausted();
+}
+
 // A decision that restates its choice keeps its id and consequences. One
 // that replaces it retires it, and the replacement takes the next id with
 // no consequence. Retiring a requirement retires no decision.
@@ -1021,6 +1045,21 @@ async fn decision_supersession() {
     );
     assert_eq!(citations(&provider, "ADR-001").await, ["design-note:-"]);
     assert_eq!(citations(&provider, "ADR-002").await, ["design-note:-"]);
+    provider.model.assert_exhausted();
+
+    // superseded and withdrawn by one source, which agree on the retirement
+    let mut provider = holding(&[superseded], CURRENT_SPEC, DESIGN.as_bytes());
+    let withdrawn = retire("orders.export-response", "Withdraw ADR-001.");
+    let streamed = decision("Stream orders as newline-delimited JSON.");
+    provider
+        .source
+        .evidence
+        .insert("design-note".to_owned(), Ok(evidence(vec![withdrawn, streamed])));
+    let resp = cli_ok(&provider, &argv(&over_current(&["design-note"]))).await;
+    assert_changes(&resp.stdout, "2 changes: retire ADR-001, add ADR-002");
+    let cited = citations(&provider, "ADR-001").await;
+    assert_eq!(cited, ["design-note:orders.export-response", "design-note:-"]);
+    assert_eq!(citations(&provider, "ADR-002").await, ["design-note:-"], "the decision alone");
     provider.model.assert_exhausted();
 
     // a requirement retired

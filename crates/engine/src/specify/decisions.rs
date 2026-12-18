@@ -174,8 +174,11 @@ impl<'a> Intents<'a> {
                 }
             };
             let candidates = choices.entry(id).or_default();
-            if let Some(agree) = candidates.iter_mut().find(|c| c.record == record) {
+            if let Some(agree) = candidates.iter_mut().find(|c| c.record.agrees(&record)) {
                 agree.support.extend(support);
+                if agree.record == Fate::Withdrawn {
+                    agree.record = record;
+                }
             } else {
                 candidates.push(Choice { record, support });
             }
@@ -197,7 +200,11 @@ impl<'a> Intents<'a> {
                         Fate::Withdrawn => None,
                         Fate::Stands(decision) => Some(decision),
                         Fate::Superseded(replacement) => {
-                            replacements.push((replacement, winner.support.clone()));
+                            let stated = winner
+                                .support
+                                .iter()
+                                .filter(|support| support.claim.kind == ClaimKind::Decision);
+                            replacements.push((replacement, stated.copied().collect::<Vec<_>>()));
                             None
                         }
                     };
@@ -237,6 +244,17 @@ enum Fate {
     Withdrawn,
     Stands(Decision),
     Superseded(Decision),
+}
+
+impl Fate {
+    // A withdrawal agrees with a supersession: both retire the decision,
+    // and the supersession also states its replacement.
+    fn agrees(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Withdrawn, Self::Superseded(_)) | (Self::Superseded(_), Self::Withdrawn) => true,
+            _ => self == other,
+        }
+    }
 }
 
 // One record a set of agreeing claims chooses for an id. A withdrawal and

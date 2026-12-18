@@ -124,9 +124,9 @@ use crate::{Rank, preopen_path, vcs};
 ///   - unexpected entries under `spec/`, with code `spec-ambiguous`;
 ///   - a `retire` matching no standing requirement or decision, with code
 ///     `retire-unmatched`;
-///   - sources tied at the top rank that disagree, a definition's covered
-///     requirement claim that names no requirement of the proposal or
-///     several, a claim that could revise or withdraw two standing records,
+///   - sources tied at the top rank that disagree, a top-ranked
+///     definition's covered requirement claim that names no requirement of
+///     the proposal or several, a claim that could revise or withdraw two standing records,
 ///     a scenario no claim evidences an outcome for, a retirement of a
 ///     requirement a proposed contract names, or a withdrawal naming a
 ///     contract, each named, with code `proposal-unresolved`;

@@ -76,12 +76,28 @@ impl<'a> Definitions<'a> {
                     free.next().ok_or_else(|| server_error!("the contract ids are exhausted"))?
                 }
             };
+            let supports = draft
+                .indices(self.claims.len())
+                .into_iter()
+                .map(|index| {
+                    self.claims.get(index).copied().ok_or_else(|| {
+                        server_error!("accepted contract names unknown claim {index}")
+                    })
+                })
+                .collect::<Result<Vec<_>, Error>>()?;
+
+            // a claim below the top rank loses whatever it covers, so only a
+            // top-ranked claim's scope gap leaves the run unresolved
+            let top = supports.iter().map(|support| support.extract.rank).min();
             let mut choices: Vec<Choice<'_, Definition>> = Vec::new();
-            for index in draft.indices(self.claims.len()) {
-                let support = *self.claims.get(index).ok_or_else(|| {
-                    server_error!("accepted contract names unknown claim {index}")
-                })?;
-                let Some(record) = Definition::of(support, coverage, unresolved)? else {
+            for support in supports {
+                let mut outranked = Vec::new();
+                let gaps = if Some(support.extract.rank) == top {
+                    &mut *unresolved
+                } else {
+                    &mut outranked
+                };
+                let Some(record) = Definition::of(support, coverage, gaps)? else {
                     continue;
                 };
                 if let Some(agree) = choices.iter_mut().find(|c| c.record == record) {
