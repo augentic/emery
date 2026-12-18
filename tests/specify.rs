@@ -1090,9 +1090,9 @@ async fn contract_rename_authority() {
     provider.model.assert_exhausted();
 }
 
-// Tied sources stating one definition must agree on its name and
-// description. A claim that leaves them out keeps what stands, so it agrees
-// with one that repeats it.
+// Claims of one rank name a contract once: no claim carries a name, so the
+// answer must give tied claims the same one. A claim that leaves it out
+// keeps what stands, so it agrees with one that repeats it.
 #[tokio::test]
 async fn contract_rename_tied() {
     let documents = [CURRENT_SPEC, CURRENT_DESIGN, EXPORT_CONTRACTS.as_bytes()];
@@ -1101,30 +1101,40 @@ async fn contract_rename_tied() {
     let naming = |claims: Value| json!({"contracts": [{"claims": claims, "id": "CON-001"}]});
     let raised = EXPORT_CONTRACTS.replace("| CSV | 500 |", "| CSV | 525 |");
 
-    // tied sources that name it, or describe it, differently
-    let standing = r#"docs (documentation, rank 2): `orders.export-charges` names it "Export charges", described as "The charge for each export format.""#;
-    for (wiki, said) in [
-        (
-            json!({"claim": 1, "name": "Export fees"}),
-            r#"names it "Export fees", described as "The charge for each export format.""#,
-        ),
+    // tied claims named, or described, differently are sent back, and the
+    // repaired answer stages the one naming
+    for (wiki, (from, to)) in [
+        (json!({"claim": 1, "name": "Export fees"}), ("Export charges", "Export fees")),
         (
             json!({"claim": 1, "description": "The fees the wiki lists."}),
-            r#"names it "Export charges", described as "The fees the wiki lists.""#,
+            ("The charge for each export format.", "The fees the wiki lists."),
         ),
     ] {
-        let answer = naming(json!([{"claim": 0}, wiki]));
-        let claims = vec![("docs", charges(RAISED_CHARGES)), ("wiki", charges(RAISED_CHARGES))];
-        let provider = defining(&answer.to_string(), documents, claims);
-        let envelope = unresolved(&provider, &["docs", "wiki"]).await;
-        assert_message(
-            &envelope,
-            &format!(
-                "CON-001 is named in conflict between sources tied at the top rank: {standing} | \
-                 wiki (documentation, rank 2): `orders.export-charges` {said}"
+        let split = naming(json!([{"claim": 0}, wiki])).to_string();
+        let mut agreed = wiki.clone();
+        agreed["claim"] = json!(0);
+        let agreed = naming(json!([agreed, wiki])).to_string();
+        let mut provider = holding_contracts(&[&split, &agreed], documents);
+        for source in ["docs", "wiki"] {
+            provider
+                .source
+                .evidence
+                .insert(source.to_owned(), Ok(evidence(vec![charges(RAISED_CHARGES)])));
+        }
+        let resp = cli_ok(&provider, &argv(&over_current(&["docs", "wiki"]))).await;
+        assert_changes(&resp.stdout, "1 change: change CON-001");
+        let corrections = corrections(&provider);
+        assert!(
+            corrections.contains(
+                "`CON-001`: contract claims 0 and 1 are of one rank but named or described \
+                 differently"
             ),
+            "{corrections}"
         );
-        assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is staged");
+        assert_eq!(
+            String::from_utf8_lossy(&staged_contracts(&provider).await),
+            raised.replace(&format!("\"{from}\""), &format!("\"{to}\""))
+        );
         provider.model.assert_exhausted();
     }
 
@@ -2652,7 +2662,15 @@ async fn invalid_contract() {
     let unnamed = answer(json!([named(0), {"claim": 1, "name": "Order export response"}]));
     let twice = answer(json!([named(0), named(0)]));
     let missing = answer(json!([named(0)]));
+    let mut reworded = named(1);
+    reworded["name"] = json!("Order export reply");
+    let reworded = answer(json!([named(0), reworded]));
     for (bad, fragment) in [
+        (
+            &reworded,
+            "new contract 0: contract claims 0 and 1 are of one rank but named or described \
+             differently",
+        ),
         (&unnamed, "new contract 0: contract claim 1 needs a `name` and a `description`"),
         (&twice, "new contract 0: contract claim 0 is unknown or already placed"),
         (&missing, "contract claim 1 was not matched"),

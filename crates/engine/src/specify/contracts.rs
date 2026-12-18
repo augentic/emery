@@ -6,7 +6,7 @@
 //! what each claim names and describes it. Code resolves the requirements a
 //! claim covers and ranks the definitions stated for each contract,
 //! comparing them by bytes. The winning definition's top-ranked claims
-//! decide the name and description.
+//! decide the name and description, which the answer gives once per rank.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use super::decisions::{Choice, Support};
 use super::reconcile;
+use crate::Rank;
 use crate::brief::{Brief, Review};
 use crate::id::{self, ConId, Key, Numbering, ReqId};
 use crate::specify::Extract;
@@ -56,8 +57,7 @@ impl<'a> Definitions<'a> {
     // Each standing contract in place, a revised one under its id, then each
     // new contract under the keys `numbering` frees beside those `base`
     // holds. A claim whose scope `coverage` cannot resolve, and a contract
-    // whose top-ranked definitions, names or descriptions differ, are added
-    // to `unresolved`.
+    // whose top-ranked definitions differ, are added to `unresolved`.
     pub fn assemble(
         self, base: &[Contract], drafts: Vec<ContractDraft>, coverage: &Coverage,
         numbering: Numbering<ConId>, citations: &mut Citations, unresolved: &mut Vec<String>,
@@ -132,7 +132,7 @@ impl<'a> Definitions<'a> {
                 contracts.extend(standing.cloned());
                 continue;
             };
-            let Some(naming) = Naming::resolve(id, &winner, named, unresolved) else {
+            let Some(naming) = Naming::resolve(&winner, named) else {
                 contracts.extend(standing.cloned());
                 continue;
             };
@@ -237,40 +237,11 @@ struct Naming {
 }
 
 impl Naming {
-    // The naming the winning definition's top-ranked claims agree on. Every
-    // claim at that rank stating a definition is the winner's, or the
-    // definitions would have conflicted. Two namings there are a conflict,
-    // added to `unresolved` naming `id` and each top-ranked claim.
-    fn resolve(
-        id: Key<ConId>, winner: &Choice<'_, Definition>, named: Vec<(Support<'_>, Self)>,
-        unresolved: &mut Vec<String>,
-    ) -> Option<Self> {
+    // The naming of the winning definition's top-ranked claims. The answer
+    // gives the claims of one rank one naming, so any of them serves.
+    fn resolve(winner: &Choice<'_, Definition>, named: Vec<(Support<'_>, Self)>) -> Option<Self> {
         let top = winner.support.iter().map(|support| support.extract.rank).min()?;
-        let tied: Vec<(Support<'_>, Self)> =
-            named.into_iter().filter(|(support, _)| support.extract.rank == top).collect();
-        let (_, first) = tied.first()?;
-        if tied.iter().any(|(_, naming)| naming != first) {
-            let reasons: Vec<String> = tied
-                .iter()
-                .map(|(Support { extract, claim }, naming)| {
-                    format!(
-                        "{} ({}, rank {}): `{}` names it {:?}, described as {:?}",
-                        extract.source,
-                        extract.kind,
-                        extract.rank,
-                        claim.id.as_deref().unwrap_or("-"),
-                        naming.name,
-                        naming.description
-                    )
-                })
-                .collect();
-            unresolved.push(format!(
-                "{id} is named in conflict between sources tied at the top rank: {}",
-                reasons.join(" | ")
-            ));
-            return None;
-        }
-        tied.into_iter().next().map(|(_, naming)| naming)
+        named.into_iter().find(|(support, _)| support.extract.rank == top).map(|(_, naming)| naming)
     }
 }
 
@@ -379,6 +350,29 @@ impl Brief for ContractBrief<'_> {
                     );
                 }
             }
+
+            // claims at one rank name the contract once: no claim carries a
+            // name, so a difference there is the answer's wording, not the
+            // sources'
+            let standing =
+                draft.id.as_ref().and_then(|id| self.standing.iter().find(|c| c.id == *id));
+            let mut by_rank: BTreeMap<Rank, (usize, Naming)> = BTreeMap::new();
+            for placement in &draft.claims {
+                let Some(support) = self.claims.get(placement.claim) else { continue };
+                let naming = placement.naming(standing);
+                match by_rank.get(&support.extract.rank) {
+                    Some((first, agreed)) if *agreed != naming => review.note(format_args!(
+                        "{label}: contract claims {first} and {} are of one rank but named or \
+                         described differently; give claims of one rank the same `name` and \
+                         `description`",
+                        placement.claim
+                    )),
+                    Some(_) => {}
+                    None => {
+                        by_rank.insert(support.extract.rank, (placement.claim, naming));
+                    }
+                }
+            }
         }
         for (i, support) in self.claims.iter().enumerate().filter(|(i, _)| !attributed.contains(i))
         {
@@ -409,9 +403,10 @@ impl Display for ContractBrief<'_> {
             };
             writeln!(
                 f,
-                "### Claim {i}: `{}` from `{}` {}\n\n{}\n\nCovers: {covers}\n\nDefinition:\n",
+                "### Claim {i}: `{}` from `{}` (rank {}) {}\n\n{}\n\nCovers: {covers}\n\nDefinition:\n",
                 claim.id.as_deref().unwrap_or("-"),
                 extract.source,
+                extract.rank,
                 claim.path.as_deref().unwrap_or("-"),
                 claim.synopsis.as_deref().unwrap_or("[unknown]"),
             )?;

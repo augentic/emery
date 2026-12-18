@@ -90,7 +90,6 @@ Every source ranks above the current documents, whatever its configured rank.
 The run is refused and nothing is staged when the sources leave the proposal unresolved (`proposal-unresolved`). A valid `endpoint` claim records a route or message the source handles and imposes no obligation. The message names every item at once:
 
 - sources tied at the top rank that disagree, with their statements or definitions, sources, and ranks;
-- sources tied at the top rank that state one contract's definition under different names or descriptions, with each name and description;
 - a contract claim covering a requirement claim ID that names no requirement of the proposal, or several;
 - a claim that could revise or withdraw two standing records sharing a subject, with their IDs;
 - a scenario whose outcome no source evidences;
