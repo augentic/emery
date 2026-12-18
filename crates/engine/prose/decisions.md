@@ -11,8 +11,11 @@ You draft the design decisions the change sources state, as a JSON answer agains
 
 Match each claim to the decision it governs. Put its index in that entry's `claims`. When several claims support one choice, give one entry with all their indices. When they prescribe incompatible choices for a standing decision, give one entry for each choice under that same decision ID. Never choose a winner, drop a claim or merge incompatible choices. The engine resolves them together with withdrawals by rank.
 
-- **Revise a standing decision** under its `id`. Give the `decision` the sources now make. Give `title` or `context` only where the sources change them; what you leave out stands as the standing decision states it.
-- **State a new decision** without an `id`, with its `title`, `context`, and `decision`. The engine numbers it.
+- **Clarify a standing decision** under its `id` when the sources restate or sharpen the same choice. Give the `decision` the sources now make. Give `title` or `context` only where the sources change them; what you leave out stands as the standing decision states it.
+- **Supersede a standing decision** when the sources replace its choice with a different one: state the new decision without an `id`, with its `title`, `context`, and `decision`, and name the standing decision it replaces in `supersedes`. The engine retires the old decision and numbers the new one.
+- **State a new decision** without an `id` or `supersedes`, with its `title`, `context`, and `decision`. The engine numbers it.
+
+Never give both `id` and `supersedes`. Consequences are not yours to draft: a clarified decision keeps those it stands with, and a new one states none.
 
 A decision claim that explicitly keeps a standing decision is a choice too: give its ID and repeat its `decision` unchanged. Leave out standing decisions no claim addresses.
 

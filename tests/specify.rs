@@ -94,6 +94,42 @@ const PERMISSION_CONTRACT: &str = r#"{
   ]
 }
 "#;
+// That contract's definition.
+const ROLES_TABLE: &str = "| Role | Export |\n| --- | --- |\n| operator | yes |\n";
+// A canonical contracts document holding a charge for each export format,
+// applying to the CSV and JSON exports, and the export roles.
+const EXPORT_CONTRACTS: &str = r#"{
+  "contracts": [
+    {
+      "id": "CON-001",
+      "name": "Export charges",
+      "description": "The charge for each export format.",
+      "requirements": [
+        "REQ-001",
+        "REQ-002"
+      ],
+      "content": "| Format | Charge (minor units) |\n| --- | --- |\n| CSV | 500 |\n| JSON | 700 |\n"
+    },
+    {
+      "id": "CON-002",
+      "name": "Export roles",
+      "description": "The roles that hold export permission.",
+      "requirements": [
+        "REQ-003"
+      ],
+      "content": "| Role | Export |\n| --- | --- |\n| operator | yes |\n"
+    }
+  ]
+}
+"#;
+const CHARGES: &str =
+    "| Format | Charge (minor units) |\n| --- | --- |\n| CSV | 500 |\n| JSON | 700 |\n";
+// The charges with the CSV row raised.
+const RAISED_CHARGES: &str =
+    "| Format | Charge (minor units) |\n| --- | --- |\n| CSV | 525 |\n| JSON | 700 |\n";
+// The JSON export response a client prescribes.
+const RESPONSE_SCHEMA: &str = "```json\n{\"type\":\"object\",\"required\":[\"orders\",\"orderCount\"],\
+    \"properties\":{\"orders\":{\"type\":\"array\"},\"orderCount\":{\"type\":\"integer\"}}}\n```\n";
 
 // The reference an adapter `name` is named by, and the source it binds.
 fn reference(name: &str) -> String {
@@ -136,6 +172,16 @@ fn decision(text: &str) -> Claim {
     let mut claim = Claim::new(ClaimKind::Decision).with_extra("decision", text);
     claim.path = Some("note.md#L1".to_owned());
     claim
+}
+
+// A `contract` claim requiring `content` for the requirement claims `covers`.
+fn contract(id: &str, content: &str, covers: Value) -> Claim {
+    Claim::new(ClaimKind::Contract)
+        .with_id(id)
+        .at("docs/export.md#L4-L6")
+        .with_synopsis("The definition the client requires")
+        .with_extra(Claim::CONTENT, content)
+        .with_extra(Claim::REQUIREMENTS, covers)
 }
 
 fn criterion(id: &str, text: &str) -> Claim {
@@ -522,12 +568,12 @@ async fn retired_to_empty() {
     provider.model.assert_exhausted();
 }
 
-// A requirement a contract names cannot retire while `specify` edits no
-// contract: the run is unresolved, naming the contract and the withdrawal,
-// and stages nothing. Nor can a contract be withdrawn, and a withdrawal
-// naming one never retires the requirement its claim id would match. A
-// requirement no contract names retires as before, and the contract is
-// carried byte for byte.
+// A requirement a proposed contract names cannot retire: the run is
+// unresolved, naming the contract and the withdrawal, and stages nothing.
+// Stating the contract without it lets it retire. A contract cannot be
+// withdrawn, and a withdrawal naming one never retires the requirement its
+// claim id would match. A requirement no contract names retires as before,
+// and the contract is carried byte for byte.
 #[tokio::test]
 async fn retire_under_contract() {
     let documents = [CURRENT_SPEC, CURRENT_DESIGN, PERMISSION_CONTRACT.as_bytes()];
@@ -546,9 +592,27 @@ async fn retire_under_contract() {
     .await;
     assert_message(
         &envelope,
-        "`CON-001` (Export roles) names `REQ-003`, which intent:orders.export-permission retires",
+        "`CON-001` (Export roles) names `REQ-003`, which intent:orders.export-permission \
+         retires; state the contract without it first",
     );
     assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is staged");
+
+    // moved off the requirement first
+    let mut provider = holding_contracts(&[r#"{"contracts": [{"id": "CON-001"}]}"#], documents);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![
+            retire("orders.export-permission", "Retire the export permission."),
+            contract("orders.export-roles", ROLES_TABLE, json!(["orders.export-json"])),
+        ])),
+    );
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
+    assert_changes(&resp.stdout, "2 changes: retire REQ-003, change CON-001");
+    let (record, _, _) = proposal(&provider).await;
+    let id = record["id"].as_str().expect("a proposal id");
+    let contracts = parsed(&staged_document(&provider.storage, id, "contracts.json").await);
+    assert_eq!(contracts["contracts"][0]["requirements"], json!(["REQ-002"]), "{contracts}");
+    provider.model.assert_exhausted();
 
     let mut provider = holding_contracts(&[], documents);
     provider.source.evidence.insert(
@@ -563,7 +627,11 @@ async fn retire_under_contract() {
         TARGET,
     )
     .await;
-    assert_message(&envelope, "`orders.export-csv` from `intent` withdraws contract `CON-001`");
+    assert_message(
+        &envelope,
+        "`orders.export-csv` from `intent` withdraws contract `CON-001`, and Emery retires no \
+         contract yet",
+    );
     assert!(staged(&provider.storage, TARGET).await.is_none(), "REQ-001 is not retired");
 
     let mut provider = holding_contracts(&[], documents);
@@ -580,20 +648,12 @@ async fn retire_under_contract() {
     provider.model.assert_exhausted();
 }
 
-// Until `specify` can author contracts, a required definition must stop
-// synthesis rather than silently become an observation.
+// An observed surface or type binds nothing, so it never becomes a
+// contract, and a malformed definition refuses the run before any turn.
 #[tokio::test]
 async fn observed_and_required() {
     let documents = [CURRENT_SPEC, CURRENT_DESIGN, PERMISSION_CONTRACT.as_bytes()];
     let table = "| Field | Type |\n| --- | --- |\n| orderCount | integer |\n";
-    let contract = |id: &str| {
-        Claim::new(ClaimKind::Contract)
-            .with_id(id)
-            .at("docs/export.md#L4-L6")
-            .with_synopsis("The export response the client requires")
-            .with_extra(Claim::CONTENT, table)
-            .with_extra(Claim::REQUIREMENTS, json!(["orders.export-json"]))
-    };
 
     // observed
     let answer = r#"{"requirements": [{"subject": "orders.export-permission", "scenarios": [
@@ -633,33 +693,9 @@ async fn observed_and_required() {
     }
     provider.model.assert_exhausted();
 
-    // required
-    let mut provider = holding_contracts(&[], documents);
-    provider.source.evidence.insert(
-        "docs".to_owned(),
-        Ok(evidence(vec![
-            requirement("orders.export-json", "Operators can download orders as JSON."),
-            contract("orders.export-response"),
-            contract("orders.export-headers").with_extra(Claim::REQUIREMENTS, json!([])),
-            contract("orders.export-time").with_extra(Claim::CONTENT, "HH:mm:ss"),
-        ])),
-    );
-    let envelope =
-        fail_claimed(&provider, &argv(&over_current(&["docs"])), 1, "proposal-unresolved", TARGET)
-            .await;
-    for fragment in [
-        "`orders.export-response` from `docs` requires an exact definition for \
-         `orders.export-json`, which Emery cannot author as a contract yet",
-        "`orders.export-headers` from `docs` requires an exact definition for every requirement",
-        "`orders.export-time` from `docs` requires an exact definition",
-    ] {
-        assert_message(&envelope, fragment);
-    }
-    assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is staged");
-    assert!(provider.model.seen().is_empty(), "no synthesis turn is spent");
-
     // malformed definitions
-    let (claims, findings) = malformed_definitions(&contract("orders.export-response"));
+    let response = contract("orders.export-response", table, json!(["orders.export-json"]));
+    let (claims, findings) = malformed_definitions(&response);
     let mut provider = holding_contracts(&[], documents);
     provider.source.evidence.insert("docs".to_owned(), Ok(evidence(claims)));
     let envelope =
@@ -705,6 +741,369 @@ fn malformed_definitions(contract: &Claim) -> (Vec<Claim>, Vec<&'static str>) {
     ]
     .into_iter()
     .unzip()
+}
+
+// A provider holding `documents`, whose model answers `answer` and whose
+// sources each state one claim.
+fn defining(answer: &str, documents: [&[u8]; 3], claims: Vec<(&str, Claim)>) -> Provider {
+    let mut provider = holding_contracts(&[answer], documents);
+    for (source, claim) in claims {
+        provider.source.evidence.insert(source.to_owned(), Ok(evidence(vec![claim])));
+    }
+    provider
+}
+
+// The envelope of a run over `sources` the sources leave unresolved.
+async fn unresolved(provider: &Provider, sources: &[&str]) -> Value {
+    let owned = over_current(sources);
+    fail_claimed(provider, &argv(&owned), 1, "proposal-unresolved", TARGET).await
+}
+
+// The contracts document the staged proposal holds.
+async fn staged_contracts(provider: &Provider) -> Vec<u8> {
+    let (record, _, _) = proposal(provider).await;
+    let id = record["id"].as_str().expect("a proposal id");
+    staged_document(&provider.storage, id, "contracts.json").await
+}
+
+// A `contract` claim proposes the contract it states. The model only tells
+// which standing contract a claim states, or names a new one; the content
+// is the winning claim's byte for byte, and the scope the requirements its
+// claim ids name. Records it leaves alone stand byte for byte.
+#[tokio::test]
+async fn definition_authority() {
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, EXPORT_CONTRACTS.as_bytes()];
+    let standing = |id: &str| format!(r#"{{"contracts": [{{"claims": [0, 1], "id": "{id}"}}]}}"#);
+    let response = r#"{"contracts": [{"name": "Order export response",
+        "description": "The JSON response the client requires."}]}"#;
+    let charges = |content: &str, covers: Value| contract("orders.export-charges", content, covers);
+    let both = || json!(["orders.export-csv", "orders.export-json"]);
+    let base = parsed(EXPORT_CONTRACTS.as_bytes());
+
+    // a prescribed response, as a new contract above those that stand
+    let schema = contract("orders.export-response", RESPONSE_SCHEMA, json!(["orders.export-json"]));
+    let provider = defining(response, documents, vec![("docs", schema)]);
+    let resp = cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
+    assert_changes(&resp.stdout, "1 change: add CON-003");
+    let (_, spec, design) = proposal(&provider).await;
+    assert_eq!((spec.as_slice(), design.as_slice()), (CURRENT_SPEC, CURRENT_DESIGN));
+    let contracts = parsed(&staged_contracts(&provider).await);
+    assert_eq!(contracts["contracts"][0], base["contracts"][0], "CON-001 stands");
+    assert_eq!(contracts["contracts"][1], base["contracts"][1], "CON-002 stands");
+    assert_eq!(
+        contracts["contracts"][2],
+        json!({"id": "CON-003", "name": "Order export response",
+               "description": "The JSON response the client requires.",
+               "requirements": ["REQ-002"], "content": RESPONSE_SCHEMA})
+    );
+    assert_eq!(citations(&provider, "CON-003").await, ["docs:orders.export-response"]);
+    let turn = &provider.model.seen()[0].messages[0];
+    assert!(turn.contains("### CON-001: Export charges"), "{turn}");
+    provider.model.assert_exhausted();
+
+    // the same instruction as a decision is no contract
+    let note = decision("Return a JSON object with an orders array and an integer orderCount.");
+    let provider = defining(ORDER_DECISION, documents, vec![("design-note", note)]);
+    let resp = cli_ok(&provider, &argv(&over_current(&["design-note"]))).await;
+    assert_changes(&resp.stdout, "1 change: change ADR-001");
+    assert_eq!(staged_contracts(&provider).await, EXPORT_CONTRACTS.as_bytes(), "carried");
+    provider.model.assert_exhausted();
+
+    // a tariff edit changes one row of one contract and nothing else; the
+    // higher-ranked definition wins
+    let claims =
+        vec![("intent", charges(RAISED_CHARGES, both())), ("docs", charges(CHARGES, both()))];
+    let provider = defining(&standing("CON-001"), documents, claims);
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent", "docs"]))).await;
+    assert_changes(&resp.stdout, "1 change: change CON-001");
+    let (_, spec, design) = proposal(&provider).await;
+    assert_eq!((spec.as_slice(), design.as_slice()), (CURRENT_SPEC, CURRENT_DESIGN));
+    assert_eq!(
+        String::from_utf8_lossy(&staged_contracts(&provider).await),
+        EXPORT_CONTRACTS.replace("| CSV | 500 |", "| CSV | 525 |")
+    );
+    assert_eq!(citations(&provider, "CON-001").await, ["intent:orders.export-charges"]);
+    provider.model.assert_exhausted();
+
+    // tied sources whose definitions differ in content, or in scope
+    for wiki in [charges(RAISED_CHARGES, both()), charges(CHARGES, json!(["orders.export-json"]))] {
+        let claims = vec![("docs", charges(CHARGES, both())), ("wiki", wiki)];
+        let provider = defining(&standing("CON-001"), documents, claims);
+        let envelope = unresolved(&provider, &["docs", "wiki"]).await;
+        assert_message(
+            &envelope,
+            "CON-001 is in conflict between sources tied at the top rank: docs (documentation, \
+             rank 2): `orders.export-charges` defines",
+        );
+        assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is staged");
+        provider.model.assert_exhausted();
+    }
+
+    // a covered requirement claim naming no requirement, or two
+    let mut twice = parsed(CURRENT_SPEC);
+    let mut copy = twice["requirements"][1].clone();
+    copy["id"] = json!("REQ-004");
+    twice["requirements"].as_array_mut().expect("requirements").push(copy);
+    let twice = serde_json::to_vec_pretty(&twice).expect("JSON");
+    for (spec, covers, fragment) in [
+        (CURRENT_SPEC, "orders.export-xml", "no requirement of the proposal"),
+        (twice.as_slice(), "orders.export-json", "each of `REQ-002`, `REQ-004`"),
+    ] {
+        let claim = contract("orders.export-response", RESPONSE_SCHEMA, json!([covers]));
+        let documents = [spec, CURRENT_DESIGN, EXPORT_CONTRACTS.as_bytes()];
+        let provider = defining(response, documents, vec![("docs", claim)]);
+        let envelope = unresolved(&provider, &["docs"]).await;
+        let expected = format!(
+            "`orders.export-response` from `docs` covers `{covers}`, which names {fragment}"
+        );
+        assert_message(&envelope, &expected);
+        provider.model.assert_exhausted();
+    }
+
+    // a system-wide definition, above every contract id the history held
+    let earlier = "c0ffee0000000000000000000000000000000000";
+    let claim = contract("orders.export-response", RESPONSE_SCHEMA, json!([]));
+    let provider = defining(response, documents, vec![("docs", claim)]);
+    provider.vcs.commit_with_parents(".", &entry(HEAD, "the specification"), &[earlier]);
+    provider.vcs.commit_with_parents(".", &entry(earlier, "an earlier specification"), &[]);
+    let history = br#"{"contracts": [{"id": "CON-005"}]}"#;
+    provider.files.holds_bytes(HISTORY, &format!("{SPECIFICATION}/contracts.json"), history);
+    let resp = cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
+    assert_changes(&resp.stdout, "1 change: add CON-006");
+    let contracts = parsed(&staged_contracts(&provider).await);
+    assert_eq!(contracts["contracts"][2]["requirements"], json!([]), "system-wide: {contracts}");
+    let read = [format!("add . {HISTORY} {earlier}"), format!("remove {HISTORY}")];
+    provider.vcs.assert_subsequence(&read, "the earlier commit is read in its own copy");
+    provider.model.assert_exhausted();
+
+    // a contract moved to another requirement keeps its id
+    let claim = contract("orders.export-roles", ROLES_TABLE, json!(["orders.export-json"]));
+    let provider =
+        defining(r#"{"contracts": [{"id": "CON-002"}]}"#, documents, vec![("docs", claim)]);
+    let resp = cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
+    assert_changes(&resp.stdout, "1 change: change CON-002");
+    let contracts = parsed(&staged_contracts(&provider).await);
+    let mut moved = base["contracts"][1].clone();
+    moved["requirements"] = json!(["REQ-002"]);
+    assert_eq!(contracts["contracts"][1], moved);
+    provider.model.assert_exhausted();
+}
+
+// A criterion's id names the requirement it covers only for that
+// criterion: a contract covering it covers no requirement, and the run is
+// unresolved even though the criterion redrafts that requirement.
+#[tokio::test]
+async fn contract_scope_criterion() {
+    let scenario = r#"{"requirements": [{"subject": "orders.export-permission", "scenarios": [
+        {"replaces": {"scenario":"SCN-001","source":"docs","claim":"orders.export-permission.denied"},
+         "name": "Deny an operator without permission",
+         "given": ["an operator does not have export permission"],
+         "when": "the operator requests an order export",
+         "then": ["the request is denied with a 403 response", "no orders are disclosed"]}]}]}"#;
+    let response = r#"{"contracts": [{"name": "Denial response",
+        "description": "The response a denied export answers."}]}"#;
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, EXPORT_CONTRACTS.as_bytes()];
+    let mut provider = holding_contracts(&[scenario, response], documents);
+    let denied = "orders.export-permission.denied";
+    provider.source.evidence.insert(
+        "docs".to_owned(),
+        Ok(evidence(vec![criterion(denied, "A denied request answers 403 with no orders.")])),
+    );
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![contract("orders.export-denial", RESPONSE_SCHEMA, json!([denied]))])),
+    );
+
+    let envelope = unresolved(&provider, &["docs", "intent"]).await;
+
+    assert_message(
+        &envelope,
+        &format!(
+            "`orders.export-denial` from `intent` covers `{denied}`, which names no requirement \
+             of the proposal"
+        ),
+    );
+    provider.model.assert_exhausted();
+}
+
+// A withdrawal a source states under the id of its own requirement claim
+// names no requirement, even when it loses: a contract covering that id
+// covers the one requirement the claim states, not the one the outranked
+// withdrawal was cited on.
+#[tokio::test]
+async fn contract_scope_withdrawal() {
+    let json_export = scenarios(&["orders.export-json"]);
+    let response = r#"{"contracts": [{"name": "CSV export layout",
+        "description": "The columns a CSV export holds."}]}"#;
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, EXPORT_CONTRACTS.as_bytes()];
+    let mut provider = holding_contracts(&[&json_export, response], documents);
+    let csv = "orders.export-csv";
+    provider.source.evidence.insert(
+        "docs".to_owned(),
+        Ok(evidence(vec![
+            requirement(csv, "An authorized operator can download their visible orders as CSV."),
+            retire(csv, "Withdraw REQ-002."),
+            contract("orders.export-layout", "| Column |\n| --- |\n| id |\n", json!([csv])),
+        ])),
+    );
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![requirement(
+            "orders.export-json",
+            "An authorized operator can download their visible orders as JSON, newest first.",
+        )])),
+    );
+
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent", "docs"]))).await;
+
+    assert_changes(&resp.stdout, "2 changes: change REQ-002, add CON-003");
+    let contracts = parsed(&staged_contracts(&provider).await);
+    assert_eq!(contracts["contracts"][2]["requirements"], json!(["REQ-001"]), "{contracts}");
+    provider.model.assert_exhausted();
+}
+
+// A lower-ranked contract claim loses whatever it covers, so a requirement
+// claim id it names that resolves to nothing leaves the run resolved when a
+// higher-ranked claim's definition wins.
+#[tokio::test]
+async fn contract_scope_outranked() {
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, EXPORT_CONTRACTS.as_bytes()];
+    let standing = r#"{"contracts": [{"claims": [0, 1], "id": "CON-001"}]}"#;
+    let both = json!(["orders.export-csv", "orders.export-json"]);
+    let claims = vec![
+        ("intent", contract("orders.export-charges", RAISED_CHARGES, both)),
+        ("docs", contract("orders.export-charges", CHARGES, json!(["orders.export-xml"]))),
+    ];
+    let provider = defining(standing, documents, claims);
+
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent", "docs"]))).await;
+
+    assert_changes(&resp.stdout, "1 change: change CON-001");
+    assert_eq!(
+        String::from_utf8_lossy(&staged_contracts(&provider).await),
+        EXPORT_CONTRACTS.replace("| CSV | 500 |", "| CSV | 525 |")
+    );
+    provider.model.assert_exhausted();
+}
+
+// A decision that restates its choice keeps its id and consequences. One
+// that replaces it retires it, and the replacement takes the next id with
+// no consequence. Retiring a requirement retires no decision.
+#[tokio::test]
+async fn decision_supersession() {
+    const DESIGN: &str = r#"{
+  "decisions": [
+    {
+      "id": "ADR-001",
+      "title": "JSON order export response",
+      "context": "Clients consume the orders included in a single export.",
+      "decision": "Return a JSON object with an orders array.",
+      "consequences": [
+        "Clients parse one object per export."
+      ]
+    }
+  ]
+}
+"#;
+    let note = |text: &str| Ok(evidence(vec![decision(text)]));
+
+    // clarified
+    let clarified = r#"{"decisions": [{"id": "ADR-001",
+        "decision": "Return a JSON object with an orders array, in the order listed."}]}"#;
+    let mut provider = holding(&[clarified], CURRENT_SPEC, DESIGN.as_bytes());
+    provider.source.evidence.insert("design-note".to_owned(), note("List orders in order."));
+    let resp = cli_ok(&provider, &argv(&over_current(&["design-note"]))).await;
+    assert_changes(&resp.stdout, "1 change: change ADR-001");
+    let (_, _, design) = proposal(&provider).await;
+    let design = parsed(&design);
+    assert_eq!(design["decisions"][0]["id"], "ADR-001", "{design}");
+    assert_eq!(
+        design["decisions"][0]["consequences"],
+        json!(["Clients parse one object per export."])
+    );
+    provider.model.assert_exhausted();
+
+    // superseded
+    let superseded = r#"{"decisions": [{"supersedes": "ADR-001",
+        "title": "Streamed order export response",
+        "context": "Large exports exhaust a client's memory.",
+        "decision": "Stream orders as newline-delimited JSON."}]}"#;
+    let mut provider = holding(&[superseded], CURRENT_SPEC, DESIGN.as_bytes());
+    provider
+        .source
+        .evidence
+        .insert("design-note".to_owned(), note("Stream orders as newline-delimited JSON."));
+    let resp = cli_ok(&provider, &argv(&over_current(&["design-note"]))).await;
+    assert_changes(&resp.stdout, "2 changes: retire ADR-001, add ADR-002");
+    let (_, spec, design) = proposal(&provider).await;
+    assert_eq!(spec, CURRENT_SPEC, "the specification is the base's");
+    assert_eq!(
+        parsed(&design),
+        json!({"decisions": [{"id": "ADR-002", "title": "Streamed order export response",
+            "context": "Large exports exhaust a client's memory.",
+            "decision": "Stream orders as newline-delimited JSON.", "consequences": []}]})
+    );
+    assert_eq!(citations(&provider, "ADR-001").await, ["design-note:-"]);
+    assert_eq!(citations(&provider, "ADR-002").await, ["design-note:-"]);
+    provider.model.assert_exhausted();
+
+    // superseded and withdrawn by one source, which agree on the retirement
+    let mut provider = holding(&[superseded], CURRENT_SPEC, DESIGN.as_bytes());
+    let withdrawn = retire("orders.export-response", "Withdraw ADR-001.");
+    let streamed = decision("Stream orders as newline-delimited JSON.");
+    provider
+        .source
+        .evidence
+        .insert("design-note".to_owned(), Ok(evidence(vec![withdrawn, streamed])));
+    let resp = cli_ok(&provider, &argv(&over_current(&["design-note"]))).await;
+    assert_changes(&resp.stdout, "2 changes: retire ADR-001, add ADR-002");
+    let cited = citations(&provider, "ADR-001").await;
+    assert_eq!(cited, ["design-note:orders.export-response", "design-note:-"]);
+    assert_eq!(citations(&provider, "ADR-002").await, ["design-note:-"], "the decision alone");
+    provider.model.assert_exhausted();
+
+    // a requirement retired
+    let mut provider = holding(&[], CURRENT_SPEC, DESIGN.as_bytes());
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![retire("orders.export-json", "Retire JSON order export.")])),
+    );
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
+    assert_changes(&resp.stdout, "1 change: retire REQ-002");
+    let (_, _, design) = proposal(&provider).await;
+    assert_eq!(design, DESIGN.as_bytes(), "every decision stands");
+    provider.model.assert_exhausted();
+}
+
+// A higher-ranked `retire` agrees with every supersession on the
+// retirement and lends no rank to a replacement: two different
+// replacements tied below it conflict, in either order the model lists
+// them.
+#[tokio::test]
+async fn decision_replacements_tied() {
+    let replacing = |claim: usize, decision: &str| {
+        json!({"claims": [claim], "supersedes": "ADR-001", "title": decision,
+               "context": "Large exports exhaust a client's memory.", "decision": decision})
+    };
+    let streamed = replacing(0, "Stream orders as newline-delimited JSON.");
+    let paged = replacing(1, "Page orders a hundred at a time.");
+    for order in [[&streamed, &paged], [&paged, &streamed]] {
+        let answer = json!({ "decisions": order }).to_string();
+        let mut provider = holding(&[&answer], CURRENT_SPEC, CURRENT_DESIGN);
+        let withdrawn = retire("orders.export-response", "Withdraw ADR-001.");
+        provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![withdrawn])));
+        for (source, text) in [("docs", "Stream orders."), ("wiki", "Page orders.")] {
+            provider.source.evidence.insert(source.to_owned(), Ok(evidence(vec![decision(text)])));
+        }
+
+        let envelope = unresolved(&provider, &["intent", "docs", "wiki"]).await;
+
+        assert_message(
+            &envelope,
+            "the replacement of ADR-001 is in conflict between sources tied at the top rank",
+        );
+        provider.model.assert_exhausted();
+    }
 }
 
 // A `retire` whose statement names a decision withdraws that decision and

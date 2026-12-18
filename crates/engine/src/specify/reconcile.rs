@@ -74,6 +74,10 @@ pub struct Change<'a> {
     pub class: Class,
     pub base: Option<&'a Requirement>,
     pub sources: Vec<Cited>,
+    // The ids of the run's requirement claims that state the requirement
+    // the change leaves standing. A criterion or a withdrawal cited beside
+    // them names no requirement, and a retired one has none.
+    pub stated: Vec<&'a str>,
 }
 
 pub struct ChangeSet<'a> {
@@ -222,6 +226,7 @@ impl<'a> Placing<'a> {
                     class: Class::Changed,
                     base: Some(base),
                     sources,
+                    stated: Vec::new(),
                 });
                 Ok(())
             }
@@ -246,6 +251,7 @@ impl<'a> Placing<'a> {
         let id =
             self.free.next().ok_or_else(|| server_error!("the requirement ids are exhausted"))?;
         let sources = sources(&basis);
+        let stated = stated(&basis);
         let amended = basis
             .amended(id, &[])
             .ok_or_else(|| server_error!("requirement {id} has no claim to draft from"))?;
@@ -255,6 +261,7 @@ impl<'a> Placing<'a> {
             class: Class::Added,
             base: None,
             sources,
+            stated,
         });
         Ok(())
     }
@@ -269,10 +276,12 @@ impl<'a> Placing<'a> {
                 class: Class::Retired,
                 base: Some(base),
                 sources: basis.withdrawals().map(Cited::from).collect(),
+                stated: Vec::new(),
             });
             return Ok(());
         }
         let sources = sources(&basis);
+        let stated = stated(&basis);
         if basis.statement().is_none() {
             self.set.unresolved.push(conflict(&basis, Some(id)));
             self.set.changes.push(kept(id, base));
@@ -329,6 +338,7 @@ impl<'a> Placing<'a> {
             class,
             base: Some(base),
             sources,
+            stated,
         });
         Ok(())
     }
@@ -368,7 +378,21 @@ const fn kept(id: Key<ReqId>, base: &Requirement) -> Change<'_> {
         class: Class::Kept,
         base: Some(base),
         sources: Vec::new(),
+        stated: Vec::new(),
     }
+}
+
+// The ids of the run's requirement claims behind `basis`, each once by
+// descending authority: neither a withdrawal nor a criterion, which a basis
+// cites beside them.
+fn stated<'a>(basis: &Basis<'a>) -> Vec<&'a str> {
+    let mut stated = Vec::new();
+    for member in basis.contributors() {
+        if member.record.is_none() && !member.withdraws && !stated.contains(&member.id) {
+            stated.push(member.id);
+        }
+    }
+    stated
 }
 
 fn listed(records: &[Key<ReqId>]) -> String {

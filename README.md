@@ -41,7 +41,7 @@ The proposal is not committed. For a new target, `specify` first commits an empt
 
 | Command | Purpose |
 | --- | --- |
-| `emery specify <source>...` | Proposes a target's next system specification (`spec.json`, `design.json` and `contracts.json`) from its sources: requirements and decisions matched by record and ranked by authority, only what the sources support changed, contracts carried as they stand, the three documents staged for the target. The target comes from the file read or the project's `emery.toml`; a source is an adapter reference or a configured `[[source]]` named; a new target omits `[target] repository`. |
+| `emery specify <source>...` | Proposes a target's next system specification (`spec.json`, `design.json` and `contracts.json`) from its sources: requirements, decisions and contracts matched by record and ranked by authority, only what the sources support changed, the three documents staged for the target. The target comes from the file read or the project's `emery.toml`; a source is an adapter reference or a configured `[[source]]` named; a new target omits `[target] repository`. |
 | `emery build [<adapter>]` | Builds the staged proposal in a working copy cut at its base and verifies a clean copy of the candidate commit. On a pass, it publishes that commit to the local result branch if the branch still stands as proposed. The checkout does not move and nothing is pushed. |
 | `emery show <spec\|design\|amendment>` | Renders what is current for the target, or the proposal staged for it (`amendment`), as Markdown or JSON (`--format json`). |
 | `emery completions <shell>` | Prints shell auto-completion scripts for `bash`, `elvish`, `fish`, `powershell`, or `zsh`. |

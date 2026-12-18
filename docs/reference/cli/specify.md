@@ -74,24 +74,26 @@ The checkout is held to the branch too: a repository whose head holds commits th
 
 ### What changes and what is kept
 
-- A requirement or decision no claim touches is carried through byte for byte, and so is every contract: `specify` does not edit contracts.
+- A requirement, decision, or contract no claim touches is carried through byte for byte.
 - A matched requirement keeps its ID. Scenarios the change does not supersede stay in place, each keeping its `SCN-NNN`; a `criterion` alone can change scenarios without changing the statement. Emery numbers scenarios: one that replaces a standing scenario keeps its ID, and a new one takes the next ID above the highest its requirement holds. The model drafts each scenario's name and outcomes.
 - A claim that says what a standing requirement already states, or only that the behaviour stays (`Keep JSON export`), leaves that requirement's subject and statement byte for byte.
 - A claim that states no standing requirement is added under a new ID. New IDs are allocated per kind above the highest ID that kind held in `spec/` in the history reachable from the base, so a retired ID is never reused.
-- A `retire` claim withdraws the requirement it matches, or the decision its statement names (`Withdraw ADR-001, …`), which leaves the behaviour standing. Decisions name no requirement, so none retires with one. A requirement a contract names cannot retire: the run is unresolved, naming the contract. Nor can a contract be withdrawn: a `retire` that names one (`Withdraw CON-001`) leaves the run unresolved.
+- A `retire` claim withdraws the requirement it matches, or the decision its statement names (`Withdraw ADR-001, …`), which leaves the behaviour standing. Decisions name no requirement, so none retires with one. A requirement a proposed contract names cannot retire: the run is unresolved, naming the contract, unless it states the contract without that requirement. Nor can a contract be withdrawn: a `retire` that names one (`Withdraw CON-001`) leaves the run unresolved.
 - Silence retires nothing, except under a behaviour source with `scope = "whole"`: an untouched requirement under a stem its requirement claims cover is retired (see [Retire requirements](../../how-to/retire-requirements.md)).
-- `decision` claims revise standing decisions under their IDs or state new ones. A revised decision keeps its consequences; a new one states none.
+- `decision` claims clarify standing decisions under their IDs, or state new ones. A clarified decision keeps its consequences. A new decision that supersedes a standing one retires it, and a `retire` of that decision agrees with it. Replacements are ranked among themselves, and two different ones tied at the top rank are unresolved. A new decision, a replacement included, states no consequence.
+- `contract` claims revise the standing contract they state under its ID, or add a new one. The content is the top-ranked claim's, byte for byte. The requirements are those its covered requirement claim IDs name: the requirement a `requirement` claim of that ID states, else the one under that subject. `[]` is system-wide. A contract keeps its ID when its content or requirements change. See [How definitions become contracts](../../explanation/synthesis-and-authority.md#how-definitions-become-contracts).
 
 Every source ranks above the current documents, whatever its configured rank.
 
 ### When nothing is proposed
 
-The run is refused and nothing is staged when the sources leave the proposal unresolved (`proposal-unresolved`). A `contract` claim states an exact definition a source requires. Until `specify` can author contracts, it refuses these claims after extraction and before any synthesis turn. It names each claim, its source and the requirements it covers. A valid `endpoint` claim records a route or message the source handles and imposes no obligation. Otherwise the message names every item at once:
+The run is refused and nothing is staged when the sources leave the proposal unresolved (`proposal-unresolved`). A valid `endpoint` claim records a route or message the source handles and imposes no obligation. The message names every item at once:
 
-- sources tied at the top rank that disagree, with their statements, sources, and ranks;
+- sources tied at the top rank that disagree, with their statements or definitions, sources, and ranks;
+- a contract claim covering a requirement claim ID that names no requirement of the proposal, or several;
 - a claim that could revise or withdraw two standing records sharing a subject, with their IDs;
 - a scenario whose outcome no source evidences;
-- a retirement of a requirement a contract names, with the contract;
+- a retirement of a requirement a proposed contract names, with the contract;
 - a withdrawal that names a contract, with the claim and the contract.
 
 Correct the named sources or their ranks, then run `emery specify` again. A withdrawal that matches no standing requirement or decision is `retire-unmatched`.
@@ -180,7 +182,7 @@ A target with no result branch yet, a new target included, reads `  base <commit
 | --- | --- | --- | --- |
 | `specify-source-required` | `1` | No sources passed on the CLI and no `emery.toml` found at the project root. | Pass `<adapter>...` or create `emery.toml`. |
 | `build-target-required` | `1` | No `[target]` table in the file the run read or the project-root `emery.toml`. | Add a `[target]` table to `emery.toml`, or pass `--config <path>` naming one. |
-| `proposal-unresolved` | `1` | The sources state a required definition, conflict, leave a gap, or request a change that would affect a contract. | Review the named claims and ranks. `specify` cannot author or withdraw contracts yet. |
+| `proposal-unresolved` | `1` | The sources conflict, cover a requirement no record or several records match, leave a gap, or retire a requirement a contract names or a contract. | Review the named claims and ranks. `specify` cannot withdraw contracts yet. |
 | `retire-unmatched` | `1` | A `retire` withdraws a requirement or decision the target does not hold. | Compare the claim against `emery show spec` and `emery show design`, then reword or drop the withdrawal. |
 | `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
 | `spec-incomplete` / `spec-malformed` / `spec-ambiguous` | `1` | Missing documents, broken records, a field the format lacks, or unexpected entries in `spec/`. | Restore a complete, valid set on a branch you own, then select that commit. |
