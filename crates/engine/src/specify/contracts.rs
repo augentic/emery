@@ -3,8 +3,10 @@
 //! A contract claim states an exact definition a source requires: its
 //! content, copied byte for byte, and the requirement claims it covers. The
 //! model tells only which standing contract a claim states, if any, and
-//! names a new one. Code resolves the requirements a claim covers and ranks
-//! the definitions stated for each contract, comparing them by bytes.
+//! what each claim names and describes it. Code resolves the requirements a
+//! claim covers and ranks the definitions stated for each contract,
+//! comparing them by bytes. The winning definition's top-ranked claims
+//! decide the name and description, which the answer gives once per rank.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
@@ -18,6 +20,7 @@ use serde_json::{Value, json};
 
 use super::decisions::{Choice, Support};
 use super::reconcile;
+use crate::Rank;
 use crate::brief::{Brief, Review};
 use crate::id::{self, ConId, Key, Numbering, ReqId};
 use crate::specify::Extract;
@@ -65,32 +68,35 @@ impl<'a> Definitions<'a> {
             .collect::<Result<_, Error>>()?;
         let mut free = numbering.free(held.iter().map(|(id, _)| *id));
 
-        // the definitions stated for each contract, agreeing claims together
-        let mut stated: BTreeMap<Key<ConId>, (ContractDraft, Vec<Choice<'_, Definition>>)> =
-            BTreeMap::new();
+        // the definitions stated for each contract, agreeing claims together,
+        // and what each claim behind them names the contract
+        let mut stated = BTreeMap::new();
         for draft in drafts {
-            let standing = draft.id.as_ref().and_then(|id| held.iter().find(|(_, c)| c.id == *id));
+            let standing =
+                draft.id.as_ref().and_then(|id| held.iter().find(|(_, c)| c.id == *id)).copied();
             let id = match standing {
-                Some((id, _)) => *id,
+                Some((id, _)) => id,
                 None => {
                     free.next().ok_or_else(|| server_error!("the contract ids are exhausted"))?
                 }
             };
-            let supports = draft
-                .indices(self.claims.len())
-                .into_iter()
-                .map(|index| {
-                    self.claims.get(index).copied().ok_or_else(|| {
-                        server_error!("accepted contract names unknown claim {index}")
-                    })
+            let placed = draft
+                .claims
+                .iter()
+                .map(|placement| {
+                    let support = self.claims.get(placement.claim).copied().ok_or_else(|| {
+                        server_error!("accepted contract names unknown claim {}", placement.claim)
+                    })?;
+                    Ok((support, placement.naming(standing.map(|(_, contract)| contract))))
                 })
                 .collect::<Result<Vec<_>, Error>>()?;
 
             // a claim below the top rank loses whatever it covers, so only a
             // top-ranked claim's scope gap leaves the run unresolved
-            let top = supports.iter().map(|support| support.extract.rank).min();
+            let top = placed.iter().map(|(support, _)| support.extract.rank).min();
             let mut choices: Vec<Choice<'_, Definition>> = Vec::new();
-            for support in supports {
+            let mut named = Vec::new();
+            for (support, naming) in placed {
                 let mut outranked = Vec::new();
                 let gaps = if Some(support.extract.rank) == top {
                     &mut *unresolved
@@ -100,6 +106,7 @@ impl<'a> Definitions<'a> {
                 let Some(record) = Definition::of(support, coverage, gaps)? else {
                     continue;
                 };
+                named.push((support, naming));
                 if let Some(agree) = choices.iter_mut().find(|c| c.record == record) {
                     agree.support.push(support);
                 } else {
@@ -109,7 +116,7 @@ impl<'a> Definitions<'a> {
                     });
                 }
             }
-            stated.insert(id, (draft, choices));
+            stated.insert(id, (named, choices));
         }
 
         let mut contracts = Vec::with_capacity(base.len() + stated.len());
@@ -117,7 +124,7 @@ impl<'a> Definitions<'a> {
         let added: Vec<_> = stated.keys().copied().filter(|id| !existing.contains(id)).collect();
         let standing = held.iter().map(|&(id, contract)| (id, Some(contract)));
         for (id, standing) in standing.chain(added.into_iter().map(|id| (id, None))) {
-            let Some((draft, choices)) = stated.remove(&id) else {
+            let Some((named, choices)) = stated.remove(&id) else {
                 contracts.extend(standing.cloned());
                 continue;
             };
@@ -125,7 +132,11 @@ impl<'a> Definitions<'a> {
                 contracts.extend(standing.cloned());
                 continue;
             };
-            let record = winner.record.contract(id, draft, standing)?;
+            let Some(naming) = Naming::resolve(&winner, named) else {
+                contracts.extend(standing.cloned());
+                continue;
+            };
+            let record = winner.record.contract(id, naming, standing)?;
             if Some(&record) != standing {
                 citations.insert(
                     id.to_string(),
@@ -192,15 +203,12 @@ impl Definition {
         }))
     }
 
-    // The contract this definition makes under `id`. A standing contract
-    // keeps its name, description and the order of its requirements where
-    // the draft and the definition leave them as they stand.
+    // The contract this definition makes under `id` and `naming`. A standing
+    // contract keeps the order of its requirements where the definition
+    // leaves them as they stand.
     fn contract(
-        self, id: Key<ConId>, draft: ContractDraft, standing: Option<&Contract>,
+        self, id: Key<ConId>, naming: Naming, standing: Option<&Contract>,
     ) -> Result<Contract, Error> {
-        let text = |value: Option<String>, base: Option<&str>| {
-            value.map_or_else(|| base.unwrap_or_default().to_owned(), |s| s.trim().to_owned())
-        };
         let held: Option<BTreeSet<Key<ReqId>>> = standing
             .map(|contract| contract.requirements.iter().map(|id| id::held(id)).collect())
             .transpose()?;
@@ -212,11 +220,28 @@ impl Definition {
         };
         Ok(Contract {
             id: id.to_string(),
-            name: text(draft.name, standing.map(|c| c.name.as_str())),
-            description: text(draft.description, standing.map(|c| c.description.as_str())),
+            name: naming.name,
+            description: naming.description,
             requirements,
             content: self.content,
         })
+    }
+}
+
+// What one claim names and describes a contract, each the standing
+// contract's where the claim leaves it out or repeats it.
+#[derive(PartialEq, Eq)]
+struct Naming {
+    name: String,
+    description: String,
+}
+
+impl Naming {
+    // The naming of the winning definition's top-ranked claims. The answer
+    // gives the claims of one rank one naming, so any of them serves.
+    fn resolve(winner: &Choice<'_, Definition>, named: Vec<(Support<'_>, Self)>) -> Option<Self> {
+        let top = winner.support.iter().map(|support| support.extract.rank).min()?;
+        named.into_iter().find(|(support, _)| support.extract.rank == top).map(|(_, naming)| naming)
     }
 }
 
@@ -294,29 +319,59 @@ impl Brief for ContractBrief<'_> {
                 Some(id) if !named.insert(id.as_str()) => review.note(format_args!(
                     "{label} is given twice; put every claim stating it in one entry"
                 )),
-                Some(_) => {}
-                None => {
-                    if draft.name.is_none() || draft.description.is_none() {
-                        review.note(format_args!("{label} needs a `name` and a `description`"));
-                    }
-                }
+                _ => {}
             }
-            let indices = draft.indices(self.claims.len());
-            if indices.is_empty() {
+            if draft.claims.is_empty() {
                 review.note(format_args!("{label} names no supporting contract claim"));
             }
-            for index in indices {
-                if index >= self.claims.len() || !attributed.insert(index) {
+            for Placement {
+                claim: index,
+                name,
+                description,
+            } in &draft.claims
+            {
+                if *index >= self.claims.len() || !attributed.insert(*index) {
                     review.note(format_args!(
                         "{label}: contract claim {index} is unknown or already placed"
                     ));
                 }
+                if draft.id.is_none() && (name.is_none() || description.is_none()) {
+                    review.note(format_args!(
+                        "{label}: contract claim {index} needs a `name` and a `description`"
+                    ));
+                }
+                if let Some(name) = name {
+                    review.line(name, format_args!("{label} claim {index} `name`"));
+                }
+                if let Some(description) = description {
+                    review.paragraph(
+                        description,
+                        format_args!("{label} claim {index} `description`"),
+                    );
+                }
             }
-            if let Some(name) = &draft.name {
-                review.line(name, format_args!("{label} `name`"));
-            }
-            if let Some(description) = &draft.description {
-                review.paragraph(description, format_args!("{label} `description`"));
+
+            // claims at one rank name the contract once: no claim carries a
+            // name, so a difference there is the answer's wording, not the
+            // sources'
+            let standing =
+                draft.id.as_ref().and_then(|id| self.standing.iter().find(|c| c.id == *id));
+            let mut by_rank: BTreeMap<Rank, (usize, Naming)> = BTreeMap::new();
+            for placement in &draft.claims {
+                let Some(support) = self.claims.get(placement.claim) else { continue };
+                let naming = placement.naming(standing);
+                match by_rank.get(&support.extract.rank) {
+                    Some((first, agreed)) if *agreed != naming => review.note(format_args!(
+                        "{label}: contract claims {first} and {} are of one rank but named or \
+                         described differently; give claims of one rank the same `name` and \
+                         `description`",
+                        placement.claim
+                    )),
+                    Some(_) => {}
+                    None => {
+                        by_rank.insert(support.extract.rank, (placement.claim, naming));
+                    }
+                }
             }
         }
         for (i, support) in self.claims.iter().enumerate().filter(|(i, _)| !attributed.contains(i))
@@ -348,9 +403,10 @@ impl Display for ContractBrief<'_> {
             };
             writeln!(
                 f,
-                "### Claim {i}: `{}` from `{}` {}\n\n{}\n\nCovers: {covers}\n\nDefinition:\n",
+                "### Claim {i}: `{}` from `{}` (rank {}) {}\n\n{}\n\nCovers: {covers}\n\nDefinition:\n",
                 claim.id.as_deref().unwrap_or("-"),
                 extract.source,
+                extract.rank,
                 claim.path.as_deref().unwrap_or("-"),
                 claim.synopsis.as_deref().unwrap_or("[unknown]"),
             )?;
@@ -387,19 +443,39 @@ pub struct ContractAnswer {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ContractDraft {
-    /// Indices of the claims stating this obligation. Optional for a single listed claim.
-    #[serde(default)]
-    claims: Vec<usize>,
+    /// Every claim stating this obligation, each with what its source names it.
+    claims: Vec<Placement>,
     /// The standing contract the claims state, `CON-NNN`; absent for a new obligation.
     id: Option<String>,
-    /// The contract's name; required for a new contract, else only where the sources rename it.
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Placement {
+    /// The index of a claim stating this obligation.
+    claim: usize,
+    /// The contract's name as this claim's source gives it; required for a new contract, else only where the source renames it.
     name: Option<String>,
-    /// What the definition defines; required for a new contract, else only where it changes.
+    /// What the definition defines, as this claim's source describes it; required for a new contract, else only where the source changes it.
     description: Option<String>,
 }
 
-impl ContractDraft {
-    fn indices(&self, count: usize) -> Vec<usize> {
-        if self.claims.is_empty() && count == 1 { vec![0] } else { self.claims.clone() }
+impl Placement {
+    // What this claim names and describes the contract, each the
+    // `standing` contract's bytes where the claim leaves it out or repeats
+    // it, so a repeat agrees with an omission.
+    fn naming(&self, standing: Option<&Contract>) -> Naming {
+        let text = |value: Option<&str>, base: Option<&str>| match (value.map(str::trim), base) {
+            (Some(given), Some(base)) if given != base.trim() => given.to_owned(),
+            (Some(given), None) => given.to_owned(),
+            (_, base) => base.unwrap_or_default().to_owned(),
+        };
+        Naming {
+            name: text(self.name.as_deref(), standing.map(|c| c.name.as_str())),
+            description: text(
+                self.description.as_deref(),
+                standing.map(|c| c.description.as_str()),
+            ),
+        }
     }
 }

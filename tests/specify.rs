@@ -648,7 +648,7 @@ async fn retire_under_contract() {
     assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is staged");
 
     // moved off the requirement first
-    let mut provider = holding_contracts(&[r#"{"contracts": [{"id": "CON-001"}]}"#], documents);
+    let mut provider = holding_contracts(&[&placing("CON-001", 1)], documents);
     provider.source.evidence.insert(
         "intent".to_owned(),
         Ok(evidence(vec![
@@ -793,6 +793,13 @@ fn malformed_definitions(contract: &Claim) -> (Vec<Claim>, Vec<&'static str>) {
     .unzip()
 }
 
+// A contract answer placing the first `count` claims under the standing
+// contract `id`, each leaving its name and description as they stand.
+fn placing(id: &str, count: usize) -> String {
+    let claims: Vec<Value> = (0..count).map(|claim| json!({"claim": claim})).collect();
+    json!({"contracts": [{"claims": claims, "id": id}]}).to_string()
+}
+
 // A provider holding `documents`, whose model answers `answer` and whose
 // sources each state one claim.
 fn defining(answer: &str, documents: [&[u8]; 3], claims: Vec<(&str, Claim)>) -> Provider {
@@ -823,9 +830,8 @@ async fn staged_contracts(provider: &Provider) -> Vec<u8> {
 #[tokio::test]
 async fn definition_authority() {
     let documents = [CURRENT_SPEC, CURRENT_DESIGN, EXPORT_CONTRACTS.as_bytes()];
-    let standing = |id: &str| format!(r#"{{"contracts": [{{"claims": [0, 1], "id": "{id}"}}]}}"#);
-    let response = r#"{"contracts": [{"name": "Order export response",
-        "description": "The JSON response the client requires."}]}"#;
+    let response = r#"{"contracts": [{"claims": [{"claim": 0, "name": "Order export response",
+        "description": "The JSON response the client requires."}]}]}"#;
     let charges = |content: &str, covers: Value| contract("orders.export-charges", content, covers);
     let both = || json!(["orders.export-csv", "orders.export-json"]);
     let base = parsed(EXPORT_CONTRACTS.as_bytes());
@@ -863,7 +869,7 @@ async fn definition_authority() {
     // higher-ranked definition wins
     let claims =
         vec![("intent", charges(RAISED_CHARGES, both())), ("docs", charges(CHARGES, both()))];
-    let provider = defining(&standing("CON-001"), documents, claims);
+    let provider = defining(&placing("CON-001", 2), documents, claims);
     let resp = cli_ok(&provider, &argv(&over_current(&["intent", "docs"]))).await;
     assert_changes(&resp.stdout, "1 change: change CON-001");
     let (_, spec, design) = proposal(&provider).await;
@@ -878,7 +884,7 @@ async fn definition_authority() {
     // tied sources whose definitions differ in content, or in scope
     for wiki in [charges(RAISED_CHARGES, both()), charges(CHARGES, json!(["orders.export-json"]))] {
         let claims = vec![("docs", charges(CHARGES, both())), ("wiki", wiki)];
-        let provider = defining(&standing("CON-001"), documents, claims);
+        let provider = defining(&placing("CON-001", 2), documents, claims);
         let envelope = unresolved(&provider, &["docs", "wiki"]).await;
         assert_message(
             &envelope,
@@ -928,8 +934,7 @@ async fn definition_authority() {
 
     // a contract moved to another requirement keeps its id
     let claim = contract("orders.export-roles", ROLES_TABLE, json!(["orders.export-json"]));
-    let provider =
-        defining(r#"{"contracts": [{"id": "CON-002"}]}"#, documents, vec![("docs", claim)]);
+    let provider = defining(&placing("CON-002", 1), documents, vec![("docs", claim)]);
     let resp = cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
     assert_changes(&resp.stdout, "1 change: change CON-002");
     let contracts = parsed(&staged_contracts(&provider).await);
@@ -950,8 +955,8 @@ async fn contract_scope_criterion() {
          "given": ["an operator does not have export permission"],
          "when": "the operator requests an order export",
          "then": ["the request is denied with a 403 response", "no orders are disclosed"]}]}]}"#;
-    let response = r#"{"contracts": [{"name": "Denial response",
-        "description": "The response a denied export answers."}]}"#;
+    let response = r#"{"contracts": [{"claims": [{"claim": 0, "name": "Denial response",
+        "description": "The response a denied export answers."}]}]}"#;
     let documents = [CURRENT_SPEC, CURRENT_DESIGN, EXPORT_CONTRACTS.as_bytes()];
     let mut provider = holding_contracts(&[scenario, response], documents);
     let denied = "orders.export-permission.denied";
@@ -983,8 +988,8 @@ async fn contract_scope_criterion() {
 #[tokio::test]
 async fn contract_scope_withdrawal() {
     let json_export = scenarios(&["orders.export-json"]);
-    let response = r#"{"contracts": [{"name": "CSV export layout",
-        "description": "The columns a CSV export holds."}]}"#;
+    let response = r#"{"contracts": [{"claims": [{"claim": 0, "name": "CSV export layout",
+        "description": "The columns a CSV export holds."}]}]}"#;
     let documents = [CURRENT_SPEC, CURRENT_DESIGN, EXPORT_CONTRACTS.as_bytes()];
     let mut provider = holding_contracts(&[&json_export, response], documents);
     let csv = "orders.export-csv";
@@ -1018,7 +1023,7 @@ async fn contract_scope_withdrawal() {
 #[tokio::test]
 async fn contract_scope_outranked() {
     let documents = [CURRENT_SPEC, CURRENT_DESIGN, EXPORT_CONTRACTS.as_bytes()];
-    let standing = r#"{"contracts": [{"claims": [0, 1], "id": "CON-001"}]}"#;
+    let standing = &placing("CON-001", 2);
     let both = json!(["orders.export-csv", "orders.export-json"]);
     let claims = vec![
         ("intent", contract("orders.export-charges", RAISED_CHARGES, both)),
@@ -1032,6 +1037,133 @@ async fn contract_scope_outranked() {
     assert_eq!(
         String::from_utf8_lossy(&staged_contracts(&provider).await),
         EXPORT_CONTRACTS.replace("| CSV | 500 |", "| CSV | 525 |")
+    );
+    provider.model.assert_exhausted();
+}
+
+// A contract's name and description follow the winning definition's
+// top-ranked claims, as its content does.
+#[tokio::test]
+async fn contract_rename_authority() {
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, EXPORT_CONTRACTS.as_bytes()];
+    let both = || json!(["orders.export-csv", "orders.export-json"]);
+    let charges = |content: &str| contract("orders.export-charges", content, both());
+    let naming = |claims: Value| json!({"contracts": [{"claims": claims, "id": "CON-001"}]});
+    let raised = EXPORT_CONTRACTS.replace("| CSV | 500 |", "| CSV | 525 |");
+    let fees = "The fees the wiki lists.";
+
+    // a lower-ranked source renames the contract it loses on
+    let answer = naming(json!([
+        {"claim": 0},
+        {"claim": 1, "name": "Export fees", "description": fees},
+    ]));
+    let claims = vec![("intent", charges(RAISED_CHARGES)), ("docs", charges(CHARGES))];
+    let provider = defining(&answer.to_string(), documents, claims);
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent", "docs"]))).await;
+    assert_changes(&resp.stdout, "1 change: change CON-001");
+    assert_eq!(String::from_utf8_lossy(&staged_contracts(&provider).await), raised);
+    provider.model.assert_exhausted();
+
+    // the higher-ranked source renames it
+    let answer = naming(json!([
+        {"claim": 0, "name": "Export fees"},
+        {"claim": 1, "name": "Format charges"},
+    ]));
+    let claims = vec![("intent", charges(RAISED_CHARGES)), ("docs", charges(CHARGES))];
+    let provider = defining(&answer.to_string(), documents, claims);
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent", "docs"]))).await;
+    assert_changes(&resp.stdout, "1 change: change CON-001");
+    assert_eq!(
+        String::from_utf8_lossy(&staged_contracts(&provider).await),
+        raised.replace("\"Export charges\"", "\"Export fees\"")
+    );
+    provider.model.assert_exhausted();
+
+    // the higher-ranked source restates the contract as it stands; the
+    // lower-ranked rename changes nothing
+    let answer = naming(json!([{"claim": 0}, {"claim": 1, "name": "Export fees"}]));
+    let claims = vec![("intent", charges(CHARGES)), ("docs", charges(RAISED_CHARGES))];
+    let provider = defining(&answer.to_string(), documents, claims);
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent", "docs"]))).await;
+    assert_changes(&resp.stdout, "0 changes");
+    assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is staged");
+    provider.model.assert_exhausted();
+}
+
+// Claims of one rank name a contract once: no claim carries a name, so the
+// answer must give tied claims the same one. A claim that leaves it out
+// keeps what stands, so it agrees with one that repeats it.
+#[tokio::test]
+async fn contract_rename_tied() {
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, EXPORT_CONTRACTS.as_bytes()];
+    let both = || json!(["orders.export-csv", "orders.export-json"]);
+    let charges = |content: &str| contract("orders.export-charges", content, both());
+    let naming = |claims: Value| json!({"contracts": [{"claims": claims, "id": "CON-001"}]});
+    let raised = EXPORT_CONTRACTS.replace("| CSV | 500 |", "| CSV | 525 |");
+
+    // tied claims named, or described, differently are sent back, and the
+    // repaired answer stages the one naming
+    for (wiki, (from, to)) in [
+        (json!({"claim": 1, "name": "Export fees"}), ("Export charges", "Export fees")),
+        (
+            json!({"claim": 1, "description": "The fees the wiki lists."}),
+            ("The charge for each export format.", "The fees the wiki lists."),
+        ),
+    ] {
+        let split = naming(json!([{"claim": 0}, wiki])).to_string();
+        let mut agreed = wiki.clone();
+        agreed["claim"] = json!(0);
+        let agreed = naming(json!([agreed, wiki])).to_string();
+        let mut provider = holding_contracts(&[&split, &agreed], documents);
+        for source in ["docs", "wiki"] {
+            provider
+                .source
+                .evidence
+                .insert(source.to_owned(), Ok(evidence(vec![charges(RAISED_CHARGES)])));
+        }
+        let resp = cli_ok(&provider, &argv(&over_current(&["docs", "wiki"]))).await;
+        assert_changes(&resp.stdout, "1 change: change CON-001");
+        let corrections = corrections(&provider);
+        assert!(
+            corrections.contains(
+                "`CON-001`: contract claims 0 and 1 are of one rank but named or described \
+                 differently"
+            ),
+            "{corrections}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&staged_contracts(&provider).await),
+            raised.replace(&format!("\"{from}\""), &format!("\"{to}\""))
+        );
+        provider.model.assert_exhausted();
+    }
+
+    // tied sources, one repeating the standing name and the other leaving it
+    // out
+    let answer = naming(json!([{"claim": 0, "name": "Export charges"}, {"claim": 1}]));
+    let claims = vec![("docs", charges(RAISED_CHARGES)), ("wiki", charges(RAISED_CHARGES))];
+    let provider = defining(&answer.to_string(), documents, claims);
+    let resp = cli_ok(&provider, &argv(&over_current(&["docs", "wiki"]))).await;
+    assert_changes(&resp.stdout, "1 change: change CON-001");
+    assert_eq!(String::from_utf8_lossy(&staged_contracts(&provider).await), raised);
+    assert_eq!(
+        citations(&provider, "CON-001").await,
+        ["docs:orders.export-charges", "wiki:orders.export-charges"]
+    );
+    provider.model.assert_exhausted();
+
+    // a standing name with a trailing space, repeated without it, keeps
+    // its bytes
+    let spaced = EXPORT_CONTRACTS.replace("\"Export charges\"", "\"Export charges \"");
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, spaced.as_bytes()];
+    let answer = naming(json!([{"claim": 0, "name": "Export charges"}, {"claim": 1}]));
+    let claims = vec![("docs", charges(RAISED_CHARGES)), ("wiki", charges(RAISED_CHARGES))];
+    let provider = defining(&answer.to_string(), documents, claims);
+    let resp = cli_ok(&provider, &argv(&over_current(&["docs", "wiki"]))).await;
+    assert_changes(&resp.stdout, "1 change: change CON-001");
+    assert_eq!(
+        String::from_utf8_lossy(&staged_contracts(&provider).await),
+        spaced.replace("| CSV | 500 |", "| CSV | 525 |")
     );
     provider.model.assert_exhausted();
 }
@@ -2499,6 +2631,66 @@ async fn invalid_decision() {
         let stderr = String::from_utf8_lossy(&resp.stderr);
         assert!(stderr.contains(fragment), "expected `{fragment}`: {stderr}");
     }
+}
+
+// Every correction the model was handed for an answer a check refused.
+fn corrections(provider: &Provider) -> String {
+    let refused = provider.model.exchanges().into_iter().filter(|x| x.tool == "check");
+    refused.filter_map(|x| x.outcome.err()).collect::<Vec<_>>().join("\n")
+}
+
+// A contract answer places each claim once, and a new contract names and
+// describes it on every claim; an answer that breaks either is returned
+// for repair.
+#[tokio::test]
+async fn invalid_contract() {
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, EXPORT_CONTRACTS.as_bytes()];
+    let schema =
+        || contract("orders.export-response", RESPONSE_SCHEMA, json!(["orders.export-json"]));
+    let named = |claim: usize| {
+        json!({"claim": claim, "name": "Order export response",
+               "description": "The JSON response the client requires."})
+    };
+    let answer = |claims: Value| json!({"contracts": [{"claims": claims}]}).to_string();
+    let scripted = |answers: &[&str]| {
+        let mut provider = holding_contracts(answers, documents);
+        for source in ["docs", "wiki"] {
+            provider.source.evidence.insert(source.to_owned(), Ok(evidence(vec![schema()])));
+        }
+        provider
+    };
+    let unnamed = answer(json!([named(0), {"claim": 1, "name": "Order export response"}]));
+    let twice = answer(json!([named(0), named(0)]));
+    let missing = answer(json!([named(0)]));
+    let mut reworded = named(1);
+    reworded["name"] = json!("Order export reply");
+    let reworded = answer(json!([named(0), reworded]));
+    for (bad, fragment) in [
+        (
+            &reworded,
+            "new contract 0: contract claims 0 and 1 are of one rank but named or described \
+             differently",
+        ),
+        (&unnamed, "new contract 0: contract claim 1 needs a `name` and a `description`"),
+        (&twice, "new contract 0: contract claim 0 is unknown or already placed"),
+        (&missing, "contract claim 1 was not matched"),
+    ] {
+        let provider = scripted(&[bad, bad, bad, bad]);
+        let resp = cli(&provider, &argv(&over_current(&["docs", "wiki"]))).await;
+        assert_ne!(resp.exit, 0, "{bad}");
+        let corrections = corrections(&provider);
+        assert!(corrections.contains(fragment), "expected `{fragment}`: {corrections}");
+        assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is staged");
+    }
+
+    // a repaired answer stages the contract
+    let repaired = answer(json!([named(0), named(1)]));
+    let provider = scripted(&[&unnamed, &repaired]);
+    let resp = cli_ok(&provider, &argv(&over_current(&["docs", "wiki"]))).await;
+    assert_changes(&resp.stdout, "1 change: add CON-003");
+    let corrections = corrections(&provider);
+    assert!(corrections.contains("contract claim 1 needs a `name`"), "{corrections}");
+    provider.model.assert_exhausted();
 }
 
 // --- what the target holds ---
