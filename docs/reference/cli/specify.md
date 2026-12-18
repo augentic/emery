@@ -81,7 +81,7 @@ The checkout is held to the branch too: a repository whose head holds commits th
 - A `retire` claim withdraws the requirement it matches, or the decision its statement names (`Withdraw ADR-001, …`), which leaves the behaviour standing. Decisions name no requirement, so none retires with one. A requirement a proposed contract names cannot retire: the run is unresolved, naming the contract, unless it states the contract without that requirement. Nor can a contract be withdrawn: a `retire` that names one (`Withdraw CON-001`) leaves the run unresolved.
 - Silence retires nothing, except under a behaviour source with `scope = "whole"`: an untouched requirement under a stem its requirement claims cover is retired (see [Retire requirements](../../how-to/retire-requirements.md)).
 - `decision` claims clarify standing decisions under their IDs, or state new ones. A clarified decision keeps its consequences. A new decision that supersedes a standing one retires it, and a `retire` of that decision agrees with it. Replacements are ranked among themselves, and two different ones tied at the top rank are unresolved. A new decision, a replacement included, states no consequence.
-- `contract` claims revise the standing contract they state under its ID, or add a new one. The content is the top-ranked claim's, byte for byte. The requirements are those its covered requirement claim IDs name: the requirement a `requirement` claim of that ID states, else the one under that subject. `[]` is system-wide. A contract keeps its ID when its content or requirements change. See [How definitions become contracts](../../explanation/synthesis-and-authority.md#how-definitions-become-contracts).
+- `contract` claims revise the standing contract they state under its ID, or add a new one. The content is the top-ranked claim's, byte for byte. The requirements are those its covered requirement claim IDs name: the requirement a `requirement` claim of that ID states, else the one under that subject. `[]` is system-wide. The name and description are those the top-ranked claims behind that content give, or the standing contract's where they give none. A contract keeps its ID when its content or requirements change. See [How definitions become contracts](../../explanation/synthesis-and-authority.md#how-definitions-become-contracts).
 
 Every source ranks above the current documents, whatever its configured rank.
 
@@ -90,6 +90,7 @@ Every source ranks above the current documents, whatever its configured rank.
 The run is refused and nothing is staged when the sources leave the proposal unresolved (`proposal-unresolved`). A valid `endpoint` claim records a route or message the source handles and imposes no obligation. The message names every item at once:
 
 - sources tied at the top rank that disagree, with their statements or definitions, sources, and ranks;
+- sources tied at the top rank that state one contract's definition under different names or descriptions, with each name and description;
 - a contract claim covering a requirement claim ID that names no requirement of the proposal, or several;
 - a claim that could revise or withdraw two standing records sharing a subject, with their IDs;
 - a scenario whose outcome no source evidences;

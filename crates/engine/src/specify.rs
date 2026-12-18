@@ -92,7 +92,8 @@ use crate::{Rank, preopen_path, vcs};
 ///   revises the standing contract it states under that contract's id, or
 ///   adds one under the next id. Its content is copied byte for byte, and
 ///   its scope is the requirements its requirement claim ids name, `[]`
-///   being system-wide.
+///   being system-wide. Its name and description are those the top-ranked
+///   claims behind that content give, or the standing contract's.
 ///
 /// An `endpoint` or `type` claim is evidence of what a source does and binds
 /// nothing.

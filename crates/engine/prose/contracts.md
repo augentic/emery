@@ -9,10 +9,12 @@ You match the contract claims of a change to the contracts they state, as a JSON
 
 ## What you answer
 
-Give one entry per obligation, and put the index of every claim that states it in that entry's `claims`, whether the claims agree or not. Never choose a winner, drop a claim, or split one obligation over two entries. The engine compares the definitions byte for byte and resolves them by rank.
+Give one entry per obligation, and place every claim that states it in that entry's `claims`, each by its index as `claim`, whether the claims agree or not. Never choose a winner, drop a claim, or split one obligation over two entries. The engine compares the definitions byte for byte and resolves them, and the names and descriptions, by rank.
 
-- **A standing contract** under its `id`, when the claims state the same obligation: the same tariff, schema, or format, even with different values, or applying to different requirements. Give `name` or `description` only where the sources change them; what you leave out stands.
-- **A new contract** without an `id`, with its `name` and `description`, when the claims state an obligation no standing contract defines. The engine numbers it.
+A placed claim carries the `name` and `description` its own source gives the contract. Never move one claim's name to another, or settle two names into one.
+
+- **A standing contract** under its `id`, when the claims state the same obligation: the same tariff, schema, or format, even with different values, or applying to different requirements. Give a claim `name` or `description` only where its source renames or redescribes the contract; what you leave out stands.
+- **A new contract** without an `id`, when the claims state an obligation no standing contract defines. Give every claim a `name` and a `description`: the same on each, unless the sources themselves name or describe it differently. The engine numbers it.
 
 Leave out standing contracts no claim states.
 
