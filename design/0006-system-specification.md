@@ -1,6 +1,6 @@
 # RFC 0006: The system specification
 
-**An idea on the whiteboard, not a released format.** Emery reads, proposes and builds the three documents below today, with requirements and decisions proposed from sources and contracts carried as they stand. This RFC describes the [system specification](../docs/glossary.md#system-specification), Emery's one specification format, and what remains to author contracts and name scenarios end to end. [RFC 0005](0005-change-driven-delivery.md) describes how a team changes it.
+**An idea on the whiteboard, not a released format.** Emery reads, proposes and builds the three documents below today, with requirements, decisions and contracts proposed from sources. This RFC describes the [system specification](../docs/glossary.md#system-specification), Emery's one specification format, and what remains to name scenarios end to end. [RFC 0005](0005-change-driven-delivery.md) describes how a team changes it.
 
 **The specification records what the operator needs the build to respect. The target adapter decides how to implement it, deterministically wherever possible.**
 
@@ -150,7 +150,7 @@ Both contracts name `REQ-006`. One fixes the business tariff and the other fixes
 
 ### Evidence, obligation and proof
 
-Finding an OpenAPI document in a legacy repository tells us something about the old system. It becomes a contract only if the operator or an authoritative source requires compatibility. A citation explains why a record exists; it cannot impose that obligation. A source states what it observed as an [`endpoint` claim](../wit/emery.wit#L89-L92) and what it requires as a [`contract` claim](../wit/emery.wit#L79-L84), the definition carried verbatim with the requirements it covers. Until `specify` can author contracts, a run carrying a `contract` claim is refused rather than dropping it.
+Finding an OpenAPI document in a legacy repository tells us something about the old system. It becomes a contract only if the operator or an authoritative source requires compatibility. A citation explains why a record exists; it cannot impose that obligation. A source states what it observed as an [`endpoint` claim](../wit/emery.wit#L89-L92) and what it requires as a [`contract` claim](../wit/emery.wit#L79-L84), the definition carried verbatim with the requirements it covers. `specify` proposes the contract a `contract` claim states: the content copied byte for byte, and its scope resolved from the requirement claims it covers.
 
 | Concern | Who answers it | Example |
 | --- | --- | --- |

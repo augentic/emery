@@ -411,11 +411,11 @@ fn withdrawal(
             claim.statement()
         )])
     })?;
-    // a run edits no contract, so a withdrawal naming one is never read as
+    // a run retires no contract, so a withdrawal naming one is never read as
     // the behavioural withdrawal its id would otherwise make it
     if let Some(contract) = records.iter().find(|name| name.starts_with("CON-")) {
         return Err(super::unresolved_refusal(&[format!(
-            "`{id}` from `{source}` withdraws contract `{contract}`, and Emery edits no \
+            "`{id}` from `{source}` withdraws contract `{contract}`, and Emery retires no \
              contract yet; leave the withdrawal out of the source"
         )]));
     }

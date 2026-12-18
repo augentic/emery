@@ -130,7 +130,9 @@ Then run:
 emery specify --config changes/cancel-order.toml
 ```
 
-The change file omits a `[target]` table, so `emery specify` takes the target from the project-root `emery.toml`, without reading the project's own `[[source]]` tables. Requirements and decisions the change does not touch stay as the target holds them.
+The change file omits a `[target]` table, so `emery specify` takes the target from the project-root `emery.toml`, without reading the project's own `[[source]]` tables. Requirements, decisions and contracts the change does not touch stay as the target holds them.
+
+A change file can carry a decision and an exact definition independently. A source that states a new technology choice changes only the design. A source whose adapter emits a `contract` claim, such as a revised tariff table, changes only the contract it states, and the requirements that contract covers stay as they are. See [How definitions become contracts](../explanation/synthesis-and-authority.md#how-definitions-become-contracts).
 
 ---
 

@@ -131,7 +131,7 @@ Every refusal comes before any source is extracted. Emery converts no document f
 
 Requirements (`REQ-NNN`), their scenarios (`SCN-NNN`), decisions (`ADR-NNN`) and contracts (`CON-NNN`) are records with stable IDs. A proposal:
 
-- carries every record no claim touches, and every contract, through byte for byte;
+- carries every record no claim touches through byte for byte;
 - keeps a matched record's ID, whatever else changes about it, and a replaced scenario's ID; a new scenario takes the next ID above the highest its requirement holds;
 - allocates new IDs per kind above the highest that kind held in `spec/` anywhere in the history reachable from the base commit, through every parent, so an ID a retired record held is never given to another. A new target's history is its first commit, which holds no ID.
 

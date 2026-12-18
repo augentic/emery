@@ -9,6 +9,7 @@
 //! an empty specification.
 
 mod basis;
+mod contracts;
 mod decisions;
 mod reconcile;
 mod sections;
@@ -21,7 +22,7 @@ use std::path::Path;
 use emery_adapter::is_kebab;
 pub use emery_adapter::source::SourceContent;
 use emery_adapter::source::{
-    self as source_adapter, ClaimKind, Evidence, SourceInput, SourceKind, SourceMetadata,
+    self as source_adapter, Evidence, SourceInput, SourceKind, SourceMetadata,
 };
 use emery_adapter::spec::{Contract, Requirement, Scenario, Specification};
 use futures::future;
@@ -30,6 +31,9 @@ use serde::{Deserialize, Serialize};
 
 use self::basis::BASELINE;
 pub(crate) use self::basis::GroupingBrief;
+#[cfg(test)]
+pub(crate) use self::contracts::ContractBrief;
+use self::contracts::{Coverage, Definitions};
 #[cfg(test)]
 pub(crate) use self::decisions::DecisionBrief;
 use self::decisions::Intents;
@@ -41,7 +45,7 @@ use crate::blueprint::{Blueprint, Changes};
 pub use crate::blueprint::{Change, Operation, Summary};
 use crate::brief::Brief;
 use crate::current::Current;
-use crate::id::{AdrId, Key, Numbering};
+use crate::id::{AdrId, ConId, Key, Numbering};
 pub use crate::id::{BadId, ReqId};
 use crate::store::{self, Binding, Citations, Cited};
 use crate::vcs::{SourceClone, TargetRef, WorkingCopy};
@@ -65,11 +69,11 @@ use crate::{Rank, preopen_path, vcs};
 /// answered. Sources are extracted concurrently, and the first failure
 /// among them ends the run.
 ///
-/// Claims are matched to the requirements and decisions of the specification
-/// by record, every source ranked above it:
+/// Claims are matched to the requirements, decisions and contracts of the
+/// specification by record, every source ranked above it:
 ///
 /// - a requirement, decision, or contract no claim touches is carried
-///   through byte for byte, and every contract is;
+///   through byte for byte;
 /// - a requirement whose claims say what it states keeps its subject and
 ///   statement byte for byte;
 /// - any other matched requirement keeps its id, its statement and subject
@@ -79,12 +83,19 @@ use crate::{Rank, preopen_path, vcs};
 ///   history ever held;
 /// - a `retire` withdraws the requirement it matches, or the decision its
 ///   statement names (`ADR-NNN`). Decisions name no requirement, so none
-///   retires with one.
+///   retires with one;
+/// - a `decision` claim clarifies a standing decision under its id, keeping
+///   its consequences, or states a new one, which may supersede a standing
+///   decision: the old one retires and the new one takes the next id, with
+///   no consequence;
+/// - a `contract` claim states a definition the replacement must honour. It
+///   revises the standing contract it states under that contract's id, or
+///   adds one under the next id. Its content is copied byte for byte, and
+///   its scope is the requirements its requirement claim ids name, `[]`
+///   being system-wide.
 ///
 /// An `endpoint` or `type` claim is evidence of what a source does and binds
-/// nothing. A `contract` claim states a definition the replacement must
-/// honour, which no run authors yet, so the run is refused before any
-/// synthesis turn rather than drop it.
+/// nothing.
 ///
 /// Silence retires nothing, except under a behaviour source configured with
 /// `scope = "whole"`, for the stems its requirement claims cover. The
@@ -113,11 +124,12 @@ use crate::{Rank, preopen_path, vcs};
 ///   - unexpected entries under `spec/`, with code `spec-ambiguous`;
 ///   - a `retire` matching no standing requirement or decision, with code
 ///     `retire-unmatched`;
-///   - a `contract` claim, sources tied at the top rank that disagree, a
-///     claim that could revise or withdraw two standing records, a scenario
-///     no claim evidences an outcome for, a retirement of a requirement a
-///     contract names, or a withdrawal naming a contract, each named, with
-///     code `proposal-unresolved`;
+///   - sources tied at the top rank that disagree, a definition's covered
+///     requirement claim that names no requirement of the proposal or
+///     several, a claim that could revise or withdraw two standing records,
+///     a scenario no claim evidences an outcome for, a retirement of a
+///     requirement a proposed contract names, or a withdrawal naming a
+///     contract, each named, with code `proposal-unresolved`;
 ///   - a target whose name is not kebab-case;
 ///   - a malformed or repeated source name, or one named `baseline`;
 ///   - a workspace path outside the project, or outside the repository a
@@ -177,6 +189,7 @@ pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
         &extracts,
         Numbering::Permanent(used.requirement),
         Numbering::Permanent(used.decision),
+        Numbering::Permanent(used.contract),
     )
     .await?;
     let blueprint =
@@ -211,15 +224,16 @@ pub(crate) struct Drafted {
     pub(crate) citations: Citations,
 }
 
-// Drafts the records `extracts` propose over `base`, adding requirements
-// and decisions under the keys `requirements` and `decisions` number. The
-// scenario and decision turns run together; a refusal names everything
-// unresolved at once. Every contract stands as `base` holds it.
+// Drafts the records `extracts` propose over `base`, adding requirements,
+// decisions and contracts under the keys `requirements`, `decisions` and
+// `contracts` number. The scenario, decision and contract turns run
+// together; a refusal names everything unresolved at once.
 pub(crate) async fn draft(
     base: &Specification, bootstrap: bool, extracts: &[Extract], requirements: Numbering<ReqId>,
-    decisions: Numbering<AdrId>,
+    decisions: Numbering<AdrId>, contracts: Numbering<ConId>,
 ) -> Result<Drafted, Error> {
     let mut intents = Intents::of(extracts, &base.decisions)?;
+    let definitions = Definitions::of(extracts);
 
     // the requirements, each claim matched to what it lands on
     let grouping = GroupingBrief::new(extracts, (!bootstrap).then_some(&base.requirements))?;
@@ -233,19 +247,18 @@ pub(crate) async fn draft(
     } = change_set;
     unresolved.append(&mut intents.unresolved);
 
-    // the scenarios and the decisions, drafted together
+    // the scenarios, the decisions and the contracts, drafted together
     let drafted_by_id: BTreeMap<Key<ReqId>, &basis::Basis<'_>> =
         drafted.iter().map(|basis| (basis.id, basis)).collect();
     let chunks = SpecBrief::chunked(extracts, &drafted, bootstrap);
-    let brief = intents.brief(&base.decisions);
-    let (drafts, edits) =
-        future::try_join(future::try_join_all(chunks.into_iter().map(Brief::judge)), async {
-            match brief {
-                Some(brief) => brief.judge().await,
-                None => Ok(Vec::new()),
-            }
-        })
-        .await?;
+    let decision_brief = intents.brief(&base.decisions);
+    let contract_brief = definitions.brief(&base.contracts);
+    let (drafts, edits, statements) = future::try_join3(
+        future::try_join_all(chunks.into_iter().map(Brief::judge)),
+        judged(decision_brief),
+        judged(contract_brief),
+    )
+    .await?;
     let Proposed {
         requirements: proposed,
         retired,
@@ -257,11 +270,20 @@ pub(crate) async fn draft(
         &mut unresolved,
     )?;
 
-    // the design, then the contracts as they stand, none naming a
-    // requirement the change retires
+    // the design, then the contracts, none naming a requirement the change
+    // retires
     let decisions =
         intents.assemble(&base.decisions, edits, decisions, &mut citations, &mut unresolved)?;
-    unresolved.extend(orphaned(&base.contracts, &retired)?);
+    let coverage = Coverage::of(&changes, &proposed)?;
+    let contracts = definitions.assemble(
+        &base.contracts,
+        statements,
+        &coverage,
+        contracts,
+        &mut citations,
+        &mut unresolved,
+    )?;
+    unresolved.extend(orphaned(&contracts, &retired)?);
     if !unresolved.is_empty() {
         return Err(unresolved_refusal(&unresolved));
     }
@@ -270,46 +292,26 @@ pub(crate) async fn draft(
         proposed: Specification {
             requirements: proposed,
             decisions,
-            contracts: base.contracts.clone(),
+            contracts,
         },
         citations,
     })
 }
 
-// Each `contract` claim of the run, named with its source and the
-// requirement claims it covers. A run authors no contract, so dropping one
-// would lose an obligation unseen.
-fn definitions(extracts: &[Extract]) -> Result<Vec<String>, Error> {
-    let mut gaps = Vec::new();
-    for extract in extracts {
-        for claim in &extract.evidence.claims {
-            if claim.kind != ClaimKind::Contract {
-                continue;
-            }
-            let (Some(id), Some(ids)) = (&claim.id, claim.requirements()) else {
-                return Err(server_error!(
-                    "`{}` returned a contract without a valid `id` or `requirements`",
-                    extract.source
-                ));
-            };
-            let covered = match ids.as_slice() {
-                [] => "every requirement".to_owned(),
-                ids => format!("`{}`", ids.join("`, `")),
-            };
-            gaps.push(format!(
-                "`{id}` from `{}` requires an exact definition for {covered}, which Emery cannot \
-                 author as a contract yet",
-                extract.source
-            ));
-        }
+async fn judged<B: Brief>(brief: Option<B>) -> Result<B::Output, Error>
+where
+    B::Output: Default,
+{
+    match brief {
+        Some(brief) => brief.judge().await,
+        None => Ok(B::Output::default()),
     }
-    Ok(gaps)
 }
 
-// A contract names the requirements it applies to, and a run edits no
-// contract, so a requirement a contract names cannot retire: dropping the
-// link would widen the contract unseen. Each such retirement is a gap the
-// operator resolves.
+// A contract names the requirements it applies to, so a requirement a
+// proposed contract names cannot retire: dropping the link would widen the
+// contract unseen. Each such retirement is a gap the operator resolves by
+// stating the contract without it.
 fn orphaned(
     contracts: &[Contract], retired: &BTreeMap<Key<ReqId>, Vec<Cited>>,
 ) -> Result<Vec<String>, Error> {
@@ -321,7 +323,7 @@ fn orphaned(
             };
             let by: Vec<String> = cited.iter().map(ToString::to_string).collect();
             gaps.push(format!(
-                "`{}` ({}) names `{id}`, which {} retires; amend or retire the contract first",
+                "`{}` ({}) names `{id}`, which {} retires; state the contract without it first",
                 contract.id,
                 contract.name,
                 by.join(", ")
@@ -688,8 +690,7 @@ impl Bound {
     // Loads every source's adapter, reads each repository source in a
     // working copy that lasts the extraction, and extracts every source at
     // once; the first failure ends the run and the copies go whether or not
-    // extraction succeeded. A `contract` claim is then refused, since no run
-    // authors a contract yet.
+    // extraction succeeded.
     pub(crate) async fn extract_all(bound: &[Self]) -> Result<Extracted, Error> {
         let loaded = Self::adapters(bound)?.load().await?;
         let checkouts = Checkouts::prepare(bound).await?;
@@ -698,11 +699,6 @@ impl Bound {
         let removed = checkouts.remove().await;
         let extracts = extracted?;
         let repositories = removed?;
-
-        let definitions = definitions(&extracts)?;
-        if !definitions.is_empty() {
-            return Err(unresolved_refusal(&definitions));
-        }
         Ok(Extracted {
             extracts,
             repositories,

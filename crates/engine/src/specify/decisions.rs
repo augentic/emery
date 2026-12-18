@@ -1,9 +1,10 @@
 //! Matches decision evidence to records, then resolves the choices for each record by rank.
 //!
 //! A decision stands alone: it names no requirement, so retiring a
-//! requirement retires no decision. A revised decision keeps the
-//! consequences it stands with; a new one states none, since no source
-//! names them yet.
+//! requirement retires no decision. A clarified decision keeps its id and
+//! the consequences it stands with. A superseded one is retired, and its
+//! replacement, like any new decision, takes the next id and states no
+//! consequence, since no source names them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
@@ -20,14 +21,15 @@ use crate::id::{self, AdrId, Key, Numbering};
 use crate::specify::Extract;
 use crate::store::{Citations, Cited};
 
+// One claim of the run and the source that stated it.
 #[derive(Clone, Copy)]
-struct Support<'a> {
-    extract: &'a Extract,
-    claim: &'a Claim,
+pub struct Support<'a> {
+    pub extract: &'a Extract,
+    pub claim: &'a Claim,
 }
 
 impl Support<'_> {
-    fn cited(self) -> Cited {
+    pub fn cited(self) -> Cited {
         Cited {
             source: self.extract.source.clone(),
             claim: self.claim.id.clone().unwrap_or_else(|| "-".to_owned()),
@@ -38,13 +40,26 @@ impl Support<'_> {
 
 impl Display for Support<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let said = match self.claim.kind {
+            ClaimKind::Contract => format!(
+                "`{}` defines {:?} for {}",
+                self.claim.id.as_deref().unwrap_or("-"),
+                self.claim.content().unwrap_or_default(),
+                self.claim.requirements().map_or_else(
+                    || "[unknown]".to_owned(),
+                    |ids| if ids.is_empty() {
+                        "every requirement".to_owned()
+                    } else {
+                        ids.join(", ")
+                    }
+                )
+            ),
+            _ => self.claim.decision().map_or_else(|| self.claim.statement(), str::to_owned),
+        };
         write!(
             f,
-            "{} ({}, rank {}): {}",
-            self.extract.source,
-            self.extract.kind,
-            self.extract.rank,
-            self.claim.decision().map_or_else(|| self.claim.statement(), str::to_owned)
+            "{} ({}, rank {}): {said}",
+            self.extract.source, self.extract.kind, self.extract.rank
         )
     }
 }
@@ -111,19 +126,19 @@ impl<'a> Intents<'a> {
     }
 
     // New decisions take the keys `numbering` frees beside those `base`
-    // holds.
+    // holds, a winning supersession's replacement after them.
     pub fn assemble(
         self, base: &[Decision], edits: Vec<DecisionDraft>, numbering: Numbering<AdrId>,
         citations: &mut Citations, unresolved: &mut Vec<String>,
     ) -> Result<Vec<Decision>, Error> {
-        let mut choices: BTreeMap<Key<AdrId>, Vec<Choice<'_>>> = self
+        let mut choices: BTreeMap<Key<AdrId>, Vec<Choice<'_, Fate>>> = self
             .withdrawals
             .into_iter()
             .map(|(id, support)| {
                 (
                     id,
                     vec![Choice {
-                        record: None,
+                        record: Fate::Withdrawn,
                         support,
                     }],
                 )
@@ -144,15 +159,20 @@ impl<'a> Intents<'a> {
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-            let standing =
-                edit.id.as_ref().and_then(|id| held.iter().find(|(_, d)| d.id == *id)).copied();
-            let id = match standing {
-                Some((id, _)) => id,
-                None => {
-                    free.next().ok_or_else(|| server_error!("the decision ids are exhausted"))?
+            let find = |id: &Option<String>| {
+                id.as_ref().and_then(|id| held.iter().find(|(_, d)| d.id == *id)).copied()
+            };
+            let (standing, superseded) = (find(&edit.id), find(&edit.supersedes));
+            let (id, record) = match (standing, superseded) {
+                (Some((id, decision)), _) => (id, Fate::Stands(edit.apply(id, Some(decision)))),
+                (None, Some((id, _))) => (id, Fate::Superseded(edit.apply(id, None))),
+                (None, None) => {
+                    let id = free
+                        .next()
+                        .ok_or_else(|| server_error!("the decision ids are exhausted"))?;
+                    (id, Fate::Stands(edit.apply(id, None)))
                 }
             };
-            let record = Some(edit.apply(id, standing.map(|(_, d)| d)));
             let candidates = choices.entry(id).or_default();
             if let Some(agree) = candidates.iter_mut().find(|c| c.record == record) {
                 agree.support.extend(support);
@@ -162,6 +182,7 @@ impl<'a> Intents<'a> {
         }
 
         let mut decisions = Vec::new();
+        let mut replacements = Vec::new();
         let existing: BTreeSet<Key<AdrId>> = held.iter().map(|(id, _)| *id).collect();
         let added: Vec<_> = choices.keys().copied().filter(|id| !existing.contains(id)).collect();
         let standing = held.iter().map(|&(id, decision)| (id, Some(decision)));
@@ -172,9 +193,17 @@ impl<'a> Intents<'a> {
                     let Some(winner) = Choice::resolve(id, candidates, unresolved) else {
                         continue;
                     };
-                    let changed = winner.record.as_ref() != standing;
+                    let record = match winner.record {
+                        Fate::Withdrawn => None,
+                        Fate::Stands(decision) => Some(decision),
+                        Fate::Superseded(replacement) => {
+                            replacements.push((replacement, winner.support.clone()));
+                            None
+                        }
+                    };
+                    let changed = record.as_ref() != standing;
                     (
-                        winner.record,
+                        record,
                         if changed {
                             winner.support.into_iter().map(Support::cited).collect()
                         } else {
@@ -188,18 +217,41 @@ impl<'a> Intents<'a> {
                 citations.insert(id.to_string(), sources);
             }
         }
+
+        // each replacement of a superseded decision, numbered once it won
+        for (mut replacement, support) in replacements {
+            let id = free.next().ok_or_else(|| server_error!("the decision ids are exhausted"))?;
+            replacement.id = id.to_string();
+            citations
+                .insert(replacement.id.clone(), support.into_iter().map(Support::cited).collect());
+            decisions.push(replacement);
+        }
         Ok(decisions)
     }
 }
 
-// A withdrawal and an explicit choice (including keeping what stands) compete on equal terms.
-struct Choice<'a> {
-    record: Option<Decision>,
-    support: Vec<Support<'a>>,
+// What a choice leaves of one standing decision. A supersession's
+// replacement carries the superseded id until it wins and is numbered.
+#[derive(PartialEq)]
+enum Fate {
+    Withdrawn,
+    Stands(Decision),
+    Superseded(Decision),
 }
 
-impl Choice<'_> {
-    fn resolve(id: Key<AdrId>, choices: Vec<Self>, unresolved: &mut Vec<String>) -> Option<Self> {
+// One record a set of agreeing claims chooses for an id. A withdrawal and
+// an explicit choice (including keeping what stands) compete on equal terms.
+pub struct Choice<'a, R> {
+    pub record: R,
+    pub support: Vec<Support<'a>>,
+}
+
+impl<R> Choice<'_, R> {
+    // The one choice alone at the top rank. Two there are a conflict, added
+    // to `unresolved` naming `id` and each top-ranked claim.
+    pub fn resolve(
+        id: impl Display, choices: Vec<Self>, unresolved: &mut Vec<String>,
+    ) -> Option<Self> {
         let top = choices.iter().flat_map(|c| &c.support).map(|s| s.extract.rank).min()?;
         let mut winners =
             choices.into_iter().filter(|c| c.support.iter().any(|s| s.extract.rank == top));
@@ -236,10 +288,12 @@ impl Brief for DecisionBrief<'_> {
     const PROSE: &'static [&'static str] = &["decisions.md", "authority.md"];
 
     fn tighten(&self, schema: &mut Value) -> Result<(), Error> {
-        let ids =
+        let ids: Vec<Value> =
             self.standing.iter().map(|decision| json!(decision.id)).chain([Value::Null]).collect();
-        Self::at(schema, "/$defs/DecisionDraft/properties/id")?
-            .insert("enum".to_owned(), Value::Array(ids));
+        for property in ["id", "supersedes"] {
+            Self::at(schema, &format!("/$defs/DecisionDraft/properties/{property}"))?
+                .insert("enum".to_owned(), Value::Array(ids.clone()));
+        }
         Ok(())
     }
 
@@ -250,6 +304,16 @@ impl Brief for DecisionBrief<'_> {
                 .id
                 .as_deref()
                 .map_or_else(|| format!("new decision {position}"), |id| format!("`{id}`"));
+            match &draft.supersedes {
+                Some(_) if draft.id.is_some() => review.note(format_args!(
+                    "{label} gives both `id` and `supersedes`; give `id` to clarify a standing \
+                     decision, or `supersedes` for a new decision that replaces it"
+                )),
+                Some(id) if !self.standing.iter().any(|d| d.id == *id) => review.note(
+                    format_args!("{label} supersedes `{id}`, which is not a standing decision"),
+                ),
+                _ => {}
+            }
             match &draft.id {
                 Some(id) if !self.standing.iter().any(|d| d.id == *id) => review.note(
                     format_args!("{label} is not a standing decision; omit `id` for a new one"),
@@ -329,8 +393,11 @@ pub struct DecisionDraft {
     /// Indices of the claims supporting this choice. Optional for a single listed claim.
     #[serde(default)]
     claims: Vec<usize>,
-    /// The standing decision revised, `ADR-NNN`; absent for a new decision.
+    /// The standing decision clarified, `ADR-NNN`; absent for a new decision.
     id: Option<String>,
+    /// The standing decision a new one replaces, `ADR-NNN`, which the engine retires.
+    #[serde(default)]
+    supersedes: Option<String>,
     title: Option<String>,
     context: Option<String>,
     decision: String,
@@ -341,8 +408,8 @@ impl DecisionDraft {
         if self.claims.is_empty() && count == 1 { vec![0] } else { self.claims.clone() }
     }
 
-    // The standing decision's consequences stand with it; a new one states
-    // none.
+    // The standing decision's consequences stand with it; a new one,
+    // replacement included, states none.
     fn apply(self, id: Key<AdrId>, standing: Option<&Decision>) -> Decision {
         let text = |value: Option<String>, base: Option<&str>| {
             value.map_or_else(|| base.unwrap_or_default().to_owned(), |s| s.trim().to_owned())

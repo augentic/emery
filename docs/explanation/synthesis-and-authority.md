@@ -28,9 +28,9 @@ Model turns never author raw Markdown files in Emery. Instead, synthesis is a de
 1. **Extract:** Source adapters inspect each configured source in parallel and return a document of typed **claims**.
 2. **Group:** Claims describing the same behaviour are merged into requirement groups.
 3. **Rank and reconcile:** Each requirement group is evaluated by source **authority rank** to determine its winning statement (`agreed` or `divergence`); a tie at the top rank (`conflict`) refuses the run.
-4. **Draft:** Schema-gated model turns draft observable scenarios for each added or changed requirement in `spec.json`, each named by the model and numbered (`SCN-NNN`) by the engine, and the decisions in `design.json` that `decision` claims state or revise. Records no claim touches, and the contracts in `contracts.json`, are never redrafted.
+4. **Draft:** Schema-gated model turns draft observable scenarios for each added or changed requirement in `spec.json`, each named by the model and numbered (`SCN-NNN`) by the engine, and the decisions in `design.json` that `decision` claims state, clarify or supersede. A contract turn matches each `contract` claim to the contract in `contracts.json` it states, or names a new one; the definition itself is copied from the claim. Records no claim touches are never redrafted.
 
-The resulting JSON documents (`spec.json`, `design.json`) are the sole source of truth. Markdown views are read-only projections rendered by [`emery show`](../reference/cli/show.md).
+The resulting JSON documents (`spec.json`, `design.json`, `contracts.json`) are the sole source of truth. Markdown views are read-only projections rendered by [`emery show`](../reference/cli/show.md).
 
 ---
 
@@ -50,7 +50,7 @@ Every source adapter returns an `Evidence` document containing a list of typed c
 | `criterion` | All source adapters | Concrete acceptance condition (`criterion`) paired with a `statement` under a requirement subject. | `spec.json` scenarios |
 | `retire` | Prose adapters (`intent`, `documentation`) | Explicit withdrawal of an existing behaviour, or of a design decision its statement names (`ADR-001`) (`statement` required). | Retires a requirement, or withdraws a decision |
 | `endpoint` | Code adapters (survey pass) | An observed inbound surface (`route` for HTTP or `message` for topic subscriptions), read by code at the registration. | Evidence for analysis; it binds nothing |
-| `contract` | Sources that state a required definition | An exact definition the source requires a replacement to honour (`content`, copied verbatim), and the requirement claims it applies to (`requirements`). | Refused (`proposal-unresolved`) until `specify` can author contracts |
+| `contract` | Sources that state a required definition | An exact definition the source requires a replacement to honour (`content`, copied verbatim), and the requirement claims it applies to (`requirements`). | A contract in `contracts.json` (see [How definitions become contracts](#how-definitions-become-contracts)) |
 | `decision` | Prose adapters (`intent`, `documentation`) | A source-backed architectural or technology choice. | A decision in `design.json` |
 | `type`, `call`, `excerpt` | Code adapters | Observed data structures, outbound calls and implementation details. | Supporting evidence, not design decisions |
 
@@ -83,7 +83,7 @@ A change request holds only the records it edits: each original as Git holds it,
 
 - **Earlier edits stand.** A record the request withdrew stays withdrawn, and a revised record keeps its revision until a claim touches it again. A `retire` of a record the request already withdrew matches nothing and is refused with `retire-unmatched`.
 - **Untouched records stay out.** A record that ends as Git holds it is in neither set, so a request to retire CSV export and count JSON orders never carries the permission requirement.
-- **Additions take placeholders.** A new requirement or decision is added as `REQ-NEW-1` or `ADR-NEW-1`, above the request's highest placeholder of its kind, and keeps it on every later refinement. A placeholder is never a permanent ID, and the model assigns neither. A `retire` can name an addition by its placeholder (`Withdraw REQ-NEW-1`), as it names a standing record by its ID. `emery specify` reads no placeholder, so there such a withdrawal is refused with `retire-unmatched`.
+- **Additions take placeholders.** A new requirement, decision or contract is added as `REQ-NEW-1`, `ADR-NEW-1` or `CON-NEW-1`, above the request's highest placeholder of its kind, and keeps it on every later refinement. A placeholder is never a permanent ID, and the model assigns neither. A `retire` can name a requirement or decision addition by its placeholder (`Withdraw REQ-NEW-1`), as it names a standing record by its ID. `emery specify` reads no placeholder, so there such a withdrawal is refused with `retire-unmatched`. A `retire` naming a contract, a placeholder (`CON-NEW-1`) included, is refused with `proposal-unresolved`, since no contract can be withdrawn yet.
 - **Scenario IDs are kept, never renumbered.** A rewritten scenario keeps its `SCN-NNN` only when a winning claim or covering criterion supports the rewrite. A new scenario takes the next ID, and the order the model lists them in decides nothing.
 - **Each run is one work item.** The run's words (each source's inline text, or the source's name and path) title a work item naming the records the run changed. Several items may name one record. A new request also takes its title and intent from its first run.
 - **Stale originals are refused.** Each original the request holds must still match Git byte for byte, or the run is refused with `proposal-unresolved`, naming the record. Refining keeps the commit the request was first reconciled against, so if the repository no longer holds that commit, or the current commit does not descend from it, the run is refused with `revision-not-found`: abandon the request and author it again. A record the refinement newly touches is read as Git holds it now.
@@ -122,6 +122,17 @@ After grouping claims into agreement classes, Emery looks at the highest authori
 
 Resolve a conflict by correcting the contradicting source or by giving one source a higher rank, then run `emery specify` again (see [Set authority ranks and resolve source conflicts](../how-to/resolve-conflicts.md)).
 
+### How definitions become contracts
+
+A contract is an exact definition the customer requires, such as a tariff table or a response schema. It becomes one only when a source states it as a `contract` claim. An observed `endpoint` or `type` never does, and neither does a `decision` claim that prescribes the same thing.
+
+- **Identity is matched, content is copied.** A contract turn tells which standing contract each claim states, by its `CON-NNN`, or names and describes a new obligation. It never writes the definition. A contract keeps its ID when its values change or it moves to other requirements. A different obligation takes a new ID, above the highest any commit in the target's history held.
+- **Scope is resolved by code.** Each requirement claim ID a claim covers names the requirement a `requirement` claim of that ID states, or else the one requirement of the proposal under that subject. A `criterion` or a `retire` under that ID names nothing, even when it loses. One that names none, or two, refuses the run with `proposal-unresolved`. An empty list makes the contract system-wide.
+- **Authority before bytes.** The definitions stated for one contract are ranked like requirement claims, and the top-ranked one wins. Two at the top rank that differ in content or in scope are a conflict, which refuses the run with `proposal-unresolved`. A winner equal to the standing contract changes nothing.
+- **Untouched records stay.** A tariff edit changes one row of the contract's content. The requirements it names, and every decision, stay byte for byte.
+
+A requirement a proposed contract names cannot retire: state the contract without it in the same run. A contract cannot be withdrawn yet.
+
 ---
 
 ## 4. The technology boundary: role vs. implementation
@@ -150,7 +161,10 @@ Instead of being lost, concrete technologies become design decisions in `design.
 - When a prompt or document prescribes a technology (for example, *"Publish each order event to Kafka"*), the adapter emits two claims:
   1. A technology-neutral `requirement` claim stating the behaviour by role (*"When an order is created, publish an order event to the outbound message stream"*).
   2. A verbatim `decision` claim (*"Publish each order event to Kafka"*).
-- The engine's decision turn reads the design's standing decisions and the run's `decision` claims, and answers each decision a claim states or revises: its title, its context, and the choice. A revised decision keeps its consequences, and a new one states none.
+- The engine's decision turn reads the design's standing decisions and the run's `decision` claims, and answers each decision a claim states: its title, its context, and the choice.
+  - A clarification of the same choice keeps its ID and its consequences.
+  - A choice that supersedes a standing one retires it. The replacement takes a new ID and states no consequence.
+  - A new decision states no consequence either. Consequences are never acceptance criteria.
 - A decision names no requirement. One no claim touches is kept byte for byte, and retiring a requirement retires no decision.
 
 Code sources' `call` and `excerpt` claims stay evidence for the scenarios; they author no decision.

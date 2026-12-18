@@ -31,10 +31,10 @@ This glossary defines the core concepts and terminology used across the `emery` 
 A target's specification: three JSON documents under `spec/` in its repository. All three must be present, even when a list is empty.
 
 - `spec.json`: Technology-neutral behavioural requirements (`REQ-001`), each with its subject, statement, and named scenarios. A scenario ID (`SCN-001`) is unique within its requirement, and each scenario states one or more outcomes.
-- `design.json`: Architectural decisions (`ADR-001`), each with its context, choice and consequences. Decisions stand independently of requirements.
-- `contracts.json`: Exact definitions (`CON-001`), such as a tariff table, held as verbatim Markdown strings. Each contract names the distinct requirements it covers. An empty list means the contract applies system-wide.
+- `design.json`: Architectural decisions (`ADR-001`), each with its context, choice and consequences. Decisions stand independently of requirements. A clarification of a choice keeps its ID; a choice that supersedes it retires it and takes a new ID.
+- `contracts.json`: Exact definitions (`CON-001`), such as a tariff table, held as verbatim Markdown strings. Each contract names the distinct requirements it covers. An empty list means the contract applies system-wide. A contract keeps its ID when its content or its requirements change; a different obligation takes a new one.
 
-A document carries no version: one that holds any other field is malformed (`spec-malformed`). Every verb reads and validates all three documents. [`emery specify`](reference/cli/specify.md) proposes changes to the requirements and decisions and carries the contracts as they stand; [`emery show spec` and `emery show design`](reference/cli/show.md#reading-what-is-current) print them.
+A document carries no version: one that holds any other field is malformed (`spec-malformed`). Every verb reads and validates all three documents. [`emery specify`](reference/cli/specify.md) proposes changes to all three, a contract only from a source that states it as a `contract` claim; [`emery show spec` and `emery show design`](reference/cli/show.md#reading-what-is-current) print them.
 
 ### Proposal
 
@@ -72,7 +72,7 @@ A change can remove ("retire") an existing requirement or decision in these ways
 2. **Explicit withdrawal of a decision:** A `retire` whose statement names one decision by ID (`Withdraw ADR-001, the JSON order export response decision.`) withdraws that decision and leaves the behaviour standing. Its claim ID is still the source's own (`orders.export-response`).
 3. **Implicit withdrawal (`scope = "whole"`):** A behaviour source configured with `scope = "whole"` in `emery.toml` is treated as exhaustive for every stem its extracted `requirement` claims mention. Any existing requirement under one of those stems that no claim touches is retired ("retired by scope"). Silence retires nothing otherwise.
 
-Decisions name no requirement, so retiring a requirement retires no decision. A requirement a contract names cannot retire while the contract stands: the run is refused (`proposal-unresolved`) naming the contract. A `retire` that names a contract is refused the same way. Retired IDs are never reused.
+Decisions name no requirement, so retiring a requirement retires no decision. A requirement a proposed contract names cannot retire: the run is refused (`proposal-unresolved`) naming the contract, unless the same run states the contract without it. A `retire` that names a contract is refused the same way. Retired IDs are never reused.
 
 ---
 

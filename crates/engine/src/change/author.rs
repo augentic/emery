@@ -54,15 +54,16 @@ pub struct AuthorOutput {
 /// [`specify`](crate::specify::specify) does, starting a new target's
 /// repository, then applies the refined request's edits to it. Claims are
 /// matched to that specification's requirements and decisions by record
-/// under authority rank, with the same refusals as `specify`. The run
+/// under authority rank, and its contract claims to its contracts, with the
+/// same refusals as `specify`. The run
 /// writes neither the staging slot nor a store: saving the request is the
 /// caller's.
 ///
 /// - A record the run leaves alone keeps the request's edit, or is
 ///   untouched.
-/// - A requirement or decision the run adds takes a placeholder above the
-///   request's highest of its kind (`REQ-NEW-1`), and keeps it on a later
-///   refinement.
+/// - A requirement, decision or contract the run adds takes a placeholder
+///   above the request's highest of its kind (`REQ-NEW-1`), and keeps it on
+///   a later refinement.
 /// - `base` holds each changed or retired record as the current
 ///   specification holds it, and `proposed` each replacement and addition.
 ///   A record the result holds as the current specification does is in
@@ -133,8 +134,15 @@ pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
     let Drafted {
         proposed: after,
         mut citations,
-    } = draft(&before, bootstrap, &extracts, Numbering::Placeholder, Numbering::Placeholder)
-        .await?;
+    } = draft(
+        &before,
+        bootstrap,
+        &extracts,
+        Numbering::Placeholder,
+        Numbering::Placeholder,
+        Numbering::Placeholder,
+    )
+    .await?;
     let changes = Summary::between(&before, &after);
     if changes.is_empty() {
         tracing::info!(target = %target.name, "the sources change nothing; nothing is saved");

@@ -6,7 +6,7 @@ Look at this example **after `specify`, before `build`**. `current/` represents 
 | --- | --- | --- |
 | **Behaviour** | [spec.json](current/spec/spec.json): CSV (`REQ-001`), JSON (`REQ-002`), export permission (`REQ-003`). | [spec.json](proposed/spec.json): no CSV; JSON now reports the count; permission is unchanged. |
 | **Design** | [design.json](current/spec/design.json): the JSON response is an object with an `orders` array (`ADR-001`). | [design.json](proposed/design.json): the same decision now specifies an integer `orderCount` alongside `orders`. |
-| **Contracts** | [contracts.json](current/spec/contracts.json): none. | [contracts.json](proposed/contracts.json): none; `specify` carries contracts as they stand. |
+| **Contracts** | [contracts.json](current/spec/contracts.json): none. | [contracts.json](proposed/contracts.json): none; no source states a contract, so `specify` adds none. |
 
 **What the operator supplied:** “Retire CSV order export. Keep JSON export and its authorization. Show how many orders were exported.” A design note adds: “Return the count as an integer named `orderCount` alongside `orders`.”
 
