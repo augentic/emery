@@ -11,6 +11,7 @@ use emery_engine::vcs::REVISION;
 use omnia_sdk::{bad_gateway, bad_request};
 use omnia_wasi_vcs::{Change, ChangeKind};
 use serde_json::{Value, json};
+use support::layout::laid_out;
 use support::provider::Provider;
 use support::store::{EMPTY_CONTRACTS, drafting, record, slot, stage, stage_contracts};
 use support::vcs::HEAD;
@@ -46,9 +47,20 @@ const PROPOSED_SPEC: &[u8] = include_bytes!("../design/order-export/proposed/spe
 const PROPOSED_DESIGN: &[u8] = include_bytes!("../design/order-export/proposed/design.json");
 
 // A contracts document whose one contract applies to the JSON export.
-const TARIFF: &str = r#"{"contracts": [{"id": "CON-001", "name": "Export counts",
-    "description": "The count field the client reads.", "requirements": ["REQ-002"],
-    "content": "| Field | Type |\n| --- | --- |\n| orderCount | integer |\n"}]}"#;
+const TARIFF: &str = r#"{
+  "contracts": [
+    {
+      "id": "CON-001",
+      "name": "Export counts",
+      "description": "The count field the client reads.",
+      "requirements": [
+        "REQ-002"
+      ],
+      "content": "| Field | Type |\n| --- | --- |\n| orderCount | integer |\n"
+    }
+  ]
+}
+"#;
 
 const KEY: &str =
     "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\n";
@@ -80,14 +92,12 @@ fn over_result(spec: &[u8], design: &[u8]) -> Provider {
     provider
 }
 
-// `document` with the records under `key` that `keep` refuses removed, as
-// pretty JSON.
+// `document` with the records under `key` that `keep` refuses removed, laid
+// out as Emery writes it.
 fn without(document: &[u8], key: &str, keep: impl Fn(&Value) -> bool) -> Vec<u8> {
     let mut value: Value = serde_json::from_slice(document).expect("a fixture document");
     value[key].as_array_mut().expect("records").retain(keep);
-    let mut bytes = serde_json::to_vec_pretty(&value).expect("JSON");
-    bytes.push(b'\n');
-    bytes
+    laid_out(&value)
 }
 
 // Has the commit a build makes in the tree at `at` answer `CANDIDATE`.
@@ -955,12 +965,10 @@ async fn changed_contract() {
 #[tokio::test]
 async fn verify_failed() {
     let provider = holding(CURRENT_SPEC, CURRENT_DESIGN);
-    // The candidate left for inspection must carry the bytes identified by
-    // the proposal even when reserializing it would spell them differently.
-    let spec = [PROPOSED_SPEC, b"\n"].concat();
+    let spec = PROPOSED_SPEC;
     let contracts = TARIFF.as_bytes();
     let id =
-        stage_contracts(&provider.storage, TARGET, HEAD, None, [&spec, PROPOSED_DESIGN, contracts])
+        stage_contracts(&provider.storage, TARGET, HEAD, None, [spec, PROPOSED_DESIGN, contracts])
             .await;
     committing(&provider, TREE);
     provider.vcs.commits.script(TREE, Ok(Some(REPAIRED.to_owned())));
@@ -1034,7 +1042,7 @@ async fn reordered() -> Provider {
         .reverse();
     proposed["requirements"][1]["statement"] =
         json!("Only an operator with export permission may download any order export.");
-    let spec = serde_json::to_vec_pretty(&proposed).expect("JSON");
+    let spec = laid_out(&proposed);
 
     let provider = over_result(CURRENT_SPEC, CURRENT_DESIGN);
     provider.files.holds_bytes(REVISION, "spec/contracts.json", TARIFF.as_bytes());
@@ -1289,10 +1297,8 @@ async fn proposal_stale_result() {
 
 #[tokio::test]
 async fn result_not_the_proposal() {
-    for (parent, spec) in
-        [(ELSEWHERE, PROPOSED_SPEC.to_vec()), (HEAD, [PROPOSED_SPEC, b"\n"].concat())]
-    {
-        let provider = over_result(&spec, PROPOSED_DESIGN);
+    for (parent, spec) in [(ELSEWHERE, PROPOSED_SPEC), (HEAD, CURRENT_SPEC)] {
+        let provider = over_result(spec, PROPOSED_DESIGN);
         provider.vcs.commit_with_parents(".", &support::vcs::entry(PUBLISHED, "result"), &[parent]);
         stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
         fail(&provider, &["emery", "build", "--config", PROJECT_CONFIG], 1, "proposal-stale").await;

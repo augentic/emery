@@ -73,7 +73,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `checkout-diverged` | `1` | `specify`, `build` | The repository's head and the result branch each hold commits the other lacks. The message names both refs and both commits. |
 | `target-unmanaged` | `1` | `specify`, `build`, `show` | The commit the target resolves to holds code and no `spec/`, so the target is neither new nor holds a specification. |
 | `spec-incomplete` | `1` | All verbs reading the target | A document of the system specification is missing. |
-| `spec-malformed` | `1` | All verbs reading the target | Invalid JSON, an unknown field (a version field among them), or a broken record or link in the specification. |
+| `spec-malformed` | `1` | All verbs reading the target | Invalid JSON, an unknown field (a version field among them), a broken record or link in the specification, or a document laid out otherwise than Emery writes it, naming the first line that differs. |
 | `spec-ambiguous` | `1` | All verbs reading the target | Unexpected entries in `spec/`, a non-directory at `spec`, or a document that is not a regular file. |
 | `retire-unmatched` | `1` | `specify` | A `retire` claim matches no standing requirement, or names a decision the current design does not hold. |
 | `repository-required` | `1` | `specify`, `build`, `show` | `[target] repository = "."` is set, but the project directory is not a Git repository. |

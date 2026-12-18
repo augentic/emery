@@ -21,8 +21,25 @@ pub const RESERVED: &[&str] = &["#", ID];
 
 // Git documents use declaration order, pretty printing and one final newline.
 pub fn canonical(document: &impl Serialize, name: impl Display) -> Result<String, Error> {
-    let mut text = serde_json::to_string_pretty(document)
-        .with_context(|| format!("`{name}` does not serialise"))?;
+    let text = pretty(document).with_context(|| format!("`{name}` does not serialise"))?;
+    Ok(text)
+}
+
+// Holds `bytes` to what `canonical` writes of `document`, or names the first
+// line that differs.
+pub fn laid_out(document: &impl Serialize, bytes: &[u8]) -> Result<(), String> {
+    let written = pretty(document).map_err(|error| error.to_string())?;
+    let written = written.as_bytes();
+    if written == bytes {
+        return Ok(());
+    }
+    let at = written.iter().zip(bytes).take_while(|(written, read)| written == read).count();
+    let line = bytes[..at].split(|&byte| byte == b'\n').count();
+    Err(format!("line {line} is not laid out as Emery writes it"))
+}
+
+fn pretty(document: &impl Serialize) -> serde_json::Result<String> {
+    let mut text = serde_json::to_string_pretty(document)?;
     text.push('\n');
     Ok(text)
 }

@@ -9,6 +9,8 @@
 //! - A document is the format or malformed. An unknown field, such as a
 //!   format version, or a field given twice refuses the whole
 //!   specification.
+//! - A document stands in the one layout Emery writes, so a proposal keeps
+//!   the bytes of every record it does not touch.
 //! - Markdown is a `Display` projection and is never parsed back.
 //! - [`Changes`] is what a proposed specification adds, changes, or retires
 //!   against the one it was drafted over, derived by record id and never
@@ -27,7 +29,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub use self::change::{Change, Changes, Operation, Summary};
-use crate::document::{canonical, exact};
+use crate::document::{canonical, exact, laid_out};
 use crate::id::{BadId, numbered_id};
 
 // The names of the three documents under `spec/`, in the order a specification holds them.
@@ -176,7 +178,8 @@ impl Blueprint {
     }
 
     // `None` when no document stands; any one requires the whole set.
-    // Documents are read in order, each refused at the first failure.
+    // Documents are read in order, each refused at the first failure, and
+    // their layout is held last, so a broken record is named first.
     pub fn read(documents: Documents<Option<&[u8]>>) -> Result<Option<Self>, Refusal> {
         if documents.spec.is_none() && documents.design.is_none() && documents.contracts.is_none() {
             return Ok(None);
@@ -187,6 +190,9 @@ impl Blueprint {
             contracts: part(documents.contracts)?,
         };
         blueprint.validate()?;
+        layout(&blueprint.requirements, documents.spec)?;
+        layout(&blueprint.design, documents.design)?;
+        layout(&blueprint.contracts, documents.contracts)?;
         Ok(Some(blueprint))
     }
 
@@ -385,6 +391,14 @@ impl<'a> Ids<'a> {
 fn part<T: Part>(bytes: Option<&[u8]>) -> Result<T, Refusal> {
     let bytes = bytes.ok_or(Refusal::Missing(T::NAME))?;
     exact(bytes).map_err(|reason| Refusal::Malformed {
+        document: T::NAME,
+        reason,
+    })
+}
+
+// `bytes` are those `part` read `document` from.
+fn layout<T: Part>(document: &T, bytes: Option<&[u8]>) -> Result<(), Refusal> {
+    laid_out(document, bytes.unwrap_or_default()).map_err(|reason| Refusal::Malformed {
         document: T::NAME,
         reason,
     })

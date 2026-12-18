@@ -120,7 +120,7 @@ Emery reads the `spec/` directory of the commit that is current, and nothing els
 | No `spec/` entry | Code Emery does not manage | Refuses `target-unmanaged`. |
 | `spec.json`, `design.json` and `contracts.json`, nothing else | A [system specification](../glossary.md#system-specification) | Proposes changes to it. |
 | One of the three documents missing | Incomplete | Refuses `spec-incomplete`. |
-| A document that does not read, holds a field the format lacks (such as a version), or breaks a record or link rule | Malformed | Refuses `spec-malformed`. |
+| A document that does not read, holds a field the format lacks (such as a version), breaks a record or link rule, or is laid out otherwise than Emery writes it | Malformed | Refuses `spec-malformed`. |
 | Unexpected entries, a non-directory at `spec`, or a document that is not a regular file | Ambiguous | Refuses `spec-ambiguous`, naming what stands there. |
 
 Every refusal comes before any source is extracted. Emery converts no document from another format: one that does not read as this format is malformed.

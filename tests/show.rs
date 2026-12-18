@@ -8,6 +8,7 @@ use emery_engine::STAGED_CONTAINER;
 use emery_engine::vcs::REVISION;
 use omnia_wasi_vcs::Error;
 use serde_json::{Value, json};
+use support::layout::laid_out;
 use support::provider::Provider;
 use support::store::{ready, slot, stage, stage_contracts};
 use support::vcs::HEAD;
@@ -230,14 +231,23 @@ fn system() -> Value {
     })
 }
 
+// A target whose head holds `documents` by name, laid out as Emery writes
+// them, and no result branch.
 fn system_target(documents: &Value) -> Provider {
     let provider = Provider::idle();
     for (name, document) in documents.as_object().expect("documents") {
-        provider.files.holds_bytes(
-            REVISION,
-            &format!("spec/{name}"),
-            document.to_string().as_bytes(),
-        );
+        let bytes = laid_out(document);
+        provider.files.holds_bytes(REVISION, &format!("spec/{name}"), &bytes);
+    }
+    provider
+}
+
+// A target whose head holds `documents` by name as compact JSON.
+fn compact_target(documents: &Value) -> Provider {
+    let provider = Provider::idle();
+    for (name, document) in documents.as_object().expect("documents") {
+        let bytes = document.to_string();
+        provider.files.holds_bytes(REVISION, &format!("spec/{name}"), bytes.as_bytes());
     }
     provider
 }
@@ -421,7 +431,13 @@ async fn system_documents_invalid() {
             let (parent, key) = path.rsplit_once('/').unwrap();
             documents.pointer_mut(parent).unwrap()[key] = value;
         }
-        let provider = system_target(&documents);
+        // compact documents, so each record rule is named before the layout;
+        // an unexpected entry beside a valid specification stays laid out
+        let provider = if code == "spec-ambiguous" {
+            system_target(&documents)
+        } else {
+            compact_target(&documents)
+        };
         // show the other view, so each refusal proves the whole set is read
         let artifact = if path.starts_with("/design") { "spec" } else { "design" };
         let envelope =

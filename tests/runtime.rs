@@ -24,6 +24,8 @@ use test_programs::{
 
 #[path = "support/changes.rs"]
 mod changes;
+#[path = "support/layout.rs"]
+mod layout;
 #[path = "../src/main.rs"]
 #[expect(
     dead_code,
@@ -32,6 +34,7 @@ mod changes;
 mod production;
 #[path = "support/real.rs"]
 mod real;
+use layout::laid_out;
 use real::{Bundle, Git, emery, link, stored_name};
 
 // The mocks `build.rs` emits, raw wasm in every profile.
@@ -143,12 +146,8 @@ fn spec_of(requirements: &[(u32, &str)]) -> String {
             })
         })
         .collect();
-    let mut text = serde_json::to_string_pretty(&serde_json::json!({
-        "requirements": requirements,
-    }))
-    .expect("JSON");
-    text.push('\n');
-    text
+    let document = serde_json::json!({ "requirements": requirements });
+    String::from_utf8(laid_out(&document)).expect("UTF-8")
 }
 
 impl Git {
@@ -3011,9 +3010,7 @@ impl OrderExport {
         ];
         fs::create_dir_all(at.join("spec")).expect("creating `spec/`");
         for (name, key, list) in documents {
-            let mut text = serde_json::to_string_pretty(&serde_json::json!({ key: list }))
-                .expect("a document");
-            text.push('\n');
+            let text = laid_out(&serde_json::json!({ key: list }));
             fs::write(at.join(format!("spec/{name}.json")), text).expect("writing a document");
         }
         if !at.join(".git").exists() {
@@ -3745,8 +3742,7 @@ async fn refine_stale(store: &changes::Changes, saved: &Value) {
     // a newly affected original is read as Git holds it now; `authored-at` stays
     let permission = "Only an operator with export permission may download any order export.";
     spec["requirements"][2]["statement"] = json!(permission);
-    fs::write(repo.join("spec/spec.json"), serde_json::to_string_pretty(&spec).unwrap() + "\n")
-        .expect("rewording `REQ-003`");
+    fs::write(repo.join("spec/spec.json"), laid_out(&spec)).expect("rewording `REQ-003`");
     roots.git.committed(&repo, "spec/spec.json", "reword REQ-003");
     let model = ScriptedModel::answering([EXTRACT_AUDIT, SCENARIOS_AUDIT]);
     let audited =
@@ -3778,8 +3774,7 @@ async fn refine_stale(store: &changes::Changes, saved: &Value) {
 
     // an original Git has since changed is stale
     spec["requirements"][1]["statement"] = json!("An operator can download orders as JSON.");
-    fs::write(repo.join("spec/spec.json"), serde_json::to_string_pretty(&spec).unwrap() + "\n")
-        .expect("rewording `REQ-002`");
+    fs::write(repo.join("spec/spec.json"), laid_out(&spec)).expect("rewording `REQ-002`");
     roots.git.committed(&repo, "spec/spec.json", "reword REQ-002");
     let idle = ScriptedModel::default();
     let stale =
