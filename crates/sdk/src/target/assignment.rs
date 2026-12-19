@@ -65,8 +65,9 @@ pub fn work(assignment: &Assignment) -> impl Display + '_ {
             write!(
                 f,
                 "\n\n## Kept records\n\nThe proposal leaves these as the base held them, and they \
-                 must stand in the tree, and the verification judges each kept requirement too: \
-                 {}. Keep them as they stand.",
+                 must stand in the tree, and the verification judges each kept requirement too, \
+                 and each kept decision where the proposal edits a contract: {}. Keep them as \
+                 they stand.",
                 quoted(&assignment.keep)
             )?;
         }

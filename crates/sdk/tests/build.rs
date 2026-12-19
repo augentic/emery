@@ -195,7 +195,7 @@ async fn request_shape() {
 // A changed contract reaches the brief verbatim, as the base held it and as
 // the proposal holds it, its trailing whitespace included, under the rule
 // that a definition binds and only what nothing fixes is the adapter's to
-// choose.
+// choose, and that a test of governed behaviour expects the definition's values.
 #[tokio::test]
 async fn contract_definition() {
     let project = scratch();
@@ -230,7 +230,8 @@ async fn contract_definition() {
              that defines only a response leaves its route free within the decisions. Never \
              record such a choice in the specification. Where you cannot tell what an \
              obligation requires, or the layout cannot satisfy it, leave its id out of `covered` \
-             rather than guess."
+             rather than guess. A test of behaviour a contract applies to expects the values its \
+             definition states, never a value read back from the code."
         ),
         "{user}"
     );
@@ -250,6 +251,7 @@ async fn repair_brief() {
             name: "lists orders".to_owned(),
             obligation: "REQ-002".to_owned(),
             scenario: Some("SCN-001".to_owned()),
+            contracts: Vec::new(),
             command: "cargo test".to_owned(),
             status: Status::Failed,
             output: "expected 2 orders, got 0".to_owned(),
@@ -257,6 +259,7 @@ async fn repair_brief() {
         Failure::Unjudged {
             obligation: "REQ-001".to_owned(),
             scenario: Some("SCN-001".to_owned()),
+            contract: None,
         },
     ];
     let scenario = BuildScenario::new(assignment()).with_failures(failures);
@@ -334,8 +337,8 @@ async fn order_export_brief() {
     assert!(
         user.contains(
             "## Kept records\n\nThe proposal leaves these as the base held them, and they must \
-             stand in the tree, and the verification judges each kept requirement too: \
-             `REQ-003`."
+             stand in the tree, and the verification judges each kept requirement too, and each \
+             kept decision where the proposal edits a contract: `REQ-003`."
         ),
         "{user}"
     );

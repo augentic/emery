@@ -886,7 +886,8 @@ impl Display for Brief<'_> {
              that defines only a response leaves its route free within the decisions. Never \
              record such a choice in the specification. Where you cannot tell what an \
              obligation requires, or the layout cannot satisfy it, leave its id out of `covered` \
-             rather than guess.\n\n",
+             rather than guess. A test of behaviour a contract applies to expects the values its \
+             definition states, never a value read back from the code.\n\n",
             proposal = assignment.proposal,
             adapter = self.adapter_id,
             base = assignment::base(assignment),
@@ -988,6 +989,20 @@ impl Display for VerifyBrief<'_> {
             adapter = self.adapter_id,
             base = assignment::candidate(assignment),
         )?;
+        if assignment.judged().iter().any(|judged| judged.contract.is_some()) {
+            f.write_str(
+                "A scenario listed against a contract needs a check that names that contract in \
+                 `contracts`, showing the scenario's behaviour honours the contract's definition. \
+                 Take every expected value from the definition and the scenario, never from the \
+                 code under test: a check of the definition alone, or one whose expectation is \
+                 read back from the implementation, proves nothing. Where a scenario contradicts \
+                 a contract, report its check `failed`, naming both in its `output`, and change \
+                 neither. Where you cannot test a contract's definition itself, report that \
+                 contract's check `unsupported`, naming in its `output` what you cannot check; it \
+                 fails with a blank `output`, and stands only when every scenario listed against \
+                 that contract has a passing check naming it.\n\n",
+            )?;
+        }
         write!(f, "{}\n\n", assignment::work(assignment))?;
         f.write_str(
             "The prompt's references are available through this call's `read_doc` tool \
@@ -995,10 +1010,12 @@ impl Display for VerifyBrief<'_> {
              Answer with one JSON object matching the verdict schema: `checks` lists every check \
              you ran or meant to run. Each names the record it judges as `obligation`, the id \
              (`SCN-NNN`) of the `scenario` of that requirement it exercises where it exercises \
-             one, never its position, the `command` run, its `status`, and the tail of its \
-             `output`. `status` is `passed` or `failed` as the command's own outcome showed, and \
-             `skipped` for a check you did not run; a check you did not run is never `passed`. \
-             Report what ran rather than what the tree should hold.",
+             one, never its position, the ids of the `contracts` it shows that requirement \
+             honours, the `command` run, its `status`, and the tail of its `output`. `status` is \
+             `passed` or `failed` as the command's own outcome showed, `unsupported` for a \
+             contract's definition you cannot check, and `skipped` for a check you did not run; \
+             a check you did not run is never `passed`. Report what ran rather than what the \
+             tree should hold.",
         )
     }
 }

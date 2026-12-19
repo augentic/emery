@@ -160,7 +160,7 @@ world source-adapter {
 /// The target adapter contract: its records, `metadata`, and `run`.
 interface target {
   use types.{ adapter-id, error };
-  use emery:spec/types@0.1.0.{ scenario-id, requirement, decision, contract, specification };
+  use emery:spec/types@0.1.0.{ scenario-id, contract-id, requirement, decision, contract, specification };
 
   /// What a target adapter declares about itself, as compiled-in
   /// constants: the host version requirement.
@@ -209,8 +209,12 @@ interface target {
     /// The ids of the proposed records no operation names that the
     /// build keeps standing: on a target's first build over an existing
     /// specification, every one; on any build, each requirement a
-    /// contract the proposal edits applies to. Each kept requirement is
-    /// judged too.
+    /// contract the proposal edits applies to; and on a build whose
+    /// proposal adds, changes, or retires a contract, every decision. Each
+    /// kept requirement is judged too: scenario by scenario, and with each
+    /// kept decision, on a build that edits a contract. A scenario of a
+    /// requirement that an added or changed contract applies to is judged
+    /// against that contract, by a check naming it.
     keep: list<string>,
     /// The proposed specification whole, for reference.
     specification: specification,
@@ -235,6 +239,12 @@ interface target {
     failed,
     /// The check did not run.
     skipped,
+    /// The check could not judge the definition, as its output names.
+    /// It fails the verdict unless its output names what it cannot check,
+    /// and it judges a contract the proposal adds or changes and every
+    /// scenario judged against that contract has a passing check naming
+    /// it.
+    unsupported,
   }
 
   /// One check a verification ran, or meant to run, against one record.
@@ -247,6 +257,9 @@ interface target {
     /// absent when it exercises none in particular. A retired
     /// requirement's scenarios are its old record's.
     scenario: option<scenario-id>,
+    /// The ids of the contracts the check shows the requirement it judges
+    /// honours, each one that applies to it; empty when it shows none.
+    contracts: list<contract-id>,
     /// The command run.
     command: string,
     status: status,
@@ -268,12 +281,14 @@ interface target {
     /// The id of the scenario, `SCN-NNN`, absent for the record as a
     /// whole.
     scenario: option<scenario-id>,
+    /// The id of the contract, `CON-NNN`, the check had to name, absent
+    /// where none.
+    contract: option<contract-id>,
   }
 
   /// One reason a verdict did not pass its assignment.
   variant failure {
-    /// A check that failed or was skipped, as the verification answered
-    /// it.
+    /// A check that did not pass, as the verification answered it.
     check(check),
     unjudged(unjudged),
   }
@@ -284,7 +299,7 @@ interface target {
     /// Why the previous attempt's verdict did not pass: empty on a first
     /// build. A run repairs one verdict that did not pass: the repair's
     /// tree is a fresh one at the base holding what the failed build
-    /// wrote, and these are the failed and skipped checks of that verdict
+    /// wrote, and these are the checks of that verdict that did not pass
     /// and each record no check judged.
     failures: list<failure>,
   }

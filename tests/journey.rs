@@ -114,6 +114,7 @@ fn failed(name: &str, obligation: &str, output: &str) -> Check {
         name: name.to_owned(),
         obligation: obligation.to_owned(),
         scenario: None,
+        contracts: Vec::new(),
         command: "node --test".to_owned(),
         status: Status::Failed,
         output: output.to_owned(),

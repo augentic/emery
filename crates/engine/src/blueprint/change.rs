@@ -139,6 +139,10 @@ impl Changes {
         &self.affected
     }
 
+    pub const fn edits_contract(&self) -> bool {
+        !self.contracts.is_empty()
+    }
+
     // The same list as a target adapter is assigned it, each change and
     // retirement carrying the record as the base held it.
     pub fn operations(&self) -> Vec<target::Operation> {

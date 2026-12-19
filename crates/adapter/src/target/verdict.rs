@@ -5,18 +5,21 @@
 //! pass of its own:
 //!
 //! - [`Verdict::findings`] is the verdict gate: each check names one of the
-//!   assignment's records, and a scenario that record holds, by its id.
-//! - [`Verdict::unmet`] decides it: a failed or skipped check, and a record
+//!   assignment's records, a scenario that record holds, and contracts that
+//!   apply to it, by their ids.
+//! - [`Verdict::unmet`] decides it: a check that did not pass, and a record
 //!   the assignment needs judged that no check judges, each keep it from
-//!   passing. [`Verdict::failures`] answers the same reasons typed, as a
-//!   repair build is handed them.
+//!   passing, except an [`Unsupported`](Status::Unsupported) check of a
+//!   contract that names what it cannot check and its consumers' checks
+//!   prove. [`Verdict::failures`] answers the
+//!   same reasons typed, as a repair build is handed them.
 
 use std::fmt::{self, Display};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::spec::ScenarioId;
+use crate::spec::{ContractId, ScenarioId};
 use crate::target::{Assignment, Judged};
 
 /// What a verification of the tree found: one result per check.
@@ -43,22 +46,38 @@ pub struct Check {
     /// scenarios are its old record's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scenario: Option<ScenarioId>,
+    /// The ids of the contracts, `CON-NNN`, the check shows the requirement
+    /// it judges honours; empty when it shows none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contracts: Vec<ContractId>,
     /// The command run.
     pub command: String,
-    /// How the check ended, as its run showed: `skipped` where it did not run.
+    /// How the check ended, as its run showed: `skipped` where it did not
+    /// run, `unsupported` where it could not judge the definition.
     pub status: Status,
     /// The tail of the command's output.
     pub output: String,
 }
 
 impl Check {
-    /// Returns the record, or scenario of one, the check judges.
+    /// Returns the record, or scenario of one, the check judges, naming no contract.
     #[must_use]
     pub fn judged(&self) -> Judged<'_> {
         Judged {
             id: &self.obligation,
             scenario: self.scenario.as_deref(),
+            contract: None,
         }
+    }
+
+    // Whatever its status: the record, and the scenario and the contract
+    // where `required` names them.
+    fn judges(&self, required: &Judged<'_>) -> bool {
+        self.obligation == required.id
+            && required.scenario.is_none_or(|scenario| self.scenario.as_deref() == Some(scenario))
+            && required
+                .contract
+                .is_none_or(|contract| self.contracts.iter().any(|id| id == contract))
     }
 }
 
@@ -69,7 +88,7 @@ impl Check {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Failure {
-    /// A check that failed or was skipped, as the verification answered it.
+    /// A check that did not pass, as the verification answered it.
     Check(Check),
     /// A record the assignment needs judged, or one scenario of it, that no check judged.
     Unjudged {
@@ -78,6 +97,9 @@ pub enum Failure {
         /// The id of the scenario of that requirement, `SCN-NNN`, absent for the record as a whole.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scenario: Option<ScenarioId>,
+        /// The id of the contract, `CON-NNN`, the check had to name, absent where none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contract: Option<ContractId>,
     },
 }
 
@@ -87,22 +109,38 @@ impl Failure {
     pub fn judged(&self) -> Judged<'_> {
         match self {
             Self::Check(check) => check.judged(),
-            Self::Unjudged { obligation, scenario } => Judged {
+            Self::Unjudged {
+                obligation,
+                scenario,
+                contract,
+            } => Judged {
                 id: obligation,
                 scenario: scenario.as_deref(),
+                contract: contract.as_deref(),
             },
         }
     }
 
     /// Returns the failure as one line for a person to read, a record `assignment` keeps marked `(kept)`.
     ///
-    /// It reads as `` `REQ-002` scenario `SCN-002`: `count` failed: expected 2 ``, or
+    /// It reads as `` `REQ-002` scenario `SCN-002`: `count` failed: expected 2 ``,
+    /// `` `REQ-001` scenario `SCN-001` against `CON-001`: `price` failed: expected 525 ``,
+    /// `` `CON-001`: `tariff` is unsupported: tables are not parsed ``,
+    /// `` `CON-001`: `tariff` is unsupported and names nothing it cannot check ``,
+    /// `` `REQ-001` scenario `SCN-001` against `CON-001` has no check ``, or
     /// `` `ADR-001` has no check ``.
     #[must_use]
     pub fn describe<'a>(&'a self, assignment: &'a Assignment) -> impl Display + 'a {
         fmt::from_fn(move |f| {
             let judged = self.judged();
             write!(f, "{judged}")?;
+            if let Self::Check(check) = self
+                && !check.contracts.is_empty()
+            {
+                let cited: Vec<String> =
+                    check.contracts.iter().map(|id| format!("`{id}`")).collect();
+                write!(f, " against {}", cited.join(", "))?;
+            }
             if assignment.keep.iter().any(|kept| kept == judged.id) {
                 f.write_str(" (kept)")?;
             }
@@ -111,9 +149,19 @@ impl Failure {
                     write!(f, ": `{}` was skipped", check.name)
                 }
                 Self::Check(check) => {
-                    write!(f, ": `{}` failed", check.name)?;
-                    let output = check.output.trim();
-                    if output.is_empty() { Ok(()) } else { write!(f, ": {output}") }
+                    let ended = if check.status == Status::Unsupported {
+                        "is unsupported"
+                    } else {
+                        "failed"
+                    };
+                    write!(f, ": `{}` {ended}", check.name)?;
+                    match check.output.trim() {
+                        "" if check.status == Status::Unsupported => {
+                            f.write_str(" and names nothing it cannot check")
+                        }
+                        "" => Ok(()),
+                        output => write!(f, ": {output}"),
+                    }
                 }
                 Self::Unjudged { .. } => f.write_str(" has no check"),
             }
@@ -131,6 +179,12 @@ pub enum Status {
     Failed,
     /// The check did not run.
     Skipped,
+    /// The check could not judge the definition, as its output names.
+    ///
+    /// It fails the verdict unless its output names what it cannot check and
+    /// it judges a contract the proposal adds or changes whose consumers'
+    /// checks prove it: see [`Verdict::failures`].
+    Unsupported,
 }
 
 impl Verdict {
@@ -138,9 +192,11 @@ impl Verdict {
     ///
     /// An empty result means the verdict passes the gate: every check names
     /// a command and one of the assignment's
-    /// [`obligations`](Assignment::obligations), and a check naming a
-    /// a scenario names one that requirement holds by its id. The gate says nothing of
-    /// whether the verdict passes; [`unmet`](Self::unmet) does.
+    /// [`obligations`](Assignment::obligations), a check naming a scenario
+    /// names one that requirement holds by its id, and each contract a check
+    /// names applies to the requirement it judges.
+    /// The gate says nothing of whether the verdict passes;
+    /// [`unmet`](Self::unmet) does.
     ///
     /// # Examples
     ///
@@ -189,6 +245,18 @@ impl Verdict {
                 ));
                 continue;
             }
+            for contract in &check.contracts {
+                if assignment.contract(contract).is_none() {
+                    findings.push(format!(
+                        "- {label} names contract `{contract}`, which the proposal does not hold"
+                    ));
+                } else if !assignment.applies(contract, &check.obligation) {
+                    findings.push(format!(
+                        "- {label} names contract `{contract}`, which does not apply to `{}`",
+                        check.obligation
+                    ));
+                }
+            }
             let Some(scenario) = &check.scenario else { continue };
             match assignment.scenarios(&check.obligation) {
                 None => findings.push(format!(
@@ -213,10 +281,12 @@ impl Verdict {
 
     /// Returns why the verdict does not pass `assignment`, one line each; empty when it passes.
     ///
-    /// The verdict passes only when no check failed or was skipped, and each
-    /// of the assignment's [`judged`](Assignment::judged) records has a
-    /// check. Each line is one of [`failures`](Self::failures), in its order,
-    /// as [`Failure::describe`] reads it, so a record the assignment keeps is
+    /// The verdict passes only when every check passed, and each of the
+    /// assignment's [`judged`](Assignment::judged) records has a check, one
+    /// naming the contract where it names one. A check of a contract may
+    /// instead be [`Status::Unsupported`]: see [`failures`](Self::failures).
+    /// Each line is one of [`failures`](Self::failures), in its order, as
+    /// [`Failure::describe`] reads it, so a record the assignment keeps is
     /// marked `(kept)`.
     ///
     /// A check's word that it passed is all the verdict holds; the engine
@@ -258,30 +328,49 @@ impl Verdict {
 
     /// Returns each reason the verdict does not pass `assignment`; empty when it passes.
     ///
-    /// Each failed or skipped check, in the verdict's order, then each of the
-    /// assignment's [`judged`](Assignment::judged) records no check judged,
-    /// in the assignment's order.
+    /// Each check that did not pass, in the verdict's order, then each of
+    /// the assignment's [`judged`](Assignment::judged) records no check
+    /// judged, in the assignment's order.
+    ///
+    /// An [`Unsupported`](Status::Unsupported) check of a contract is no
+    /// failure where its output names what it cannot check, and the assignment
+    /// judges at least one scenario against that contract and each has a
+    /// passing check naming it: the definition is proven through the
+    /// behaviour it governs.
     #[must_use]
     pub fn failures(&self, assignment: &Assignment) -> Vec<Failure> {
+        let judged = assignment.judged();
+        let proven = |contract: &str| {
+            let mut against =
+                judged.iter().filter(|required| required.contract == Some(contract)).peekable();
+            against.peek().is_some()
+                && against.all(|required| {
+                    self.checks
+                        .iter()
+                        .any(|check| check.status == Status::Passed && check.judges(required))
+                })
+        };
+
         // what ran and did not pass
         let mut failures: Vec<Failure> = self
             .checks
             .iter()
-            .filter(|check| check.status != Status::Passed)
+            .filter(|check| match check.status {
+                Status::Passed => false,
+                Status::Unsupported => check.output.trim().is_empty() || !proven(&check.obligation),
+                Status::Failed | Status::Skipped => true,
+            })
             .cloned()
             .map(Failure::Check)
             .collect();
 
         // what the assignment needs judged and nothing judged
-        for required in assignment.judged() {
-            let judged = self.checks.iter().map(Check::judged).any(|ran| {
-                ran.id == required.id
-                    && required.scenario.is_none_or(|scenario| ran.scenario == Some(scenario))
-            });
-            if !judged {
+        for required in &judged {
+            if !self.checks.iter().any(|check| check.judges(required)) {
                 failures.push(Failure::Unjudged {
                     obligation: required.id.to_owned(),
                     scenario: required.scenario.map(ToOwned::to_owned),
+                    contract: required.contract.map(ToOwned::to_owned),
                 });
             }
         }

@@ -98,8 +98,9 @@ impl Display for Outcome {
 /// record as the proposal holds it is in [`specification`](Self::specification)
 /// under the same id. The proposed specification is reference, not a second
 /// assignment: the work is the operations, and the verification judges them
-/// and the requirements among the [`keep`](Self::keep) records
-/// ([`judged`](Self::judged)).
+/// and the [`keep`](Self::keep) records ([`judged`](Self::judged)), with
+/// evidence that each affected behaviour honours each contract the proposal
+/// adds or changes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Assignment {
@@ -119,8 +120,11 @@ pub struct Assignment {
     ///   record no operation names.
     /// - Any build keeps each untouched requirement a contract the proposal
     ///   edits applies to.
+    /// - A build whose proposal adds, changes, or retires a contract keeps
+    ///   every untouched decision.
     ///
-    /// The verification judges each kept requirement too.
+    /// The verification judges each kept requirement too, and on a build
+    /// that edits a contract each kept decision.
     pub keep: Vec<String>,
     /// The proposed specification whole.
     pub specification: Specification,
@@ -150,6 +154,15 @@ impl Assignment {
         self.specification.contracts.iter().find(|contract| contract.id == id)
     }
 
+    // A contract naming no requirement is system-wide. `false` when the
+    // proposal holds either record under no such id.
+    pub(crate) fn applies(&self, contract: &str, requirement: &str) -> bool {
+        let Some(contract) = self.contract(contract) else { return false };
+        self.requirement(requirement).is_some()
+            && (contract.requirements.is_empty()
+                || contract.requirements.iter().any(|id| id == requirement))
+    }
+
     /// Returns the operation naming `id`, `None` where the proposal leaves the record as it was.
     #[must_use]
     pub fn operation(&self, id: &str) -> Option<&Operation> {
@@ -176,10 +189,21 @@ impl Assignment {
     /// - each scenario of a requirement the proposal adds or changes;
     /// - each requirement it retires, as a whole;
     /// - each decision and each contract it adds or changes;
-    /// - each kept requirement.
+    /// - each kept requirement: scenario by scenario where the proposal adds,
+    ///   changes, or retires a contract, else as a whole;
+    /// - each kept decision, where the proposal adds, changes, or retires a
+    ///   contract.
+    ///
+    /// A scenario of a requirement that a contract the proposal adds or
+    /// changes applies to is judged once against each such contract
+    /// ([`Judged::contract`]), so its check must name that contract.
     #[must_use]
     pub fn judged(&self) -> Vec<Judged<'_>> {
-        let whole = |id| Judged { id, scenario: None };
+        let whole = |id| Judged {
+            id,
+            scenario: None,
+            contract: None,
+        };
         let mut judged = Vec::new();
         for operation in &self.operations {
             let id = operation.id();
@@ -189,13 +213,7 @@ impl Assignment {
                 } => judged.push(whole(id)),
                 Operation::Retire { .. } => {}
                 Operation::Add { .. } | Operation::Change { .. } => match self.requirement(id) {
-                    Some(requirement) if !requirement.scenarios.is_empty() => {
-                        judged.extend(requirement.scenarios.iter().map(|scenario| Judged {
-                            id,
-                            scenario: Some(scenario.id.as_str()),
-                        }));
-                    }
-                    Some(_) => judged.push(whole(id)),
+                    Some(requirement) => judged.extend(self.scenarios_judged(requirement)),
                     None if self.decision(id).is_some() || self.contract(id).is_some() => {
                         judged.push(whole(id));
                     }
@@ -203,32 +221,86 @@ impl Assignment {
                 },
             }
         }
+        let contract_edited =
+            self.operations.iter().any(|operation| self.edits_contract(operation));
         for id in &self.keep {
-            if self.requirement(id).is_some() {
-                judged.push(whole(id));
+            match self.requirement(id) {
+                Some(requirement) if contract_edited => {
+                    judged.extend(self.scenarios_judged(requirement));
+                }
+                Some(_) => judged.push(whole(id)),
+                None if contract_edited && self.decision(id).is_some() => judged.push(whole(id)),
+                None => {}
             }
         }
         judged
     }
+
+    // Each scenario of `requirement`, once against each contract the
+    // proposal adds or changes that applies to it, or once alone where none
+    // does; the requirement as a whole where it holds no scenario.
+    fn scenarios_judged<'a>(&'a self, requirement: &'a Requirement) -> Vec<Judged<'a>> {
+        let id = requirement.id.as_str();
+        let contracts: Vec<Option<&str>> = self
+            .operations
+            .iter()
+            .filter(|operation| !matches!(operation, Operation::Retire { .. }))
+            .map(Operation::id)
+            .filter(|contract| self.applies(contract, id))
+            .map(Some)
+            .collect();
+        let contracts = if contracts.is_empty() { vec![None] } else { contracts };
+        let scenarios: Vec<Option<&str>> = if requirement.scenarios.is_empty() {
+            vec![None]
+        } else {
+            requirement.scenarios.iter().map(|scenario| Some(scenario.id.as_str())).collect()
+        };
+        scenarios
+            .into_iter()
+            .flat_map(|scenario| {
+                contracts.iter().map(move |&contract| Judged {
+                    id,
+                    scenario,
+                    contract,
+                })
+            })
+            .collect()
+    }
+
+    fn edits_contract(&self, operation: &Operation) -> bool {
+        match operation {
+            Operation::Add { id } => self.contract(id).is_some(),
+            Operation::Change { old } | Operation::Retire { old } => {
+                matches!(old, Item::Contract(_))
+            }
+        }
+    }
 }
 
-/// One record, or one scenario of a requirement, a verification must check.
+/// One record, or one scenario of a requirement, a verification must check, and the contract it must be checked against.
 ///
-/// It displays as `` `REQ-002` scenario `SCN-001` `` or `` `ADR-001` ``.
+/// It displays as `` `REQ-002` scenario `SCN-001` against `CON-001` ``,
+/// `` `REQ-002` scenario `SCN-001` ``, or `` `ADR-001` ``.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Judged<'a> {
     /// The record's id.
     pub id: &'a str,
     /// The id of the requirement's scenario, `SCN-NNN`, `None` for the record as a whole.
     pub scenario: Option<&'a str>,
+    /// The id of the contract, `CON-NNN`, a check must name as honoured, `None` where none.
+    pub contract: Option<&'a str>,
 }
 
 impl Display for Judged<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self.scenario {
-            Some(scenario) => write!(f, "`{}` scenario `{scenario}`", self.id),
-            None => write!(f, "`{}`", self.id),
+        write!(f, "`{}`", self.id)?;
+        if let Some(scenario) = self.scenario {
+            write!(f, " scenario `{scenario}`")?;
         }
+        if let Some(contract) = self.contract {
+            write!(f, " against `{contract}`")?;
+        }
+        Ok(())
     }
 }
 

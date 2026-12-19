@@ -54,7 +54,9 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///   over an existing specification, every record the change list leaves
 ///   untouched;
 /// - on any build, each requirement a contract the change edits applies to,
-///   before or after the change, that the change list leaves untouched.
+///   before or after the change, that the change list leaves untouched;
+/// - on a build whose change adds, changes, or retires a contract, every
+///   decision the change list leaves untouched.
 ///
 /// The build runs in a tree claimed for this run alone beneath
 /// [`WORKTREES`](vcs::WORKTREES), so no other run's tree is ever removed: a
@@ -73,9 +75,11 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 /// A verification that changes a tracked file's contents or replaces it with
 /// a link is refused; a new file it writes is its checks' own output, and an
 /// ignored file is no part of what a commit carries. The verdict passes
-/// only when no check failed or was skipped and every record the assignment
-/// needs judged has a check
-/// ([`Verdict::unmet`](emery_adapter::target::Verdict::unmet)).
+/// only when [`Verdict::unmet`](emery_adapter::target::Verdict::unmet)
+/// answers nothing: every check passed, bar an unsupported check of a
+/// contract its consumers' checks prove, and every record the assignment
+/// needs judged has a check, naming the contract it must honour where it
+/// must honour one.
 ///
 /// A verdict that does not pass is repaired once. The failed candidate's
 /// copy goes, and a second build runs in a fresh tree at the base holding
@@ -185,12 +189,16 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         adapter::load_target(&input.adapter, input.digest.as_deref()).await?;
 
     // the assignment: the change list, and the records it leaves untouched
-    // that are judged too
+    // that are judged too, every decision among them once a contract changes
     let first = current.result.is_none();
-    let affected: BTreeSet<&str> = resolved.changes.affected().iter().map(String::as_str).collect();
+    let mut judged: BTreeSet<&str> =
+        resolved.changes.affected().iter().map(String::as_str).collect();
+    if resolved.changes.edits_contract() {
+        judged.extend(resolved.proposed.decisions().iter().map(|decision| decision.id.as_str()));
+    }
     let keep = untouched(&resolved.proposed, &summary)
         .into_iter()
-        .filter(|id| first || affected.contains(id.as_str()))
+        .filter(|id| first || judged.contains(id.as_str()))
         .collect();
     let assignment = Assignment {
         proposal: resolved.proposal.clone(),
@@ -334,7 +342,8 @@ pub struct BuildOutput {
     /// The records the proposal leaves as they were that the verification
     /// judged too: on a target's first build over an existing specification,
     /// every one; on any build, each requirement an edited contract applies
-    /// to.
+    /// to; and on a build whose change adds, changes, or retires a contract,
+    /// every decision.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keep: Vec<String>,
     /// The paths a new target's initialisation scaffolded, sorted.
@@ -350,7 +359,8 @@ pub struct BuildOutput {
     /// removed, and none the initialisation scaffolded that the build left
     /// as it was.
     pub written: Vec<String>,
-    /// Every check the verification reported, each of which passed.
+    /// Every check the verification reported: each passed, or is an
+    /// unsupported check of a contract its consumers' checks proved.
     pub checks: Vec<Check>,
 }
 

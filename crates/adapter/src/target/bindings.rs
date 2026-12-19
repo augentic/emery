@@ -170,6 +170,7 @@ impl From<Check> for wit::Check {
             name: check.name,
             obligation: check.obligation,
             scenario: check.scenario,
+            contracts: check.contracts,
             command: check.command,
             status: check.status.into(),
             output: check.output,
@@ -183,6 +184,7 @@ impl From<wit::Check> for Check {
             name: check.name,
             obligation: check.obligation,
             scenario: check.scenario,
+            contracts: check.contracts,
             command: check.command,
             status: check.status.into(),
             output: check.output,
@@ -194,9 +196,15 @@ impl From<Failure> for wit::Failure {
     fn from(failure: Failure) -> Self {
         match failure {
             Failure::Check(check) => Self::Check(check.into()),
-            Failure::Unjudged { obligation, scenario } => {
-                Self::Unjudged(wit::Unjudged { obligation, scenario })
-            }
+            Failure::Unjudged {
+                obligation,
+                scenario,
+                contract,
+            } => Self::Unjudged(wit::Unjudged {
+                obligation,
+                scenario,
+                contract,
+            }),
         }
     }
 }
@@ -208,6 +216,7 @@ impl From<wit::Failure> for Failure {
             wit::Failure::Unjudged(unjudged) => Self::Unjudged {
                 obligation: unjudged.obligation,
                 scenario: unjudged.scenario,
+                contract: unjudged.contract,
             },
         }
     }
@@ -219,6 +228,7 @@ impl From<Status> for wit::Status {
             Status::Passed => Self::Passed,
             Status::Failed => Self::Failed,
             Status::Skipped => Self::Skipped,
+            Status::Unsupported => Self::Unsupported,
         }
     }
 }
@@ -229,6 +239,7 @@ impl From<wit::Status> for Status {
             wit::Status::Passed => Self::Passed,
             wit::Status::Failed => Self::Failed,
             wit::Status::Skipped => Self::Skipped,
+            wit::Status::Unsupported => Self::Unsupported,
         }
     }
 }
