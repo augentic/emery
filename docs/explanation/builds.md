@@ -119,7 +119,7 @@ The check results are the adapter's own report. Emery does not independently obs
 
 After a pass, Emery makes one conditional move of the local result branch from its verification copy. Git creates the branch only if it was expected to be absent, or advances it only from the expected tip. If another writer got there first, Emery reports where the branch stands and leaves its own candidate for inspection. Nothing is pushed, and the operator's checkout stays where it was.
 
-Publication needs no second commit. Emery then completes the change at the version the build read, recording the proposal and the commit; a change another run edited or abandoned meanwhile is never overwritten, and the run says so (`change-moved`). The next `emery change` starts from the published result. A completed change is closed, so building it again is refused (`change-closed`) without running the adapter or moving the branch.
+Publication needs no second commit. Just before it, Emery reads the change again: if another run edited or abandoned it while it was built, nothing is published (`change-moved`). Emery then completes the change at the version the build read, recording the proposal and the commit; a change another run edited or abandoned meanwhile is never overwritten, and the run says so (`change-moved`). The next `emery change` starts from the published result. A completed change is closed, so building it again is refused (`change-closed`) without running the adapter or moving the branch.
 
 ---
 

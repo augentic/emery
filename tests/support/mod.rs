@@ -36,12 +36,17 @@ pub async fn fail(provider: &Provider, argv: &[&str], exit: u8, code: &str) -> V
 // Has the next read of change `id` answer the version the store holds, then
 // another writer save `newer` over it.
 pub async fn written_after_read(provider: &Provider, id: u64, newer: &Value) {
+    written_after_nth_read(provider, id, 1, newer).await;
+}
+
+// As `written_after_read`, once the `nth` read of change `id` answers.
+pub async fn written_after_nth_read(provider: &Provider, id: u64, nth: usize, newer: &Value) {
     let key = format!("change.{id}");
     let read = provider.storage.state(&key).await.expect("a pointer");
     store::resave_change(&provider.storage, id, newer).await;
     let written = provider.storage.state(&key).await.expect("a pointer");
     provider.storage.insert_state(&key, &read).await;
-    provider.faults.after_read(&key, written);
+    provider.faults.after_nth_read(&key, nth, written);
 }
 
 // The envelope of a refused run, whatever it wrote.

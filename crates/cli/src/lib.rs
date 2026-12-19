@@ -302,9 +302,10 @@ const BUILD_DESC: &str = "Build a change at the proposal a reviewer approved thr
     commits and verifies that candidate the same way; a second failure is `verify-failed`. \
     A build or a verification that fails upstream or runs out of the model's time is put \
     once more in a fresh tree. On a pass, Emery publishes that commit to the local result \
-    branch while it still stands as resolved, without moving the checkout or pushing, then \
-    completes the change with the proposal and commit that delivered it. A change edited or \
-    abandoned meanwhile is never overwritten (`change-moved`). An error after commit names \
+    branch while it still stands as resolved and the change is still the version built, \
+    without moving the checkout or pushing, then completes the change with the proposal and \
+    commit that delivered it. A change edited or abandoned meanwhile is never published or \
+    overwritten (`change-moved`). An error after commit names \
     the candidate, its repository, and any copy left for inspection. The adapter is an \
     exact package reference, `namespace:name@version`, read from the store \
     `~/.emery/adapters` and fetched through the `emery` namespace's registry when the store \

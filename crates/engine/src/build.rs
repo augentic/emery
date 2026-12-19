@@ -148,9 +148,9 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///   - the initialisation, when the adapter refuses the tree;
 ///   - a build or a verification the adapter refuses.
 /// - Returns [`omnia_sdk::ErrorKind::Conflict`] with code `change-moved` when
-///   the change moved after the run read it, after publication among them:
-///   the description then names the published commit, and the change stays
-///   as the later write left it.
+///   the change moved after the run read it, and the change stays as the
+///   later write left it. A move found just before publication publishes
+///   nothing; one found at completion names the published commit.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when the adapter answers a task with
 ///   an outcome of another kind, a task moved the tree's head, a report
 ///   breaks the report gate, a verdict breaks
@@ -222,6 +222,12 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     let passed = run.attempts().await?;
     let (commit, repaired) = (passed.commit, passed.repaired.as_deref());
     let at = repo.path();
+
+    // the change, still the version built, then the verified candidate
+    // published
+    unmoved(&store, &entry)
+        .await
+        .map_err(|error| naming(left(&passed.copy, error), &at, Some(commit.as_str()), repaired))?;
     passed
         .copy
         .publish(&current.branch, &commit, current.result.as_deref())
@@ -346,6 +352,24 @@ pub struct BuildOutput {
     pub written: Vec<String>,
     /// Every check the verification reported, each of which passed.
     pub checks: Vec<Check>,
+}
+
+// Refuses to publish once change `entry` moved while it was built: an edit
+// or abandonment in that time stops the build before the result branch
+// moves.
+async fn unmoved(store: &Named, entry: &Entry) -> Result<(), Error> {
+    let now = store.read(entry.id).await?;
+    if now.version == entry.version {
+        return Ok(());
+    }
+    Err(Error::conflict(
+        "change-moved",
+        format!(
+            "change {} moved while it was built, so its verified candidate was not published; the \
+             newer version stands",
+            entry.id
+        ),
+    ))
 }
 
 // Completes `entry` with `delivered`, whose commit is published on `branch`,

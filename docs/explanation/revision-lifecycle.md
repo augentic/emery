@@ -52,7 +52,7 @@ A build resolves the change again by the same rule and builds only when it yield
 
 ### A build completes its change
 
-Once a build publishes the verified commit to the result branch, it completes the change at the version it read, recording the proposal and the commit. A change another run edited or abandoned meanwhile is never overwritten: the run says the branch moved and the change was not completed (`change-moved`). A completed change is never built again.
+A build reads the change again just before it publishes, so a change edited or abandoned while it was built is never published (`change-moved`). Once a build publishes the verified commit to the result branch, it completes the change at the version it read, recording the proposal and the commit. A change another run edited or abandoned meanwhile is never overwritten: the run says the branch moved and the change was not completed (`change-moved`). A completed change is never built again.
 
 ---
 

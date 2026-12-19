@@ -83,7 +83,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `spec-rewritten` | `1` | `build` | What the build or the initialisation wrote touches root-level `spec/`. |
 | `spec-not-generated` | `2` | `show`, `build` | The target's repository is absent or has no commit, as before `emery change` first runs for a new target. |
 | `change-closed` | `1` | `change`, `build` | The numbered change is completed or abandoned, so it cannot be refined, abandoned, or built. It stays readable. |
-| `change-moved` | `5` | `change`, `build` | Another run wrote the numbered change after this run read it, and that version stands; nothing was saved over it. After a build's publication, the message says the result branch moved and the change was not completed. |
+| `change-moved` | `5` | `change`, `build` | Another run wrote the numbered change after this run read it, and that version stands; nothing was saved over it. A build checks again just before publication and then publishes nothing; if the write lands just after publication, the message says the result branch moved and the change was not completed. |
 | `revision-not-found` | `2` | `change`, `build`, `show` | Remote Git repository URL or `revision` ref could not be found, or (`show change`, `build`) the target repository no longer holds the commit the saved request was authored at, or what is current does not descend from it. |
 
 ---

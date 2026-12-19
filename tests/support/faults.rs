@@ -25,7 +25,7 @@ struct Set {
     interrupt: BTreeSet<String>,
     race: BTreeMap<String, Arc<tokio::sync::Barrier>>,
     after_write: BTreeMap<String, Vec<u8>>,
-    after_read: BTreeMap<String, Vec<u8>>,
+    after_read: BTreeMap<String, (usize, Vec<u8>)>,
     after_nth_write: BTreeMap<String, Overwrite>,
 }
 
@@ -70,10 +70,11 @@ impl Faults {
         self.0.lock().expect("faults").after_write.insert(key.to_owned(), record.into());
     }
 
-    // Once a read of `key` answers, `record` replaces it, as a later run's
-    // claim does.
-    pub fn after_read(&self, key: &str, record: impl Into<Vec<u8>>) {
-        self.0.lock().expect("faults").after_read.insert(key.to_owned(), record.into());
+    // Once the `nth` read of `key` answers, `record` replaces it, as a later
+    // run's claim does.
+    pub fn after_nth_read(&self, key: &str, nth: usize, record: impl Into<Vec<u8>>) {
+        assert!(nth > 0, "reads are counted from the first");
+        self.0.lock().expect("faults").after_read.insert(key.to_owned(), (nth, record.into()));
     }
 
     // Once the `nth` conditional write of `trigger` lands, `record`
@@ -113,7 +114,13 @@ impl Faults {
     }
 
     fn take_after_read(&self, key: &str) -> Option<Vec<u8>> {
-        self.0.lock().expect("faults").after_read.remove(key)
+        let mut set = self.0.lock().expect("faults");
+        let (reads_left, _) = set.after_read.get_mut(key)?;
+        *reads_left -= 1;
+        if *reads_left > 0 {
+            return None;
+        }
+        set.after_read.remove(key).map(|(_, record)| record)
     }
 }
 

@@ -18,7 +18,7 @@ use support::store::{
     save_change, saved_change,
 };
 use support::vcs::{HEAD, entry};
-use support::{cli, cli_ok, fail, refuse, written_after_read};
+use support::{cli, cli_ok, fail, refuse, written_after_nth_read, written_after_read};
 
 // The config building `acme:builder@2.1.0` over the project checkout,
 // `repository = "."`, under the adapter's name, `builder`.
@@ -369,12 +369,37 @@ async fn published_copy_removal_fails() {
     completed(&provider, &id).await;
 }
 
-// A change edited once a build has read it is built as read and published,
-// but never completed over the later edit: the run says the branch moved,
-// and the edited change stays open. A cleanup that fails as well is named
-// beside it, with the copy it leaves.
+// A change edited while it is built stops the build before the result
+// branch moves: the verified candidate is named and left unpublished, and
+// the edited change stays open.
 #[tokio::test]
 async fn edited_while_building() {
+    let (provider, id) = order_export().await;
+    committing(&provider, TREE);
+    let mut newer = saved_change(&provider.storage, 1).await["request"].clone();
+    newer["notes"] = json!(["Edited during the build."]);
+    written_after_read(&provider, 1, &newer).await;
+
+    let envelope = refuse(&provider, &building(&id, PROJECT_CONFIG), 5, "change-moved").await;
+
+    let calls = provider.target.calls();
+    assert_eq!(calls.len(), 1, "one build: {calls:?}");
+    assert_eq!(calls[0].1.proposal, id, "the proposal the build read");
+    assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "nothing is published");
+    assert_eq!(provider.vcs.branch(".", BRANCH), None);
+    assert_text(&envelope, "message", "change 1 moved while it was built");
+    assert_text(&envelope, "message", &format!("candidate `{CANDIDATE}` in repository `.`"));
+    assert_text(&envelope, "hint", "another run wrote the change");
+    let change = saved_change(&provider.storage, 1).await;
+    assert_eq!((&change["request"], &change["state"]), (&newer, &json!("Open")));
+}
+
+// A change edited after the build checked it, as the result branch moves,
+// is published as built but never completed over the later edit: the run
+// says the branch moved, and the edited change stays open. A cleanup that
+// fails as well is named beside it, with the copy it leaves.
+#[tokio::test]
+async fn edited_while_publishing() {
     let (provider, id) = order_export().await;
     committing(&provider, TREE);
     provider.vcs.removes.script(TREE, Ok(()));
@@ -384,7 +409,7 @@ async fn edited_while_building() {
         .script(TREE, Err(omnia_wasi_vcs::Error::Other("cannot remove copy".into())));
     let mut newer = saved_change(&provider.storage, 1).await["request"].clone();
     newer["notes"] = json!(["Edited during the build."]);
-    written_after_read(&provider, 1, &newer).await;
+    written_after_nth_read(&provider, 1, 2, &newer).await;
 
     let envelope = refuse(&provider, &building(&id, PROJECT_CONFIG), 5, "change-moved").await;
 
