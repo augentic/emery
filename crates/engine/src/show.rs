@@ -1,18 +1,22 @@
-//! Reads documents from what is current for a target, or from the proposal staged for it.
+//! Reads documents from what is current for a target, from the proposal staged for it, or from a saved change.
 //!
 //! [`show`] returns the selected document as Markdown and structured JSON,
 //! together with the identifier of what it was read from. Current documents
 //! come from Git. The staged proposal comes from the engine's storage.
+//! [`review`] resolves a saved change request against what is current.
+
+mod review;
 
 use std::fmt::Display;
 
 use anyhow::Context as _;
-use omnia_sdk::{Error, server_error};
+use omnia_sdk::{Error, not_found, server_error};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use strum::{AsRefStr, EnumString, VariantArray};
 
 use crate::blueprint::{Blueprint, Changes};
+use crate::change::{Failure, Id, Store};
 use crate::current::{Base, Current};
 use crate::store::{self, Proposal};
 use crate::vcs::TargetRef;
@@ -59,6 +63,83 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
             ShowOutput::at(blueprint.design(), commit)
         }
     }
+}
+
+/// Reviews a saved change request, resolved against what is current for its target.
+///
+/// The request is read whole from [`ChangeInput::store`] and resolved as
+/// [`Request::resolve`](crate::change::Request::resolve) does. The review
+/// shows, as Markdown and structured JSON:
+///
+/// - the change's number and state, its target, the commit it was authored
+///   at, the commit it was resolved against, and the proposal ID;
+/// - each record the proposal adds, changes or retires, whole on each side,
+///   with a changed requirement's scenarios named by ID and a line diff of a
+///   changed contract's content;
+/// - the requirements a contract edit reaches, edited or not;
+/// - when the target moved since the request was authored, the request's
+///   operations that no longer change anything, and the records Git added
+///   since, listed beside the request's additions;
+/// - the complete proposed specification.
+///
+/// The review writes nothing, and reads no source and asks no model. The
+/// output's [`revision`](ShowOutput::revision) is the proposal ID.
+///
+/// # Errors
+///
+/// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code
+///   `build-target-required` when no target names the repository.
+/// - Returns [`omnia_sdk::ErrorKind::NotFound`] when the store holds no change
+///   of that number.
+/// - Returns [`omnia_sdk::ErrorKind::ServerError`] when the store cannot be
+///   opened or the change cannot be read whole, or serialisation fails.
+/// - Returns each error [`Request::resolve`](crate::change::Request::resolve)
+///   returns otherwise, `proposal-unresolved` and `revision-not-found` among
+///   them.
+pub async fn review(input: ChangeInput) -> Result<ShowOutput, Error> {
+    let target = input.target.as_ref().ok_or_else(|| store::target_required("`emery show`"))?;
+    let (id, name) = (input.change, &input.store);
+    let changes = Store::open(name.clone()).await.map_err(|failure| {
+        server_error!("the `{name}` change store cannot be opened: {}", failed(&failure))
+    })?;
+    let entry = changes.read(id).await.map_err(|failure| match failure {
+        Failure::NotFound => not_found!("the `{name}` change store holds no change {id}"),
+        failure => {
+            server_error!("the `{name}` change store cannot read change {id}: {}", failed(&failure))
+        }
+    })?;
+    let resolved = entry.request.resolved(target).await?;
+    tracing::debug!(change = id, proposal = %resolved.proposal, "change resolved");
+    ShowOutput::review(&entry, &resolved)
+}
+
+// What a change store's failure means, for a description.
+fn failed(failure: &Failure) -> String {
+    match failure {
+        Failure::Denied => "access is denied".to_owned(),
+        Failure::Unavailable => "it is unavailable".to_owned(),
+        Failure::NotFound => "it holds no such change".to_owned(),
+        Failure::Invalid(reason) => format!("the request is invalid: {reason}"),
+        Failure::Conflict => "the change moved while it was read".to_owned(),
+        Failure::Incomplete => "the change cannot be read whole".to_owned(),
+        Failure::Interrupted => "the read was interrupted".to_owned(),
+        Failure::TooLarge(size) => {
+            format!("the request is {} bytes, over the {} allowed", size.actual, size.maximum)
+        }
+    }
+}
+
+/// Selects the saved change request [`review`] resolves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct ChangeInput {
+    /// The change's number in the store.
+    pub change: Id,
+    /// The name of the change store the request is read from, such as `local`.
+    pub store: String,
+    /// The target the request changes; a run naming none is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<TargetRef>,
 }
 
 /// Selects the document returned by [`show`].

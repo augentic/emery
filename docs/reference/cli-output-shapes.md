@@ -12,7 +12,7 @@ This page defines the canonical JSON output schemas, exit codes, recovery error 
 - [Command output schemas](#command-output-schemas)
   - [`emery specify`](#emery-specify)
   - [`emery build`](#emery-build)
-  - [`emery show <spec|design|amendment>`](#emery-show-specdesignamendment)
+  - [`emery show <spec|design|amendment|change>`](#emery-show-specdesignamendmentchange)
   - [`emery completions <shell>`](#emery-completions-shell)
 
 ---
@@ -67,7 +67,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `build-target-required` | `1` | `specify`, `build`, `show` | No `[target]` table in the file read or the project-root `emery.toml`, or no target adapter for `build`. |
 | `adapter-reference` | `1` | `specify`, `build` | Adapter string is not an exact `namespace:name@version` package reference, or a `specify` source given by name matches no configured `[[source]]`. |
 | `unsupported-version` | `1` | `specify`, `build` | Adapter component requires a newer `emery-version` than this binary supports. |
-| `proposal-unresolved` | `1` | `specify` | Top-ranked sources disagree, a top-ranked `contract` claim covers a requirement claim ID that names no requirement of the proposal or several, a claim could revise or withdraw two records, a scenario lacks an evidenced outcome, a retirement withdraws a requirement a proposed contract names, or a withdrawal names a contract. Correct the sources or ranks. Nothing is staged. |
+| `proposal-unresolved` | `1` | `specify`, `show change` | `specify`: top-ranked sources disagree, a top-ranked `contract` claim covers a requirement claim ID that names no requirement of the proposal or several, a claim could revise or withdraw two records, a scenario lacks an evidenced outcome, a retirement withdraws a requirement a proposed contract names, or a withdrawal names a contract. Correct the sources or ranks. Nothing is staged. `show change`: an edit the saved request makes conflicts with what is current (the current record matches neither its original nor its replacement, or the edited record is now retired), or the result breaks a link. The message opens `the change request for target` and names each conflicting record, or, when no edit conflicts, a broken link. Author the change again. |
 | `proposal-stale` | `1` | `build` | The staged proposal no longer matches the target. If the branch moved during a build, the refusal names the observed standing and the candidate it did not publish. |
 | `checkout-ahead` | `1` | `specify`, `build` | The repository's head (`HEAD`, or `origin/HEAD` for a clone) holds commits the result branch `emery/<target>` lacks, the tip among its ancestors. The message names both refs and both commits. |
 | `checkout-diverged` | `1` | `specify`, `build` | The repository's head and the result branch each hold commits the other lacks. The message names both refs and both commits. |
@@ -84,7 +84,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `spec-not-generated` | `2` | `show` | The target's repository is absent or has no commit, as before `emery specify` first runs for a new target. The message names a proposal staged for it. |
 | `nothing-staged` | `2` | `show amendment`, `build` | No proposal is staged for the target. Where a run of `specify` claimed the target last, the message names it: one that has not finished or stopped early, or one whose sources change nothing. |
 | `proposal-superseded` | `5` | `specify` | A later run of `specify` for the same target claimed it before this run finished. This run staged nothing, and the later run's claim and documents stand. |
-| `revision-not-found` | `2` | `specify`, `build`, `show` | Remote Git repository URL or `revision` ref could not be found, or (`show amendment`) the target repository no longer holds the commit the proposal was drafted over, which the message names. |
+| `revision-not-found` | `2` | `specify`, `build`, `show` | Remote Git repository URL or `revision` ref could not be found, or (`show amendment`) the target repository no longer holds the commit the proposal was drafted over, which the message names, or (`show change`) it no longer holds the commit the saved request was authored at, or what is current does not descend from it. |
 
 ---
 
@@ -222,7 +222,7 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 
 ---
 
-### `emery show <spec|design|amendment>`
+### `emery show <spec|design|amendment|change>`
 
 `show amendment` reads the proposal staged for the selected target, or fails with `nothing-staged`, and compares it with the specification at the commit it was drafted over:
 
@@ -253,6 +253,63 @@ All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 | `changes` | `object[]` | One entry per record added, changed, or retired: `operation` (`add`, `change`, `retire`), `id`, `old` (the record at the base commit; absent for `add`), and `new` (the proposed record; absent for `retire`). Requirements come first, then decisions, then contracts, each in ID order. |
 | `spec`, `design`, `contracts` | `object` | The complete proposed documents, as staged. |
 | `citations` | `object` | The source claims that explain each record in `changes`, by record ID, and no other record. They explain; they bind nothing. |
+
+#### `emery show change <number>`
+
+`show change` reads one saved change request whole from the change store and resolves it against what is current for the selected target. `revision` is the proposal ID, the value a later approval names. The body opens with front matter naming the change, its state, the proposal, the target, `authored-at` and `base`.
+
+```json
+{
+  "revision": "19c30c59…",
+  "body": "---\nchange: 142\nstate: open\nproposal: 19c30c59…\ntarget: shop\nauthored-at: 1a2b3c4d…\nbase: 9f8e7d6c…\n---\n\n# Change 142: Retire CSV and count exported orders\n…",
+  "document": {
+    "change": 142,
+    "state": "open",
+    "target": "shop",
+    "title": "Retire CSV and count exported orders",
+    "intent": "Retire CSV export. Show how many orders the JSON export returned, including zero.",
+    "notes": [],
+    "authored-at": "1a2b3c4d…",
+    "base": "9f8e7d6c…",
+    "proposal": "19c30c59…",
+    "moved": true,
+    "already-applied": [],
+    "changes": [
+      { "operation": "retire", "id": "REQ-001", "old": { "…": "…" } },
+      { "operation": "change", "id": "REQ-002", "old": { "…": "…" }, "new": { "…": "…" },
+        "scenarios": { "added": ["SCN-004"], "revised": ["SCN-002"], "withdrawn": ["SCN-003"] } },
+      { "operation": "add", "id": "REQ-006", "new": { "…": "…" } },
+      { "operation": "change", "id": "CON-003", "old": { "…": "…" }, "new": { "…": "…" },
+        "diff": "-A JSON object with an `orders` array.\n+A JSON object with an `orders` array and an integer `orderCount` equal to its length.\n" }
+    ],
+    "affected": ["REQ-002"],
+    "numbered": { "REQ-NEW-1": "REQ-006" },
+    "intervening": ["REQ-005"],
+    "work-items": [{ "id": "csv", "title": "Retire CSV export", "description": "…", "records": ["REQ-001"], "depends-on": [] }],
+    "citations": [],
+    "spec": { "requirements": ["…"] },
+    "design": { "decisions": ["…"] },
+    "contracts": { "contracts": ["…"] }
+  }
+}
+```
+
+| `document` field | Type | Description |
+| --- | --- | --- |
+| `change` | `number` | The change's number in the store. |
+| `state` | `string` | `open`, `completed` or `abandoned`. |
+| `target`, `title`, `intent`, `notes` | `string`, `string[]` | As the saved request holds them. |
+| `authored-at` | `string` | The commit the request was first reconciled against. The review never changes it. |
+| `base` | `string` | The commit the request was resolved against: what is current for the target. |
+| `proposal` | `string` | The proposal ID, over the target, `base` and the three proposed documents. A new `base` gives a new ID, even when every operation still applies. Regrouping work items does not. |
+| `moved` | `boolean` | Whether `base` differs from `authored-at`. |
+| `already-applied` | `object[]` | The request's operations that change nothing at `base`, because what is current holds them already, each `{ operation, id }` as the request names it. Empty when every operation still applies. |
+| `changes` | `object[]` | As for `amendment`. A requirement `change` also carries `scenarios`: the `SCN-NNN` IDs `added`, `revised` and `withdrawn`, which a reordering alone leaves empty. A contract `change` whose `content` differs also carries `diff`, a line diff of it in which each line opens with a space, `-` or `+`. Lines compare with their endings, and a line with no final newline is followed by `\ No newline at end of file`. |
+| `affected` | `string[]` | Every requirement a contract edit applies to, before or after the change, edited or not, in ID order. |
+| `numbered` | `object` | The permanent ID each placeholder addition took, by placeholder. |
+| `intervening` | `string[]` | The records `base` holds that `authored-at` lacked: requirements, then decisions, then contracts. They are listed beside the request's additions for review and never matched to them. |
+| `work-items`, `citations` | `object[]` | As the saved request holds them. Work items divide the work. They do not divide the review. |
+| `spec`, `design`, `contracts` | `object` | The complete proposed documents. |
 
 The following schemas describe **current** documents, not the proposal review.
 

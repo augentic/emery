@@ -6,7 +6,8 @@ use std::str::FromStr as _;
 
 use anyhow::Context;
 use emery_engine::build::BuildInput;
-use emery_engine::show::{Artifact, ShowInput};
+use emery_engine::change::Id;
+use emery_engine::show::{Artifact, ChangeInput, ShowInput};
 use emery_engine::specify::{Scope, SourceConfig, SourceContent, SourceRepository};
 use emery_engine::vcs::TargetRef;
 use emery_engine::{AdapterRef, Rank, preopen_join, preopen_path};
@@ -157,6 +158,19 @@ pub fn show(artifact: Artifact, config: Option<&Path>) -> Result<ShowInput, Erro
     };
     let target = file.and_then(|file| file.target).map(TargetEntry::into_ref);
     Ok(ShowInput::new(artifact, target))
+}
+
+// Resolves `ChangeInput` for change `change`: the target as for proposal
+// review, so a change file naming no `[target]` inherits the project's, and
+// the store `change_store` names.
+pub fn change(change: Id, config: Option<&Path>) -> Result<ChangeInput, Error> {
+    let file = ConfigFile::for_proposal(config)?;
+    let target = file.and_then(|file| file.target).map(TargetEntry::into_ref);
+    Ok(ChangeInput {
+        change,
+        store: change_store(config)?,
+        target,
+    })
 }
 
 fn build_target_required(description: impl Into<String>) -> Error {

@@ -266,6 +266,10 @@ async fn cutover_grammar() {
         &["emery", "show", "spec", "--staged"][..],
         &["emery", "build", "--staged"][..],
         &["emery", "show", "spec", "--repository", "."][..],
+        &["emery", "show"][..],
+        &["emery", "show", "change"][..],
+        &["emery", "show", "change", "one"][..],
+        &["emery", "show", "spec", "1"][..],
     ] {
         assert_eq!(cli(&provider, argv).await.exit, USAGE_EXIT, "{argv:?}");
     }
@@ -273,6 +277,10 @@ async fn cutover_grammar() {
     let help = cli_ok(&provider, &["emery", "show", "--help"]).await;
     let help = String::from_utf8_lossy(&help.stdout);
     assert!(help.contains("--config") && help.contains("amendment"), "{help}");
+    assert!(help.contains("change"), "{help}");
+    let help = cli_ok(&provider, &["emery", "show", "change", "--help"]).await;
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(help.contains("<NUMBER>") && help.contains("--config"), "{help}");
     assert!(!help.contains("--staged"), "{help}");
     let help = cli_ok(&provider, &["emery", "specify", "--help"]).await;
     let help = String::from_utf8_lossy(&help.stdout);
@@ -280,10 +288,11 @@ async fn cutover_grammar() {
 
     let completions = cli_ok(&provider, &["emery", "completions", "zsh"]).await;
     let completions = String::from_utf8_lossy(&completions.stdout);
-    for gone in ["'apply", "'amend", "--staged", "--apply"] {
+    for gone in ["'apply:", "'amend:", "--staged", "--apply"] {
         assert!(!completions.contains(gone), "{gone}: {completions}");
     }
     assert!(completions.contains("--repository"), "build keeps its own: {completions}");
+    assert!(completions.contains("'change:"), "show reviews a change: {completions}");
 }
 
 // A run naming no target on the command line or in a file is refused typed.

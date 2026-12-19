@@ -26,6 +26,7 @@ use test_programs::script::{
     ScriptCall, ScriptError, SourceScriptState, TargetScriptState, VERIFIES_DIR, VerdictScript,
 };
 
+use super::change_host::WasiChange;
 use super::faults::{Faults, FaultyKeyValue};
 use super::guest::engine_guest;
 use super::prefix::{PrefixedBlobStore, PrefixedKeyValue};
@@ -534,7 +535,8 @@ fn link_stores<
         + Provides<WasiKeyValue>
         + Provides<WasiBlobStore>
         + Provides<WasiOtel>
-        + Provides<WasiVcs>,
+        + Provides<WasiVcs>
+        + Provides<WasiChange>,
 >(
     deployment: &mut omnia::Deployment<B>,
 ) -> anyhow::Result<()> {
@@ -543,6 +545,7 @@ fn link_stores<
     deployment.host::<WasiBlobStore>()?;
     deployment.host::<WasiOtel>()?;
     deployment.host::<WasiVcs>()?;
+    deployment.host::<WasiChange>()?;
     Ok(())
 }
 

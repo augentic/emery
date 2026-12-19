@@ -153,7 +153,7 @@ store = "local"
 
 `store` is required when the table is present. The shipped host offers only `local`. Opening an unavailable store fails without falling back to another. The table accepts no credentials, permissions, provider locations or other keys.
 
-The [local store](deployment-profiles.md#the-storage-boundary) keeps independently numbered requests under `.emery/storage/`. The limit is 8 MiB (8,388,608 bytes) per request in compact JSON. The engine exposes this store separately from staging. No current CLI command saves a numbered request. This setting does not change which proposal `specify`, `show amendment` or `build` uses.
+The [local store](deployment-profiles.md#the-storage-boundary) keeps independently numbered requests under `.emery/storage/`. The limit is 8 MiB (8,388,608 bytes) per request in compact JSON. The engine exposes this store separately from staging. [`emery show change <number>`](cli/show.md#reviewing-a-saved-change-emery-show-change) reads a request from it, taking `[change]` from the file `--config` names, or from the project-root `emery.toml` when no `--config` is given. No current CLI command saves a numbered request. This setting does not change which proposal `specify`, `show amendment` or `build` uses.
 
 ---
 

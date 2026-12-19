@@ -1,6 +1,6 @@
 # Set authority ranks and resolve source conflicts
 
-This guide shows how to configure source authority ranks (`rank`) so higher-authority sources override lower-authority ones, and how to resolve a disagreement between sources tied at the top rank, which `emery specify` refuses to settle (`proposal-unresolved`).
+This guide shows how to configure source authority ranks (`rank`) so higher-authority sources override lower-authority ones, and how to resolve a disagreement between sources tied at the top rank, which `emery specify` refuses to settle (`proposal-unresolved`). It also shows what to do when a saved change request no longer applies to what is current.
 
 ## Contents
 
@@ -10,6 +10,7 @@ This guide shows how to configure source authority ranks (`rank`) so higher-auth
 - [Resolve a conflict](#resolve-a-conflict)
   - [Option 1: Correct the contradicting source](#option-1-correct-the-contradicting-source)
   - [Option 2: Assign distinct `rank` values in `emery.toml`](#option-2-assign-distinct-rank-values-in-emerytoml)
+- [Resolve a saved change that no longer applies](#resolve-a-saved-change-that-no-longer-applies)
 - [See also](#see-also)
 
 ---
@@ -99,7 +100,31 @@ Run `emery specify` again. `rfc` (`rank = 1`) now wins over `docs` (`rank = 2`):
 
 ---
 
+## Resolve a saved change that no longer applies
+
+A saved change request holds the records it edits as they stood when it was authored. Another change may land first. Review the request against what is current:
+
+```bash
+emery show change 142
+```
+
+If the change still applies, the review shows the complete proposal. Each of these sections appears when it applies, and both can appear together:
+
+- **`## The base moved`:** the target moved after the change was authored, so the review shows a new proposal ID. Review the complete proposal again, since an earlier approval named the old ID. The section says whether every operation still applies, or names those that change nothing because what is current holds them already.
+- **`## Additions to compare`:** Git added records after the change was authored. They are listed beside the change's own additions. Emery never matches them, even when two records describe the same behaviour under different IDs. If they overlap, author the change again over the current specification.
+
+If the change no longer applies, the review is refused, and nothing is written:
+
+- `proposal-unresolved` names each record whose edit conflicts with what is current: the current record matches neither the change's original nor its replacement, for example a requirement another change reworded, or a record the change edits is now retired. When no edit conflicts, it names a link the result breaks instead, such as an untouched contract naming a requirement the change retires. Compare a named requirement or decision with `emery show spec` and `emery show design`, and a named contract with `spec/contracts.json` at the current commit.
+- `revision-not-found` means the target repository no longer holds the commit the change was authored at, or what is current does not descend from it.
+
+In both cases, author the change again over the current specification. Emery never merges two edits to one record.
+
+---
+
 ## See also
 
 - [Synthesis, authority, and the technology boundary](../explanation/synthesis-and-authority.md#3-authority-ranks-and-reconciliation) — how agreement classes and authority ranks work.
 - [Configuration (`emery.toml`)](../reference/config.md#authority-rank-defaults) — `rank` field reference.
+- [`emery show change`](../reference/cli/show.md#reviewing-a-saved-change-emery-show-change) — what the review of a saved change shows.
+- [Resolving a change request](../explanation/revision-lifecycle.md#resolving-a-change-request) — how a saved change is applied to what is current.

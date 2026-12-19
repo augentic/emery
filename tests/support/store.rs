@@ -100,6 +100,34 @@ pub async fn record(storage: &Storage, target: &str) -> Option<Value> {
     Some(serde_json::from_slice(&raw).expect("staged record JSON"))
 }
 
+// Saves `request`, a change request as the engine's JSON spells it, in the
+// local change store over `storage`, as a new change. Returns its number.
+pub async fn save_change(storage: &Storage, request: &Value) -> u64 {
+    // the host's field names replace each hyphen with an underscore
+    fn host(value: &Value) -> Value {
+        match value {
+            Value::Object(fields) => {
+                fields.iter().map(|(name, field)| (name.replace('-', "_"), host(field))).collect()
+            }
+            Value::Array(items) => items.iter().map(host).collect(),
+            other => other.clone(),
+        }
+    }
+
+    let typed: emery_engine::change::Request =
+        serde_json::from_value(request.clone()).expect("a change request");
+    typed.check().expect("a valid change request");
+    let digest = typed.digest().expect("a digest");
+    let store = emery_change_local::Store::open(&storage.keyvalue(), &storage.blobstore())
+        .await
+        .expect("the local change store opens");
+    let saved = store
+        .create(serde_json::from_value(host(request)).expect("the host's request"), digest)
+        .await
+        .expect("the change is saved");
+    saved.id
+}
+
 // The id of a proposal with no contract, as the engine derives it.
 pub fn proposal(target: &str, commit: &str, spec: &[u8], design: &[u8]) -> String {
     proposal_contracts(target, commit, [spec, design, EMPTY_CONTRACTS])

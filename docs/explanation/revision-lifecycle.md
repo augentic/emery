@@ -154,7 +154,7 @@ Resolution refuses rather than guess:
 - Conflicts and broken links fail with `proposal-unresolved`, naming each one. The author reconciles the request.
 - An `authored-at` commit the repository no longer holds, or one the current commit does not descend from, fails with `revision-not-found`. Refining keeps `authored-at`, so the request is abandoned and authored again over the current specification.
 
-Resolution writes nothing and never moves `authored-at`, and neither does refining the request. The proposal ID covers the target, the current commit and the three documents. A new base or changed contract content therefore needs a new approval, even when the edits are identical. Regrouping the request's work items alone does not. Records Git added since `authored-at` are listed beside the request's additions for review, never matched to them automatically.
+Resolution writes nothing and never moves `authored-at`, and neither does refining the request. The proposal ID covers the target, the current commit and the three documents. A new base or changed contract content therefore needs a new approval, even when the edits are identical. Regrouping the request's work items alone does not. Records Git added since `authored-at` are listed beside the request's additions for review, never matched to them automatically. [`emery show change <number>`](../reference/cli/show.md#reviewing-a-saved-change-emery-show-change) shows a saved request resolved this way.
 
 ---
 

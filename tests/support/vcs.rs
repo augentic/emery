@@ -42,6 +42,9 @@ impl History {
     }
 
     fn ancestor(&self, revision: &str) -> Option<String> {
+        if let Some(id) = revision.strip_suffix("^{commit}") {
+            return self.0.contains_key(id).then(|| id.to_owned());
+        }
         if let Some((id, n)) = revision.rsplit_once('^') {
             let nth = if n.is_empty() { 1 } else { n.parse::<usize>().ok()? };
             return self.parents(id).get(nth.checked_sub(1)?).cloned();

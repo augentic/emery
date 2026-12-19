@@ -9,7 +9,7 @@ use omnia_sdk::{Error, bad_request, server_error};
 use serde::Serialize;
 
 use super::Request;
-use crate::blueprint::{Blueprint, Changes, Record, Summary};
+use crate::blueprint::{Blueprint, Change, Changes, Record, Summary};
 use crate::current::{Base, Current};
 use crate::id::{self, AdrId, BadId, ConId, ReqId, ScnId, is_placeholder};
 use crate::store::{self, Binding};
@@ -41,6 +41,41 @@ pub struct Resolution {
     /// order `base` holds them. Each is listed for review beside the
     /// request's additions and is never matched to one.
     pub intervening: Vec<String>,
+}
+
+/// Opens the description of each refusal to resolve a change request, so a caller can key a hint on it.
+///
+/// [`Request::resolve`] raises it with codes `proposal-unresolved` and
+/// `revision-not-found`.
+pub const CHANGE_REQUEST: &str = "the change request for target";
+
+// A request resolved, with what its review shows beside the resolution.
+pub struct Resolved {
+    pub proposal: String,
+    pub base: String,
+    // What is current: the specification at `base`.
+    pub current: Blueprint,
+    pub proposed: Blueprint,
+    pub changes: Changes,
+    pub numbered: BTreeMap<String, String>,
+    pub intervening: Vec<String>,
+    // The request's operations that change nothing at `base`, each named as
+    // the request names it.
+    pub applied: Summary,
+}
+
+impl From<Resolved> for Resolution {
+    fn from(resolved: Resolved) -> Self {
+        Self {
+            proposal: resolved.proposal,
+            base: resolved.base,
+            changes: resolved.changes.summary(),
+            affected: resolved.changes.affected().to_vec(),
+            numbered: resolved.numbered,
+            intervening: resolved.intervening,
+            specification: resolved.proposed.into_specification(),
+        }
+    }
 }
 
 impl Request {
@@ -79,10 +114,14 @@ impl Request {
     /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when version control or
     ///   serialisation fails.
     pub async fn resolve(&self, target: &TargetRef) -> Result<Resolution, Error> {
+        Ok(self.resolved(target).await?.into())
+    }
+
+    // As `resolve`, keeping what a review of the request shows.
+    pub(crate) async fn resolved(&self, target: &TargetRef) -> Result<Resolved, Error> {
         // the request on its own
-        self.check().map_err(|refusal| {
-            bad_request!("the change request for target `{}`: {refusal}", self.target)
-        })?;
+        self.check()
+            .map_err(|refusal| bad_request!("{CHANGE_REQUEST} `{}`: {refusal}", self.target))?;
         if target.name != self.target {
             return Err(bad_request!(
                 "the change request is for target `{}`, not `{}`",
@@ -94,9 +133,15 @@ impl Request {
         // what is current, and what the request was authored over
         let repo = target.repo()?;
         let current = Current::resolve(&repo, &target.name).await?;
-        let (Some(base), Some(binding)) = (current.blueprint()?, Binding::of(&current)) else {
+        let Some(binding) = Binding::of(&current) else {
             return Err(store::not_generated(&current).await);
         };
+        let held = match current.base {
+            Base::Blueprint { blueprint, .. } => blueprint,
+            Base::Unmanaged => return Err(current.unmanaged()),
+            Base::New => return Err(store::not_generated(&current).await),
+        };
+        let base = &held;
         let commit = binding.commit();
         let authored = self.authored(&repo, commit).await?;
         let used = repo.used(commit).await?;
@@ -142,15 +187,28 @@ impl Request {
             .map_err(|refusal| unresolved(&self.target, &[refusal.to_string()]))?;
         let changes = Changes::between(base, &proposed);
         let proposal = store::identify(&binding, &proposed.documents()?);
-        Ok(Resolution {
+        let applied = self.applied(&changes.summary(), &numbered);
+        Ok(Resolved {
             proposal,
             base: commit.to_owned(),
-            changes: changes.summary(),
-            affected: changes.affected().to_vec(),
-            numbered,
             intervening: intervening(base, &authored),
-            specification: proposed.into_specification(),
+            current: held,
+            proposed,
+            changes,
+            numbered,
+            applied,
         })
+    }
+
+    // The operations the request makes that `changes` lacks, an addition
+    // matched under the number `numbered` gave its placeholder.
+    fn applied(&self, changes: &Summary, numbered: &BTreeMap<String, String>) -> Summary {
+        let made = |change: &Change| {
+            let id = numbered.get(&change.id).unwrap_or(&change.id);
+            changes.0.iter().any(|done| done.operation == change.operation && done.id == *id)
+        };
+        let requested = Summary::between(&self.base, &self.proposed);
+        Summary(requested.0.into_iter().filter(|change| !made(change)).collect())
     }
 
     // The specification at `authored-at`, which `commit`, the current one,
@@ -161,9 +219,8 @@ impl Request {
             Error::not_found(
                 "revision-not-found",
                 format!(
-                    "the change request for target `{}` was authored at commit `{authored}`, which \
-                     {why}; abandon the request and author it again over the current \
-                     specification",
+                    "{CHANGE_REQUEST} `{}` was authored at commit `{authored}`, which {why}; \
+                     abandon the request and author it again over the current specification",
                     self.target
                 ),
             )
@@ -265,8 +322,8 @@ fn unresolved(target: &str, conflicts: &[String]) -> Error {
     Error::bad_request(
         "proposal-unresolved",
         format!(
-            "the change request for target `{target}` cannot be resolved against the current \
-             commit: {}; reconcile the request",
+            "{CHANGE_REQUEST} `{target}` cannot be resolved against the current commit: {}; \
+             reconcile the request",
             conflicts.join("; ")
         ),
     )

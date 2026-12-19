@@ -15,17 +15,16 @@ use std::fmt;
 use std::path::PathBuf;
 
 use anyhow::Context as _;
-use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 pub use config::change_store;
 use emery_engine::build::{BuildInput, BuildOutput, STAGED_LEAK, build};
+use emery_engine::change::{CHANGE_REQUEST, Id};
 use emery_engine::is_retryable;
-use emery_engine::show::{Artifact, PROPOSAL_BASE, ShowInput, ShowOutput, show};
+use emery_engine::show::{Artifact, PROPOSAL_BASE, ShowOutput, review, show};
 use emery_engine::specify::{SpecifyInput, SpecifyOutput, specify};
 use omnia_sdk::command::{Format, Render, Response, Shell, Verbosity, completions};
 use omnia_sdk::{Error, Handlers, Router};
 use serde::Serialize;
-use strum::VariantArray as _;
 
 const NAME: &str = "emery";
 const ABOUT: &str = "Deterministic primitives for spec-driven development";
@@ -102,7 +101,14 @@ async fn build_command(args: BuildArgs) -> Result<BuildOutput, Error> {
 
 async fn show_command(args: ShowArgs) -> Result<ShowOutput, Error> {
     INVOKED.set(Some(Invoked::Show));
-    show(ShowInput::try_from(args)?).await
+    let config = args.config.as_deref();
+    let artifact = match args.view {
+        View::Spec => Artifact::Spec,
+        View::Design => Artifact::Design,
+        View::Amendment => Artifact::Amendment,
+        View::Change { number } => return review(config::change(number, config)?).await,
+    };
+    show(config::show(artifact, config)?).await
 }
 
 async fn completions_command(args: CompletionsArgs) -> Result<CompletionScript, Error> {
@@ -263,14 +269,22 @@ const BUILD_DESC: &str = "Build the proposal staged for a target through a targe
     fetched through the `emery` namespace's registry when the store lacks it, as for \
     `specify`.";
 
-const SHOW_DESC: &str = "Print an artifact of what is current for a target, or the proposal staged for it.\n\n\
+const SHOW_DESC: &str = "Print an artifact of what is current for a target, the proposal staged for it, or a saved change.\n\n\
     The target is the `[target]` table of `--config [<path>]` (default: `emery.toml`). \
     What is current is read from its result branch `emery/<name>`, or, before the branch \
     exists, from the commit the repository stands at. `spec` and `design` read the complete \
     system specification. \
     `amendment` prints the proposal `emery specify` staged for the target, inheriting the \
     project's target when the named file has none. If that target has no proposal, the \
-    command returns `nothing-staged`. Text output contains only the artifact body.";
+    command returns `nothing-staged`. `change <number>` reads that request whole from the \
+    `[change] store` (default: `local`) and resolves it against what is current for the \
+    same target, writing nothing: the proposal ID, each record added, changed or retired, \
+    a changed requirement's scenarios by ID, a changed contract's content as a line diff, \
+    the requirements a contract edit reaches, and, once the target has moved since the \
+    request was authored, the operations that no longer change anything and the records \
+    Git added since. A conflicting edit is `proposal-unresolved`, and history the \
+    repository no longer holds is `revision-not-found`. Text output contains only the \
+    artifact body.";
 
 #[derive(Debug, Subcommand)]
 enum Verb {
@@ -355,36 +369,38 @@ impl TryFrom<BuildArgs> for BuildInput {
 
 #[derive(Debug, clap::Args)]
 #[command(
-    about = "Print a reviewable artifact of what is current for the target, or the proposal staged for it, to stdout",
-    long_about = SHOW_DESC
+    about = "Print a reviewable artifact of what is current for the target, the proposal staged for it, or a saved change, to stdout",
+    long_about = SHOW_DESC,
+    subcommand_required = true,
+    disable_help_subcommand = true
 )]
 struct ShowArgs {
-    /// Reviewable artifact of what is current for the target, or the proposal staged for it.
-    #[arg(value_parser = artifacts())]
-    artifact: Artifact,
+    #[command(subcommand)]
+    view: View,
     /// Operator-owned config naming the target; the omitted value selects emery.toml.
-    #[arg(long, short = 'c', num_args = 0..=1, default_missing_value = config::CONFIG_FILE)]
+    #[arg(
+        long,
+        short = 'c',
+        num_args = 0..=1,
+        default_missing_value = config::CONFIG_FILE,
+        global = true
+    )]
     config: Option<PathBuf>,
 }
 
-impl TryFrom<ShowArgs> for ShowInput {
-    type Error = Error;
-
-    fn try_from(args: ShowArgs) -> Result<Self, Error> {
-        config::show(args.artifact, args.config.as_deref())
-    }
-}
-
-fn artifacts() -> impl TypedValueParser<Value = Artifact> {
-    PossibleValuesParser::new(Artifact::VARIANTS.iter().map(|artifact| {
-        let help = match artifact {
-            Artifact::Spec => "The behavioural specification artifact.",
-            Artifact::Design => "The rebuild design artifact.",
-            Artifact::Amendment => "Review the proposal staged for the selected target.",
-        };
-        PossibleValue::new(artifact.as_ref()).help(help)
-    }))
-    .try_map(|value: String| value.parse::<Artifact>())
+#[derive(Debug, Subcommand)]
+enum View {
+    /// The behavioural specification artifact.
+    Spec,
+    /// The rebuild design artifact.
+    Design,
+    /// Review the proposal staged for the selected target.
+    Amendment,
+    /// Review a saved change request, resolved against what is current for the selected target.
+    Change {
+        /// The change's number in the configured change store.
+        number: Id,
+    },
 }
 
 // Flag and verb vocabulary stays at the CLI boundary. `Invoked::Build` tells a
@@ -431,6 +447,9 @@ impl Invoked {
             "proposal-superseded" => {
                 "a later `emery specify` for this target claimed it while this run drafted; review what that run staged with `emery show amendment`, or run `emery specify` again once it finishes"
             }
+            "proposal-unresolved" if error.description().starts_with(CHANGE_REQUEST) => {
+                "the saved change no longer applies to what is current; compare each named requirement or decision with `emery show spec` and `emery show design`, and each named contract with `spec/contracts.json` at the current commit, then author the change again over the current specification"
+            }
             "proposal-unresolved" => {
                 "correct the named sources or change a source's `rank` in `emery.toml`, then re-run `emery specify`"
             }
@@ -444,6 +463,9 @@ impl Invoked {
             "base-not-sealed" => Self::unsealed_hint(error.description()),
             "revision-not-found" if error.description().ends_with("has no `origin/HEAD`") => {
                 "check that the remote has a default branch with a commit; for a new specification omit `repository` from `[target]`"
+            }
+            "revision-not-found" if error.description().starts_with(CHANGE_REQUEST) => {
+                "the target no longer holds the commit the change was authored at, or what is current does not descend from it; abandon the change and author it again over the current specification"
             }
             "revision-not-found" if error.description().contains(PROPOSAL_BASE) => {
                 "the target repository no longer holds the commit the proposal was drafted over; run `emery specify` again to propose against what is current"
