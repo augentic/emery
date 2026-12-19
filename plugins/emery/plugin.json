@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "emery",
-  "description": "Emery skills: specify, build. Propose a target's next specification and design from the named sources for review, and build and verify that proposal through a target adapter, over the emery CLI.",
-  "version": "0.34.3",
+  "description": "Emery skills: change, build. Open numbered changes to a target's specification and design from the named sources for review, and build and verify exactly the approved proposal through a target adapter, over the emery CLI.",
+  "version": "0.35.0",
   "author": {
     "name": "Augentic",
     "email": "andrew@augentic.io"

@@ -258,7 +258,7 @@ impl Provider {
         next
     }
 
-    // The repository the engine keeps for `target` as `emery specify` starts
+    // The repository the engine keeps for `target` as `emery change` starts
     // one: standing at `HEAD`, its first commit holding an empty specification.
     pub fn started(&self, target: &str) {
         self.vcs.mark_ready(&format!("./.emery/vcs/repos/{target}"));

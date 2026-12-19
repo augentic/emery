@@ -21,35 +21,37 @@ Emery proposes specifications and design decisions from intent, documentation, a
 From a project with sources and a `[target]` in `emery.toml`:
 
 ```bash
-# 1. Propose the target's spec.json and design.json from its sources
-emery specify --config
+# 1. Open a numbered change to the target's specification from its sources
+emery change --config
 
-# 2. Build and verify it, publishing the result to the local branch emery/<target>
-emery build
+# 2. Review it; the last line is the build command for its proposal
+emery show change 1
+
+# 3. Build exactly that proposal, publishing the result to the local branch emery/<target>
+emery build --change 1 --proposal <the ID the review printed>
 ```
 
-`emery show amendment` reviews the proposal before you build it, if you want to. Once the target holds a specification, a one-sentence change names a configured `intent` source with its text, and no other source runs:
+The review is the approval: a build names the proposal ID the review printed, and is refused if the change or the target moved since. Once the target holds a specification, a one-sentence change names a configured `intent` source with its text, and no other source runs:
 
 ```bash
-emery specify -d intent="Retire CSV order export. Keep JSON export and its authorization."
-emery build
+emery change -d intent="Retire CSV order export. Keep JSON export and its authorization."
 ```
 
-The proposal is not committed. For a new target, `specify` first commits an empty specification and design to the repository Emery keeps for it. To replace the proposal, run `emery specify` with the new inputs and use the review command it prints. The [tutorial](docs/tutorials/quickstart.md) shows how to replace the greeting with a Markdown farewell and publish it. `emery show spec` reads the committed specification; it shows the farewell after `emery build` publishes it.
+A change is not committed, and each has its own number, so changes for one target stand side by side. For a new target, `change` first commits an empty specification and design to the repository Emery keeps for it. To refine a change, run `emery change <number>` followed by the sources that carry the new inputs, then review it again. The [tutorial](docs/tutorials/quickstart.md) shows how to add a Markdown farewell to a change and publish it. `emery show spec` reads the committed specification; it shows the farewell after `emery build` publishes it.
 
 ## CLI overview
 
 | Command | Purpose |
 | --- | --- |
-| `emery specify <source>...` | Proposes a target's next system specification (`spec.json`, `design.json` and `contracts.json`) from its sources: requirements, decisions and contracts matched by record and ranked by authority, only what the sources support changed, the three documents staged for the target. The target comes from the file read or the project's `emery.toml`; a source is an adapter reference or a configured `[[source]]` named; a new target omits `[target] repository`. |
-| `emery build [<adapter>]` | Builds the staged proposal in a working copy cut at its base and verifies a clean copy of the candidate commit. On a pass, it publishes that commit to the local result branch if the branch still stands as proposed. The checkout does not move and nothing is pushed. |
-| `emery show <spec\|design\|amendment\|change>` | Renders what is current for the target, the proposal staged for it (`amendment`), or a saved change request resolved against what is current (`change <number>`), as Markdown or JSON (`--format json`). |
+| `emery change [<number>] <source>...` | Opens a numbered change to a target's system specification (`spec.json`, `design.json` and `contracts.json`) from its sources, or refines an open one: requirements, decisions and contracts matched by record and ranked by authority, only what the sources support changed. `--list`, a bare number, and `--abandon` list, read, and abandon changes. The target comes from the file read or the project's `emery.toml`; a source is an adapter reference or a configured `[[source]]` named; a new target omits `[target] repository`. |
+| `emery build [<adapter>] --change <number> --proposal <id>` | Builds exactly the proposal a review of the change approved, in a working copy cut at its base, and verifies a clean copy of the candidate commit. On a pass, it publishes that commit to the local result branch if the branch still stands where the change was resolved, then completes the change. The checkout does not move and nothing is pushed. |
+| `emery show <spec\|design\|change>` | Renders what is current for the target, or a saved change resolved against what is current into one proposal (`change <number>`), as Markdown or JSON (`--format json`). |
 | `emery completions <shell>` | Prints shell auto-completion scripts for `bash`, `elvish`, `fish`, `powershell`, or `zsh`. |
 
 In any agent that loads [Agent Plugins](https://agent-plugins.org), such as Cursor, Claude Code, or Codex, the [`plugins/emery`](plugins/emery/README.md) plugin wraps the core workflow:
 
-- `/emery:specify` runs `emery specify` and offers its review command.
-- `/emery:build` runs `emery build` and reports the proposal it built and the checks that verified it.
+- `/emery:change` runs `emery change` and offers its review command.
+- `/emery:build` runs `emery build` for an approved proposal and reports what it built and the checks that verified it.
 
 ## Installation
 

@@ -16,19 +16,20 @@
 #    omitted, the adapter's kind decides (intent 1, documentation 2,
 #    behaviour 3). Equal ranks tie.
 #
-# The [target] table names the one adapter `emery build` builds the staged
+# The [target] table names the one adapter `emery build` builds an approved
 # proposal through: `adapter` and `digest`, as above; `name`, the directory
 # the target's repository is kept under, `.emery/vcs/repos/<name>`, the
 # package's name when omitted; `repository`, where the target lives: a URL
 # whose clone is read from its default branch; "." for the project's own
 # repository, from its sealed head; omitted, a repository the engine creates
 # under that name and keeps. The target's one result branch, `emery/<name>`,
-# stands in that repository. `specify` proposes over the current system
-# specification, or starts empty for a new managed target. `build` builds that
-# proposal in a working copy of its own, commits it as a private candidate
-# no branch names, and verifies a clean copy of that commit. On a pass it
-# publishes the candidate to the local result branch without moving the
-# checkout or pushing.
+# stands in that repository. `change` saves numbered changes over the current
+# system specification, or starts empty for a new managed target. `build`
+# builds the proposal a review of one change approved, in a working copy of
+# its own, commits it as a private candidate no branch names, and verifies a
+# clean copy of that commit. On a pass it publishes the candidate to the local
+# result branch without moving the checkout or pushing, and completes the
+# change.
 #
 # The `emery` namespace is fetched from augentic.io; any other namespace is
 # put in the store by hand, `wkg get <reference> -o ~/.emery/adapters/` or a
@@ -41,7 +42,7 @@ name = "docs"
 adapter = "example:source@0.1.0"
 path = "docs/"
 
-# The tutorial stages a proposal for the new target `greeting`. Specifying it
+# The tutorial opens a change for the new target `greeting`. Opening it
 # creates its repository under `.emery/vcs/repos/greeting` with a first
 # commit holding an empty specification; no result branch is created.
 [target]

@@ -11,11 +11,14 @@
 //! - [`Request::resolve`] applies a request to what is current for its
 //!   target, as a complete proposal, a [`Resolution`].
 //! - [`author`] drafts a request from configured sources, or refines one.
+//! - [`run`] opens, refines, reads, lists and abandons a target's changes in
+//!   a change store, as `emery change` does.
 //!
 //! In JSON, each field is named as in the WIT, and a record with an unknown
 //! field is refused.
 
 mod author;
+mod lifecycle;
 mod resolve;
 mod store;
 
@@ -61,9 +64,11 @@ pub use self::author::{AuthorInput, AuthorOutput, author};
 pub use self::generated::emery::change::types::{
     Citation, RecordId, Request, WorkItem, WorkItemId,
 };
+pub use self::lifecycle::{Action, ChangeOutput, Command, Saved, run};
 pub(crate) use self::resolve::Resolved;
 pub use self::resolve::{CHANGE_REQUEST, Resolution};
 pub use self::store::{Delivery, Entry, Failure, Id, Page, Size, State, Store, Summary, Version};
+pub(crate) use self::store::{Named, still_open};
 use crate::blueprint::{self, Record};
 use crate::id::{is_placeholder, numbered_id};
 

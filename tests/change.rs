@@ -1,18 +1,17 @@
-//! Verifies `emery specify` over scripted capabilities: what it proposes for a target, and what it refuses.
+//! Verifies `emery change` over scripted capabilities: what it saves for a target, and what it refuses.
 
 #![cfg(not(target_arch = "wasm32"))]
 
 mod support;
 
-#[path = "specify/drafting.rs"]
+#[path = "change/drafting.rs"]
 mod drafting;
-#[path = "specify/reconciliation.rs"]
+#[path = "change/reconciliation.rs"]
 mod reconciliation;
 
 use emery_adapter::Trigger;
 use emery_adapter::source::{Claim, ClaimKind, Evidence, SourceContent};
 use emery_adapter::spec::Decision;
-use emery_engine::STAGED_CONTAINER;
 use emery_engine::vcs::{REVISION, SPECIFICATION};
 use omnia_sdk::{bad_gateway, bad_request};
 use omnia_test::host::Backends;
@@ -20,17 +19,20 @@ use omnia_wasi_vcs::Error;
 use serde_json::{Value, json};
 use support::layout::laid_out;
 use support::provider::{Provider, Rendezvous, claim, digest, evidence, requirement, retire};
-use support::storage::{container_empty, project_staged, staged, staged_document};
-use support::store::{self as staging, EMPTY_CONTRACTS, drafting, ready, record, slot};
-use support::vcs::{HEAD, entry};
-use support::{cli, cli_ok, envelope_bytes, fail, fail_claimed};
+use support::store::{
+    self as staging, EMPTY_CONTRACTS, last_change, request_between, save_change, saved_change,
+};
+use support::vcs::{HEAD, committed_as, entry};
+use support::{cli, cli_ok, fail, refuse};
 
 const SOURCE: &str = "acme:source@1.0.0";
 // A target no commit holds yet: the repository the engine creates for it.
 const CREATED_CONFIG: &str = "tests/build/created.toml";
 // That repository, and the first commit the scripted double answers for it.
 const CREATED_REPO: &str = "./.emery/vcs/repos/builder";
-const FIRST: &str = "Start-commit";
+fn first() -> String {
+    committed_as("Start")
+}
 // A target whose repository is the project checkout, at `HEAD`.
 const PROJECT_CONFIG: &str = "tests/build/project.toml";
 // Both configs name the target for its adapter's package.
@@ -55,7 +57,7 @@ const ORDER_DECISION: &str = include_str!("journey/changes/design-turn.json");
 const GREETING_DRAFT: &str = r#"{"requirements": [{"subject": "greeting.behaviour", "scenarios": [
     {"name": "Greet the caller", "given": ["the greeting surface is bound"],
      "when": "`/greeting` is requested", "then": ["the response is `hello`"]}]}]}"#;
-// The specification that draft proposes for a new target, as staged.
+// The specification that draft proposes for a new target, as resolved.
 const GREETING_SPEC: &str = r#"{
   "requirements": [
     {
@@ -206,9 +208,11 @@ fn holding_contracts(answers: &[&str], documents: [&[u8]; 3]) -> Provider {
     )
 }
 
-// A provider whose head holds the three documents byte for byte.
+// A provider whose head holds the three documents byte for byte, the head
+// in the checkout's history so a change authored there resolves.
 fn holding_bytes(answers: &[&str], [spec, design, contracts]: [&[u8]; 3]) -> Provider {
     let provider = Provider::answering(answers.iter().copied());
+    provider.vcs.commit_with_parents(".", &entry(HEAD, "the target"), &[]);
     provider.files.holds_bytes(REVISION, &format!("{SPECIFICATION}/spec.json"), spec);
     provider.files.holds_bytes(REVISION, &format!("{SPECIFICATION}/design.json"), design);
     provider.files.holds_bytes(REVISION, &format!("{SPECIFICATION}/contracts.json"), contracts);
@@ -226,7 +230,7 @@ fn order_sources(provider: &mut Provider) {
 
 // The argv of a run over `sources` against the project checkout's specification.
 fn over_current(sources: &[&str]) -> Vec<String> {
-    let mut argv = vec!["emery".to_owned(), "specify".to_owned()];
+    let mut argv = vec!["emery".to_owned(), "change".to_owned()];
     argv.extend(sources.iter().map(|name| reference(name)));
     argv.extend(["--config".to_owned(), PROJECT_CONFIG.to_owned()]);
     argv
@@ -240,24 +244,57 @@ fn parsed(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).expect("JSON")
 }
 
-// The proposal staged for the target, by its record, with its requirements and decisions.
-async fn proposal(provider: &Provider) -> (Value, Vec<u8>, Vec<u8>) {
-    let record = staged(&provider.storage, TARGET).await.expect("a proposal is staged");
-    let id = record["id"].as_str().expect("a proposal id").to_owned();
-    let spec = staged_document(&provider.storage, &id, "spec.json").await;
-    let design = staged_document(&provider.storage, &id, "design.json").await;
-    (record, spec, design)
+// The order-export change over `HEAD` for `target`.
+fn order_request(target: &str) -> Value {
+    request_between(
+        target,
+        HEAD,
+        [CURRENT_SPEC, CURRENT_DESIGN, EMPTY_CONTRACTS],
+        [PROPOSED_SPEC, PROPOSED_DESIGN, EMPTY_CONTRACTS],
+    )
 }
 
-// The claims the staged proposal cites for `record`, as `source:claim`.
+// The review of the latest change, resolved for the target `config` names.
+async fn review_at(provider: &Provider, config: &str) -> Value {
+    let change = last_change(&provider.storage).await.to_string();
+    let argv = ["emery", "--format", "json", "show", "change", &change, "--config", config];
+    let envelope: Value =
+        serde_json::from_slice(&cli_ok(provider, &argv).await.stdout).expect("one JSON envelope");
+    envelope["document"].clone()
+}
+
+// The review of the latest change through the config that selects its
+// repository: a change authored at a new target's first commit is the
+// managed repository's, any other the checkout's.
+async fn review(provider: &Provider) -> Value {
+    let change = saved_change(&provider.storage, last_change(&provider.storage).await).await;
+    let config =
+        if change["request"]["authored-at"] == first() { CREATED_CONFIG } else { PROJECT_CONFIG };
+    review_at(provider, config).await
+}
+
+// The latest change's proposal: its review, then its requirements and
+// decisions as resolved, laid out as Emery writes them.
+async fn proposal(provider: &Provider) -> (Value, Vec<u8>, Vec<u8>) {
+    let document = review(provider).await;
+    let (spec, design) = (laid_out(&document["spec"]), laid_out(&document["design"]));
+    (document, spec, design)
+}
+
+// The claims the latest change cites for `record`, as `source:claim`, an
+// addition named by the ID resolution gave it.
 async fn citations(provider: &Provider, record: &str) -> Vec<String> {
-    let (staged, _, _) = proposal(provider).await;
-    let id = staged["id"].as_str().expect("a proposal id");
-    let cited = parsed(&staged_document(&provider.storage, id, "citations.json").await);
-    cited[record]
-        .as_array()
-        .unwrap_or_else(|| panic!("no citations for {record}: {cited}"))
+    let document = review(provider).await;
+    let numbered = document["numbered"].as_object().cloned().unwrap_or_default();
+    let named = numbered
         .iter()
+        .find(|(_, permanent)| *permanent == record)
+        .map_or(record, |(placeholder, _)| placeholder.as_str());
+    let cited: Vec<String> = document["citations"]
+        .as_array()
+        .expect("citations")
+        .iter()
+        .filter(|cited| cited["record-id"] == named)
         .map(|cited| {
             format!(
                 "{}:{}",
@@ -265,24 +302,26 @@ async fn citations(provider: &Provider, record: &str) -> Vec<String> {
                 cited["claim"].as_str().unwrap_or("")
             )
         })
-        .collect()
+        .collect();
+    assert!(!cited.is_empty(), "no citations for {record}: {document}");
+    cited
 }
 
-// The summary line a `specify` run's text output states its changes in.
+// The summary line a `change` run's text output states its changes in.
 fn assert_changes(stdout: &[u8], line: &str) {
     let stdout = String::from_utf8_lossy(stdout);
     assert!(stdout.contains(&format!("\n  {line}\n")), "expected `{line}` in:\n{stdout}");
 }
 
-// The change list `show amendment` reviews for the project target.
+// Sources that change nothing save nothing, and say so.
+fn assert_unchanged(stdout: &[u8]) {
+    let stdout = String::from_utf8_lossy(stdout);
+    assert!(stdout.starts_with("nothing saved for target "), "{stdout}");
+}
+
+// The change list `show change` reviews for the latest change.
 async fn reviewed(provider: &Provider) -> Value {
-    let resp = cli_ok(
-        provider,
-        &["emery", "--format", "json", "show", "amendment", "--config", PROJECT_CONFIG],
-    )
-    .await;
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    envelope["document"]["changes"].clone()
+    review(provider).await["changes"].clone()
 }
 
 fn assert_message(envelope: &Value, fragment: &str) {
@@ -290,65 +329,67 @@ fn assert_message(envelope: &Value, fragment: &str) {
     assert!(message.contains(fragment), "expected `{fragment}` in: {envelope}");
 }
 
-// The envelope of a refused run, whatever it changed in storage.
-async fn refused(provider: &Provider, argv: &[&str], exit: u8, code: &str) -> Value {
-    let mut json = vec!["emery", "--format", "json"];
-    json.extend(argv.iter().skip(1).copied());
-    let resp = cli(provider, &json).await;
-    assert_eq!(resp.exit, exit, "{code}: {}", String::from_utf8_lossy(&resp.stderr));
-    let envelope: Value =
-        serde_json::from_slice(envelope_bytes(&resp.stderr)).expect("one JSON envelope");
-    assert_eq!(envelope["error"], code, "{envelope}");
-    envelope
-}
-
 // --- a new target ---
 
 // A new target is bootstrapped with additions alone. Its repository is
-// created with a first commit holding an empty specification, and the three
-// documents are staged whole outside it, bound to that commit and read back
-// by `show amendment`. Nothing else is committed.
+// created with a first commit holding an empty specification, and the
+// change is saved under its own number beside another target's, authored at
+// that commit, and resolved for review with its addition numbered from the
+// first. Nothing else is committed.
 #[tokio::test]
 async fn bootstrap() {
     let provider = Provider::answering([GREETING_DRAFT]);
     provider.write_project("emery.toml", "[target]\nadapter = \"acme:project@1.0.0\"\n");
-    staging::stage(&provider.storage, "project", HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    let other = request_between(
+        "project",
+        HEAD,
+        [CURRENT_SPEC, CURRENT_DESIGN, EMPTY_CONTRACTS],
+        [PROPOSED_SPEC, PROPOSED_DESIGN, EMPTY_CONTRACTS],
+    );
+    save_change(&provider.storage, &other).await;
     let config = provider.write_project("changes/team's proposal.toml", TARGET_TABLE);
 
-    let resp = cli_ok(&provider, &["emery", "specify", SOURCE, "--config", &config]).await;
+    let resp = cli_ok(&provider, &["emery", "change", SOURCE, "--config", &config]).await;
 
-    let (record, spec, design) = proposal(&provider).await;
-    let id = record["id"].as_str().expect("an id");
-    assert_eq!(record["binding"], json!({"target": TARGET, "commit": FIRST}), "{record}");
-    assert_eq!(id, staging::proposal(TARGET, FIRST, &spec, &design), "the id names the documents");
-    assert_eq!(String::from_utf8_lossy(&spec), GREETING_SPEC, "spec.json is canonical");
-    assert_eq!(String::from_utf8_lossy(&design), EMPTY_DESIGN, "no decision is stated");
-    let contracts = staged_document(&provider.storage, id, "contracts.json").await;
-    assert_eq!(contracts, EMPTY_CONTRACTS, "no contract is stated");
     let summary = String::from_utf8_lossy(&resp.stdout);
     let quoted: Vec<_> = summary.split('`').skip(1).step_by(2).collect();
-    let [build, review] = quoted[..] else { panic!("a build and a review command: {summary}") };
+    let [review] = quoted[..] else { panic!("a review command: {summary}") };
     assert_eq!(
-        shlex::split(build).expect("a shell command"),
-        ["emery", "build", "--config", config.as_str()],
-        "the build selects the same target"
-    );
-    let command = shlex::split(review).expect("a shell command");
-    let reviewed = cli_ok(&provider, &argv(&command)).await;
-    assert!(
-        String::from_utf8_lossy(&reviewed.stdout).contains("greeting.behaviour"),
-        "`{review}` must read the proposal just staged for {TARGET}"
+        shlex::split(review).expect("a shell command"),
+        ["emery", "show", "change", "2", "--config", config.as_str()],
+        "the review selects the same target"
     );
     assert_eq!(
         summary,
         format!(
-            "proposal {id} staged for target {TARGET}\n  base {} (emery/{TARGET} not created \
-             yet)\n  1 change: add REQ-001\n  ready to build with `{build}`; review it with \
-             `{review}`\n",
-            &FIRST[..8]
+            "opened change 2 for target {TARGET}\n  authored at {}\n  1 change: add REQ-NEW-1\n  \
+             review it with `{review}`\n",
+            &first()[..8]
         )
     );
-    assert_eq!(citations(&provider, "REQ-001").await, ["source:greeting.behaviour"]);
+    let saved = saved_change(&provider.storage, 2).await;
+    assert_eq!(saved["request"]["authored-at"], first());
+    assert_eq!(
+        saved["request"]["base"],
+        json!({"requirements": [], "decisions": [], "contracts": []}),
+        "a new target's change holds additions alone"
+    );
+    assert_eq!(saved_change(&provider.storage, 1).await["request"], other, "the other stands");
+
+    let document = review_at(&provider, &config).await;
+    let (spec, design) = (laid_out(&document["spec"]), laid_out(&document["design"]));
+    assert_eq!((&document["target"], &document["base"]), (&json!(TARGET), &json!(first())));
+    assert_eq!(
+        document["proposal"],
+        staging::proposal(TARGET, &first(), &spec, &design),
+        "the id names the documents"
+    );
+    assert_eq!(String::from_utf8_lossy(&spec), GREETING_SPEC, "spec.json is canonical");
+    assert_eq!(String::from_utf8_lossy(&design), EMPTY_DESIGN, "no decision is stated");
+    assert_eq!(laid_out(&document["contracts"]), EMPTY_CONTRACTS, "no contract is stated");
+    assert_eq!(document["numbered"], json!({"REQ-NEW-1": "REQ-001"}));
+    assert_eq!(document["citations"][0]["record-id"], "REQ-NEW-1");
+    assert_eq!(document["citations"][0]["claim"], "greeting.behaviour");
 
     // the repository, started once with the empty specification
     provider.vcs.assert_subsequence(
@@ -364,7 +405,7 @@ async fn bootstrap() {
 
 // A first commit that holds nothing, as an ignore rule covering `spec/`
 // leaves it, ends the run before any source is read: the repository is
-// named, and the staging slot stands as it stood.
+// named, and nothing is saved.
 #[tokio::test]
 async fn first_commit_empty() {
     let provider = Provider::idle();
@@ -372,7 +413,7 @@ async fn first_commit_empty() {
 
     let envelope = fail(
         &provider,
-        &["emery", "specify", SOURCE, "--config", CREATED_CONFIG],
+        &["emery", "change", SOURCE, "--config", CREATED_CONFIG],
         3,
         "server_error",
     )
@@ -396,7 +437,7 @@ async fn first_commit_partial() {
 
     let envelope = fail(
         &provider,
-        &["emery", "specify", SOURCE, "--config", CREATED_CONFIG],
+        &["emery", "change", SOURCE, "--config", CREATED_CONFIG],
         3,
         "server_error",
     )
@@ -422,14 +463,9 @@ async fn bootstrap_no_requirement() {
         .evidence
         .insert("source".to_owned(), Ok(evidence(vec![decision("Serve JSON.")])));
 
-    let envelope = fail_claimed(
-        &provider,
-        &["emery", "specify", SOURCE, "--config", CREATED_CONFIG],
-        1,
-        "bad_request",
-        TARGET,
-    )
-    .await;
+    let envelope =
+        fail(&provider, &["emery", "change", SOURCE, "--config", CREATED_CONFIG], 1, "bad_request")
+            .await;
     assert_message(&envelope, "no source contributed a requirement claim");
 }
 
@@ -441,9 +477,9 @@ async fn bootstrap_no_requirement() {
 async fn no_target() {
     let provider = Provider::idle();
 
-    let envelope = fail(&provider, &["emery", "specify", SOURCE], 1, "build-target-required").await;
+    let envelope = fail(&provider, &["emery", "change", SOURCE], 1, "build-target-required").await;
 
-    assert_message(&envelope, "`emery specify` needs a `[target]` table");
+    assert_message(&envelope, "`emery change` needs a `[target]` table");
     assert!(
         envelope["hint"].as_str().is_some_and(|hint| hint.contains("add a `[target]` table")),
         "{envelope}"
@@ -465,10 +501,10 @@ async fn target_inherited() {
             ),
         );
         let args = change.map_or_else(
-            || vec!["emery".to_owned(), "specify".to_owned(), reference("argv")],
+            || vec!["emery".to_owned(), "change".to_owned(), reference("argv")],
             |body| {
                 let path = provider.write_project("changes/change.toml", body);
-                vec!["emery".to_owned(), "specify".to_owned(), "--config".to_owned(), path]
+                vec!["emery".to_owned(), "change".to_owned(), "--config".to_owned(), path]
             },
         );
 
@@ -478,8 +514,8 @@ async fn target_inherited() {
             provider.source.calls().into_iter().map(|(_, input)| input.name).collect();
         let expected = if change.is_some() { "change" } else { "argv" };
         assert_eq!(names, [expected], "only the run's own sources are read");
-        assert!(staged(&provider.storage, TARGET).await.is_some(), "staged for the project target");
-        let mut review = vec!["emery", "--format", "json", "show", "amendment"];
+        assert_eq!(saved_change(&provider.storage, 1).await["request"]["target"], TARGET);
+        let mut review = vec!["emery", "--format", "json", "show", "change", "1"];
         if change.is_some() {
             review.extend(["--config", "changes/change.toml"]);
         }
@@ -503,15 +539,15 @@ async fn order_export() {
 
     let resp = cli_ok(&provider, &argv(&over_current(&["intent", "design-note"]))).await;
 
-    let (record, spec, design) = proposal(&provider).await;
-    assert_eq!(record["binding"], json!({"target": TARGET, "commit": HEAD}), "{record}");
+    let (document, spec, design) = proposal(&provider).await;
+    assert_eq!((&document["target"], &document["base"]), (&json!(TARGET), &json!(HEAD)));
     assert_eq!(String::from_utf8_lossy(&spec), String::from_utf8_lossy(PROPOSED_SPEC));
     assert_eq!(String::from_utf8_lossy(&design), String::from_utf8_lossy(PROPOSED_DESIGN));
     let stdout = String::from_utf8_lossy(&resp.stdout);
     assert!(
         stdout.contains(&format!(
-            "  base {} (emery/{TARGET} not created yet)\n  3 changes: retire REQ-001, change \
-             REQ-002, change ADR-001\n",
+            "opened change 1 for target {TARGET}\n  authored at {}\n  3 changes: retire REQ-001, \
+             change REQ-002, change ADR-001\n",
             &HEAD[..8]
         )),
         "{stdout}"
@@ -632,20 +668,14 @@ async fn retire_under_contract() {
         "intent".to_owned(),
         Ok(evidence(vec![retire("orders.export-permission", "Retire the export permission.")])),
     );
-    let envelope = fail_claimed(
-        &provider,
-        &argv(&over_current(&["intent"])),
-        1,
-        "proposal-unresolved",
-        TARGET,
-    )
-    .await;
+    let envelope =
+        fail(&provider, &argv(&over_current(&["intent"])), 1, "proposal-unresolved").await;
     assert_message(
         &envelope,
         "`CON-001` (Export roles) names `REQ-003`, which intent:orders.export-permission \
          retires; state the contract without it first",
     );
-    assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is staged");
+    assert_eq!(last_change(&provider.storage).await, 0, "nothing is staged");
 
     // moved off the requirement first
     let mut provider = holding_contracts(&[&placing("CON-001", 1)], documents);
@@ -658,9 +688,7 @@ async fn retire_under_contract() {
     );
     let resp = cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
     assert_changes(&resp.stdout, "2 changes: retire REQ-003, change CON-001");
-    let (record, _, _) = proposal(&provider).await;
-    let id = record["id"].as_str().expect("a proposal id");
-    let contracts = parsed(&staged_document(&provider.storage, id, "contracts.json").await);
+    let contracts = parsed(&resolved_contracts(&provider).await);
     assert_eq!(contracts["contracts"][0]["requirements"], json!(["REQ-002"]), "{contracts}");
     provider.model.assert_exhausted();
 
@@ -669,20 +697,14 @@ async fn retire_under_contract() {
         "intent".to_owned(),
         Ok(evidence(vec![retire("orders.export-csv", "Withdraw the contract CON-001.")])),
     );
-    let envelope = fail_claimed(
-        &provider,
-        &argv(&over_current(&["intent"])),
-        1,
-        "proposal-unresolved",
-        TARGET,
-    )
-    .await;
+    let envelope =
+        fail(&provider, &argv(&over_current(&["intent"])), 1, "proposal-unresolved").await;
     assert_message(
         &envelope,
         "`orders.export-csv` from `intent` withdraws contract `CON-001`, and Emery retires no \
          contract yet",
     );
-    assert!(staged(&provider.storage, TARGET).await.is_none(), "REQ-001 is not retired");
+    assert_eq!(last_change(&provider.storage).await, 0, "REQ-001 is not retired");
 
     let mut provider = holding_contracts(&[], documents);
     provider.source.evidence.insert(
@@ -691,9 +713,7 @@ async fn retire_under_contract() {
     );
     let resp = cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
     assert_changes(&resp.stdout, "1 change: retire REQ-001");
-    let (record, _, _) = proposal(&provider).await;
-    let id = record["id"].as_str().expect("a proposal id");
-    let contracts = staged_document(&provider.storage, id, "contracts.json").await;
+    let contracts = resolved_contracts(&provider).await;
     assert_eq!(contracts, PERMISSION_CONTRACT.as_bytes(), "carried byte for byte");
     provider.model.assert_exhausted();
 }
@@ -728,10 +748,9 @@ async fn observed_and_required() {
     let resp = cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
 
     assert_changes(&resp.stdout, "1 change: change REQ-003");
-    let (record, _, design) = proposal(&provider).await;
+    let (_, _, design) = proposal(&provider).await;
     assert_eq!(design, CURRENT_DESIGN, "no decision is added");
-    let id = record["id"].as_str().expect("a proposal id");
-    let contracts = staged_document(&provider.storage, id, "contracts.json").await;
+    let contracts = resolved_contracts(&provider).await;
     assert_eq!(contracts, PERMISSION_CONTRACT.as_bytes(), "carried byte for byte");
     let brief = &provider.model.seen()[0].messages[0];
     for observed in [
@@ -748,8 +767,7 @@ async fn observed_and_required() {
     let (claims, findings) = malformed_definitions(&response);
     let mut provider = holding_contracts(&[], documents);
     provider.source.evidence.insert("docs".to_owned(), Ok(evidence(claims)));
-    let envelope =
-        fail_claimed(&provider, &argv(&over_current(&["docs"])), 3, "server_error", TARGET).await;
+    let envelope = fail(&provider, &argv(&over_current(&["docs"])), 3, "server_error").await;
     for (index, fragment) in findings.iter().enumerate() {
         assert_message(
             &envelope,
@@ -813,14 +831,12 @@ fn defining(answer: &str, documents: [&[u8]; 3], claims: Vec<(&str, Claim)>) -> 
 // The envelope of a run over `sources` the sources leave unresolved.
 async fn unresolved(provider: &Provider, sources: &[&str]) -> Value {
     let owned = over_current(sources);
-    fail_claimed(provider, &argv(&owned), 1, "proposal-unresolved", TARGET).await
+    fail(provider, &argv(&owned), 1, "proposal-unresolved").await
 }
 
-// The contracts document the staged proposal holds.
-async fn staged_contracts(provider: &Provider) -> Vec<u8> {
-    let (record, _, _) = proposal(provider).await;
-    let id = record["id"].as_str().expect("a proposal id");
-    staged_document(&provider.storage, id, "contracts.json").await
+// The contracts document the latest change resolves to, laid out as Emery writes it.
+async fn resolved_contracts(provider: &Provider) -> Vec<u8> {
+    laid_out(&review(provider).await["contracts"])
 }
 
 // A `contract` claim proposes the contract it states. The model only tells
@@ -840,10 +856,10 @@ async fn definition_authority() {
     let schema = contract("orders.export-response", RESPONSE_SCHEMA, json!(["orders.export-json"]));
     let provider = defining(response, documents, vec![("docs", schema)]);
     let resp = cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
-    assert_changes(&resp.stdout, "1 change: add CON-003");
+    assert_changes(&resp.stdout, "1 change: add CON-NEW-1");
     let (_, spec, design) = proposal(&provider).await;
     assert_eq!((spec.as_slice(), design.as_slice()), (CURRENT_SPEC, CURRENT_DESIGN));
-    let contracts = parsed(&staged_contracts(&provider).await);
+    let contracts = parsed(&resolved_contracts(&provider).await);
     assert_eq!(contracts["contracts"][0], base["contracts"][0], "CON-001 stands");
     assert_eq!(contracts["contracts"][1], base["contracts"][1], "CON-002 stands");
     assert_eq!(
@@ -862,7 +878,7 @@ async fn definition_authority() {
     let provider = defining(ORDER_DECISION, documents, vec![("design-note", note)]);
     let resp = cli_ok(&provider, &argv(&over_current(&["design-note"]))).await;
     assert_changes(&resp.stdout, "1 change: change ADR-001");
-    assert_eq!(staged_contracts(&provider).await, EXPORT_CONTRACTS.as_bytes(), "carried");
+    assert_eq!(resolved_contracts(&provider).await, EXPORT_CONTRACTS.as_bytes(), "carried");
     provider.model.assert_exhausted();
 
     // a tariff edit changes one row of one contract and nothing else; the
@@ -875,7 +891,7 @@ async fn definition_authority() {
     let (_, spec, design) = proposal(&provider).await;
     assert_eq!((spec.as_slice(), design.as_slice()), (CURRENT_SPEC, CURRENT_DESIGN));
     assert_eq!(
-        String::from_utf8_lossy(&staged_contracts(&provider).await),
+        String::from_utf8_lossy(&resolved_contracts(&provider).await),
         EXPORT_CONTRACTS.replace("| CSV | 500 |", "| CSV | 525 |")
     );
     assert_eq!(citations(&provider, "CON-001").await, ["intent:orders.export-charges"]);
@@ -891,7 +907,7 @@ async fn definition_authority() {
             "CON-001 is in conflict between sources tied at the top rank: docs (documentation, \
              rank 2): `orders.export-charges` defines",
         );
-        assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is staged");
+        assert_eq!(last_change(&provider.storage).await, 0, "nothing is staged");
         provider.model.assert_exhausted();
     }
 
@@ -925,8 +941,9 @@ async fn definition_authority() {
     let history = br#"{"contracts": [{"id": "CON-005"}]}"#;
     provider.files.holds_bytes(HISTORY, &format!("{SPECIFICATION}/contracts.json"), history);
     let resp = cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
-    assert_changes(&resp.stdout, "1 change: add CON-006");
-    let contracts = parsed(&staged_contracts(&provider).await);
+    assert_changes(&resp.stdout, "1 change: add CON-NEW-1");
+    let contracts = parsed(&resolved_contracts(&provider).await);
+    assert_eq!(contracts["contracts"][2]["id"], "CON-006", "numbered at review: {contracts}");
     assert_eq!(contracts["contracts"][2]["requirements"], json!([]), "system-wide: {contracts}");
     let read = [format!("add . {HISTORY} {earlier}"), format!("remove {HISTORY}")];
     provider.vcs.assert_subsequence(&read, "the earlier commit is read in its own copy");
@@ -937,7 +954,7 @@ async fn definition_authority() {
     let provider = defining(&placing("CON-002", 1), documents, vec![("docs", claim)]);
     let resp = cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
     assert_changes(&resp.stdout, "1 change: change CON-002");
-    let contracts = parsed(&staged_contracts(&provider).await);
+    let contracts = parsed(&resolved_contracts(&provider).await);
     let mut moved = base["contracts"][1].clone();
     moved["requirements"] = json!(["REQ-002"]);
     assert_eq!(contracts["contracts"][1], moved);
@@ -1011,8 +1028,8 @@ async fn contract_scope_withdrawal() {
 
     let resp = cli_ok(&provider, &argv(&over_current(&["intent", "docs"]))).await;
 
-    assert_changes(&resp.stdout, "2 changes: change REQ-002, add CON-003");
-    let contracts = parsed(&staged_contracts(&provider).await);
+    assert_changes(&resp.stdout, "2 changes: change REQ-002, add CON-NEW-1");
+    let contracts = parsed(&resolved_contracts(&provider).await);
     assert_eq!(contracts["contracts"][2]["requirements"], json!(["REQ-001"]), "{contracts}");
     provider.model.assert_exhausted();
 }
@@ -1035,7 +1052,7 @@ async fn contract_scope_outranked() {
 
     assert_changes(&resp.stdout, "1 change: change CON-001");
     assert_eq!(
-        String::from_utf8_lossy(&staged_contracts(&provider).await),
+        String::from_utf8_lossy(&resolved_contracts(&provider).await),
         EXPORT_CONTRACTS.replace("| CSV | 500 |", "| CSV | 525 |")
     );
     provider.model.assert_exhausted();
@@ -1061,7 +1078,7 @@ async fn contract_rename_authority() {
     let provider = defining(&answer.to_string(), documents, claims);
     let resp = cli_ok(&provider, &argv(&over_current(&["intent", "docs"]))).await;
     assert_changes(&resp.stdout, "1 change: change CON-001");
-    assert_eq!(String::from_utf8_lossy(&staged_contracts(&provider).await), raised);
+    assert_eq!(String::from_utf8_lossy(&resolved_contracts(&provider).await), raised);
     provider.model.assert_exhausted();
 
     // the higher-ranked source renames it
@@ -1074,7 +1091,7 @@ async fn contract_rename_authority() {
     let resp = cli_ok(&provider, &argv(&over_current(&["intent", "docs"]))).await;
     assert_changes(&resp.stdout, "1 change: change CON-001");
     assert_eq!(
-        String::from_utf8_lossy(&staged_contracts(&provider).await),
+        String::from_utf8_lossy(&resolved_contracts(&provider).await),
         raised.replace("\"Export charges\"", "\"Export fees\"")
     );
     provider.model.assert_exhausted();
@@ -1085,8 +1102,8 @@ async fn contract_rename_authority() {
     let claims = vec![("intent", charges(CHARGES)), ("docs", charges(RAISED_CHARGES))];
     let provider = defining(&answer.to_string(), documents, claims);
     let resp = cli_ok(&provider, &argv(&over_current(&["intent", "docs"]))).await;
-    assert_changes(&resp.stdout, "0 changes");
-    assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is staged");
+    assert_unchanged(&resp.stdout);
+    assert_eq!(last_change(&provider.storage).await, 0, "nothing is staged");
     provider.model.assert_exhausted();
 }
 
@@ -1132,7 +1149,7 @@ async fn contract_rename_tied() {
             "{corrections}"
         );
         assert_eq!(
-            String::from_utf8_lossy(&staged_contracts(&provider).await),
+            String::from_utf8_lossy(&resolved_contracts(&provider).await),
             raised.replace(&format!("\"{from}\""), &format!("\"{to}\""))
         );
         provider.model.assert_exhausted();
@@ -1145,7 +1162,7 @@ async fn contract_rename_tied() {
     let provider = defining(&answer.to_string(), documents, claims);
     let resp = cli_ok(&provider, &argv(&over_current(&["docs", "wiki"]))).await;
     assert_changes(&resp.stdout, "1 change: change CON-001");
-    assert_eq!(String::from_utf8_lossy(&staged_contracts(&provider).await), raised);
+    assert_eq!(String::from_utf8_lossy(&resolved_contracts(&provider).await), raised);
     assert_eq!(
         citations(&provider, "CON-001").await,
         ["docs:orders.export-charges", "wiki:orders.export-charges"]
@@ -1162,7 +1179,7 @@ async fn contract_rename_tied() {
     let resp = cli_ok(&provider, &argv(&over_current(&["docs", "wiki"]))).await;
     assert_changes(&resp.stdout, "1 change: change CON-001");
     assert_eq!(
-        String::from_utf8_lossy(&staged_contracts(&provider).await),
+        String::from_utf8_lossy(&resolved_contracts(&provider).await),
         spaced.replace("| CSV | 500 |", "| CSV | 525 |")
     );
     provider.model.assert_exhausted();
@@ -1216,7 +1233,7 @@ async fn decision_supersession() {
         .evidence
         .insert("design-note".to_owned(), note("Stream orders as newline-delimited JSON."));
     let resp = cli_ok(&provider, &argv(&over_current(&["design-note"]))).await;
-    assert_changes(&resp.stdout, "2 changes: retire ADR-001, add ADR-002");
+    assert_changes(&resp.stdout, "2 changes: retire ADR-001, add ADR-NEW-1");
     let (_, spec, design) = proposal(&provider).await;
     assert_eq!(spec, CURRENT_SPEC, "the specification is the base's");
     assert_eq!(
@@ -1238,7 +1255,7 @@ async fn decision_supersession() {
         .evidence
         .insert("design-note".to_owned(), Ok(evidence(vec![withdrawn, streamed])));
     let resp = cli_ok(&provider, &argv(&over_current(&["design-note"]))).await;
-    assert_changes(&resp.stdout, "2 changes: retire ADR-001, add ADR-002");
+    assert_changes(&resp.stdout, "2 changes: retire ADR-001, add ADR-NEW-1");
     let cited = citations(&provider, "ADR-001").await;
     assert_eq!(cited, ["design-note:orders.export-response", "design-note:-"]);
     assert_eq!(citations(&provider, "ADR-002").await, ["design-note:-"], "the decision alone");
@@ -1328,14 +1345,8 @@ async fn decision_withdrawn() {
     ] {
         let mut provider = holding(answers, CURRENT_SPEC, CURRENT_DESIGN);
         provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![claim])));
-        let envelope = fail_claimed(
-            &provider,
-            &argv(&over_current(&["intent"])),
-            1,
-            "retire-unmatched",
-            TARGET,
-        )
-        .await;
+        let envelope =
+            fail(&provider, &argv(&over_current(&["intent"])), 1, "retire-unmatched").await;
         assert_message(&envelope, fragment);
         provider.model.assert_exhausted();
     }
@@ -1345,14 +1356,8 @@ async fn decision_withdrawn() {
         "intent".to_owned(),
         Ok(evidence(vec![retire("orders.export-response", "Withdraw ADR-001 and ADR-002.")])),
     );
-    let envelope = fail_claimed(
-        &provider,
-        &argv(&over_current(&["intent"])),
-        1,
-        "proposal-unresolved",
-        TARGET,
-    )
-    .await;
+    let envelope =
+        fail(&provider, &argv(&over_current(&["intent"])), 1, "proposal-unresolved").await;
     assert_message(&envelope, "withdraws ADR-001, ADR-002; one withdrawal names one decision");
 }
 
@@ -1388,10 +1393,9 @@ async fn placeholder_withdrawal() {
     ] {
         let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
         provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![claim])));
-        let envelope =
-            fail_claimed(&provider, &argv(&over_current(&["intent"])), 1, code, TARGET).await;
+        let envelope = fail(&provider, &argv(&over_current(&["intent"])), 1, code).await;
         assert_message(&envelope, fragment);
-        assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is staged");
+        assert_eq!(last_change(&provider.storage).await, 0, "nothing is staged");
         provider.model.assert_exhausted();
     }
 }
@@ -1428,7 +1432,8 @@ async fn criterion_only() {
     assert_eq!(
         reviewed(&provider).await,
         json!([{"operation": "change", "id": "REQ-003",
-                "old": base["requirements"][2], "new": spec["requirements"][2]}]),
+                "old": base["requirements"][2], "new": spec["requirements"][2],
+                "scenarios": {"added": [], "revised": ["SCN-001"], "withdrawn": []}}]),
         "the scenario-only edit, its statement the same on both sides"
     );
     assert_eq!(spec["requirements"][0], base["requirements"][0], "the ancestor is untouched");
@@ -1535,7 +1540,8 @@ async fn editorial_statement() {
     new["statement"] = json!(reworded);
     assert_eq!(
         reviewed(&provider).await,
-        json!([{"operation": "change", "id": "REQ-003", "old": base, "new": new}])
+        json!([{"operation": "change", "id": "REQ-003", "old": base, "new": new,
+                "scenarios": {"added": [], "revised": [], "withdrawn": []}}])
     );
     provider.model.assert_exhausted();
 }
@@ -1571,22 +1577,22 @@ async fn citations_follow_changes() {
     let resp = cli_ok(&provider, &argv(&over_current(&["docs", "design-note"]))).await;
 
     assert_changes(&resp.stdout, "1 change: change ADR-001");
-    let (record, spec, _) = proposal(&provider).await;
+    let (document, spec, _) = proposal(&provider).await;
     assert_eq!(parsed(&spec), base, "the redraft reproduced the specification");
-    let id = record["id"].as_str().expect("a proposal id");
-    let cited = parsed(&staged_document(&provider.storage, id, "citations.json").await);
-    assert_eq!(
-        cited.as_object().map(|records| records.keys().collect::<Vec<_>>()),
-        Some(vec![&"ADR-001".to_owned()]),
-        "{cited}"
-    );
+    let cited: Vec<&Value> = document["citations"]
+        .as_array()
+        .expect("citations")
+        .iter()
+        .map(|cited| &cited["record-id"])
+        .collect();
+    assert!(!cited.is_empty() && cited.iter().all(|id| *id == "ADR-001"), "{document}");
     provider.model.assert_exhausted();
 }
 
 // A behaviour source read whole retires what it falls silent on under the
 // stems its requirement claims cover, but not a requirement another source
 // says is kept; a prose source's scope retires nothing, so a change
-// restating what stands stages nothing at all.
+// restating what stands saves nothing, and an earlier change stands.
 #[tokio::test]
 async fn whole_scope() {
     let config = |name: &str| {
@@ -1604,7 +1610,7 @@ async fn whole_scope() {
     let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
     provider.source.evidence.insert("code".to_owned(), Ok(evidence(vec![json_export.clone()])));
     let path = provider.write_project("whole.toml", config("code"));
-    cli_ok(&provider, &["emery", "specify", "--config", &path]).await;
+    cli_ok(&provider, &["emery", "change", "--config", &path]).await;
     let (_, spec, design) = proposal(&provider).await;
     let spec = parsed(&spec);
     assert_eq!(spec["requirements"].as_array().map(Vec::len), Some(1), "{spec}");
@@ -1629,7 +1635,7 @@ async fn whole_scope() {
         reference("intent")
     );
     let path = provider.write_project("whole.toml", beside_intent);
-    let resp = cli_ok(&provider, &["emery", "specify", "--config", &path]).await;
+    let resp = cli_ok(&provider, &["emery", "change", "--config", &path]).await;
     assert_changes(&resp.stdout, "1 change: retire REQ-001");
     let (_, spec, _) = proposal(&provider).await;
     assert_eq!(
@@ -1640,22 +1646,17 @@ async fn whole_scope() {
     provider.model.assert_exhausted();
 
     let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
-    staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    let earlier = order_request(TARGET);
+    save_change(&provider.storage, &earlier).await;
     provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![json_export])));
     let path = provider.write_project("whole.toml", config("intent"));
-    let resp = cli_ok(&provider, &["emery", "specify", "--config", &path]).await;
+    let resp = cli_ok(&provider, &["emery", "change", "--config", &path]).await;
     assert_eq!(
         String::from_utf8_lossy(&resp.stdout),
-        format!(
-            "nothing staged for target {TARGET}: the sources change nothing\n  base {} (emery/{TARGET} \
-             not created yet)\n  0 changes\n  nothing is ready to build\n",
-            &HEAD[..8]
-        )
+        format!("nothing saved for target {TARGET}: the sources change nothing\n")
     );
-    assert!(staged(&provider.storage, TARGET).await.is_none(), "the earlier proposal is gone");
-    let review = ["emery", "show", "amendment", "--config", &path];
-    let envelope = fail(&provider, &review, 2, "nothing-staged").await;
-    assert_message(&envelope, "run 2 of `emery specify` found that its sources change nothing");
+    assert_eq!(last_change(&provider.storage).await, 1, "no change is opened");
+    assert_eq!(saved_change(&provider.storage, 1).await["request"], earlier, "change 1 stands");
     provider.model.assert_exhausted();
 }
 
@@ -1734,14 +1735,8 @@ async fn ambiguous_subject() {
         Ok(evidence(vec![retire("orders.export-csv", "Retire CSV order export.")])),
     );
 
-    let envelope = fail_claimed(
-        &provider,
-        &argv(&over_current(&["intent"])),
-        1,
-        "proposal-unresolved",
-        TARGET,
-    )
-    .await;
+    let envelope =
+        fail(&provider, &argv(&over_current(&["intent"])), 1, "proposal-unresolved").await;
 
     assert_message(
         &envelope,
@@ -1752,8 +1747,8 @@ async fn ambiguous_subject() {
 
 // Everything the sources leave unresolved is named at once — each conflict
 // with its competing statements, sources, and ranks, and each scenario no
-// source evidences an outcome for — and nothing is staged, the earlier
-// proposal included.
+// source evidences an outcome for — and nothing is saved, while earlier
+// changes for this target and another stand.
 #[tokio::test]
 async fn unresolved_together() {
     let unknown = r#"{"requirements": [{"subject": "orders.export-csv", "scenarios": [
@@ -1762,8 +1757,9 @@ async fn unresolved_together() {
     let grouping = r#"{"groups":[{"claims":[0,5],"classes":[[0],[5]]},
         {"claims":[1,3,6],"classes":[[1],[3],[6]]},{"claims":[2,4,7],"classes":[[2],[4],[7]]}]}"#;
     let mut provider = holding(&[grouping, unknown], CURRENT_SPEC, CURRENT_DESIGN);
-    staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
-    staging::stage(&provider.storage, "other", HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    let (own, other) = (order_request(TARGET), order_request("other"));
+    save_change(&provider.storage, &own).await;
+    save_change(&provider.storage, &other).await;
     provider.source.evidence.insert(
         "docs".to_owned(),
         Ok(evidence(vec![
@@ -1784,7 +1780,7 @@ async fn unresolved_together() {
     );
 
     let envelope =
-        refused(&provider, &argv(&over_current(&["docs", "wiki"])), 1, "proposal-unresolved").await;
+        refuse(&provider, &argv(&over_current(&["docs", "wiki"])), 1, "proposal-unresolved").await;
 
     assert_message(
         &envelope,
@@ -1801,8 +1797,9 @@ async fn unresolved_together() {
         envelope["hint"].as_str().is_some_and(|hint| hint.contains("change a source's `rank`")),
         "{envelope}"
     );
-    assert!(staged(&provider.storage, TARGET).await.is_none(), "no proposal is eligible");
-    assert!(staged(&provider.storage, "other").await.is_some(), "another target's stands");
+    assert_eq!(last_change(&provider.storage).await, 2, "no change is opened");
+    assert_eq!(saved_change(&provider.storage, 1).await["request"], own, "this target's stands");
+    assert_eq!(saved_change(&provider.storage, 2).await["request"], other, "another's stands");
     provider.model.assert_exhausted();
 }
 
@@ -1826,7 +1823,7 @@ async fn lowest_rank_wins() {
         ),
     );
 
-    cli_ok(&provider, &["emery", "specify", "--config", &path]).await;
+    cli_ok(&provider, &["emery", "change", "--config", &path]).await;
 
     let (_, spec, _) = proposal(&provider).await;
     assert_eq!(parsed(&spec)["requirements"][1]["statement"], "JSON export lists visible orders.");
@@ -1883,275 +1880,111 @@ async fn retired_ids_held() {
     provider.model.assert_exhausted();
 }
 
-// --- the target's proposal ---
+// --- the target's changes ---
 
-// A run claims its target once argument checks and target resolution pass
-// and before any source is extracted: a run that fails later leaves its
-// claim and no proposal eligible, which a review names, while a run refused
-// before then, and another target's proposal, are untouched.
+// A run that fails after the target resolves saves nothing and leaves every
+// saved change as it stood, this target's and another's, each still
+// reviewable: an adapter failure, the model failing after extraction, and a
+// run refused before any source is read alike.
 #[tokio::test]
-async fn replaced_per_target() {
+async fn independent_changes() {
     let fresh = || async {
         let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
-        let id =
-            staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN)
-                .await;
-        staging::stage(&provider.storage, "other", HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN)
-            .await;
+        let requests = [order_request(TARGET), order_request("other")];
+        for request in &requests {
+            save_change(&provider.storage, request).await;
+        }
         provider
             .source
             .evidence
             .insert("docs".to_owned(), Err(bad_gateway!("the adapter exploded")));
-        (provider, id)
+        (provider, requests)
+    };
+    let standing = |provider: Provider, requests: [Value; 2]| async move {
+        assert_eq!(last_change(&provider.storage).await, 2, "no change is opened");
+        for (number, request) in (1..).zip(&requests) {
+            let saved = saved_change(&provider.storage, number).await;
+            assert_eq!((&saved["request"], &saved["state"]), (request, &json!("Open")));
+        }
+        cli_ok(&provider, &["emery", "show", "change", "1", "--config", PROJECT_CONFIG]).await;
     };
 
-    // a failure after the target resolves: nothing eligible, the documents pruned
-    let (provider, id) = fresh().await;
-    refused(&provider, &argv(&over_current(&["docs"])), 4, "bad_gateway").await;
-    assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is eligible");
-    assert_eq!(record(&provider.storage, TARGET).await, Some(parsed(drafting(2).as_bytes())));
-    assert!(
-        provider.storage.object(STAGED_CONTAINER, &format!("{id}/1/spec.json")).await.is_none(),
-        "the cleared proposal's documents are pruned"
-    );
-    assert!(staged(&provider.storage, "other").await.is_some(), "another target's stands");
-    let review = ["emery", "show", "amendment", "--config", PROJECT_CONFIG];
-    let envelope = fail(&provider, &review, 2, "nothing-staged").await;
-    assert_message(
-        &envelope,
-        "no proposal is staged for target `builder`: run 2 of `emery specify` claimed the target \
-         and has not finished, or stopped before it staged one",
-    );
-    let built = ["emery", "build", "--config", PROJECT_CONFIG];
-    let envelope = fail(&provider, &built, 2, "nothing-staged").await;
-    assert_message(&envelope, "run 2 of `emery specify` claimed the target");
+    // an adapter failure
+    let (provider, requests) = fresh().await;
+    refuse(&provider, &argv(&over_current(&["docs"])), 4, "bad_gateway").await;
+    standing(provider, requests).await;
 
-    // the model failing after extraction leaves none eligible either
-    let (mut provider, _) = fresh().await;
+    // the model failing after extraction
+    let (mut provider, requests) = fresh().await;
     provider.source.evidence.insert(
         "docs".to_owned(),
         Ok(evidence(vec![requirement("orders.export-json", "JSON export lists visible orders.")])),
     );
     let provider = provider.upstream_failing("the model is down");
-    refused(&provider, &argv(&over_current(&["docs"])), 4, "unavailable").await;
-    assert!(staged(&provider.storage, TARGET).await.is_none(), "an interrupted run stages nothing");
+    refuse(&provider, &argv(&over_current(&["docs"])), 4, "unavailable").await;
+    standing(provider, requests).await;
 
-    // refused before the target resolves: nothing changes
-    let (provider, id) = fresh().await;
+    // refused before any source is read
+    let (provider, requests) = fresh().await;
     let mut duplicate = over_current(&["docs"]);
     duplicate.insert(2, reference("docs"));
     fail(&provider, &argv(&duplicate), 1, "bad_request").await;
-    let stamped = String::from_utf8_lossy(CURRENT_SPEC).replacen('{', "{\n  \"emery\": 12,", 1);
-    let malformed = holding(&[], stamped.as_bytes(), CURRENT_DESIGN);
-    staging::stage(&malformed.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
-    fail(&malformed, &argv(&over_current(&["docs"])), 1, "spec-malformed").await;
-    assert_eq!(staged(&provider.storage, TARGET).await.expect("intact")["id"], id);
-    assert!(staged(&malformed.storage, TARGET).await.is_some(), "a refused target's is intact");
+    standing(provider, requests).await;
 }
 
+// A malformed current specification refuses the run before any source is
+// read, and a saved change for the target stands.
+#[tokio::test]
+async fn malformed_current() {
+    let stamped = String::from_utf8_lossy(CURRENT_SPEC).replacen('{', "{\n  \"emery\": 12,", 1);
+    let provider = holding(&[], stamped.as_bytes(), CURRENT_DESIGN);
+    let request = order_request(TARGET);
+    save_change(&provider.storage, &request).await;
+
+    fail(&provider, &argv(&over_current(&["docs"])), 1, "spec-malformed").await;
+
+    assert!(provider.source.calls().is_empty(), "no source is read");
+    assert_eq!(saved_change(&provider.storage, 1).await["request"], request);
+}
+
+// A past commit the review cannot check out refuses the review, naming the
+// copy it claimed, and changes nothing saved.
 #[tokio::test]
 async fn ancestor_checkout_failed() {
     const ANCESTOR: &str = "c0ffee0000000000000000000000000000000000";
     let provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
-    staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
-    let other =
-        staging::stage(&provider.storage, "other", HEAD, None, CURRENT_SPEC, CURRENT_DESIGN).await;
     provider.vcs.commit_with_parents(".", &entry(HEAD, "the specification"), &[ANCESTOR]);
+    let request = order_request(TARGET);
+    save_change(&provider.storage, &request).await;
     provider.vcs.adds.script(HISTORY, Err(Error::NotFound(ANCESTOR.to_owned())));
 
-    let envelope =
-        refused(&provider, &argv(&over_current(&["docs"])), 2, "revision-not-found").await;
+    let review = ["emery", "show", "change", "1", "--config", PROJECT_CONFIG];
+    let envelope = refuse(&provider, &review, 2, "revision-not-found").await;
 
     assert_message(&envelope, HISTORY);
     provider.vcs.assert_subsequence(&[format!("add . {HISTORY} {ANCESTOR}")], "ancestor checkout");
-    provider.vcs.assert_exhausted();
-    assert!(provider.source.calls().is_empty(), "history failed before extraction: {envelope}");
-    assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is eligible");
-    assert_eq!(staged(&provider.storage, "other").await.expect("intact")["id"], other);
+    assert_eq!(saved_change(&provider.storage, 1).await["request"], request);
 }
 
-// A slot that cannot be read, or whose claim other writers keep winning,
-// stops the run before any source is extracted, and says nothing was
-// drafted.
-#[tokio::test]
-async fn invalidation_failed() {
-    for read in [true, false] {
-        let provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
-        staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
-        if read {
-            provider.faults.fail_read(&slot(TARGET));
-        } else {
-            provider.faults.reject_write(&slot(TARGET));
-        }
-
-        let envelope = refused(&provider, &argv(&over_current(&["docs"])), 3, "server_error").await;
-
-        let fragment = if read {
-            "reading the staged proposal of target `builder`"
-        } else {
-            "other writers kept changing its staged proposal, so nothing was drafted"
-        };
-        assert_message(&envelope, fragment);
-        assert!(provider.source.calls().is_empty(), "no source is extracted: {envelope}");
-        assert!(staged(&provider.storage, TARGET).await.is_some(), "the slot is as it stood");
-    }
-}
-
-// A run a later one overtakes stages nothing, whether it would have
-// proposed or found nothing to change: the later claim and its documents
-// stand, this run's documents are pruned, and another target's proposal is
-// untouched. The two runs propose the same specification, so they share an id.
-#[tokio::test]
-async fn superseded_after_claim() {
-    let retiring = |provider: &mut Provider| {
-        provider.source.evidence.insert(
-            "intent".to_owned(),
-            Ok(evidence(vec![retire("orders.export-csv", "Retire CSV order export.")])),
-        );
-    };
-
-    // the specification this run proposes, as an undisturbed run stages it
-    let mut alone = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
-    retiring(&mut alone);
-    cli_ok(&alone, &argv(&over_current(&["intent"]))).await;
-    let (record_alone, spec, design) = proposal(&alone).await;
-    let id = record_alone["id"].as_str().expect("an id").to_owned();
-
-    for changes in [true, false] {
-        let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
-        let monday =
-            staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN)
-                .await;
-        let other =
-            staging::stage(&provider.storage, "other", HEAD, None, CURRENT_SPEC, CURRENT_DESIGN)
-                .await;
-        if changes {
-            retiring(&mut provider);
-        } else {
-            provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![])));
-        }
-        // run 3 claims the target just after run 2 does, and stages the same specification
-        let later = ready(3, &id, TARGET, HEAD, None);
-        staging::documents(&provider.storage, &id, 3, &spec, &design, b"{\"later\": []}").await;
-        provider.faults.after_write(&slot(TARGET), later.clone());
-
-        let envelope =
-            refused(&provider, &argv(&over_current(&["intent"])), 5, "proposal-superseded").await;
-
-        assert_message(
-            &envelope,
-            "run 2 of `emery specify` for target `builder` was superseded by run 3, which claimed \
-             the target after it; this run staged nothing",
-        );
-        assert_eq!(record(&provider.storage, TARGET).await, Some(parsed(later.as_bytes())));
-        assert!(
-            provider.storage.object(STAGED_CONTAINER, &format!("{id}/2/spec.json")).await.is_none(),
-            "this run's documents are pruned"
-        );
-        assert!(
-            provider
-                .storage
-                .object(STAGED_CONTAINER, &format!("{monday}/1/spec.json"))
-                .await
-                .is_none(),
-            "the claim pruned the earlier proposal"
-        );
-        let review = ["emery", "--format", "json", "show", "amendment", "--config", PROJECT_CONFIG];
-        let resp = cli_ok(&provider, &review).await;
-        let shown: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-        assert_eq!(shown["revision"], id.as_str(), "{shown}");
-        assert_eq!(shown["document"]["citations"], json!({"later": []}), "run 3's own citations");
-        assert_eq!(staged(&provider.storage, "other").await.expect("intact")["id"], other);
-    }
-}
-
-// A later run that claims the target between this run's read of the slot
-// and its claim refuses this run before any source is extracted.
-#[tokio::test]
-async fn superseded_before_claim() {
-    let provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
-    staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
-    provider.faults.after_read(&slot(TARGET), drafting(3));
-
-    let envelope =
-        refused(&provider, &argv(&over_current(&["docs"])), 5, "proposal-superseded").await;
-
-    assert_message(
-        &envelope,
-        "run 2 of `emery specify` for target `builder` was superseded by run 3",
-    );
-    assert!(provider.source.calls().is_empty(), "no source is extracted: {envelope}");
-    assert_eq!(record(&provider.storage, TARGET).await, Some(parsed(drafting(3).as_bytes())));
-}
-
-#[tokio::test]
-async fn ineligible_slot() {
-    for record in [json!({"state": "drafting", "run": 1}), json!({"state": "unchanged", "run": 1})]
-    {
-        let provider = Provider::idle();
-        provider.storage.insert_state(&slot(TARGET), record.to_string().as_bytes()).await;
-        for argv in [
-            &["emery", "show", "amendment", "--config", CREATED_CONFIG][..],
-            &["emery", "build", "--config", CREATED_CONFIG][..],
-        ] {
-            let envelope = fail(&provider, argv, 2, "nothing-staged").await;
-            assert!(envelope["hint"].as_str().unwrap().contains("emery specify"), "{envelope}");
-        }
-    }
-}
-
-// A slot whose record does not decode is cleared as any record is, so the
-// run stages over it; `show amendment` refuses to serve it. A record with a
-// field its state lacks, or a binding spelled as an array, is one: neither
-// names the run that claimed the target.
-#[tokio::test]
-async fn corrupt_slot() {
-    for bytes in [
-        &b"0123456789abcdef"[..],
-        &b"\xff\xfe"[..],
-        br#"{"state":"unknown","id":"old","binding":{"target":"builder"}}"#,
-        br#"{"id":"old","binding":{}}"#,
-        br#"{"id":"old","binding":{"target":"builder","commit":"c0ffee"}}"#,
-        br#"{"state":"drafting","run":1,"id":"old"}"#,
-        br#"{"state":"ready","run":1,"id":"old","binding":["builder","c0ffee"]}"#,
-    ] {
-        let provider = Provider::answering([GREETING_DRAFT]);
-        provider.storage.insert_state(&slot(TARGET), bytes).await;
-        fail(
-            &provider,
-            &["emery", "show", "amendment", "--config", CREATED_CONFIG],
-            3,
-            "server_error",
-        )
-        .await;
-
-        cli_ok(&provider, &["emery", "specify", SOURCE, "--config", CREATED_CONFIG]).await;
-
-        assert!(staged(&provider.storage, TARGET).await.is_some());
-        cli_ok(&provider, &["emery", "show", "amendment", "--config", CREATED_CONFIG]).await;
-        provider.model.assert_exhausted();
-    }
-}
-
-// Projects share one backend under their own scope, each staging and
-// reading its own proposal.
+// Projects share one backend under their own scope, each saving and
+// reviewing its own changes under its own numbers.
 #[tokio::test]
 async fn multi_project() {
     let backends = Backends::defaults().await;
     let alpha = Provider::scoped(backends.clone(), "alpha", [GREETING_DRAFT]);
     let beta = Provider::scoped(backends, "beta", [GREETING_DRAFT.replace("hello", "howdy")]);
 
-    cli_ok(&alpha, &["emery", "specify", SOURCE, "--config", CREATED_CONFIG]).await;
-    cli_ok(&beta, &["emery", "specify", SOURCE, "--config", CREATED_CONFIG]).await;
+    for provider in [&alpha, &beta] {
+        let resp = cli_ok(provider, &["emery", "change", SOURCE, "--config", CREATED_CONFIG]).await;
+        assert!(String::from_utf8_lossy(&resp.stdout).starts_with("opened change 1 "));
+    }
 
-    let shared = &alpha.storage;
-    assert!(shared.state(&slot(TARGET)).await.is_none(), "no unprefixed record exists");
-    assert!(container_empty(shared, STAGED_CONTAINER).await, "no unprefixed proposal exists");
-    let alpha_record = project_staged(shared, "alpha", TARGET).await.expect("alpha's proposal");
-    let beta_record = project_staged(shared, "beta", TARGET).await.expect("beta's proposal");
-    assert_ne!(alpha_record["id"], beta_record["id"], "distinct documents, distinct proposals");
-    let shown = cli_ok(&beta, &["emery", "show", "amendment", "--config", CREATED_CONFIG]).await;
-    assert!(String::from_utf8_lossy(&shown.stdout).contains("howdy"), "beta reads its own");
+    let review = ["emery", "show", "change", "1", "--config", CREATED_CONFIG];
+    let (alpha_shown, beta_shown) = (cli_ok(&alpha, &review).await, cli_ok(&beta, &review).await);
+    let (alpha_shown, beta_shown) =
+        (String::from_utf8_lossy(&alpha_shown.stdout), String::from_utf8_lossy(&beta_shown.stdout));
+    assert!(alpha_shown.contains("hello") && !alpha_shown.contains("howdy"), "{alpha_shown}");
+    assert!(beta_shown.contains("howdy"), "beta reads its own: {beta_shown}");
     alpha.model.assert_exhausted();
     beta.model.assert_exhausted();
 }
@@ -2173,7 +2006,7 @@ async fn shared_roots() {
         ),
     );
 
-    cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
+    cli_ok(&provider, &["emery", "change", "--config", &config]).await;
     assert_eq!(
         citations(&provider, "REQ-001").await,
         ["docs:greeting.behaviour", "api:greeting.behaviour"],
@@ -2209,7 +2042,7 @@ async fn layered_sources() {
         &provider,
         &[
             "emery",
-            "specify",
+            "change",
             &reference("docs"),
             "--description",
             &describing("intent", "Ship it."),
@@ -2258,7 +2091,7 @@ async fn sources_together() {
 
     cli_ok(
         &provider,
-        &["emery", "specify", &reference("docs"), &reference("api"), "--config", CREATED_CONFIG],
+        &["emery", "change", &reference("docs"), &reference("api"), "--config", CREATED_CONFIG],
     )
     .await;
 
@@ -2279,7 +2112,7 @@ async fn discovery() {
         format!("[[source]]\nname = \"docs\"\nadapter = \"acme:docs@1.0.0\"\n{TARGET_TABLE}"),
     );
 
-    cli_ok(&provider, &["emery", "specify"]).await;
+    cli_ok(&provider, &["emery", "change"]).await;
 
     assert_eq!(citations(&provider, "REQ-001").await, ["docs:greeting.behaviour"]);
     provider.model.assert_exhausted();
@@ -2293,7 +2126,7 @@ async fn description_source() {
         &provider,
         &[
             "emery",
-            "specify",
+            "change",
             "--description",
             &describing("intent", "Ship it."),
             "--config",
@@ -2342,7 +2175,7 @@ async fn source_by_name() {
     ] {
         let provider = Provider::answering([GREETING_DRAFT]);
         named_project(&provider, "");
-        let mut argv = vec!["emery", "specify"];
+        let mut argv = vec!["emery", "change"];
         argv.extend(args);
 
         cli_ok(&provider, &argv).await;
@@ -2352,16 +2185,14 @@ async fn source_by_name() {
         assert_eq!(*id, guest(guest_name), "the configured adapter runs");
         assert_eq!(input.name, name, "under its configured name");
         assert_eq!(input.content, content, "with the command line's input");
-        assert!(staged(&provider.storage, TARGET).await.is_some(), "staged for the project target");
+        assert!(last_change(&provider.storage).await > 0, "staged for the project target");
         provider.model.assert_exhausted();
     }
 
     // the entry's pin goes with it, held by the loader
     let provider = Provider::idle();
     named_project(&provider, "digest = \"sha256:9f2c44aa\"\n");
-    let envelope =
-        fail_claimed(&provider, &["emery", "specify", "-d", "intent=x"], 3, "invalid", TARGET)
-            .await;
+    let envelope = fail(&provider, &["emery", "change", "-d", "intent=x"], 3, "invalid").await;
     assert_message(&envelope, "is not 64 hex characters");
     assert!(provider.source.calls().is_empty(), "a refused pin extracts nothing");
 }
@@ -2376,7 +2207,7 @@ async fn source_name_layered() {
 
     cli_ok(
         &provider,
-        &["emery", "specify", "--description", "intent=Ship it.", "--config", "emery.toml"],
+        &["emery", "change", "--description", "intent=Ship it.", "--config", "emery.toml"],
     )
     .await;
 
@@ -2406,7 +2237,7 @@ async fn source_name_unconfigured() {
     for args in [&["-d", "notes=Ship it."][..], &["notes"][..]] {
         let provider = Provider::idle();
         named_project(&provider, "");
-        let mut argv = vec!["emery", "specify"];
+        let mut argv = vec!["emery", "change"];
         argv.extend(args);
 
         let envelope = fail(&provider, &argv, 1, "adapter-reference").await;
@@ -2427,8 +2258,8 @@ async fn source_name_ambiguous() {
         ),
     );
     for argv in [
-        &["emery", "specify", "-d", "intent=Ship it."][..],
-        &["emery", "specify", "--config=emery.toml", "intent"][..],
+        &["emery", "change", "-d", "intent=Ship it."][..],
+        &["emery", "change", "--config=emery.toml", "intent"][..],
     ] {
         let envelope = fail(&provider, argv, 1, "bad_request").await;
         assert_eq!(envelope["message"], "source `intent` appears twice");
@@ -2447,7 +2278,7 @@ async fn source_name_change_file() {
     let config = provider.write_project("changes/notes.toml", &change);
     let envelope = fail(
         &provider,
-        &["emery", "specify", "-d", "intent=Ship it.", "--config", &config],
+        &["emery", "change", "-d", "intent=Ship it.", "--config", &config],
         1,
         "adapter-reference",
     )
@@ -2458,14 +2289,14 @@ async fn source_name_change_file() {
     let provider = Provider::answering([GREETING_DRAFT]);
     named_project(&provider, "");
     let config = provider.write_project("changes/notes.toml", &change);
-    cli_ok(&provider, &["emery", "specify", "-d", "notes=Ship it.", "--config", &config]).await;
+    cli_ok(&provider, &["emery", "change", "-d", "notes=Ship it.", "--config", &config]).await;
 
     let calls = provider.source.calls();
     let [(id, input)] = calls.as_slice() else { panic!("one source runs: {calls:?}") };
     assert_eq!(*id, guest("api"), "the change file's adapter runs");
     assert_eq!(input.name, "notes");
     assert_eq!(input.content, SourceContent::Value("Ship it.".into()));
-    assert!(staged(&provider.storage, TARGET).await.is_some(), "staged for the project target");
+    assert!(last_change(&provider.storage).await > 0, "staged for the project target");
     provider.model.assert_exhausted();
 }
 
@@ -2479,12 +2310,11 @@ async fn extras_missing() {
     bare.extras.clear();
     provider.source.evidence.insert("docs".to_string(), Ok(evidence(vec![bare])));
 
-    let envelope = fail_claimed(
+    let envelope = fail(
         &provider,
-        &["emery", "specify", &reference("docs"), "--config", CREATED_CONFIG],
+        &["emery", "change", &reference("docs"), "--config", CREATED_CONFIG],
         3,
         "server_error",
-        TARGET,
     )
     .await;
     assert_message(
@@ -2503,12 +2333,12 @@ async fn extract_failed() {
         .evidence
         .insert("docs".to_string(), Err(bad_gateway!("source `docs`: the adapter exploded")));
     for sources in [vec![reference("docs")], vec![reference("docs"), reference("api")]] {
-        let mut args = vec!["emery".to_owned(), "specify".to_owned()];
+        let mut args = vec!["emery".to_owned(), "change".to_owned()];
         args.extend(sources);
         args.extend(["--config".to_owned(), CREATED_CONFIG.to_owned()]);
-        let envelope = fail_claimed(&provider, &argv(&args), 4, "bad_gateway", TARGET).await;
+        let envelope = fail(&provider, &argv(&args), 4, "bad_gateway").await;
         assert_message(&envelope, "source `docs`: the adapter exploded");
-        assert!(envelope.get("hint").is_none(), "a specify resumes nothing: {envelope}");
+        assert!(envelope.get("hint").is_none(), "a change run resumes nothing: {envelope}");
     }
 
     let mut provider = Provider::idle();
@@ -2516,12 +2346,11 @@ async fn extract_failed() {
         .source
         .evidence
         .insert("docs".to_string(), Err(bad_request!("source `docs`: the brief is empty")));
-    let envelope = fail_claimed(
+    let envelope = fail(
         &provider,
-        &["emery", "specify", &reference("docs"), "--config", CREATED_CONFIG],
+        &["emery", "change", &reference("docs"), "--config", CREATED_CONFIG],
         1,
         "bad_request",
-        TARGET,
     )
     .await;
     assert_message(&envelope, "source `docs`: the brief is empty");
@@ -2541,11 +2370,11 @@ async fn held_source() {
 
     let envelope = tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        fail_claimed(
+        fail(
             &provider,
             &[
                 "emery",
-                "specify",
+                "change",
                 &reference("docs"),
                 &reference("code"),
                 "--config",
@@ -2553,7 +2382,6 @@ async fn held_source() {
             ],
             1,
             "bad_request",
-            TARGET,
         ),
     )
     .await
@@ -2565,12 +2393,11 @@ async fn held_source() {
 #[tokio::test]
 async fn version_too_new() {
     let provider = Provider::idle();
-    fail_claimed(
+    fail(
         &provider,
-        &["emery", "specify", "acme:docsv99@1.0.0", "--config", CREATED_CONFIG],
+        &["emery", "change", "acme:docsv99@1.0.0", "--config", CREATED_CONFIG],
         1,
         "unsupported-version",
-        TARGET,
     )
     .await;
 }
@@ -2592,15 +2419,15 @@ async fn invalid_draft() {
         (named, "names the technology `kafka`"),
     ] {
         let provider = Provider::answering([bad, bad, bad, bad]);
-        let resp = cli(&provider, &["emery", "specify", SOURCE, "--config", CREATED_CONFIG]).await;
+        let resp = cli(&provider, &["emery", "change", SOURCE, "--config", CREATED_CONFIG]).await;
         assert_ne!(resp.exit, 0, "{bad}");
         let stderr = String::from_utf8_lossy(&resp.stderr);
         assert!(stderr.contains(fragment), "expected `{fragment}`: {stderr}");
-        assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is staged");
+        assert_eq!(last_change(&provider.storage).await, 0, "nothing is staged");
     }
 
     let provider = Provider::answering([r#"{"requirements": []}"#, GREETING_DRAFT]);
-    cli_ok(&provider, &["emery", "specify", SOURCE, "--config", CREATED_CONFIG]).await;
+    cli_ok(&provider, &["emery", "change", SOURCE, "--config", CREATED_CONFIG]).await;
     assert_eq!(String::from_utf8_lossy(&proposal(&provider).await.1), GREETING_SPEC, "repaired");
 }
 
@@ -2680,14 +2507,14 @@ async fn invalid_contract() {
         assert_ne!(resp.exit, 0, "{bad}");
         let corrections = corrections(&provider);
         assert!(corrections.contains(fragment), "expected `{fragment}`: {corrections}");
-        assert!(staged(&provider.storage, TARGET).await.is_none(), "nothing is staged");
+        assert_eq!(last_change(&provider.storage).await, 0, "nothing is staged");
     }
 
     // a repaired answer stages the contract
     let repaired = answer(json!([named(0), named(1)]));
     let provider = scripted(&[&unnamed, &repaired]);
     let resp = cli_ok(&provider, &argv(&over_current(&["docs", "wiki"]))).await;
-    assert_changes(&resp.stdout, "1 change: add CON-003");
+    assert_changes(&resp.stdout, "1 change: add CON-NEW-1");
     let corrections = corrections(&provider);
     assert!(corrections.contains("contract claim 1 needs a `name`"), "{corrections}");
     provider.model.assert_exhausted();
@@ -2704,7 +2531,7 @@ async fn spec_occupied() {
 
     let envelope = fail(
         &provider,
-        &["emery", "specify", SOURCE, "--config", PROJECT_CONFIG],
+        &["emery", "change", SOURCE, "--config", PROJECT_CONFIG],
         1,
         "spec-ambiguous",
     )
@@ -2747,7 +2574,7 @@ async fn config_file() {
             path: "emery.toml",
             body: "",
             exit: 1,
-            code: "specify-source-required",
+            code: "change-source-required",
             fragment: "",
         },
         Case {
@@ -2837,13 +2664,8 @@ async fn config_file() {
             format!("{}{TARGET_TABLE}", case.body)
         };
         let config = provider.write_project(case.path, body);
-        // a malformed digest is the loader's to refuse, once the run has claimed the target
-        let argv = ["emery", "specify", "--config", &config];
-        let envelope = if case.code == "invalid" {
-            fail_claimed(&provider, &argv, case.exit, case.code, TARGET).await
-        } else {
-            fail(&provider, &argv, case.exit, case.code).await
-        };
+        let argv = ["emery", "change", "--config", &config];
+        let envelope = fail(&provider, &argv, case.exit, case.code).await;
         if !case.fragment.is_empty() {
             assert_message(&envelope, case.fragment);
         }
@@ -2855,16 +2677,16 @@ async fn config_file() {
     }
 
     let provider = Provider::idle();
-    fail(&provider, &["emery", "specify", "--config", "nonexistent/emery.toml"], 3, "server_error")
+    fail(&provider, &["emery", "change", "--config", "nonexistent/emery.toml"], 3, "server_error")
         .await;
 
     for path in ["/nonexistent/emery.toml", "../emery.toml"] {
-        fail(&provider, &["emery", "specify", "--config", path], 1, "bad_request").await;
+        fail(&provider, &["emery", "change", "--config", path], 1, "bad_request").await;
     }
 }
 
 // The retired publisher's `[roadmap]` table is an unknown key of the file:
-// staging, review, and build each name it, change nothing, and leave the
+// authoring, review, and build each name it, change nothing, and leave the
 // file as the operator wrote it. Without it, the same file stands.
 #[tokio::test]
 async fn roadmap_table() {
@@ -2872,9 +2694,9 @@ async fn roadmap_table() {
     let body = format!("[roadmap]\nrepository = \"acme/shop\"\nproject = 1\n{TARGET_TABLE}");
     let config = provider.write_project("emery.toml", &body);
     for argv in [
-        &["emery", "specify", "--config", &config][..],
-        &["emery", "show", "amendment", "--config", &config][..],
-        &["emery", "build", "--config", &config][..],
+        &["emery", "change", "--config", &config][..],
+        &["emery", "show", "change", "1", "--config", &config][..],
+        &["emery", "build", "--change", "1", "--proposal", "p", "--config", &config][..],
     ] {
         let envelope = fail(&provider, argv, 1, "bad_request").await;
         assert_message(&envelope, "unknown field `roadmap`");
@@ -2886,8 +2708,7 @@ async fn roadmap_table() {
     assert!(provider.model.seen().is_empty(), "{:?}", provider.model.seen());
 
     provider.write_project(&config, TARGET_TABLE);
-    fail(&provider, &["emery", "show", "amendment", "--config", &config], 2, "nothing-staged")
-        .await;
+    fail(&provider, &["emery", "show", "change", "1", "--config", &config], 2, "not_found").await;
 }
 
 // A file's `adapter` is an exact package reference, refused at the field
@@ -2912,7 +2733,7 @@ async fn config_reference() {
             format!("[[source]]\nname = \"docs\"\nadapter = \"{adapter}\"\n"),
         );
         let envelope =
-            fail(&provider, &["emery", "specify", "--config", &config], 1, "bad_request").await;
+            fail(&provider, &["emery", "change", "--config", &config], 1, "bad_request").await;
         assert_message(&envelope, fragment);
         assert!(
             provider.source.calls().is_empty(),
@@ -2939,7 +2760,7 @@ async fn config_rank() {
             ),
         );
         let envelope =
-            fail(&provider, &["emery", "specify", "--config", &config], 1, "bad_request").await;
+            fail(&provider, &["emery", "change", "--config", &config], 1, "bad_request").await;
         assert_message(&envelope, fragment);
         assert!(provider.source.calls().is_empty(), "a refused rank extracts nothing: {rank}");
     }
@@ -2959,7 +2780,7 @@ async fn config_scope() {
                 "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\n{scope}{TARGET_TABLE}"
             ),
         );
-        cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
+        cli_ok(&provider, &["emery", "change", "--config", &config]).await;
         provider.model.assert_exhausted();
     }
 
@@ -2977,7 +2798,7 @@ async fn config_scope() {
             ),
         );
         let envelope =
-            fail(&provider, &["emery", "specify", "--config", &config], 1, "bad_request").await;
+            fail(&provider, &["emery", "change", "--config", &config], 1, "bad_request").await;
         assert_message(&envelope, fragment);
         assert!(provider.source.calls().is_empty(), "a refused scope extracts nothing: {scope}");
     }
@@ -3002,7 +2823,7 @@ async fn source_paths() {
         ),
     );
 
-    cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
+    cli_ok(&provider, &["emery", "change", "--config", &config]).await;
 
     let calls = provider.source.calls();
     let names: std::collections::BTreeSet<_> =
@@ -3055,7 +2876,7 @@ async fn name_defaulted() {
         ),
     );
 
-    cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
+    cli_ok(&provider, &["emery", "change", "--config", &config]).await;
 
     assert_eq!(
         citations(&provider, "REQ-001").await,
@@ -3093,7 +2914,7 @@ mod repository {
         let provider = Provider::answering([GREETING_DRAFT]);
         let config = upstream(&provider, "revision = \"v1.2.0\"\npath = \"docs/api\"\n");
 
-        let resp = cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
+        let resp = cli_ok(&provider, &["emery", "change", "--config", &config]).await;
 
         let stdout = String::from_utf8_lossy(&resp.stdout);
         assert!(
@@ -3125,7 +2946,7 @@ mod repository {
         let config = upstream(&provider, "revision = \"main\"\n");
         provider.vcs.clones.script(CLONE, Err(Error::Exists(CLONE.to_owned())));
         let resp =
-            cli_ok(&provider, &["emery", "--format", "json", "specify", "--config", &config]).await;
+            cli_ok(&provider, &["emery", "--format", "json", "change", "--config", &config]).await;
         let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
         assert_eq!(
             envelope["repositories"],
@@ -3158,7 +2979,7 @@ mod repository {
             ),
         );
 
-        cli_ok(&provider, &["emery", "specify", "--config", &config]).await;
+        cli_ok(&provider, &["emery", "change", "--config", &config]).await;
 
         provider.vcs.assert_subsequence(
             &[
@@ -3202,14 +3023,8 @@ mod repository {
             .insert("upstream".to_string(), Err(bad_gateway!("the adapter exploded")));
         provider.vcs.adds.script(CHECKOUT, Err(Error::Exists(CHECKOUT.to_owned())));
 
-        let envelope = fail_claimed(
-            &provider,
-            &["emery", "specify", "--config", &config],
-            4,
-            "bad_gateway",
-            TARGET,
-        )
-        .await;
+        let envelope =
+            fail(&provider, &["emery", "change", "--config", &config], 4, "bad_gateway").await;
 
         assert_message(&envelope, "the adapter exploded");
         provider.vcs.assert_subsequence(
@@ -3232,14 +3047,9 @@ mod repository {
         let config = upstream(&provider, "revision = \"v9\"\n");
 
         provider.vcs.resolves.script(CLONE, Err(Error::NotFound("v9".to_owned())));
-        let envelope = fail_claimed(
-            &provider,
-            &["emery", "specify", "--config", &config],
-            2,
-            "revision-not-found",
-            TARGET,
-        )
-        .await;
+        let envelope =
+            fail(&provider, &["emery", "change", "--config", &config], 2, "revision-not-found")
+                .await;
         assert_message(&envelope, &format!("repository `{URL}` has no `v9`"));
         assert!(
             envelope["hint"].as_str().is_some_and(|hint| hint.contains("`revision`")),
@@ -3248,14 +3058,8 @@ mod repository {
         assert!(provider.source.calls().is_empty(), "no source is asked");
 
         provider.vcs.clones.script(CLONE, Err(Error::Access("authentication failed".to_owned())));
-        let envelope = fail_claimed(
-            &provider,
-            &["emery", "specify", "--config", &config],
-            4,
-            "bad_gateway",
-            TARGET,
-        )
-        .await;
+        let envelope =
+            fail(&provider, &["emery", "change", "--config", &config], 4, "bad_gateway").await;
         assert_message(&envelope, &format!("repository `{URL}`: authentication failed"));
         provider.vcs.assert_exhausted();
     }
@@ -3290,7 +3094,7 @@ mod repository {
             let provider = Provider::idle();
             let config = provider.write_project("emery.toml", body);
             let envelope =
-                fail(&provider, &["emery", "specify", "--config", &config], 1, "bad_request").await;
+                fail(&provider, &["emery", "change", "--config", &config], 1, "bad_request").await;
             assert_message(&envelope, fragment);
             assert!(provider.source.calls().is_empty(), "a refused list extracts nothing: {body}");
             assert!(provider.vcs.calls().is_empty(), "nothing is asked of version control");
@@ -3305,7 +3109,7 @@ mod reference {
     async fn exact_ref() {
         let provider = Provider::answering([GREETING_DRAFT]);
 
-        cli_ok(&provider, &["emery", "specify", "emery:demo@1.2.0", "--config", CREATED_CONFIG])
+        cli_ok(&provider, &["emery", "change", "emery:demo@1.2.0", "--config", CREATED_CONFIG])
             .await;
 
         let calls = provider.source.calls();
@@ -3334,7 +3138,7 @@ mod reference {
         for (reference, fragment) in cases {
             let provider = Provider::idle();
             let envelope =
-                fail(&provider, &["emery", "specify", reference], 1, "adapter-reference").await;
+                fail(&provider, &["emery", "change", reference], 1, "adapter-reference").await;
             assert_message(&envelope, fragment);
             assert_eq!(
                 envelope["hint"],
@@ -3359,7 +3163,7 @@ mod reference {
         );
 
         let envelope =
-            fail(&provider, &["emery", "specify", "--config", &config], 1, "bad_request").await;
+            fail(&provider, &["emery", "change", "--config", &config], 1, "bad_request").await;
 
         assert_message(&envelope, "unknown field `registries`");
         assert!(provider.source.calls().is_empty(), "a file that does not parse extracts nothing");
@@ -3368,7 +3172,7 @@ mod reference {
     #[tokio::test]
     async fn version_collision() {
         let provider = Provider::idle();
-        staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+        save_change(&provider.storage, &order_request(TARGET)).await;
         let config = provider.write_project(
             "emery.toml",
             format!(
@@ -3379,7 +3183,7 @@ mod reference {
         );
 
         let envelope =
-            fail(&provider, &["emery", "specify", "--config", &config], 1, "bad_request").await;
+            fail(&provider, &["emery", "change", "--config", &config], 1, "bad_request").await;
 
         assert_message(
             &envelope,
@@ -3387,10 +3191,11 @@ mod reference {
         );
         assert_message(&envelope, "would both register as `emery:documentation`");
         assert!(provider.source.calls().is_empty(), "a colliding list extracts nothing");
+        assert_eq!(saved_change(&provider.storage, 1).await["request"], order_request(TARGET));
 
         let envelope = fail(
             &provider,
-            &["emery", "specify", "emery:documentation@1.2.0", "emery:documentation@1.3.0"],
+            &["emery", "change", "emery:documentation@1.2.0", "emery:documentation@1.3.0"],
             1,
             "bad_request",
         )
@@ -3402,7 +3207,7 @@ mod reference {
     // path is not resolved.
     #[tokio::test]
     async fn argv_with_bad_config() {
-        let argv = ["emery", "specify", "acme:ledger@2.1.0"];
+        let argv = ["emery", "change", "acme:ledger@2.1.0"];
 
         for (entry, refusal) in [
             (
@@ -3414,7 +3219,7 @@ mod reference {
         ] {
             let provider = Provider::idle();
             provider.write_project("emery.toml", entry);
-            for argv in [&["emery", "specify"][..], &argv[..]] {
+            for argv in [&["emery", "change"][..], &argv[..]] {
                 let envelope = fail(&provider, argv, 1, "bad_request").await;
                 assert_message(&envelope, refusal);
             }
@@ -3427,7 +3232,7 @@ mod reference {
         )] {
             let provider = Provider::idle();
             provider.write_project("emery.toml", format!("{entry}{TARGET_TABLE}"));
-            let envelope = fail(&provider, &["emery", "specify"], 1, "bad_request").await;
+            let envelope = fail(&provider, &["emery", "change"], 1, "bad_request").await;
             assert_message(&envelope, refusal);
 
             let provider = Provider::answering([GREETING_DRAFT]);
@@ -3454,7 +3259,7 @@ mod digest {
     #[tokio::test]
     async fn conflict() {
         let provider = Provider::idle();
-        staging::stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+        save_change(&provider.storage, &order_request(TARGET)).await;
         let config = provider.write_project(
             "emery.toml",
             format!(
@@ -3467,9 +3272,10 @@ mod digest {
         );
 
         let envelope =
-            fail(&provider, &["emery", "specify", "--config", &config], 1, "bad_request").await;
+            fail(&provider, &["emery", "change", "--config", &config], 1, "bad_request").await;
 
         assert_message(&envelope, &format!("adapter `{SOURCE}` is pinned to two digests"));
         assert!(provider.source.calls().is_empty(), "a conflicting pin extracts nothing");
+        assert_eq!(saved_change(&provider.storage, 1).await["request"], order_request(TARGET));
     }
 }

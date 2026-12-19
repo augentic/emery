@@ -15,7 +15,7 @@ async fn grouped_seams() {
         ])),
     );
 
-    cli_ok(&provider, &["emery", "specify", SOURCE, "--config", CREATED_CONFIG]).await;
+    cli_ok(&provider, &["emery", "change", SOURCE, "--config", CREATED_CONFIG]).await;
 
     let exchanges = provider.model.exchanges();
     let correction = exchanges[0].outcome.as_ref().unwrap_err();
@@ -48,12 +48,11 @@ async fn malformed_endpoint() {
             endpoint,
         ])),
     );
-    let error = fail_claimed(
+    let error = fail(
         &provider,
-        &["emery", "specify", SOURCE, "--config", CREATED_CONFIG],
+        &["emery", "change", SOURCE, "--config", CREATED_CONFIG],
         3,
         "server_error",
-        TARGET,
     )
     .await;
     assert_message(&error, "both `route` and `message`");
@@ -63,7 +62,7 @@ async fn malformed_endpoint() {
 
 #[tokio::test]
 async fn chunked_scenarios() {
-    let cap = emery_engine::specify::SPEC_CHUNK;
+    let cap = emery_engine::sources::SPEC_CHUNK;
     let mut subjects: Vec<_> = (0..cap).map(|i| format!("orders.item-{i}")).collect();
     subjects.insert(1, "billing.total".into());
     let orders: Vec<_> =
@@ -79,7 +78,7 @@ async fn chunked_scenarios() {
         subjects.iter().map(|s| requirement(s, &format!("Display {s} on request."))).collect();
     provider.source.evidence.insert("source".into(), Ok(evidence(claims)));
 
-    cli_ok(&provider, &["emery", "specify", SOURCE, "--config", CREATED_CONFIG]).await;
+    cli_ok(&provider, &["emery", "change", SOURCE, "--config", CREATED_CONFIG]).await;
 
     let spec = parsed(&proposal(&provider).await.1);
     let records = spec["requirements"].as_array().unwrap();

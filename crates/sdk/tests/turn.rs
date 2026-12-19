@@ -612,7 +612,7 @@ async fn retire_findings() {
 // A `retire` naming a design decision withdraws that decision, so its
 // statement may name what the decision chose; the id still leads with the
 // seam's stem, and one withdrawing a behaviour is still held to its role.
-// The first claim is the one the engine matches in `tests/specify.rs`.
+// The first claim is the one the engine matches in `tests/change.rs`.
 #[tokio::test]
 async fn decision_withdrawn() {
     let model = ScriptedModel::answering([

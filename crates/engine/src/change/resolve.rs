@@ -7,12 +7,12 @@ use std::str::FromStr;
 use emery_adapter::spec::{Requirement, Specification};
 use omnia_sdk::{Error, bad_request, server_error};
 use serde::Serialize;
+use sha2::{Digest as _, Sha256};
 
 use super::Request;
-use crate::blueprint::{Blueprint, Change, Changes, Record, Summary};
+use crate::blueprint::{Blueprint, Change, Changes, Documents, Record, Summary};
 use crate::current::{Base, Current};
 use crate::id::{self, AdrId, BadId, ConId, ReqId, ScnId, is_placeholder};
-use crate::store::{self, Binding};
 use crate::vcs::{BuildRepo, TargetRef};
 
 /// A change request resolved against what is current for its target: a complete proposal.
@@ -23,7 +23,7 @@ use crate::vcs::{BuildRepo, TargetRef};
 pub struct Resolution {
     /// The proposal's ID, over the target, `base` and the three documents.
     ///
-    /// It is the ID `emery specify` would stage these documents under.
+    /// A build of the request names it as the proposal a reviewer approved.
     pub proposal: String,
     /// The commit the request was resolved against: what is current for the target.
     pub base: String,
@@ -56,6 +56,8 @@ pub struct Resolved {
     // What is current: the specification at `base`.
     pub current: Blueprint,
     pub proposed: Blueprint,
+    // The bytes the proposal ID authenticates.
+    pub documents: Documents<Vec<u8>>,
     pub changes: Changes,
     pub numbered: BTreeMap<String, String>,
     pub intervening: Vec<String>,
@@ -119,31 +121,31 @@ impl Request {
 
     // As `resolve`, keeping what a review of the request shows.
     pub(crate) async fn resolved(&self, target: &TargetRef) -> Result<Resolved, Error> {
+        let repo = target.repo()?;
+        self.matches(&target.name)?;
+        let current = Current::resolve(&repo, &target.name).await?;
+        self.over(&repo, &current).await
+    }
+
+    // As `resolved`, against `current`, what is current for the request's
+    // target in `repo`, which the caller read already.
+    pub(crate) async fn over(
+        &self, repo: &BuildRepo, current: &Current,
+    ) -> Result<Resolved, Error> {
         // the request on its own
-        self.check()
-            .map_err(|refusal| bad_request!("{CHANGE_REQUEST} `{}`: {refusal}", self.target))?;
-        if target.name != self.target {
-            return Err(bad_request!(
-                "the change request is for target `{}`, not `{}`",
-                self.target,
-                target.name
-            ));
-        }
+        self.matches(&current.target)?;
 
         // what is current, and what the request was authored over
-        let repo = target.repo()?;
-        let current = Current::resolve(&repo, &target.name).await?;
-        let Some(binding) = Binding::of(&current) else {
-            return Err(store::not_generated(&current).await);
-        };
-        let held = match current.base {
-            Base::Blueprint { blueprint, .. } => blueprint,
+        let held = match &current.base {
+            Base::Blueprint { blueprint, .. } => blueprint.clone(),
             Base::Unmanaged => return Err(current.unmanaged()),
-            Base::New => return Err(store::not_generated(&current).await),
+            Base::New => return Err(current.not_generated()),
+        };
+        let Some(commit) = current.commit.as_deref() else {
+            return Err(current.not_generated());
         };
         let base = &held;
-        let commit = binding.commit();
-        let authored = self.authored(&repo, commit).await?;
+        let authored = self.authored(repo, commit).await?;
         let used = repo.used(commit).await?;
 
         // the edits, record by record
@@ -186,7 +188,8 @@ impl Request {
         let proposed = Blueprint::new(requirements, decisions, contracts)
             .map_err(|refusal| unresolved(&self.target, &[refusal.to_string()]))?;
         let changes = Changes::between(base, &proposed);
-        let proposal = store::identify(&binding, &proposed.documents()?);
+        let documents = proposed.documents()?.map(String::into_bytes);
+        let proposal = identify(&self.target, commit, &documents);
         let applied = self.applied(&changes.summary(), &numbered);
         Ok(Resolved {
             proposal,
@@ -194,10 +197,24 @@ impl Request {
             intervening: intervening(base, &authored),
             current: held,
             proposed,
+            documents,
             changes,
             numbered,
             applied,
         })
+    }
+
+    // Refuses a request that fails its check or changes another target.
+    fn matches(&self, target: &str) -> Result<(), Error> {
+        self.check()
+            .map_err(|refusal| bad_request!("{CHANGE_REQUEST} `{}`: {refusal}", self.target))?;
+        if target != self.target {
+            return Err(bad_request!(
+                "the change request is for target `{}`, not `{target}`",
+                self.target
+            ));
+        }
+        Ok(())
     }
 
     // The operations the request makes that `changes` lacks, an addition
@@ -283,6 +300,21 @@ impl<'a> Edits<'a> {
         records.extend(additions.cloned());
         records
     }
+}
+
+// A proposal's ID: a digest over the target, the commit it was resolved
+// against, and the three documents, each framed by its length.
+fn identify(target: &str, commit: &str, documents: &Documents<Vec<u8>>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"emery proposal\n");
+    let bodies = documents.named().into_iter().map(|(_, body)| body.as_slice());
+    for field in [target.as_bytes(), commit.as_bytes()].into_iter().chain(bodies) {
+        hasher.update(field.len().to_string().as_bytes());
+        hasher.update(b"\n");
+        hasher.update(field);
+        hasher.update(b"\n");
+    }
+    hex::encode(hasher.finalize())
 }
 
 // Gives each placeholder of `records` the next ID `free` yields, in order.

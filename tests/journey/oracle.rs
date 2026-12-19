@@ -34,14 +34,21 @@ fn permission(spec: &[u8]) -> &str {
 }
 
 impl Repo {
-    // The candidate commit a build's output names after the word
-    // `candidate`, resolved whole in the target repository.
+    // The candidate commit a build's output names, resolved whole in the
+    // target repository: after the word `candidate` in a refusal, or as the
+    // commit a publication moved the result branch to.
     pub fn candidate(&self, output: &str) -> String {
         let words: Vec<&str> = output.split_whitespace().collect();
-        let named = words.windows(2).find(|pair| pair[0] == "candidate").map_or_else(
-            || panic!("the output names no candidate: {output}"),
-            |pair| pair[1].trim_matches(['`', ',', '.']),
-        );
+        let refused = words.windows(2).find(|pair| pair[0] == "candidate").map(|pair| pair[1]);
+        let published = || {
+            output.lines().find_map(|line| {
+                line.trim().strip_prefix("result branch ")?.split_once(" at ").map(|(_, at)| at)
+            })
+        };
+        let named = refused
+            .or_else(published)
+            .unwrap_or_else(|| panic!("the output names no candidate: {output}"))
+            .trim_matches(['`', ',', '.']);
         self.run(&["rev-parse", "--verify", &format!("{named}^{{commit}}")])
     }
 

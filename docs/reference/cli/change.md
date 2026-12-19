@@ -1,15 +1,16 @@
-# `emery specify`
+# `emery change`
 
-This page is the CLI reference for `emery specify`, which proposes a target's next system specification (`spec.json`, `design.json` and `contracts.json`) from configured source adapters and stages the proposal for review. It is for developers and operators starting a new target or changing an existing one.
+This page is the CLI reference for `emery change`, which saves numbered change requests to a target's system specification (`spec.json`, `design.json` and `contracts.json`) from configured source adapters, and reads, lists, and abandons them. It is for developers and operators starting a new target or changing an existing one.
 
 ## Contents
 
 - [Synopsis](#synopsis)
 - [Description](#description)
   - [The target](#the-target)
+  - [Numbered changes](#numbered-changes)
   - [What the target holds](#what-the-target-holds)
   - [What changes and what is kept](#what-changes-and-what-is-kept)
-  - [When nothing is proposed](#when-nothing-is-proposed)
+  - [When nothing is saved](#when-nothing-is-saved)
 - [The `emery.toml` config](#the-emerytoml-config)
 - [Options](#options)
 - [JSON output](#json-output)
@@ -22,41 +23,56 @@ This page is the CLI reference for `emery specify`, which proposes a target's ne
 ## Synopsis
 
 ```bash
-emery specify -d intent="Retire CSV order export."  # one configured source, by name
-emery specify <source>... [--description <source>=<text>]
-emery specify --config [<path>]
-emery specify <source>... --config  # CLI sources layered over emery.toml
-emery specify                       # discovers the project-root emery.toml
+emery change -d intent="Retire CSV order export."   # open a change from one configured source
+emery change <source>... [--description <source>=<text>]
+emery change --config [<path>]
+emery change <number> -d intent="Keep the JSON count."  # refine open change <number>
+emery change --list                                 # the target's open changes
+emery change <number>                               # read one saved change, in any state
+emery change <number> --abandon                     # abandon it; Git is unchanged
 ```
 
 ---
 
 ## Description
 
-`emery specify` resolves what is current for the target, runs your configured source adapters concurrently, and matches their claims to the target's requirements and decisions by record, under [authority rank](../../explanation/synthesis-and-authority.md). It stages both proposed documents whole for that target in `.emery/storage/`, outside the target's repository. The proposal is not committed. For a new target, `specify` first commits an empty specification and design to the repository Emery keeps for it. Review the proposal with [`emery show amendment`](show.md).
+`emery change` resolves what is current for the target, runs your configured source adapters concurrently, and matches their claims to the target's requirements, decisions, and contracts by record, under [authority rank](../../explanation/synthesis-and-authority.md). It saves the result as a [change request](../../glossary.md#change-request) in the configured change store, outside the target's repository, under its own number. Nothing is committed. For a new target, `change` first commits an empty specification to the repository Emery keeps for it.
+
+Review a change with [`emery show change <number>`](show.md). The review resolves it against what is current, numbers its additions, and prints the one command that builds exactly that proposal: [`emery build --change <number> --proposal <id>`](build.md).
 
 You can provide sources on the command line, in [`emery.toml`](../config.md), or both. A command-line `<source>` is either an exact adapter reference (`namespace:name@version`) or the `name` of a `[[source]]` the config file sets:
 
 - **Positional `<source>`:** Adds a workspace-backed source that reads files from your project directory (read-only). An adapter reference's source name defaults to the adapter's package name (`typescript` for `emery:typescript@1.2.0`).
 - **`--description <source>=<text>` (`-d`):** Adds an inline text source passed directly to the adapter without lending any filesystem directory.
 - **A configured source by name:** `-d intent="…"` or a positional `docs` takes that `[[source]]` entry's `adapter`, `digest`, `rank`, and `scope`, with the command line's input in place of the entry's `path`, `description`, or `repository`. A name is lowercase kebab-case; one that no `[[source]]` sets is refused with `adapter-reference`, and one that two entries share is refused with `bad_request`. Anything else must be an exact adapter reference.
-- **`--config [<path>]` (`-c`):** Reads `[[source]]` and `[target]` entries from `<path>` (or `emery.toml` when `<path>` is omitted). If you also pass positional adapters or `--description` flags, CLI sources replace matching `[[source]]` entries by name and append any new ones in CLI order (see [CLI flag layering rules](../config.md#cli-flag-layering-rules)).
-- **Automatic discovery:** Running `emery specify` with no sources and no `--config` discovers `emery.toml` in the project root.
+- **`--config [<path>]` (`-c`):** Reads `[[source]]`, `[target]`, and `[change]` entries from `<path>` (or `emery.toml` when `<path>` is omitted). If you also pass positional adapters or `--description` flags, CLI sources replace matching `[[source]]` entries by name and append any new ones in CLI order (see [CLI flag layering rules](../config.md#cli-flag-layering-rules)).
+- **Automatic discovery:** Running `emery change` with no sources and no `--config` discovers `emery.toml` in the project root.
 
 ### The target
 
-Every run proposes for one target: the `[target]` table of the file the run reads, else of the project-root `emery.toml`. A change file that names only `[[source]]` tables therefore inherits the project's target, and the project's own sources are never read with it. A run naming sources on the command line and no `--config` runs only those sources: the project file supplies the target and resolves any source given by name, and its other sources do not run. A run that resolves no target is refused with `build-target-required` before any source is extracted.
+Every run acts for one target: the `[target]` table of the file the run reads, else of the project-root `emery.toml`. A change file that names only `[[source]]` tables therefore inherits the project's target, and the project's own sources are never read with it. A run naming sources on the command line and no `--config` runs only those sources: the project file supplies the target and resolves any source given by name, and its other sources do not run. A run that resolves no target is refused with `build-target-required` before any source is extracted.
 
 With an `intent` source configured in `emery.toml`, this is the one-line change:
 
 ```bash
-emery specify -d intent="Retire CSV order export. Keep JSON export and its authorization."
-emery build
+emery change -d intent="Retire CSV order export. Keep JSON export and its authorization."
+emery show change 1
+emery build --change 1 --proposal <the ID the review printed>
 ```
 
-Each target has one staging slot. Invalid arguments or a target with no valid base leave its earlier proposal intact. Once those checks pass, the run claims only that target's slot under the target's next run number, before reading ancestor commits or extracting sources. A failure after that point leaves no earlier proposal ready, and `show amendment` names the unfinished run. If the slot cannot be read, the run stops before drafting anything.
+### Numbered changes
 
-When two runs for one target overlap, the later claim wins. An earlier run that finds the later claim, or whose claim the later run replaced while it drafted, fails with `proposal-superseded` and stages nothing.
+Each change has its own number, which stays the same through every edit, and an opaque version that each write checks and advances.
+
+- **Open:** a run naming no number opens a new change. Several open changes for one target stand side by side; opening one never reads, edits, or invalidates another, and two overlapping runs each open their own.
+- **Refine:** a run naming an open change's number authors over that change, with its earlier edits applied, and saves the result over the version it read. The change keeps the commit it was first authored at.
+- **Read:** `emery change <number>` prints the saved change in any state, without resolving it against Git, so a change whose originals no longer match what is current can still be read. Text output summarises it: its state, title, commit, version, operations and work items, and for a completed change the proposal and commit that delivered it. `emery --format json change <number>` prints the whole request.
+- **List:** `emery change --list` prints the target's open changes in number order.
+- **Abandon:** `emery change <number> --abandon` abandons the open change at the version the run reads. Git is unchanged.
+
+A first argument made of digits alone is always the change's number. A configured source whose name is digits alone can still be named after the number or another source, or bound with `--description`.
+
+A write that finds the change moved since the run read it saves nothing and is refused with `change-moved`. A completed or abandoned change stays readable but never changes again (`change-closed`). A [build](build.md) completes the change it published.
 
 ### What the target holds
 
@@ -74,10 +90,12 @@ The checkout is held to the branch too: a repository whose head holds commits th
 
 ### What changes and what is kept
 
-- A requirement, decision, or contract no claim touches is carried through byte for byte.
+A change holds only the records it touches: each original whole under its permanent ID, and each replacement or addition beside it. A record outside the change is untouched.
+
+
 - A matched requirement keeps its ID. Scenarios the change does not supersede stay in place, each keeping its `SCN-NNN`; a `criterion` alone can change scenarios without changing the statement. Emery numbers scenarios: one that replaces a standing scenario keeps its ID, and a new one takes the next ID above the highest its requirement holds. The model drafts each scenario's name and outcomes.
 - A claim that says what a standing requirement already states, or only that the behaviour stays (`Keep JSON export`), leaves that requirement's subject and statement byte for byte.
-- A claim that states no standing requirement is added under a new ID. New IDs are allocated per kind above the highest ID that kind held in `spec/` in the history reachable from the base, so a retired ID is never reused.
+- A claim that states no standing requirement is added under a placeholder (`REQ-NEW-1`, `ADR-NEW-1`, `CON-NEW-1`). Review numbers each placeholder per kind above the highest ID that kind held in `spec/` in the history reachable from what is current then, so a retired ID is never reused.
 - A `retire` claim withdraws the requirement it matches, or the decision its statement names (`Withdraw ADR-001, …`), which leaves the behaviour standing. Decisions name no requirement, so none retires with one. A requirement a proposed contract names cannot retire: the run is unresolved, naming the contract, unless it states the contract without that requirement. Nor can a contract be withdrawn: a `retire` that names one (`Withdraw CON-001`) leaves the run unresolved.
 - Silence retires nothing, except under a behaviour source with `scope = "whole"`: an untouched requirement under a stem its requirement claims cover is retired (see [Retire requirements](../../how-to/retire-requirements.md)).
 - `decision` claims clarify standing decisions under their IDs, or state new ones. A clarified decision keeps its consequences. A new decision that supersedes a standing one retires it, and a `retire` of that decision agrees with it. Replacements are ranked among themselves, and two different ones tied at the top rank are unresolved. A new decision, a replacement included, states no consequence.
@@ -85,9 +103,9 @@ The checkout is held to the branch too: a repository whose head holds commits th
 
 Every source ranks above the current documents, whatever its configured rank.
 
-### When nothing is proposed
+### When nothing is saved
 
-The run is refused and nothing is staged when the sources leave the proposal unresolved (`proposal-unresolved`). A valid `endpoint` claim records a route or message the source handles and imposes no obligation. The message names every item at once:
+The run is refused and nothing is saved when the sources leave the change unresolved (`proposal-unresolved`). A valid `endpoint` claim records a route or message the source handles and imposes no obligation. The message names every item at once:
 
 - sources tied at the top rank that disagree, with their statements or definitions, sources, and ranks;
 - a contract claim covering a requirement claim ID that names no requirement of the proposal, or several;
@@ -96,17 +114,17 @@ The run is refused and nothing is staged when the sources leave the proposal unr
 - a retirement of a requirement a proposed contract names, with the contract;
 - a withdrawal that names a contract, with the claim and the contract.
 
-Correct the named sources or their ranks, then run `emery specify` again. A withdrawal that matches no standing requirement or decision is `retire-unmatched`.
+Correct the named sources or their ranks, then run `emery change` again. A withdrawal that matches no standing requirement or decision is `retire-unmatched`.
 
-The proposed specification is compared with the base by record ID: each requirement, decision, or contract only the proposal holds is an `add`, each both hold differently a `change`, and each only the base holds a `retire`. A record both hold equal is no change, and neither is reordering records. The summary names every operation by ID. A run with no operations stages nothing and says nothing is ready to build; the target's earlier proposal stays cleared.
+Sources that change nothing save nothing: a new change is not opened, and a refined change stands as it was. A failed or interrupted run saves nothing, and every other change stands as it was.
 
-This is the CLI command invoked by the [`/emery:specify`](../../../plugins/emery/skills/specify/SKILL.md) agent skill.
+This is the CLI command invoked by the [`/emery:change`](../../../plugins/emery/skills/change/SKILL.md) agent skill.
 
 ---
 
 ## The `emery.toml` config
 
-`emery specify` reads `[[source]]` entries (`name`, `adapter`, `path`, `description`, `repository`, `revision`, `digest`, `rank`, `scope`) and the `[target]` table (`name`, `adapter`, `digest`, `repository`). For the complete schema, field tables, and examples, see [Configuration (`emery.toml`)](../config.md).
+`emery change` reads `[[source]]` entries (`name`, `adapter`, `path`, `description`, `repository`, `revision`, `digest`, `rank`, `scope`) and the `[target]` table (`name`, `adapter`, `digest`, `repository`), and `[change] store`, the change store, `local` by default. For the complete schema, field tables, and examples, see [Configuration (`emery.toml`)](../config.md).
 
 ```toml
 [[source]]
@@ -139,8 +157,11 @@ description = "Retire CSV order export."
 
 | Option | Short | Description |
 | --- | --- | --- |
+| `<number>` | — | The change to refine, read, or abandon. Leading the positional arguments, before any source. |
 | `<source>...` | — | Workspace-backed sources, each an adapter reference (`namespace:name@version`) or the `name` of a configured `[[source]]`. Alongside `--config`, replaces the `[[source]]` entry with the same name or appends a new entry. |
 | `--description <source>=<text>` | `-d` | Inline text source (`<source>=<text>`), the source being an adapter reference or a configured name. Repeatable. Layers over `--config` by name just like positional sources. |
+| `--list` | — | Print the target's open changes. Takes no number or source. |
+| `--abandon` | — | Abandon the numbered change at the version this run reads. Takes no source. |
 | `--config [<path>]` | `-c` | Path to configuration file (defaults to `emery.toml` when `<path>` is omitted). |
 | `--format <text\|json>` | — | Output format (`text` or `json`; env `EMERY_FORMAT`). |
 
@@ -148,31 +169,29 @@ description = "Retire CSV order export."
 
 ## JSON output
 
-When `--format json` is passed, `emery specify` writes a single JSON object to `stdout` (see [CLI output shapes](../cli-output-shapes.md#emery-specify)):
+When `--format json` is passed, `emery change` writes a single JSON object to `stdout`, tagged by `outcome` (see [CLI output shapes](../cli-output-shapes.md#emery-change)):
 
-| Field | Type | When present | Description |
-| --- | --- | --- | --- |
-| `target` | `string` | Always | The target the proposal is for. |
-| `branch` | `string` | Always | The target's result branch, `emery/<target>`. |
-| `base` | `string` | When the target has a commit | The commit the proposal was drafted over. |
-| `result` | `string` | When the result branch exists | Where the result branch stood. |
-| `proposal` | `string` | When something is staged | The staged proposal's ID: a SHA-256 over the target, the base, and the three documents. |
-| `changes` | `object[]` | Always | Each record the proposal adds, changes, or retires (`{ operation, id }`, `operation` being `add`, `change`, or `retire`): requirements, then decisions, then contracts, each in ID order. Empty when nothing is staged. |
-| `repositories` | `object[]` | When at least one source uses `repository` | Resolved Git commits for remote sources (`{ source, repository, revision, commit }`). |
+| `outcome` | Fields |
+| --- | --- |
+| `opened`, `refined` | `change`, `version`, `target`, `authored-at`, `changes` (each `{ operation, id }`, an addition by its placeholder), `uncovered` (operations no work item names), and `repositories` when a source used `repository`. |
+| `unchanged` | `target`, the `change` a refinement named, and `repositories`. |
+| `read` | `change`, `version`, `state` (`open`, `completed`, or `abandoned`), `delivery` (`{ id, digest, proposal, commit }`) for a completed change, `digest`, and the whole `request`. |
+| `listed` | `target`, and `changes`, each open change's `{ id, version, title }`. |
+| `abandoned` | `target` and `change`. |
 
 ---
 
 ## Text output
 
 ```text
-proposal 2c9f41d0… staged for target shop
-  base 9f8e7d6c on emery/shop
-  3 changes: retire REQ-001, change REQ-002, change ADR-001
+opened change 3 for target shop
+  authored at 9f8e7d6c
+  3 changes: retire REQ-001, change REQ-002, add REQ-NEW-1
   upstream-api read from https://github.com/acme/api.git at v2.3.0: 4e5f6a7b…
-  ready to build with `emery build --config changes/csv.toml`; review it with `emery show amendment --config changes/csv.toml`
+  review it with `emery show change 3 --config changes/csv.toml`
 ```
 
-A target with no result branch yet, a new target included, reads `  base <commit8> (emery/<target> not created yet)`. The build and review commands carry the run's `--config` when it named a file other than `emery.toml`; both select the same target as the run, the project's when the file names none. A run that changes nothing reads `nothing staged for target <target>: the sources change nothing`, then `  0 changes`, and ends `  nothing is ready to build`.
+A refinement opens `refined change <number>`. A read opens `change <number> (<state>) for target <target>: <title>`, then lists the commit, version, operations and each work item's records, the delivery of a completed change, and the review command. A line `  no work item names: …` lists operations the change's work items leave out. The review command carries the run's `--config` when it named a file other than `emery.toml`. Sources that change nothing read `nothing saved for target <target>: the sources change nothing`, and a refinement adds `  change <number> stands as it was`.
 
 ---
 
@@ -180,28 +199,31 @@ A target with no result branch yet, a new target included, reads `  base <commit
 
 | Error code | Exit | Cause | Recovery |
 | --- | --- | --- | --- |
-| `specify-source-required` | `1` | No sources passed on the CLI and no `emery.toml` found at the project root. | Pass `<adapter>...` or create `emery.toml`. |
+| `change-source-required` | `1` | No sources passed on the CLI and no `emery.toml` found at the project root. | Pass `<source>...` or create `emery.toml`. |
 | `build-target-required` | `1` | No `[target]` table in the file the run read or the project-root `emery.toml`. | Add a `[target]` table to `emery.toml`, or pass `--config <path>` naming one. |
-| `proposal-unresolved` | `1` | The sources conflict, cover a requirement no record or several records match, leave a gap, or retire a requirement a contract names or a contract. | Review the named claims and ranks. `specify` cannot withdraw contracts yet. |
+| `proposal-unresolved` | `1` | The sources conflict, cover a requirement no record or several records match, leave a gap, or retire a requirement a contract names or a contract. | Review the named claims and ranks. `change` cannot withdraw contracts yet. |
 | `retire-unmatched` | `1` | A `retire` withdraws a requirement or decision the target does not hold. | Compare the claim against `emery show spec` and `emery show design`, then reword or drop the withdrawal. |
+| `change-closed` | `1` | The numbered change is completed or abandoned. | Open a new change. |
+| `bad_request` | `1` | The numbered change is another target's, or, in the repository Emery keeps, Git named the initial branch `emery/<target>` (`init.defaultBranch`), so the first commit made the result branch. | Select the change's own target; or rename the branch with the `git -C <repository> branch -m emery/<target> main` the message names, then run again. |
 | `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
 | `spec-incomplete` / `spec-malformed` / `spec-ambiguous` | `1` | Missing documents, broken records, a field the format lacks, a document laid out otherwise than Emery writes it, or unexpected entries in `spec/`. | Restore a complete, valid set on a branch you own, then select that commit. |
 | `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |
-| `bad_request` | `1` | In the repository Emery keeps, the result branch stands at its first commit, holding the empty specification: Git named the repository's initial branch `emery/<target>` (`init.defaultBranch`), so the first commit made the result branch. | Rename the branch with the `git -C <repository> branch -m emery/<target> main` the message names, then run again. |
 | `adapter-reference` | `1` | An adapter argument is not an exact `namespace:name@version` reference, or a source given by name matches no configured `[[source]]`. | Specify the full reference (for example, `emery:typescript@1.2.0`), or the `name` of a `[[source]]` in the config file. |
 | `refused` | `1` | Adapter missing from `~/.emery/adapters` under an unrouted namespace, digest mismatch, or invalid Wasm component. | Populate the store with `wkg get <reference> -o ~/.emery/adapters/` or fix the `digest` pin (see [Adapters](../adapters.md)). |
 | `unsupported-version` | `1` | The adapter requires a newer `emery` binary version. | Upgrade `emery`. |
 | `repository-required` | `1` | `[target] repository = "."` is set, but the project directory is not a Git repository. | For a new specification, omit `repository` from `[target]`. |
 | `base-not-sealed` | `1` | `[target] repository = "."` has no commits. | Omit `repository` from `[target]` so Emery keeps a repository of its own. |
+| `not_found` | `2` | The change store holds no change of that number. | List the open changes with `emery change --list`. |
 | `revision-not-found` | `2` | A source `repository` / `revision` or target `repository` URL could not be found. | Verify the URL and branch/tag/commit in `emery.toml`. |
-| `server_error` | `3` | A source adapter emitted claims the claim gate rejected, a local I/O failure, the target's staging slot could not be read or claimed, or a new target's first commit failed, held nothing, or would have held anything but the two documents, naming the repository and each path. | Check `-v` logs; nothing was drafted. For a first commit, nothing was committed: fix the ignore rule or remove the file each path names, then run again. |
-| `proposal-superseded` | `5` | A later `emery specify` for the same target claimed it before this run finished. This run staged nothing. | Review what the later run staged with `emery show amendment`, or run `emery specify` again once it finishes. |
+| `server_error` | `3` | A source adapter emitted claims the claim gate rejected, a local I/O or change-store failure, or a new target's first commit failed, held nothing, or would have held anything but the three documents, naming the repository and each path. | Check `-v` logs; nothing was saved. For a first commit, nothing was committed: fix the ignore rule or remove the file each path names, then run again. |
 | `bad_gateway` / `unavailable` | `4` | Upstream model backend error, Git remote failure, or adapter registry unreachable. | Check network connectivity and model credentials, then retry. |
+| `change-moved` | `5` | Another run saved or abandoned the change after this run read it. Nothing was saved over it. | Read the change again with `emery change <number>`, then decide. |
 
 ---
 
 ## See also
 
-- [Configuration (`emery.toml`)](../config.md) — full `[[source]]` and `[target]` configuration reference.
-- [`emery show`](show.md) — review the proposal with `emery show amendment`.
+- [Configuration (`emery.toml`)](../config.md) — full `[[source]]`, `[target]`, and `[change]` configuration reference.
+- [`emery show`](show.md) — review a change with `emery show change <number>`.
+- [`emery build`](build.md) — build the proposal a review approved.
 - [Synthesis, authority, and the technology boundary](../../explanation/synthesis-and-authority.md) — how extraction, grouping, authority ranks, and the `Lexicon` gate work.

@@ -1,13 +1,14 @@
 # Specification lifecycle
 
-This page explains where a target's specification lives, what decides which documents are current, and how `emery specify` proposes the next ones. It is for developers and operators who want to understand where specification state lives and what a target must hold before `emery specify` will propose for it.
+This page explains where a target's specification lives, what decides which documents are current, and how numbered changes become the next ones. It is for developers and operators who want to understand where specification state lives and what a target must hold before `emery change` will author a change for it.
 
 ## Contents
 
-- [Overview: proposals and what is current](#overview-proposals-and-what-is-current)
-- [Proposals (`.emery/storage`)](#proposals-emerystorage)
-  - [One slot per target](#one-slot-per-target)
-  - [Each proposal is bound to its base](#each-proposal-is-bound-to-its-base)
+- [Overview: changes and what is current](#overview-changes-and-what-is-current)
+- [Changes (the change store)](#changes-the-change-store)
+  - [Each change stands alone](#each-change-stands-alone)
+  - [Review is the approval](#review-is-the-approval)
+  - [A build completes its change](#a-build-completes-its-change)
 - [Target repository modes](#target-repository-modes)
 - [The result branch](#the-result-branch)
   - [Where the checkout stands](#where-the-checkout-stands)
@@ -19,39 +20,39 @@ This page explains where a target's specification lives, what decides which docu
 
 ---
 
-## Overview: proposals and what is current
+## Overview: changes and what is current
 
-Emery keeps proposed specifications apart from current ones:
+Emery keeps proposed changes apart from current documents:
 
-1. **Proposals (`.emery/storage/`):** At most one per target: the system specification [`emery specify`](../reference/cli/specify.md) last proposed for it, awaiting review.
+1. **Changes (the change store):** numbered [change requests](../glossary.md#change-request) [`emery change`](../reference/cli/change.md) saved for a target, each holding only the records it edits.
 2. **What is current (`spec/` on the result branch `emery/<target>`):** The target's [system specification](../glossary.md#system-specification), as three JSON documents under `spec/` in its repository.
 
-`emery specify` reads what is current and stages a proposal. [`emery build`](../reference/cli/build.md) builds that proposal over what is current, in a working copy of its own. Bare [`emery show`](../reference/cli/show.md) reads what is current alone.
-
-The engine can also save independent, numbered requests to edit the specification. These are inputs to a future proposal, not staged proposals. Claiming a staging slot does not replace a request. Deleting [local storage](../reference/deployment-profiles.md#the-storage-boundary) loses both the staged proposals and any saved local requests, but does not change what is current in Git.
+`emery change` reads what is current and saves a change. [`emery show change`](../reference/cli/show.md) resolves a change against what is current into one complete proposal, and [`emery build`](../reference/cli/build.md) builds exactly the proposal that review approved, in a working copy of its own. Bare `emery show spec` and `emery show design` read what is current alone. Deleting [local storage](../reference/deployment-profiles.md#the-storage-boundary) loses every saved local change, but does not change what is current in Git.
 
 ---
 
-## Proposals (`.emery/storage`)
+## Changes (the change store)
 
-A proposal holds the three documents of the next specification, whole, with the source claims behind each record it adds, changes, or retires stored alongside them. Review the staged proposal with `emery show amendment`.
+A change holds each record it edits as it stood at the commit it was authored at, beside its replacement, with work items that group them and the source claims behind each one. It is saved in the change store `[change] store` names, `local` by default, outside the target's repository. Nothing is committed when a change is saved.
 
-### One slot per target
+### Each change stands alone
 
-Each target has one slot, keyed by the target's name, and a run counter beside it. Once a run's arguments are checked and its target resolves, and before any source is extracted, the run takes the target's next run number and **claims** the slot: it records that this run is drafting, which makes any earlier proposal ineligible. Another target's slot is untouched. A slot that cannot be read stops the run before anything is drafted.
+Every change has its own number, which stays the same through every edit, and an opaque version that every write checks and advances:
 
-A run finishes only by a conditional write over its own claim, recording either the proposal it staged or that its sources change nothing. A run that fails or is interrupted leaves its claim standing, so nothing is ready; `show amendment` and `build` name the unfinished run.
+- Opening a change never reads, edits, or invalidates another. Two runs that overlap each open their own, and a run that fails or is interrupted saves nothing.
+- Refining a change authors over it with its earlier edits applied, and saves over the version the run read. A write that finds the change moved since then saves nothing (`change-moved`).
+- Abandoning a change is a conditional write too, and changes nothing in Git.
+- A completed or abandoned change stays readable, with its state, but never changes again (`change-closed`).
 
-Runs for one target may overlap, and the latest to claim the target wins:
+### Review is the approval
 
-- A run that finds a later run's claim already in the slot stops before it drafts anything.
-- A run whose claim a later run replaced while it drafted cannot finish. It fails with `proposal-superseded`, stages nothing, and leaves the later run's claim and documents as they stand.
+A change is no proposal on its own: it names only the records it edits. [Resolving](#resolving-a-change-request) it against what is current yields one complete proposal, whose ID is a SHA-256 over the target, the commit it was resolved against, and the three documents. `emery show change <number>` shows that proposal and ends with the one command that builds it, `emery build --change <number> --proposal <id>`.
 
-Each run writes its documents under its own run number, after which its record names them. A reader never finds a record naming documents that are not there, and two runs that propose the same specification never write over each other's documents. A build reads its proposal whole before any adapter loads, so a later claim never changes what a running build was given.
+A build resolves the change again by the same rule and builds only when it yields the same ID, before any adapter loads. An edit to the change after its review, or a move of what is current, yields another ID, so the build is refused (`proposal-stale`) until the change is reviewed again. Regrouping the change's work items alone keeps the ID.
 
-### Each proposal is bound to its base
+### A build completes its change
 
-A proposal records the target it was drafted for as Emery read it: the target's name, the commit it read (for a new target, the first commit `emery specify` gave its repository), and where the result branch stood (or that it did not exist yet). Its ID is a SHA-256 over the target, that commit, and the three documents, so two proposals of the same documents over different bases are different proposals.
+Once a build publishes the verified commit to the result branch, it completes the change at the version it read, recording the proposal and the commit. A change another run edited or abandoned meanwhile is never overwritten: the run says the branch moved and the change was not completed (`change-moved`). A completed change is never built again.
 
 ---
 
@@ -63,7 +64,7 @@ A target's specification lives inside the Git repository the `[target]` table in
 | --- | --- | --- |
 | `"."` | Directly inside your current project's Git repository. | The directory must be a Git repository (`repository-required`). During `emery build`, the working tree outside `.emery/` must also have no uncommitted changes. A project of code is no new target (`target-unmanaged`), and a project with no commit is refused (`base-not-sealed`). |
 | `"<url>"` | In a Git clone managed by Emery at `.emery/vcs/repos/<name>`. | Cloned on first use and fetched on subsequent runs. The head is the remote's default branch (`origin/HEAD`). |
-| Omitted | In a local Git repository Emery keeps at `.emery/vcs/repos/<name>`. | `emery specify` creates it, with a first commit holding an empty specification, when it is absent or has no commit. While it has no result branch over that empty specification, the target is new. |
+| Omitted | In a local Git repository Emery keeps at `.emery/vcs/repos/<name>`. | `emery change` creates it, with a first commit holding an empty specification, when it is absent or has no commit. While it has no result branch over that empty specification, the target is new. |
 
 Here `<name>` is `[target] name` in `emery.toml`, or the target adapter's package name if `name` is omitted. Each `.emery/vcs/repos/<name>` directory belongs permanently to the URL or managed repository that first created it, and deleting `.emery/vcs/repos/` deletes the result branch it holds.
 
@@ -71,15 +72,15 @@ Here `<name>` is `[target] name` in `emery.toml`, or the target adapter's packag
 
 ## The result branch
 
-Every target has exactly one **result branch**, `emery/<target>`: a local branch in the target's repository, named for the target rather than for any proposal. A passing `emery build` points it at the verified commit only if it still stands as it did when the proposal was drafted. A competing move is `proposal-stale`; building an already-published proposal reports its result without another move. Emery never pushes it.
+Every target has exactly one **result branch**, `emery/<target>`: a local branch in the target's repository, named for the target rather than for any change. A passing `emery build` points it at the verified commit only if it still stands where the change was resolved. A competing move is `proposal-stale`. Emery never pushes it.
 
 What is **current** for a target is decided by that branch alone:
 
 - **The branch exists:** its tip is current, even if your checkout is on an orphan branch with no commit yet.
 - **The branch does not exist yet (first use):** the commit the repository stands at is current: `HEAD` for the project or a created repository, `origin/HEAD` for a clone.
-- **Neither ref names a commit:** only an Emery-managed repository is started, by `emery specify`, with a first commit holding an empty specification. An unborn project checkout is not, and a remote must have a default branch with a commit.
+- **Neither ref names a commit:** only an Emery-managed repository is started, by `emery change`, with a first commit holding an empty specification. An unborn project checkout is not, and a remote must have a default branch with a commit.
 
-Commit trailers, the content of `.emery/storage/`, and branches the remote holds under the same name are never read to decide it.
+Commit trailers, the change store, and branches the remote holds under the same name are never read to decide it.
 
 ### Where the checkout stands
 
@@ -91,7 +92,7 @@ The repository's head is compared with the branch's tip:
 | A descendant of the tip (it holds commits the tip lacks) | `checkout-ahead` |
 | Neither (each holds commits the other lacks) | `checkout-diverged` |
 
-When the result branch exists, the current-document views read its tip; `show amendment` reads the target's staged proposal instead. `specify` and `build` refuse an ahead or diverged checkout before anything loads, and nothing is changed. The refusal names both refs and both commits.
+When the result branch exists, every view reads its tip. `change` and `build` refuse an ahead or diverged checkout before anything loads, and nothing is changed. The refusal names both refs and both commits.
 
 ### Selecting your own commit
 
@@ -112,13 +113,13 @@ In a teammate's fresh clone, a published result may exist only as `origin/emery/
 
 Emery reads the `spec/` directory of the commit that is current, and nothing else, and sorts it into one of these:
 
-| `spec/` at that commit | What it is | What `emery specify` does |
+| `spec/` at that commit | What it is | What `emery change` does |
 | --- | --- | --- |
-| No commit in an engine-managed repository | Not yet started | Creates the repository and its first commit, holding an empty specification, then proposes over it. |
-| The empty specification of an engine-managed repository with no result branch | A new target | Proposes additions alone, and refuses sources that state no requirement. |
+| No commit in an engine-managed repository | Not yet started | Creates the repository and its first commit, holding an empty specification, then authors over it. |
+| The empty specification of an engine-managed repository with no result branch | A new target | Authors additions alone, and refuses sources that state no requirement. |
 | No commit in the project checkout (`repository = "."`) | No base | Refuses `base-not-sealed`; omit `repository` to make the target new. |
 | No `spec/` entry | Code Emery does not manage | Refuses `target-unmanaged`. |
-| `spec.json`, `design.json` and `contracts.json`, nothing else | A [system specification](../glossary.md#system-specification) | Proposes changes to it. |
+| `spec.json`, `design.json` and `contracts.json`, nothing else | A [system specification](../glossary.md#system-specification) | Authors changes to it. |
 | One of the three documents missing | Incomplete | Refuses `spec-incomplete`. |
 | A document that does not read, holds a field the format lacks (such as a version), breaks a record or link rule, or is laid out otherwise than Emery writes it | Malformed | Refuses `spec-malformed`. |
 | Unexpected entries, a non-directory at `spec`, or a document that is not a regular file | Ambiguous | Refuses `spec-ambiguous`, naming what stands there. |
@@ -129,11 +130,11 @@ Every refusal comes before any source is extracted. Emery converts no document f
 
 ## Record identity
 
-Requirements (`REQ-NNN`), their scenarios (`SCN-NNN`), decisions (`ADR-NNN`) and contracts (`CON-NNN`) are records with stable IDs. A proposal:
+Requirements (`REQ-NNN`), their scenarios (`SCN-NNN`), decisions (`ADR-NNN`) and contracts (`CON-NNN`) are records with stable IDs. A change:
 
-- carries every record no claim touches through byte for byte;
+- leaves every record no claim touches out of the change, so it stands byte for byte;
 - keeps a matched record's ID, whatever else changes about it, and a replaced scenario's ID; a new scenario takes the next ID above the highest its requirement holds;
-- allocates new IDs per kind above the highest that kind held in `spec/` anywhere in the history reachable from the base commit, through every parent, so an ID a retired record held is never given to another. A new target's history is its first commit, which holds no ID.
+- names each new record by a placeholder (`REQ-NEW-1`). Resolution allocates its permanent ID per kind above the highest that kind held in `spec/` anywhere in the history reachable from the current commit, through every parent, so an ID a retired record held is never given to another. A new target's history is its first commit, which holds no ID.
 
 ---
 
@@ -160,6 +161,6 @@ Resolution writes nothing and never moves `authored-at`, and neither does refini
 
 ## See also
 
-- [Glossary](../glossary.md) — definitions of the system specification, proposals, and the result branch.
-- [Synthesis, authority, and the technology boundary](synthesis-and-authority.md) — how `emery specify` turns source claims into a proposal.
-- [Building and verifying a proposal](builds.md) — how `emery build` builds and verifies the proposal staged for a target.
+- [Glossary](../glossary.md) — definitions of the system specification, change requests, proposals, and the result branch.
+- [Synthesis, authority, and the technology boundary](synthesis-and-authority.md) — how `emery change` turns source claims into a change.
+- [Building and verifying a proposal](builds.md) — how `emery build` builds and verifies the proposal a review approved.

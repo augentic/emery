@@ -11,7 +11,7 @@
 //! - a system specification.
 //!
 //! Anything else under `spec/` is refused, each refusal naming the commit.
-//! No cache or staged item decides what is current.
+//! No cache or saved change decides what is current.
 
 use omnia_sdk::{Error, bad_request};
 
@@ -194,10 +194,16 @@ impl Current {
         matches!(&self.base, Base::Blueprint { blueprint, .. } if *blueprint == Blueprint::empty())
     }
 
-    // Why no specification is current for a target with no commit, for
-    // `spec-not-generated`.
-    pub fn absence(&self) -> String {
-        format!("`{}` has no commit", self.repository)
+    // `spec-not-generated`: the target's repository is absent or has no
+    // commit, so no specification is current for it.
+    pub fn not_generated(&self) -> Error {
+        Error::not_found(
+            "spec-not-generated",
+            format!(
+                "no specification is current for target `{}`: `{}` has no commit",
+                self.target, self.repository
+            ),
+        )
     }
 
     // `target-unmanaged`: code with no specification, so the target is not new and

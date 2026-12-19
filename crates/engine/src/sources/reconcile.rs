@@ -26,10 +26,9 @@ use emery_adapter::spec::Requirement;
 use omnia_sdk::{Error, server_error};
 
 use crate::Rank;
-use crate::id::{self, Key, Numbering, ReqId};
-use crate::specify::basis::{BASELINE, Basis, Contributor};
-use crate::specify::{Extract, Scope};
-use crate::store::Cited;
+use crate::id::{self, Key, ReqId};
+use crate::sources::basis::{BASELINE, Basis, Contributor};
+use crate::sources::{Cited, Extract, Scope};
 
 // The standing requirements as the grouping reads them: one contributor per
 // requirement, under its subject, carrying its id. The kind and rank are
@@ -91,15 +90,12 @@ pub struct ChangeSet<'a> {
 }
 
 impl<'a> ChangeSet<'a> {
-    // New requirements take the keys `numbering` frees beside those
-    // `requirements` hold.
+    // New requirements take placeholders above those `requirements` hold.
     //
     // # Errors
     //
     // `retire-unmatched` when a `retire` matches no standing requirement.
-    pub fn derive(
-        requirements: &'a [Requirement], bases: Vec<Basis<'a>>, numbering: Numbering<ReqId>,
-    ) -> Result<Self, Error> {
+    pub fn derive(requirements: &'a [Requirement], bases: Vec<Basis<'a>>) -> Result<Self, Error> {
         let unmatched: Vec<&Contributor<'_>> = bases
             .iter()
             .filter(|basis| basis.records().is_empty())
@@ -115,7 +111,7 @@ impl<'a> ChangeSet<'a> {
             .collect::<Result<_, _>>()?;
         let mut placing = Placing {
             requirements,
-            free: Box::new(numbering.free(held.clone())),
+            free: Box::new(id::placeholders(held.clone())),
             set: Self {
                 changes: Vec::with_capacity(bases.len()),
                 drafted: Vec::new(),

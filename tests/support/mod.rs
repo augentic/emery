@@ -33,38 +33,19 @@ pub async fn fail(provider: &Provider, argv: &[&str], exit: u8, code: &str) -> V
     envelope
 }
 
-// The envelope of a run refused once it claimed `target`. The run took the
-// target's next run number, left its `drafting` claim, and pruned the
-// documents of the proposal staged before it, and wrote nothing else.
-pub async fn fail_claimed(
-    provider: &Provider, argv: &[&str], exit: u8, code: &str, target: &str,
-) -> Value {
-    let mut expected = provider.storage.snapshot().await;
-    let run = store::last_run(&provider.storage, target).await + 1;
-    if let Some(prior) = storage::staged(&provider.storage, target).await {
-        let documents = format!(
-            "{}/{}/{}/",
-            emery_engine::STAGED_CONTAINER,
-            prior["id"].as_str().expect("an id"),
-            prior["run"]
-        );
-        expected.objects.retain(|name, _| !name.starts_with(&documents));
-    }
-    expected.state.insert(store::run_key(target), run.to_string().into_bytes());
-    expected
-        .state
-        .insert(store::slot(target), format!(r#"{{"state":"drafting","run":{run}}}"#).into_bytes());
-
-    let envelope = refuse(provider, argv, exit, code).await;
-    assert_eq!(
-        provider.storage.snapshot().await,
-        expected,
-        "{code}: a run refused after its claim leaves the claim alone"
-    );
-    envelope
+// Has the next read of change `id` answer the version the store holds, then
+// another writer save `newer` over it.
+pub async fn written_after_read(provider: &Provider, id: u64, newer: &Value) {
+    let key = format!("change.{id}");
+    let read = provider.storage.state(&key).await.expect("a pointer");
+    store::resave_change(&provider.storage, id, newer).await;
+    let written = provider.storage.state(&key).await.expect("a pointer");
+    provider.storage.insert_state(&key, &read).await;
+    provider.faults.after_read(&key, written);
 }
 
-async fn refuse(provider: &Provider, argv: &[&str], exit: u8, code: &str) -> Value {
+// The envelope of a refused run, whatever it wrote.
+pub async fn refuse(provider: &Provider, argv: &[&str], exit: u8, code: &str) -> Value {
     let mut json = vec!["emery", "--format", "json"];
     json.extend(argv.iter().skip(1).copied());
     let resp = cli(provider, &json).await;

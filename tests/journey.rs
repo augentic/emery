@@ -32,7 +32,9 @@ const HANDLER_CSV_LIVE: &str = include_str!("journey/build/exports-csv-live.mjs"
 const TESTS: &str = include_str!("journey/build/exports.test.mjs");
 
 impl Journey {
-    async fn rename_proposal(&self, first: &str) {
+    // Opens change 2 from the inline intent alone and reviews it; returns the
+    // proposal the review shows.
+    async fn rename_proposal(&self, first: &str) -> String {
         self.stage(&CombinedScript {
             source: serde_json::from_value(json!({"evidence": {"intent": {"claims": [
                 {"kind":"decision", "decision": RENAME}
@@ -45,17 +47,21 @@ impl Journey {
         let sources = [("acme:intent".into(), SourceInput::value("intent", RENAME))];
         let intent = format!("intent={RENAME}");
         let run = self
-            .propose("C1 inline rename", &["specify", "-d", &intent], &model, &sources, first)
+            .propose("C1 inline rename", &["change", "-d", &intent], &model, &sources, first)
             .await;
         assert!(run.stdout.contains("ADR-001"), "C1: missing ADR-001 in summary: {}", run.stdout);
+        assert!(run.stdout.starts_with("opened change 2 "), "C1: {}", run.stdout);
+        self.approve("C1 review", "2").await.0
     }
 
-    // A build writing `handler` and `tests`. A sound build is verified by the
-    // scripted target's own passing checks; `failure` is the one failed
-    // check a broken build's verification reports, its repair writing the
-    // same files and failing the same check.
+    // A build of change `number` at the approved `proposal`, writing
+    // `handler` and `tests`. A sound build is verified by the scripted
+    // target's own passing checks; `failure` is the one failed check a broken
+    // build's verification reports, its repair writing the same files and
+    // failing the same check.
     async fn build(
-        &self, step: &str, handler: String, tests: String, failure: Option<Check>,
+        &self, step: &str, (number, proposal): (&str, &str), handler: String, tests: String,
+        failure: Option<Check>,
     ) -> Run {
         let broken = failure.clone();
         let mut script = CombinedScript::default();
@@ -66,7 +72,8 @@ impl Journey {
         }
         self.stage(&script);
         let code = i32::from(broken.is_some());
-        let run = self.invoke(step, &["build"], &ScriptedModel::default(), code).await;
+        let argv = ["build", "--change", number, "--proposal", proposal];
+        let run = self.invoke(step, &argv, &ScriptedModel::default(), code).await;
         let calls = self.calls();
         let tasks = match calls.as_slice() {
             [TargetInit { .. }, after @ ..] => after,
@@ -126,12 +133,14 @@ async fn order_export() {
     repo.service(&repo.seed, None);
 
     let baseline = repo.refs();
-    journey.first_proposal().await;
+    let approved = journey.first_proposal().await;
+    let first_change = ("1", approved.as_str());
 
     // the negative control: a candidate that leaves CSV live is refused
     let live = journey
         .build(
             "A3a CSV left live",
+            first_change,
             HANDLER_CSV_LIVE.to_owned(),
             TESTS.to_owned(),
             Some(failed("csv retired", "REQ-001", CSV_STILL_LIVE)),
@@ -154,7 +163,9 @@ async fn order_export() {
     recorded("A3a CSV left live", &refused, &live.stderr);
 
     // the corrected candidate, probed before anything publishes it
-    let run = journey.build("A3 first build", HANDLER.to_owned(), TESTS.to_owned(), None).await;
+    let run = journey
+        .build("A3 first build", first_change, HANDLER.to_owned(), TESTS.to_owned(), None)
+        .await;
     let candidate = repo.candidate(&run.stdout);
     repo.result(&repo.seed, &candidate, FIRST, false);
     recorded("A3 first build", &candidate, &run.stdout);
@@ -164,10 +175,12 @@ async fn order_export() {
     repo.result(&repo.seed, &first, FIRST, false);
 
     let published = repo.refs();
-    journey.rename_proposal(&first).await;
+    let approved = journey.rename_proposal(&first).await;
+    let rename = ("2", approved.as_str());
     let broken = journey
         .build(
             "C2 broken rename",
+            rename,
             HANDLER.to_owned(),
             TESTS.replace(FIRST, SECOND),
             Some(failed("rename", "ADR-001", BAD_RENAME)),
@@ -197,6 +210,7 @@ async fn order_export() {
     let run = journey
         .build(
             "C3 retry same proposal",
+            rename,
             HANDLER.replace(FIRST, SECOND),
             TESTS.replace(FIRST, SECOND),
             None,
@@ -206,9 +220,12 @@ async fn order_export() {
     repo.receipt(&run.stdout, &name, &first, &second);
     repo.result(&first, &second, SECOND, true);
 
+    // a completed change is closed: its rerun is refused before any dispatch
     let completed = repo.refs();
     journey.stage(&CombinedScript::default());
-    journey.invoke("C6 completed rerun", &["build"], &ScriptedModel::default(), 0).await;
-    assert!(journey.calls().is_empty(), "completed proposal dispatched work");
-    assert_eq!(repo.refs(), completed, "completed proposal was published twice");
+    let argv = ["build", "--change", rename.0, "--proposal", rename.1];
+    let rerun = journey.invoke("C6 completed rerun", &argv, &ScriptedModel::default(), 1).await;
+    assert!(rerun.stderr.contains("error[change-closed]"), "C6: {}", rerun.stderr);
+    assert!(journey.calls().is_empty(), "completed change dispatched work");
+    assert_eq!(repo.refs(), completed, "completed change was published twice");
 }

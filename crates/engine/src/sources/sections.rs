@@ -7,8 +7,8 @@ use std::fmt::{self, Display, Formatter};
 use emery_adapter::source::{Claim, ClaimKind};
 use serde_json::Value;
 
-use crate::specify::Extract;
-use crate::specify::basis::{Basis, Status};
+use crate::sources::Extract;
+use crate::sources::basis::{Basis, Status};
 
 // The requirement outline of a document brief's turn, one entry per basis.
 //

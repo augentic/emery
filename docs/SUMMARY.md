@@ -7,7 +7,7 @@
 
 # Tutorials
 
-- [Your first proposal](tutorials/quickstart.md)
+- [Your first change](tutorials/quickstart.md)
 
 ---
 
@@ -35,7 +35,7 @@
 - [Overview](reference/index.md)
 - [Configuration (`emery.toml`)](reference/config.md)
 - [CLI reference](reference/cli/index.md)
-  - [emery specify](reference/cli/specify.md)
+  - [emery change](reference/cli/change.md)
   - [emery build](reference/cli/build.md)
   - [emery show](reference/cli/show.md)
   - [CLI output shapes](reference/cli-output-shapes.md)

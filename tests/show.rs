@@ -1,25 +1,23 @@
-//! Verifies current documents and staged proposals through `emery show` over scripted storage.
+//! Verifies current documents and saved changes through `emery show` over scripted storage.
 
 #![cfg(not(target_arch = "wasm32"))]
 
 mod support;
 
-use emery_engine::STAGED_CONTAINER;
 use emery_engine::vcs::REVISION;
-use omnia_wasi_vcs::Error;
 use serde_json::{Value, json};
 use support::layout::laid_out;
 use support::provider::Provider;
-use support::store::{proposal_contracts, ready, save_change, slot, stage, stage_contracts};
+use support::store::{EMPTY_CONTRACTS, proposal_contracts, request_between, save_change};
 use support::vcs::{HEAD, entry};
 use support::{cli_ok, fail};
 
-// The one-source reference `specify` names; the scripted loader lands any
+// The one-source reference `change` names; the scripted loader lands any
 // exact package reference.
 const SOURCE: &str = "acme:source@1.0.0";
 // The target every verb reads through, into the project checkout.
 const PROJECT_CONFIG: &str = "tests/build/project.toml";
-// A target naming no repository: absent, a new target, until `specify` starts it.
+// A target naming no repository: absent, a new target, until `change` starts it.
 const CREATED_CONFIG: &str = "tests/build/created.toml";
 // Both configs name the target for its adapter's package.
 const TARGET: &str = "builder";
@@ -27,179 +25,12 @@ const TARGET: &str = "builder";
 // The specification the order-export journey seeds its target with.
 const CURRENT_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
 const CURRENT_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/design.json");
-const CURRENT_CONTRACTS: &[u8] =
-    include_bytes!("../design/order-export/current/spec/contracts.json");
-const CURRENT: Files = &[
-    ("spec.json", CURRENT_SPEC),
-    ("design.json", CURRENT_DESIGN),
-    ("contracts.json", CURRENT_CONTRACTS),
-];
 // The specification the order-export change proposes.
 const PROPOSED_SPEC: &[u8] = include_bytes!("../design/order-export/proposed/spec.json");
 const PROPOSED_DESIGN: &[u8] = include_bytes!("../design/order-export/proposed/design.json");
-const PROPOSED_CONTRACTS: &[u8] = include_bytes!("../design/order-export/proposed/contracts.json");
-
-// The order-export change list as `show amendment` renders it.
-const ORDER_CHANGES: &str = "# Changes
-
-3 changes: retire REQ-001, change REQ-002, change ADR-001
-
-## Retire REQ-001
-
-### Requirement: orders.export-csv
-
-ID: REQ-001
-
-An authorized operator can download their visible orders as CSV.
-
-#### SCN-001: Download the CSV export
-
-- **GIVEN** an operator has export permission
-- **WHEN** the operator downloads the CSV export
-- **THEN** they receive their visible orders as CSV
-
-## Change REQ-002
-
-**Before**
-
-### Requirement: orders.export-json
-
-ID: REQ-002
-
-An authorized operator can download their visible orders as JSON.
-
-#### SCN-001: Download the JSON export
-
-- **GIVEN** an operator has export permission
-- **WHEN** the operator downloads the JSON export
-- **THEN** they receive their visible orders as JSON
-
-**After**
-
-### Requirement: orders.export-json
-
-ID: REQ-002
-
-An authorized operator can download their visible orders as JSON and see how many were included.
-
-#### SCN-001: Download the JSON export
-
-- **GIVEN** an operator has export permission
-- **WHEN** the operator downloads the JSON export
-- **THEN** they receive their visible orders as JSON
-
-#### SCN-002: Count two visible orders
-
-- **GIVEN** an operator has export permission
-- **GIVEN** two orders are visible to them
-- **WHEN** the operator downloads the JSON export
-- **THEN** it contains those two orders and reports a count of 2
-
-#### SCN-003: Count no visible orders
-
-- **GIVEN** an operator has export permission
-- **GIVEN** no orders are visible to them
-- **WHEN** the operator downloads the JSON export
-- **THEN** it contains no orders and reports a count of 0
-
-## Change ADR-001
-
-**Before**
-
-### ADR-001: JSON order export response
-
-#### Context
-
-Clients consume the orders included in a single export.
-
-#### Decision
-
-Return a JSON object with an orders array.
-
-**After**
-
-### ADR-001: JSON order export response
-
-#### Context
-
-Clients consume the orders included in a single export.
-
-#### Decision
-
-Return a JSON object with an orders array and an integer orderCount alongside it. Set orderCount to the number of entries in that array.
-";
-
-// The order-export proposal's three documents as `show amendment` renders
-// them after its change list.
-const PROPOSED_DOCUMENTS: &str = "# Specification
-
-### Requirement: orders.export-json
-
-ID: REQ-002
-
-An authorized operator can download their visible orders as JSON and see how many were included.
-
-#### SCN-001: Download the JSON export
-
-- **GIVEN** an operator has export permission
-- **WHEN** the operator downloads the JSON export
-- **THEN** they receive their visible orders as JSON
-
-#### SCN-002: Count two visible orders
-
-- **GIVEN** an operator has export permission
-- **GIVEN** two orders are visible to them
-- **WHEN** the operator downloads the JSON export
-- **THEN** it contains those two orders and reports a count of 2
-
-#### SCN-003: Count no visible orders
-
-- **GIVEN** an operator has export permission
-- **GIVEN** no orders are visible to them
-- **WHEN** the operator downloads the JSON export
-- **THEN** it contains no orders and reports a count of 0
-
-### Requirement: orders.export-permission
-
-ID: REQ-003
-
-Only an operator with export permission may download an order export.
-
-#### SCN-001: Deny an operator without permission
-
-- **GIVEN** an operator does not have export permission
-- **WHEN** the operator requests an order export
-- **THEN** the request is denied without disclosing any orders
-
-# Design
-
-## ADR-001: JSON order export response
-
-### Context
-
-Clients consume the orders included in a single export.
-
-### Decision
-
-Return a JSON object with an orders array and an integer orderCount alongside it. Set orderCount to the number of entries in that array.
-
-# Contracts
-";
-
-// The files a target's `spec/` holds, by name.
-type Files<'a> = &'a [(&'a str, &'a [u8])];
 
 fn parsed(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).expect("JSON")
-}
-
-// A target whose head holds `files` under `spec/` and no result branch.
-fn holding(files: Files) -> Provider {
-    let provider = Provider::idle();
-    for (name, body) in files {
-        provider.files.holds_bytes(REVISION, &format!("spec/{name}"), body);
-    }
-    provider
 }
 
 fn system() -> Value {
@@ -252,6 +83,18 @@ fn compact_target(documents: &Value) -> Provider {
     provider
 }
 
+// Saves the order-export change over `HEAD` for the target, whatever the
+// target holds. Returns its number.
+async fn saved_order_change(provider: &Provider) -> u64 {
+    let request = request_between(
+        TARGET,
+        HEAD,
+        [CURRENT_SPEC, CURRENT_DESIGN, EMPTY_CONTRACTS],
+        [PROPOSED_SPEC, PROPOSED_DESIGN, EMPTY_CONTRACTS],
+    );
+    save_change(&provider.storage, &request).await
+}
+
 fn read_only(provider: &Provider) {
     assert!(provider.vcs.calls().contains(&format!("add . {REVISION} {HEAD}")));
     assert!(provider.vcs.messages().is_empty(), "nothing is committed");
@@ -266,7 +109,7 @@ fn read_only(provider: &Provider) {
 async fn system_documents() {
     let documents = system();
     let provider = system_target(&documents);
-    stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    saved_order_change(&provider).await;
     let before = provider.storage.snapshot().await;
     for (artifact, expected) in [
         ("spec", ["REQ-006", "SCN-001: At limit", "The charge is £5", "Tax is included"]),
@@ -450,7 +293,7 @@ async fn system_documents_invalid() {
 }
 
 // A document carrying a format version is the format or malformed, never a
-// version this reads: `show`, `specify` and `build` each refuse an
+// version this reads: `show`, `change` and `build` each refuse an
 // otherwise valid specification whose `spec.json` carries an `emery` field,
 // naming the document and the field, before any adapter loads.
 #[tokio::test]
@@ -458,11 +301,13 @@ async fn stamped_document() {
     let mut documents = system();
     documents["spec.json"]["emery"] = json!(12);
     let provider = system_target(&documents);
-    stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    let id = saved_order_change(&provider).await.to_string();
     for argv in [
         &["emery", "show", "spec", "--config", PROJECT_CONFIG][..],
-        &["emery", "specify", SOURCE, "--config", PROJECT_CONFIG],
-        &["emery", "build", "--config", PROJECT_CONFIG],
+        &["emery", "show", "change", &id, "--config", PROJECT_CONFIG],
+        &["emery", "change", SOURCE, "--config", PROJECT_CONFIG],
+        &["emery", "change", &id, SOURCE, "--config", PROJECT_CONFIG],
+        &["emery", "build", "--change", &id, "--proposal", "p", "--config", PROJECT_CONFIG],
     ] {
         let envelope = fail(&provider, argv, 1, "spec-malformed").await;
         let message = envelope["message"].as_str().expect("a message");
@@ -472,181 +317,13 @@ async fn stamped_document() {
     read_only(&provider);
 }
 
-#[tokio::test]
-async fn show_amendment() {
-    let provider = Provider::idle();
-    let other_config = provider.write_project(
-        "other.toml",
-        "[target]\nname = \"other\"\nadapter = \"acme:builder@2.1.0\"\n",
-    );
-    provider.started("other");
-    for (target, field) in [(TARGET, "orderCount"), ("other", "visibleCount")] {
-        let design = String::from_utf8_lossy(PROPOSED_DESIGN).replace("orderCount", field);
-        stage(&provider.storage, target, HEAD, None, PROPOSED_SPEC, design.as_bytes()).await;
-    }
-    for (config, own, other) in [
-        (PROJECT_CONFIG, "orderCount", "visibleCount"),
-        (&other_config, "visibleCount", "orderCount"),
-    ] {
-        let response = cli_ok(&provider, &["emery", "show", "amendment", "--config", config]).await;
-        let shown = String::from_utf8_lossy(&response.stdout);
-        assert!(shown.contains(own) && !shown.contains(other), "{shown}");
-    }
-}
-
-// The order-export proposal is reviewed against the commit it was drafted
-// over: CSV retired with its old scenario, JSON changed with its count
-// scenarios, and ADR-001 revised, while the permission rule, which the
-// change leaves alone, appears only in the complete proposed specification.
-// The Markdown renders the same list the JSON carries.
-#[tokio::test]
-async fn amendment_changes() {
-    let provider = holding(CURRENT);
-    let id = stage_contracts(
-        &provider.storage,
-        TARGET,
-        HEAD,
-        None,
-        [PROPOSED_SPEC, PROPOSED_DESIGN, PROPOSED_CONTRACTS],
-    )
-    .await;
-
-    let resp = cli_ok(
-        &provider,
-        &["emery", "--format", "json", "show", "amendment", "--config", PROJECT_CONFIG],
-    )
-    .await;
-
-    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
-    let document = &envelope["document"];
-    let (base_spec, base_design) = (parsed(CURRENT_SPEC), parsed(CURRENT_DESIGN));
-    let (spec, design) = (parsed(PROPOSED_SPEC), parsed(PROPOSED_DESIGN));
-    assert_eq!(
-        document["changes"],
-        json!([
-            {"operation": "retire", "id": "REQ-001", "old": base_spec["requirements"][0]},
-            {"operation": "change", "id": "REQ-002",
-             "old": base_spec["requirements"][1], "new": spec["requirements"][0]},
-            {"operation": "change", "id": "ADR-001",
-             "old": base_design["decisions"][0], "new": design["decisions"][0]},
-        ]),
-        "{envelope}"
-    );
-    let changes = &document["changes"];
-    assert_eq!(
-        changes[0]["old"]["scenarios"][0]["then"],
-        json!(["they receive their visible orders as CSV"])
-    );
-    let counts: Vec<&Value> = changes[1]["new"]["scenarios"]
-        .as_array()
-        .expect("scenarios")
-        .iter()
-        .map(|s| &s["then"])
-        .collect();
-    assert!(
-        counts.contains(&&json!(["it contains those two orders and reports a count of 2"])),
-        "{counts:?}"
-    );
-    assert!(
-        counts.contains(&&json!(["it contains no orders and reports a count of 0"])),
-        "{counts:?}"
-    );
-    assert_eq!(document["spec"], spec, "REQ-003 stands in the complete proposed specification");
-    assert_eq!(document["design"], design);
-    assert_eq!(document["contracts"], parsed(PROPOSED_CONTRACTS));
-    assert_eq!(document["base"], json!({"commit": HEAD, "result": null}), "{envelope}");
-
-    let calls = provider.vcs.calls();
-    assert!(
-        calls.contains(&format!("add . {REVISION} {HEAD}")),
-        "read at the pinned commit: {calls:?}"
-    );
-    // opening a working copy reads its head; the branch read is what would
-    // find a later commit, and `amendment_pinned_base` in `tests/runtime.rs`
-    // moves the branch under real Git
-    assert!(
-        !calls.iter().any(|call| call.starts_with("labelled ")),
-        "the review never reads where the result branch stands now: {calls:?}"
-    );
-    let cuts: Vec<&String> = calls.iter().filter(|call| call.starts_with("add ")).collect();
-    assert_eq!(cuts, [&format!("add . {REVISION} {HEAD}")], "one read, at the pin");
-
-    let resp = cli_ok(&provider, &["emery", "show", "amendment", "--config", PROJECT_CONFIG]).await;
-    let shown = String::from_utf8_lossy(&resp.stdout);
-    let expected = format!(
-        "---\nproposal: {id}\ntarget: {TARGET}\nbase: {HEAD}\n---\n\n{ORDER_CHANGES}\n{PROPOSED_DOCUMENTS}"
-    );
-    assert_eq!(shown, expected);
-    assert_eq!(envelope["body"], *shown, "the JSON body is the text output");
-}
-
-// Once the target repository no longer holds the commit a proposal was
-// drafted over, the review is refused naming that commit, with no fallback
-// to where the repository stands now.
-#[tokio::test]
-async fn amendment_base_unavailable() {
-    let provider = holding(CURRENT);
-    let id = stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
-    provider.vcs.adds.script(REVISION, Err(Error::NotFound(HEAD.to_owned())));
-
-    let envelope = fail(
-        &provider,
-        &["emery", "show", "amendment", "--config", PROJECT_CONFIG],
-        2,
-        "revision-not-found",
-    )
-    .await;
-
-    let message = envelope["message"].as_str().expect("a message");
-    assert!(
-        message.starts_with(&format!(
-            "proposal `{id}` was drafted over commit `{HEAD}`, which cannot be read: "
-        )),
-        "{envelope}"
-    );
-    assert!(
-        envelope["hint"].as_str().is_some_and(|hint| hint.contains("run `emery specify` again")),
-        "{envelope}"
-    );
-    let calls = provider.vcs.calls();
-    assert!(
-        !calls.iter().any(|call| call.starts_with("labelled ")),
-        "the result branch is not read in its place: {calls:?}"
-    );
-    assert_eq!(
-        calls.iter().filter(|call| call.starts_with("add ")).count(),
-        1,
-        "no other commit is cut in its place: {calls:?}"
-    );
-    provider.vcs.assert_exhausted();
-}
-
-// `show amendment` reads the target's own slot: nothing staged for it, or a
-// proposal staged for another target only, is `nothing-staged`, and a run
-// naming no target is refused.
-#[tokio::test]
-async fn show_amendment_none() {
-    let provider = Provider::idle();
-    let argv = ["emery", "show", "amendment", "--config", PROJECT_CONFIG];
-    let envelope = fail(&provider, &argv, 2, "nothing-staged").await;
-    assert_eq!(envelope["message"], "no proposal is staged for target `builder`", "{envelope}");
-    assert!(
-        envelope["hint"].as_str().is_some_and(|hint| hint.contains("emery specify")),
-        "{envelope}"
-    );
-
-    stage(&provider.storage, "other", HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
-    fail(&provider, &argv, 2, "nothing-staged").await;
-    fail(&provider, &["emery", "show", "amendment"], 1, "build-target-required").await;
-}
-
-// A new target specified and not yet built shows the empty specification its
-// first commit holds, read at that commit, whatever is staged over it.
+// A new target changed and not yet built shows the empty specification its
+// first commit holds, read at that commit, whatever change is saved for it.
 #[tokio::test]
 async fn specified_not_built() {
     let provider = Provider::idle();
     provider.started(TARGET);
-    stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    saved_order_change(&provider).await;
 
     for (artifact, records) in [("spec", "requirements"), ("design", "decisions")] {
         let argv = ["emery", "--format", "json", "show", artifact, "--config", CREATED_CONFIG];
@@ -657,12 +334,12 @@ async fn specified_not_built() {
     }
 }
 
-// A target whose repository is gone holds no specification to show, and says
-// which proposal is still staged for it, hinted to review it.
+// A target whose repository is gone holds no specification to show, whatever
+// change is saved for it, and the hint names the way to start one.
 #[tokio::test]
 async fn proposal_not_built() {
     let provider = Provider::idle();
-    let id = stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
+    saved_order_change(&provider).await;
 
     let envelope = fail(
         &provider,
@@ -672,53 +349,13 @@ async fn proposal_not_built() {
     )
     .await;
 
-    assert!(
-        envelope["message"]
-            .as_str()
-            .is_some_and(|text| text.contains(&format!("proposal `{id}` is staged and not built"))),
+    assert_eq!(
+        envelope["message"],
+        "no specification is current for target `builder`: `./.emery/vcs/repos/builder` has no commit",
         "{envelope}"
     );
     assert!(
-        envelope["hint"].as_str().is_some_and(|hint| hint.contains("emery show amendment")),
-        "{envelope}"
-    );
-}
-
-// A proposal whose stored documents no longer hash to the id its record
-// names is corruption, so `show amendment` fails closed rather than
-// rendering it; so is a record naming documents the container lacks.
-#[tokio::test]
-async fn corrupt_proposal() {
-    let argv = ["emery", "show", "amendment", "--config", PROJECT_CONFIG];
-    let provider = Provider::idle();
-    let id = stage(&provider.storage, TARGET, HEAD, None, PROPOSED_SPEC, PROPOSED_DESIGN).await;
-    let tampered = String::from_utf8_lossy(PROPOSED_SPEC).replace("as JSON", "as XML");
-    provider
-        .storage
-        .insert_object(STAGED_CONTAINER, &format!("{id}/1/spec.json"), tampered.as_bytes())
-        .await;
-    let envelope = fail(&provider, &argv, 3, "server_error").await;
-    assert!(
-        envelope["message"]
-            .as_str()
-            .is_some_and(|text| text.contains("does not hold the documents its id names")),
-        "{envelope}"
-    );
-
-    let provider = Provider::idle();
-    let record = ready(1, "0123456789abcdef", TARGET, HEAD, None);
-    provider.storage.insert_state(&slot(TARGET), record.as_bytes()).await;
-    fail(&provider, &argv, 3, "server_error").await;
-
-    provider
-        .storage
-        .insert_object(STAGED_CONTAINER, "0123456789abcdef/1/spec.json", PROPOSED_SPEC)
-        .await;
-    let envelope = fail(&provider, &argv, 3, "server_error").await;
-    assert!(
-        envelope["message"]
-            .as_str()
-            .is_some_and(|text| text.contains("does not contain `design.json`")),
+        envelope["hint"].as_str().is_some_and(|hint| hint.contains("`emery change`")),
         "{envelope}"
     );
 }
@@ -965,7 +602,17 @@ async fn reviewed(provider: &Provider, id: u64) -> (Value, String) {
     let text =
         cli_ok(provider, &["emery", "show", "change", &id, "--config", PROJECT_CONFIG]).await;
     let text = String::from_utf8(text.stdout).expect("UTF-8");
-    assert_eq!(envelope["body"], *text, "the JSON body is the text output");
+    let body = envelope["body"].as_str().expect("a body");
+    let build = format!(
+        "\nBuild exactly this proposal with `emery build --change {id} --proposal {} --config \
+         {PROJECT_CONFIG}`.\n",
+        envelope["revision"].as_str().expect("a proposal")
+    );
+    if envelope["document"]["state"] == "open" {
+        assert_eq!(text, format!("{body}{build}"), "an open change's review ends with its build");
+    } else {
+        assert_eq!(text, body, "the JSON body is the text output");
+    }
     assert_eq!(envelope["revision"], envelope["document"]["proposal"]);
     (envelope["document"].clone(), text)
 }
@@ -1282,7 +929,7 @@ async fn stale_change() {
             "{message}"
         );
         assert!(message.contains(said) || hint.contains(said), "{envelope}");
-        assert!(hint.contains("the change") && !hint.contains("emery specify"), "{hint}");
+        assert!(hint.contains("the change") && !hint.contains("specify"), "{hint}");
     }
     let envelope = fail(
         &provider,

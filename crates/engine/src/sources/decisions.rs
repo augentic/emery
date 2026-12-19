@@ -17,9 +17,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::brief::{Brief, Review};
-use crate::id::{self, AdrId, Key, Numbering};
-use crate::specify::Extract;
-use crate::store::{Citations, Cited};
+use crate::id::{self, AdrId, Key};
+use crate::sources::{Citations, Cited, Extract};
 
 // One claim of the run and the source that stated it.
 #[derive(Clone, Copy)]
@@ -125,11 +124,11 @@ impl<'a> Intents<'a> {
         })
     }
 
-    // New decisions take the keys `numbering` frees beside those `base`
-    // holds, a winning supersession's replacement after them.
+    // New decisions take placeholders above those `base` holds, a winning
+    // supersession's replacement after them.
     pub fn assemble(
-        self, base: &[Decision], edits: Vec<DecisionDraft>, numbering: Numbering<AdrId>,
-        citations: &mut Citations, unresolved: &mut Vec<String>,
+        self, base: &[Decision], edits: Vec<DecisionDraft>, citations: &mut Citations,
+        unresolved: &mut Vec<String>,
     ) -> Result<Vec<Decision>, Error> {
         let mut choices: BTreeMap<Key<AdrId>, Vec<Choice<'_, Fate>>> = self
             .withdrawals
@@ -148,7 +147,7 @@ impl<'a> Intents<'a> {
             .iter()
             .map(|decision| Ok((id::held(&decision.id)?, decision)))
             .collect::<Result<_, Error>>()?;
-        let mut free = numbering.free(held.iter().map(|(id, _)| *id));
+        let mut free = id::placeholders(held.iter().map(|(id, _)| *id));
         for edit in edits {
             let support =
                 edit.indices(self.claims.len())

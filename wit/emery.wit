@@ -206,10 +206,11 @@ interface target {
     /// What the proposal adds, changes, or retires: requirements, then
     /// decisions, then contracts, each in id order.
     operations: list<operation>,
-    /// The ids of the proposed records no operation names that a
-    /// target's first build keeps standing: every one on a first build
-    /// over an existing specification, none once a result exists. Each
-    /// kept requirement is judged too.
+    /// The ids of the proposed records no operation names that the
+    /// build keeps standing: on a target's first build over an existing
+    /// specification, every one; on any build, each requirement a
+    /// contract the proposal edits applies to. Each kept requirement is
+    /// judged too.
     keep: list<string>,
     /// The proposed specification whole, for reference.
     specification: specification,

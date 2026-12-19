@@ -12,18 +12,17 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 pub use config::change_store;
-use emery_engine::build::{BuildInput, BuildOutput, STAGED_LEAK, build};
-use emery_engine::change::{CHANGE_REQUEST, Id};
+use emery_engine::build::{BuildInput, BuildOutput, PROPOSAL_LEAK, build};
+use emery_engine::change::{self, Action, CHANGE_REQUEST, ChangeOutput, Id};
 use emery_engine::is_retryable;
-use emery_engine::show::{Artifact, PROPOSAL_BASE, ShowOutput, review, show};
-use emery_engine::specify::{SpecifyInput, SpecifyOutput, specify};
+use emery_engine::show::{Artifact, ShowOutput, review, show};
 use omnia_sdk::command::{Format, Render, Response, Shell, Verbosity, completions};
-use omnia_sdk::{Error, Handlers, Router};
+use omnia_sdk::{Error, Handlers, Router, bad_request};
 use serde::Serialize;
 
 const NAME: &str = "emery";
@@ -36,7 +35,7 @@ thread_local! {
 /// Builds the command [`Router`] with every verb registered.
 pub fn router() -> Router {
     Handlers::new()
-        .command("specify", specify_command)
+        .command("change", change_command)
         .command("build", build_command)
         .command("show", show_command)
         .command("completions", completions_command)
@@ -87,11 +86,11 @@ fn hint(error: &Error) -> Option<Cow<'static, str>> {
     INVOKED.get().and_then(|verb| verb.hint(error)).map(Cow::Borrowed)
 }
 
-async fn specify_command(args: SpecifyArgs) -> Result<ProposalReport, Error> {
-    INVOKED.set(Some(Invoked::Specify));
+async fn change_command(args: ChangeArgs) -> Result<ChangeReport, Error> {
+    INVOKED.set(Some(Invoked::Change));
     let config = args.config.clone();
-    let output = specify(SpecifyInput::try_from(args)?).await?;
-    Ok(ProposalReport { output, config })
+    let output = change::run(args.into_command()?).await?;
+    Ok(ChangeReport { output, config })
 }
 
 async fn build_command(args: BuildArgs) -> Result<BuildOutput, Error> {
@@ -99,16 +98,21 @@ async fn build_command(args: BuildArgs) -> Result<BuildOutput, Error> {
     build(BuildInput::try_from(args)?).await
 }
 
-async fn show_command(args: ShowArgs) -> Result<ShowOutput, Error> {
+async fn show_command(args: ShowArgs) -> Result<ShowReport, Error> {
     INVOKED.set(Some(Invoked::Show));
-    let config = args.config.as_deref();
-    let artifact = match args.view {
-        View::Spec => Artifact::Spec,
-        View::Design => Artifact::Design,
-        View::Amendment => Artifact::Amendment,
-        View::Change { number } => return review(config::change(number, config)?).await,
+    let config = args.config;
+    let (output, change) = match args.view {
+        View::Spec => (show(config::show(Artifact::Spec, config.as_deref())?).await?, None),
+        View::Design => (show(config::show(Artifact::Design, config.as_deref())?).await?, None),
+        View::Change { number } => {
+            (review(config::change(number, config.as_deref())?).await?, Some(number))
+        }
     };
-    show(config::show(artifact, config)?).await
+    Ok(ShowReport {
+        output,
+        change,
+        config,
+    })
 }
 
 async fn completions_command(args: CompletionsArgs) -> Result<CompletionScript, Error> {
@@ -128,28 +132,56 @@ impl Render for CompletionScript {
     }
 }
 
+// The ` --config <path>` argument a printed command carries to select the
+// same target and store, shell-quoted; empty for the project-root file,
+// which a command discovers on its own.
+fn config_argument(config: Option<&Path>) -> Result<String, fmt::Error> {
+    let Some(path) = config.filter(|path| path.as_os_str() != config::CONFIG_FILE) else {
+        return Ok(String::new());
+    };
+    let path = path.to_string_lossy();
+    let separator = if path.starts_with('-') { "=" } else { " " };
+    let quoted = shlex::try_quote(&path).map_err(|_nul| fmt::Error)?;
+    Ok(format!(" --config{separator}{quoted}"))
+}
+
 #[derive(Serialize)]
 #[serde(transparent)]
-struct ProposalReport {
-    output: SpecifyOutput,
+struct ChangeReport {
+    output: ChangeOutput,
     #[serde(skip)]
     config: Option<PathBuf>,
 }
 
-impl Render for ProposalReport {
+impl Render for ChangeReport {
     fn render(&self, out: &mut dyn fmt::Write) -> fmt::Result {
-        let Some(path) = self.config.as_ref().filter(|p| p.as_os_str() != config::CONFIG_FILE)
-        else {
-            return self.output.render(out);
+        self.output.render_with_config(out, &config_argument(self.config.as_deref())?)
+    }
+}
+
+// The review of an open change ends with the one command that builds exactly
+// the proposal it shows.
+#[derive(Serialize)]
+#[serde(transparent)]
+struct ShowReport {
+    output: ShowOutput,
+    #[serde(skip)]
+    change: Option<Id>,
+    #[serde(skip)]
+    config: Option<PathBuf>,
+}
+
+impl Render for ShowReport {
+    fn render(&self, out: &mut dyn fmt::Write) -> fmt::Result {
+        self.output.render(out)?;
+        let Some(change) = self.change.filter(|_| self.output.document["state"] == "open") else {
+            return Ok(());
         };
-        let path = path.to_string_lossy();
-        let separator = if path.starts_with('-') { "=" } else { " " };
-        let quoted = shlex::try_quote(&path).map_err(|_nul| fmt::Error)?;
-        let config = format!("--config{separator}{quoted}");
-        self.output.render_with_commands(
+        writeln!(
             out,
-            &format!("emery build {config}"),
-            &format!("emery show amendment {config}"),
+            "\nBuild exactly this proposal with `emery build --change {change} --proposal {}{}`.",
+            self.output.revision,
+            config_argument(self.config.as_deref())?
         )
     }
 }
@@ -183,112 +215,119 @@ const COMPLETIONS_DESC: &str = "Generate shell completions.\n\n\
     Pipe into your shell's completion directory. Example: \
     `emery completions zsh > ~/.zsh/_emery`";
 
-const SPECIFY_DESC: &str = "Propose the next spec.json and design.json for a target from source adapters.\n\n\
-    Name one or more sources, use `--description <source>=<text>` for inline input, \
-    or use `--config [<path>]` (default: `emery.toml`) for the `[[source]]` tables of a \
-    file. With no sources, Emery looks for `emery.toml` in the project root. A \
-    command-line source is an adapter reference, or the `name` of a `[[source]]` the file \
-    sets, taking that entry's adapter, `digest`, `rank`, and `scope` with the command \
-    line's input: `emery specify -d intent=\"Retire CSV export.\"` sends the text to the \
-    configured `intent` source alone. Command-line sources layer over the file: one named \
-    as a `[[source]]` is — by its name, an adapter's being its package name — takes that \
-    entry's place whole; any other is appended. A name no `[[source]]` sets is refused \
-    (`adapter-reference`).\n\n\
+const CHANGE_DESC: &str = "Open, refine, read, list, or abandon a numbered change to a target's specification.\n\n\
+    A change is a request to change the target's system specification, saved under a number \
+    that stays the same through edits and abandonment in the `[change] store` (default: \
+    `local`). Several changes can stay open for one target at once.\n\n\
+    With no number, the run opens a new change from its sources. With a number first and \
+    sources after it, the run refines that open change, keeping its earlier edits until a \
+    claim touches them. With a number alone, it prints that change whole, in any state, \
+    without resolving it against Git. `--list` prints the target's open changes. A number \
+    with `--abandon` abandons that open change at the version the run reads: nothing is \
+    built and Git is unchanged. A completed or abandoned change stays readable but cannot \
+    change (`change-closed`). A change written by another run after this one read it is \
+    `change-moved`, and the newer version stands.\n\n\
+    Name one or more sources, use `--description <source>=<text>` for inline input, or use \
+    `--config [<path>]` (default: `emery.toml`) for the `[[source]]` tables of a file. With no \
+    number and no sources, Emery looks for `emery.toml` in the project root. A command-line \
+    source is an adapter reference, or the `name` of a `[[source]]` the file sets, taking \
+    that entry's adapter, `digest`, `rank`, and `scope` with the command line's input: \
+    `emery change -d intent=\"Retire CSV export.\"` sends the text to the configured `intent` \
+    source alone. Command-line sources layer over the file: one named as a `[[source]]` is \
+    takes that entry's place whole; any other is appended. A name no `[[source]]` sets is \
+    refused (`adapter-reference`).\n\n\
     The target is the `[target]` table of the file read, else of the project-root \
-    `emery.toml`; the project's own `[[source]]` tables run only when the run names no \
-    sources or names that file, and otherwise only resolve the names it gives. A run with \
-    no target is refused (`build-target-required`). \
-    What is current is resolved before any adapter loads: the tip of the result branch \
-    `emery/<target>` where it exists, else the commit the repository stands at. It is the \
-    target's system specification: `spec.json`, `design.json` and `contracts.json` under \
-    `spec/`. A new target's repository, the one Emery keeps when no `repository` key is \
-    set, is created first where it is absent or has no commit, with a first commit holding \
-    an empty specification, and a proposal for it states additions alone; anything else is \
-    refused, among it code with no `spec/` (`target-unmanaged`) and an incomplete, \
-    malformed, or ambiguous `spec/`. The target's earlier \
-    proposal is then no longer eligible, whatever the run's outcome.\n\n\
-    An adapter is an exact package reference, `namespace:name@version`. Emery reads it \
-    from its store, `~/.emery/adapters`, where the file `namespace_name@version.wasm` is \
-    that release on this machine, and fetches a release the store lacks through the \
+    `emery.toml`. A run with no target is refused (`build-target-required`). What is current \
+    is resolved before any adapter loads: the tip of the result branch `emery/<target>` where \
+    it exists, else the commit the repository stands at. A new target's repository, the one \
+    Emery keeps when no `repository` key is set, is created first where it is absent or has \
+    no commit, with a first commit holding an empty specification, and its first change \
+    states additions alone; anything else is refused, among it code with no `spec/` \
+    (`target-unmanaged`) and an incomplete, malformed, or ambiguous `spec/`.\n\n\
+    An adapter is an exact package reference, `namespace:name@version`. Emery reads it from \
+    its store, `~/.emery/adapters`, and fetches a release the store lacks through the \
     `emery` namespace's registry, `augentic.io`, keeping it there. Another namespace is \
     fetched by `wkg get <reference> -o ~/.emery/adapters/`. A `[[source]]` naming a \
-    `repository` and `revision` is read from a clone kept under `.emery/vcs/`, checked out \
-    at the revision for the run.\n\n\
-    Claims are matched to the current requirements and decisions by record, every source \
-    ranked above them: what no claim touches is kept byte for byte, a matched record keeps \
-    its id, a new one takes an id the target never held, and a `retire` withdraws the \
-    requirement it matches or the decision its statement names (`ADR-NNN`). Silence \
-    retires nothing, except under a behaviour source with `scope = \"whole\"`. Sources \
-    tied at the top rank that disagree, a claim that could revise two records, a \
-    scenario no source evidences, or a retirement of a requirement a contract names \
-    refuse the run (`proposal-unresolved`), naming each; a \
-    withdrawal matching nothing is `retire-unmatched`. Otherwise the three documents are staged \
-    whole for the target, outside its repository, for `emery show amendment` to review. A \
-    run that changes nothing stages nothing.";
+    `repository` and `revision` is read from a clone kept under `.emery/vcs/`, checked out at \
+    the revision for the run.\n\n\
+    Claims are matched to the current requirements, decisions and contracts, with the \
+    change's earlier edits applied, by record, every source ranked above them: what no claim \
+    touches is kept byte for byte, a matched record keeps its id, a new one takes a \
+    placeholder such as `REQ-NEW-1`, and a `retire` withdraws the requirement it matches or \
+    the decision its statement names. Silence retires nothing, except under a behaviour \
+    source with `scope = \"whole\"`. Sources tied at the top rank that disagree, a claim that \
+    could revise two records, a scenario no source evidences, or a retirement of a \
+    requirement a contract names refuse the run (`proposal-unresolved`), naming each; a \
+    withdrawal matching nothing is `retire-unmatched`. A refused run, or one whose sources \
+    change nothing, saves nothing. Review the complete proposal with `emery show change \
+    <number>`.";
 
-const BUILD_DESC: &str = "Build the proposal staged for a target through a target adapter, and verify it.\n\n\
-    Name the adapter, or use `--config [<path>]` (default: `emery.toml`) to read its \
-    `[target]` table; a change file with none inherits the project's, as for `emery specify` \
-    and `emery show amendment`. With no adapter, Emery looks for `emery.toml` in the project root. \
-    A command-line adapter layers over the config, taking the place of its `adapter` \
-    under its `name` and dropping its `digest`; `--repository` takes the place of its \
-    `repository`.\n\n\
+const BUILD_DESC: &str = "Build a change at the proposal a reviewer approved through a target adapter, and verify it.\n\n\
+    Name the change with `--change <number>` and the proposal ID its review showed with \
+    `--proposal <id>`; both are required. Name the adapter, or use `--config [<path>]` \
+    (default: `emery.toml`) to read its `[target]` table and `[change] store`; a change file \
+    with no `[target]` inherits the project's. With no adapter, Emery looks for `emery.toml` \
+    in the project root. A command-line adapter layers over the config, taking the place of \
+    its `adapter` under its `name` and dropping its `digest`; `--repository` takes the place \
+    of its `repository`.\n\n\
     What is current is the tip of the target's result branch `emery/<name>` where it \
     exists, else the commit the repository stands at: a URL's clone under \
     `.emery/vcs/repos/<name>` at its default branch; `.`, the project checkout, at its \
     head, which must hold no pending change outside `.emery/`; or, with none named, the \
     repository Emery keeps at `.emery/vcs/repos/<name>`. A checkout holding commits the \
-    result branch lacks is refused (`checkout-ahead`, `checkout-diverged`). The build \
-    reads the proposal `emery specify` staged for the target (`nothing-staged` when there \
-    is none), drafted over that commit (`proposal-stale` when the target has moved since), \
-    and assigns the adapter its change list: each requirement, decision, and contract the \
-    proposal adds, changes, or retires, the record as the base held it beside each change \
-    and retirement, and the proposed specification whole as reference. On a target's first \
-    build over an existing specification, every record the change list leaves alone is \
-    kept, and the verification judges each kept requirement.\n\n\
+    result branch lacks is refused (`checkout-ahead`, `checkout-diverged`). The build reads \
+    the change whole and resolves it against that commit, as `emery show change` does. A \
+    completed or abandoned change is `change-closed`. A resolved proposal whose ID is not the \
+    approved one is `proposal-stale`, naming both: an edit to the change, a moved base, or a \
+    changed contract each need a fresh review. Each refusal comes before any adapter loads. \
+    The build assigns the adapter the change list: each requirement, decision, and contract \
+    the proposal adds, changes, or retires, the record as the base held it beside each change \
+    and retirement, and the proposed specification whole as reference. The verification \
+    also judges each untouched requirement an edited contract applies to, and, on a target's \
+    first build over an existing specification, every record the change list leaves \
+    alone.\n\n\
     Each run claims a tree of its own under `.emery/vcs/worktrees/<name>.<n>`, never \
     removing one another run holds. The adapter builds there in a working copy cut at \
-    that commit, which for a new target is the first commit `emery specify` made and \
-    which the adapter first initialises. A build never creates a repository. After each task the tree must stand on the commit it was cut at. What the build \
+    that commit, which for a new target is the first commit `emery change` made and \
+    which the adapter first initialises. A build never creates a repository. After each \
+    task the tree must stand on the commit it was cut at. What the build \
     changed may not touch `spec/` (`spec-rewritten`) or carry a credential \
     (`secret-detected`). Emery then writes the proposed specification beside it and commits \
-    both as a private candidate. Emery checks the staged documents in a clean copy, and the \
-    adapter verifies \
-    that copy without changing it, reporting one result per check. Emery refuses a \
-    verification that changed a file the candidate tracks, and passes it only when no \
-    check failed or was skipped and every record the change list needs judged has a \
-    check. A failed verdict is repaired once: the adapter builds again in a fresh tree at the \
-    base holding what the failed build wrote, handed the failed checks, and Emery commits and \
-    verifies that candidate the same way; a second failure is `verify-failed`. A build or a \
-    verification that fails upstream or runs out of the model's time is put once more in a fresh tree. \
-    On a pass, Emery publishes that commit to the local result branch while it still stands \
-    as proposed, without moving the checkout or pushing. Building an already-published proposal \
-    reports its result without loading an adapter. An error after commit names the candidate, its repository, \
-    and any copy left for inspection. The adapter is an exact \
-    package reference, `namespace:name@version`, read from the store `~/.emery/adapters` and \
-    fetched through the `emery` namespace's registry when the store lacks it, as for \
-    `specify`.";
+    both as a private candidate. Emery checks the approved documents in a clean copy, and \
+    the adapter verifies that copy without changing it, reporting one result per check. \
+    Emery refuses a verification that changed a file the candidate tracks, and passes it \
+    only when no check failed or was skipped and every record the change list needs judged \
+    has a check. A failed verdict is repaired once: the adapter builds again in a fresh tree \
+    at the base holding what the failed build wrote, handed the failed checks, and Emery \
+    commits and verifies that candidate the same way; a second failure is `verify-failed`. \
+    A build or a verification that fails upstream or runs out of the model's time is put \
+    once more in a fresh tree. On a pass, Emery publishes that commit to the local result \
+    branch while it still stands as resolved, without moving the checkout or pushing, then \
+    completes the change with the proposal and commit that delivered it. A change edited or \
+    abandoned meanwhile is never overwritten (`change-moved`). An error after commit names \
+    the candidate, its repository, and any copy left for inspection. The adapter is an \
+    exact package reference, `namespace:name@version`, read from the store \
+    `~/.emery/adapters` and fetched through the `emery` namespace's registry when the store \
+    lacks it, as for `change`.";
 
-const SHOW_DESC: &str = "Print an artifact of what is current for a target, the proposal staged for it, or a saved change.\n\n\
+const SHOW_DESC: &str = "Print an artifact of what is current for a target, or a saved change resolved into a complete proposal.\n\n\
     The target is the `[target]` table of `--config [<path>]` (default: `emery.toml`). \
     What is current is read from its result branch `emery/<name>`, or, before the branch \
     exists, from the commit the repository stands at. `spec` and `design` read the complete \
-    system specification. \
-    `amendment` prints the proposal `emery specify` staged for the target, inheriting the \
-    project's target when the named file has none. If that target has no proposal, the \
-    command returns `nothing-staged`. `change <number>` reads that request whole from the \
+    system specification. `change <number>` reads that request whole from the \
     `[change] store` (default: `local`) and resolves it against what is current for the \
-    same target, writing nothing: the proposal ID, each record added, changed or retired, \
-    a changed requirement's scenarios by ID, a changed contract's content as a line diff, \
-    the requirements a contract edit reaches, and, once the target has moved since the \
-    request was authored, the operations that no longer change anything and the records \
-    Git added since. A conflicting edit is `proposal-unresolved`, and history the \
-    repository no longer holds is `revision-not-found`. Text output contains only the \
-    artifact body.";
+    same target, inheriting the project's target when the named file has none, and writing \
+    nothing: the proposal ID, each record added, changed or retired, a changed requirement's \
+    scenarios by ID, a changed contract's content as a line diff, the requirements a \
+    contract edit reaches, and, once the target has moved since the request was authored, \
+    the operations that no longer change anything and the records Git added since. A \
+    conflicting edit is `proposal-unresolved`, and history the repository no longer holds \
+    is `revision-not-found`. Text output contains the artifact body; the review of an open \
+    change ends with the `emery build` command for exactly the proposal it shows.";
 
 #[derive(Debug, Subcommand)]
 enum Verb {
-    Specify(SpecifyArgs),
+    Change(ChangeArgs),
     Build(BuildArgs),
     Show(ShowArgs),
     Completions(CompletionsArgs),
@@ -306,46 +345,99 @@ struct CompletionsArgs {
 
 #[derive(Debug, clap::Args)]
 #[command(
-    about = "Propose the next spec.json and design.json for a target from the named sources",
-    long_about = SPECIFY_DESC
+    about = "Open, refine, read, list, or abandon a numbered change to a target's specification",
+    long_about = CHANGE_DESC
 )]
-struct SpecifyArgs {
-    /// Workspace-backed sources, each an exact adapter reference
-    /// `namespace:name@version` or the name of a configured `[[source]]`.
-    /// An adapter's source is named for its package name; over `--config`, a
-    /// source replaces the `[[source]]` of that name.
-    #[arg(value_name = "SOURCE")]
-    sources: Vec<String>,
+struct ChangeArgs {
+    /// The change's number, to refine, read, or abandon it, then workspace-backed sources,
+    /// each an exact adapter reference `namespace:name@version` or the name of a configured
+    /// `[[source]]`. An adapter's source is named for its package name; over `--config`, a
+    /// source replaces the `[[source]]` of that name. A first argument of digits alone is
+    /// always the change's number, never a source name.
+    #[arg(value_name = "NUMBER|SOURCE")]
+    selectors: Vec<String>,
     /// Bind an inline source as `<adapter|source>=<text>`; repeatable.
     #[arg(long = "description", short = 'd')]
     descriptions: Vec<String>,
-    /// Operator-owned config; the omitted value selects emery.toml.
+    /// Print the target's open changes.
+    #[arg(long, conflicts_with_all = ["selectors", "descriptions", "abandon"])]
+    list: bool,
+    /// Abandon the numbered change at the version this run reads; nothing is built and Git is unchanged.
+    #[arg(long, conflicts_with = "descriptions")]
+    abandon: bool,
+    /// Operator-owned config naming the sources, target and change store; the omitted value
+    /// selects emery.toml.
     #[arg(long, short = 'c', num_args = 0..=1, default_missing_value = config::CONFIG_FILE)]
     config: Option<PathBuf>,
 }
 
-impl TryFrom<SpecifyArgs> for SpecifyInput {
-    type Error = Error;
-
-    fn try_from(args: SpecifyArgs) -> Result<Self, Error> {
-        let (sources, target) = config::SourceCarriers {
-            positional: args.sources,
-            descriptions: args.descriptions,
-            config: args.config,
+impl ChangeArgs {
+    // A leading selector of decimal digits is the change's number, which no
+    // adapter reference spells.
+    fn into_command(self) -> Result<change::Command, Error> {
+        let Self {
+            mut selectors,
+            descriptions,
+            list,
+            abandon,
+            config,
+        } = self;
+        let number = match selectors.first() {
+            Some(first) if !first.is_empty() && first.bytes().all(|byte| byte.is_ascii_digit()) => {
+                let number = selectors.remove(0);
+                Some(number.parse::<Id>().map_err(|_overflow| {
+                    bad_request!("change number `{number}` is out of range")
+                })?)
+            }
+            _ => None,
+        };
+        let store = change_store(config.as_deref())?;
+        let named = |action| -> Result<change::Command, Error> {
+            Ok(change::Command {
+                action,
+                store: store.clone(),
+                target: config::target(config.as_deref())?,
+            })
+        };
+        let names_sources = !selectors.is_empty() || !descriptions.is_empty();
+        match (number, list, abandon) {
+            (None, true, _) => named(Action::List),
+            (Some(id), false, true) if !names_sources => named(Action::Abandon(id)),
+            (_, false, true) => Err(bad_request!(
+                "`--abandon` takes the change's number alone, as `emery change <number> --abandon`"
+            )),
+            (Some(id), false, false) if !names_sources => named(Action::Read(id)),
+            (change, _, _) => {
+                let (sources, target) = config::SourceCarriers {
+                    positional: selectors,
+                    descriptions,
+                    config,
+                }
+                .resolve()?;
+                Ok(change::Command {
+                    action: Action::Author { change, sources },
+                    store,
+                    target,
+                })
+            }
         }
-        .resolve()?;
-        Ok(Self { sources, target })
     }
 }
 
 #[derive(Debug, clap::Args)]
 #[command(
-    about = "Build the proposal staged for a target through a target adapter, and verify it",
+    about = "Build a change at the proposal a reviewer approved through a target adapter, and verify it",
     long_about = BUILD_DESC
 )]
 struct BuildArgs {
     /// The target adapter, an exact package reference `namespace:name@version`; over `--config`, it replaces the `[target] adapter`.
     adapter: Option<String>,
+    /// The number of the change to build, in the configured change store.
+    #[arg(long, value_name = "NUMBER")]
+    change: Id,
+    /// The ID of the proposal a reviewer approved, as `emery show change` printed it.
+    #[arg(long, value_name = "ID")]
+    proposal: String,
     /// The repository the target lives in: a URL, cloned under .emery/vcs/repos/<name>, or `.` for the project checkout; over `--config`, it replaces the `[target] repository`.
     #[arg(long, value_name = "URL|.")]
     repository: Option<String>,
@@ -362,6 +454,8 @@ impl TryFrom<BuildArgs> for BuildInput {
             adapter: args.adapter,
             repository: args.repository,
             config: args.config,
+            change: args.change,
+            proposal: args.proposal,
         }
         .resolve()
     }
@@ -369,7 +463,7 @@ impl TryFrom<BuildArgs> for BuildInput {
 
 #[derive(Debug, clap::Args)]
 #[command(
-    about = "Print a reviewable artifact of what is current for the target, the proposal staged for it, or a saved change, to stdout",
+    about = "Print a reviewable artifact of what is current for the target, or a saved change, to stdout",
     long_about = SHOW_DESC,
     subcommand_required = true,
     disable_help_subcommand = true
@@ -394,8 +488,6 @@ enum View {
     Spec,
     /// The rebuild design artifact.
     Design,
-    /// Review the proposal staged for the selected target.
-    Amendment,
     /// Review a saved change request, resolved against what is current for the selected target.
     Change {
         /// The change's number in the configured change store.
@@ -405,10 +497,10 @@ enum View {
 
 // Flag and verb vocabulary stays at the CLI boundary. `Invoked::Build` tells a
 // build's upstream failure, or a turn whose model time budget ran out, which a
-// re-run puts again from the same proposal, apart from a specify's.
+// re-run puts again from the same proposal, apart from a change's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Invoked {
-    Specify,
+    Change,
     Build,
     Show,
     Completions,
@@ -425,7 +517,7 @@ impl Invoked {
             "bad_gateway" | "unavailable" | "bad_request" | "exhausted"
                 if self == Self::Build && !is_adapter_error(error) && is_retryable(error) =>
             {
-                "re-run `emery build`, which builds the same proposal from its base again"
+                "re-run `emery build` with the same `--change` and `--proposal`, which builds the same proposal from its base again"
             }
             "unsupported-version" => {
                 "update emery: `brew upgrade emery`, or `cargo install --git https://github.com/augentic/emery --locked`"
@@ -433,30 +525,38 @@ impl Invoked {
             "conflict" => {
                 "resolve the conflict and re-run, or name a different digest or adapter version"
             }
-            "specify-source-required" => {
-                "pass one or more sources to `emery specify`, or add `emery.toml`"
+            "change-source-required" => {
+                "pass one or more sources to `emery change`, or add `[[source]]` tables to `emery.toml`"
             }
             "build-target-required" => self.target_hint(),
-            "spec-not-generated" => Self::not_generated_hint(error.description()),
-            "nothing-staged" => {
-                "run `emery specify` with your sources and the configuration for this target"
+            "spec-not-generated" => {
+                "select a target with a committed specification, or open its first change with `emery change`"
             }
             "proposal-stale" => {
-                "the target moved after the proposal was drafted; run `emery specify` again to propose against what is current"
+                "the change or what is current moved since that proposal was reviewed; review it again with `emery show change <number>`, then build the proposal ID that review shows"
             }
-            "proposal-superseded" => {
-                "a later `emery specify` for this target claimed it while this run drafted; review what that run staged with `emery show amendment`, or run `emery specify` again once it finishes"
+            "change-moved" if error.description().starts_with("published `") => {
+                "the result branch moved, but the change was not completed because another run wrote it first; that version stands, so read it with `emery change <number>`"
             }
-            "proposal-unresolved" if error.description().starts_with(CHANGE_REQUEST) => {
+            "change-moved" => {
+                "another run wrote the change after this one read it, and that version stands; read it with `emery change <number>` and review it with `emery show change <number>` before trying again"
+            }
+            "change-closed" => {
+                "a completed or abandoned change stays readable but never changes again; open a new change with `emery change`"
+            }
+            "proposal-unresolved"
+                if error.description().starts_with(CHANGE_REQUEST)
+                    || error.description().contains("no longer applies") =>
+            {
                 "the saved change no longer applies to what is current; compare each named requirement or decision with `emery show spec` and `emery show design`, and each named contract with `spec/contracts.json` at the current commit, then author the change again over the current specification"
             }
             "proposal-unresolved" => {
-                "correct the named sources or change a source's `rank` in `emery.toml`, then re-run `emery specify`"
+                "correct the named sources or change a source's `rank` in `emery.toml`, then re-run `emery change`"
             }
             "retire-unmatched" => {
                 "compare the claim against `emery show spec` and `emery show design`, then remove or reword the withdrawal"
             }
-            "repository-required" if self == Self::Specify => Self::NEW_TARGET_HINT,
+            "repository-required" if self == Self::Change => Self::NEW_TARGET_HINT,
             "repository-required" => {
                 "run `git init` and commit, set `[target] repository` to a URL, or drop the key"
             }
@@ -467,17 +567,14 @@ impl Invoked {
             "revision-not-found" if error.description().starts_with(CHANGE_REQUEST) => {
                 "the target no longer holds the commit the change was authored at, or what is current does not descend from it; abandon the change and author it again over the current specification"
             }
-            "revision-not-found" if error.description().contains(PROPOSAL_BASE) => {
-                "the target repository no longer holds the commit the proposal was drafted over; run `emery specify` again to propose against what is current"
-            }
             "revision-not-found" => {
                 "check `repository` and `revision` in `emery.toml`, or remove `.emery/vcs/repos/<name>` if the URL changed"
             }
             "verify-failed" => {
                 "inspect the tree the message names under `.emery/vcs/worktrees/`, then re-run `emery build`; a needed repair is the build's to make, never the verification's"
             }
-            "secret-detected" if error.description().contains(STAGED_LEAK) => {
-                "the credential came from the sources into the proposal; remove it from them, run `emery specify` again, then `emery build`"
+            "secret-detected" if error.description().contains(PROPOSAL_LEAK) => {
+                "the credential came from the sources into the change; remove it from them, open the change again with `emery change`, review it with `emery show change <number>`, then build it"
             }
             "secret-detected" => {
                 "inspect the tree the message names under `.emery/vcs/worktrees/`, keep the credential out of what the build writes or of the sources, and re-run"
@@ -514,18 +611,9 @@ impl Invoked {
         }
     }
 
-    // The description says whether a proposal stands staged for the target.
-    fn not_generated_hint(description: &str) -> &'static str {
-        if description.contains("proposal `") {
-            "review the proposal with `emery show amendment` using its target configuration"
-        } else {
-            "select a target with a committed specification to read"
-        }
-    }
-
     const fn adapter_reference_hint(self) -> &'static str {
         match self {
-            Self::Specify => {
+            Self::Change => {
                 "an adapter is an exact package reference, `namespace:name@version`; a command-line source may instead be the `name` of a configured `[[source]]`"
             }
             Self::Build | Self::Show | Self::Completions => {
@@ -539,7 +627,7 @@ impl Invoked {
             Self::Build => {
                 "pass `<adapter>` to `emery build`, or add a `[target]` table to `emery.toml`"
             }
-            Self::Specify | Self::Show | Self::Completions => {
+            Self::Change | Self::Show | Self::Completions => {
                 "add a `[target]` table to `emery.toml`, or pass `--config <path>` naming one"
             }
         }

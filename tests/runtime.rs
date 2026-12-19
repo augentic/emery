@@ -16,7 +16,7 @@ use omnia::{CompileOptions, Digest, ExitStatus, ManifestSource};
 use omnia_test::host::{Backends, Deployment, Run, Scratch, ScriptedModel, scratch};
 use omnia_wasi_blobstore::BlobStoreClient as _;
 use omnia_wasi_otel::WasiOtel;
-use serde_json::Value;
+use serde_json::{Value, json};
 use test_programs::boundary::{ADAPTER, ENGINE_VAR, HOST_VAR, MODEL_ANSWER};
 use test_programs::{
     ADAPTER_ENVIRONMENT, RUNTIME_BOUNDARY, RUNTIME_CHANGE, RUNTIME_RESOLVE, RUNTIME_SPEC,
@@ -361,13 +361,32 @@ fn precompiled(roots: &Roots, wasm: &str) -> PathBuf {
     target
 }
 
-// The proposal id a `specify` run reports on its first line.
-fn proposal_of(run: &Run) -> String {
+// The number of the change a `change` run reports opening on its first line.
+fn change_of(run: &Run) -> String {
     run.stdout
-        .strip_prefix("proposal ")
+        .strip_prefix("opened change ")
         .and_then(|rest| rest.split_whitespace().next())
-        .unwrap_or_else(|| panic!("no proposal line: {}", run.stdout))
+        .unwrap_or_else(|| panic!("no opened change: {}", run.stdout))
         .to_owned()
+}
+
+// The review of change `number`, as `show change` writes it in JSON.
+async fn reviewed(roots: &Roots, backends: &Bundle, number: &str) -> Value {
+    let run = roots.run_idle(&["--format", "json", "show", "change", number], backends).await;
+    assert_ok(&run);
+    serde_json::from_str(&run.stdout).expect("one review envelope")
+}
+
+// The proposal the review of change `number` shows, which a build names as approved.
+async fn approve(roots: &Roots, backends: &Bundle, number: &str) -> String {
+    let review = reviewed(roots, backends, number).await;
+    review["revision"].as_str().expect("a proposal").to_owned()
+}
+
+// `emery build` of change `number` at the approved `proposal`, its receipt
+// as JSON; `[2..]` is the same build in text.
+fn building<'a>(number: &'a str, proposal: &'a str) -> [&'a str; 7] {
+    ["--format", "json", "build", "--change", number, "--proposal", proposal]
 }
 
 fn assert_ok(run: &Run) {
@@ -447,9 +466,9 @@ fn shelled(copy: PathBuf, shell: impl Fn(&Path) + Send + Sync + 'static) -> Scri
     })
 }
 
-// A new target with the greeting proposal staged for it: both mocks stored,
-// the source's turns spent, and its repository started with an empty specification.
-// Returns the proposal.
+// A new target with the greeting change opened for it as change 1: both
+// mocks stored, the source's turns spent, and its repository started with
+// an empty specification. Returns the proposal its review shows.
 async fn staged() -> (Roots, Bundle, String) {
     let roots = Roots::new();
     roots.stored(SOURCE, MOCK_SOURCE);
@@ -457,10 +476,11 @@ async fn staged() -> (Roots, Bundle, String) {
     let backends = roots.backends().await;
     roots.targeted();
     let model = specifying();
-    let run = roots.run(&["specify", SOURCE, "--config"], &backends, &model).await;
+    let run = roots.run(&["change", SOURCE, "--config"], &backends, &model).await;
     assert_ok(&run);
     model.assert_exhausted();
-    let proposal = proposal_of(&run);
+    assert_eq!(change_of(&run), "1");
+    let proposal = approve(&roots, &backends, "1").await;
     (roots, backends, proposal)
 }
 
@@ -482,15 +502,17 @@ async fn greeted() -> (Roots, Bundle, String) {
     (roots, backends, base)
 }
 
-// The greeting specification on first use with the welcome proposed over it.
-// Returns the roots, the backends, the base, and the proposal.
+// The greeting specification on first use with the welcome opened over it
+// as change 1. Returns the roots, the backends, the base, and the proposal
+// its review shows.
 async fn welcomed() -> (Roots, Bundle, String, String) {
     let (roots, backends, base) = greeted().await;
     let model = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
-    let run = roots.run(&["specify", SOURCE, "--config"], &backends, &model).await;
+    let run = roots.run(&["change", SOURCE, "--config"], &backends, &model).await;
     assert_ok(&run);
     model.assert_exhausted();
-    let proposal = proposal_of(&run);
+    assert_eq!(change_of(&run), "1");
+    let proposal = approve(&roots, &backends, "1").await;
     (roots, backends, base, proposal)
 }
 
@@ -545,35 +567,33 @@ fn component_size() {
 }
 
 // A release the store holds is the adapter: nothing is fetched, the file is
-// read, and the run proceeds through every turn to a proposal staged for the
-// new target, which `show amendment` reads. The target's repository is
+// read, and the run proceeds through every turn to a change opened for the
+// new target, which `show change` reviews. The target's repository is
 // started with one commit of an empty specification, which `show spec` reads.
 #[tokio::test]
-async fn specify_stored() {
+async fn change_stored() {
     let roots = Roots::new();
     roots.stored(SOURCE, MOCK_SOURCE);
     roots.targeted();
     let backends = roots.backends().await;
     let model = specifying();
 
-    let run = emery(roots.deployment(&["specify", SOURCE]), &backends, &model).await;
+    let run = emery(roots.deployment(&["change", SOURCE]), &backends, &model).await;
 
     assert_ok(&run);
     model.assert_exhausted();
-    let proposal = proposal_of(&run);
     let first = first_commit(&roots);
     assert_eq!(
         run.stdout,
         format!(
-            "proposal {proposal} staged for target target\n  base {} ({BRANCH} not created \
-             yet)\n  1 change: add REQ-001\n  ready to build with `emery build`; review it \
-             with `emery show amendment`\n",
+            "opened change 1 for target target\n  authored at {}\n  1 change: add REQ-NEW-1\n  \
+             review it with `emery show change 1`\n",
             &first[..8]
         )
     );
     assert_eq!(roots.stored_files(), [stored_name(SOURCE)], "the store is read, never written");
 
-    let shown = roots.run_idle(&["show", "amendment"], &backends).await;
+    let shown = roots.run_idle(&["show", "change", "1"], &backends).await;
     assert_ok(&shown);
     assert!(shown.stdout.contains("greeting.behaviour"), "{}", shown.stdout);
     let run = roots.run_idle(&["--format", "json", "show", "spec"], &backends).await;
@@ -598,7 +618,7 @@ async fn new_target_started() {
 
     for _ in 0..2 {
         let model = specifying();
-        assert_ok(&roots.run(&["specify", SOURCE, "--config"], &backends, &model).await);
+        assert_ok(&roots.run(&["change", SOURCE, "--config"], &backends, &model).await);
         model.assert_exhausted();
     }
 
@@ -636,7 +656,7 @@ async fn new_target_unclean() {
         fs::write(&path, format!("{held}spec/design.json\n")).expect("planting the blocker");
 
         let run =
-            roots.run_idle(&["--format", "json", "specify", SOURCE, "--config"], &backends).await;
+            roots.run_idle(&["--format", "json", "change", SOURCE, "--config"], &backends).await;
 
         let envelope = refused(&run, 3, "server_error");
         assert_message(&envelope, &format!("`./{TARGET_REPO}` would "));
@@ -655,7 +675,7 @@ async fn new_target_unclean() {
             fs::write(&path, held).expect("restoring the exclude file");
         }
         let model = specifying();
-        assert_ok(&roots.run(&["specify", SOURCE, "--config"], &backends, &model).await);
+        assert_ok(&roots.run(&["change", SOURCE, "--config"], &backends, &model).await);
         model.assert_exhausted();
         first_commit(&roots);
     }
@@ -663,7 +683,7 @@ async fn new_target_unclean() {
 
 // Git can spell a new repository's initial branch as the result branch
 // (`init.defaultBranch`), so the first commit makes `emery/<target>`. That
-// branch is no build's: `specify` and `build` refuse it, naming the branch
+// branch is no build's: `change` and `build` refuse it, naming the branch
 // and the rename that clears it, and once renamed the target is new again.
 #[tokio::test]
 async fn new_target_initial_branch() {
@@ -677,7 +697,7 @@ async fn new_target_initial_branch() {
     roots.git.run(&repo, &["init", "--quiet", "--initial-branch", BRANCH]);
 
     for argv in
-        [vec!["--format", "json", "specify", SOURCE, "--config"], vec!["--format", "json", "build"]]
+        [vec!["--format", "json", "change", SOURCE, "--config"], building("1", "p").to_vec()]
     {
         let run = roots.run_idle(&argv, &backends).await;
         let envelope = refused(&run, 1, "bad_request");
@@ -689,18 +709,19 @@ async fn new_target_initial_branch() {
     // renamed, the target is new: a bootstrap over the first commit
     roots.git.run(&repo, &["branch", "-m", BRANCH, "main"]);
     let model = specifying();
-    let run = roots.run(&["specify", SOURCE, "--config"], &backends, &model).await;
+    let run = roots.run(&["change", SOURCE, "--config"], &backends, &model).await;
     assert_ok(&run);
     model.assert_exhausted();
-    assert!(run.stdout.contains(&format!("({BRANCH} not created yet)")), "{}", run.stdout);
+    assert!(run.stdout.contains("  1 change: add REQ-NEW-1\n"), "{}", run.stdout);
     assert_eq!(roots.git.branches(&repo), ["main"]);
 }
 
-// A proposal stands staged for its target: `show spec` reads the repository
-// alone, the empty specification its first commit holds, a second `specify` replaces
-// the proposal, and no further commit is made.
+// Changes stand side by side for one target: `show spec` reads the
+// repository alone, the empty specification its first commit holds; a
+// second run opens change 2 without touching change 1; each reviews as
+// authored; and no further commit is made.
 #[tokio::test]
-async fn specify_staged() {
+async fn changes_independent() {
     let roots = Roots::new();
     roots.stored(SOURCE, MOCK_SOURCE);
     roots.stored(TARGET, MOCK_TARGET);
@@ -709,55 +730,64 @@ async fn specify_staged() {
     let repo = roots.repo();
 
     let model = specifying();
-    let run = roots.run(&["specify", SOURCE, "--config"], &backends, &model).await;
+    let run = roots.run(&["change", SOURCE, "--config"], &backends, &model).await;
     assert_ok(&run);
     model.assert_exhausted();
-    let first = proposal_of(&run);
+    assert_eq!(change_of(&run), "1");
+    let first = approve(&roots, &backends, "1").await;
 
     // what is current is read from the repository alone
     let run = roots.run_idle(&["show", "spec"], &backends).await;
     assert_ok(&run);
     assert!(!run.stdout.contains("greeting.behaviour"), "{}", run.stdout);
 
-    // a second run replaces the proposal
+    // a second run opens its own change
     let model = ScriptedModel::answering([EXTRACT_TWO, GROUPING_TWO, SCENARIOS_TWO]);
-    let run = roots.run(&["specify", SOURCE, "--config"], &backends, &model).await;
+    let run = roots.run(&["change", SOURCE, "--config"], &backends, &model).await;
     assert_ok(&run);
     model.assert_exhausted();
-    let second = proposal_of(&run);
+    assert_eq!(change_of(&run), "2");
+    let second = approve(&roots, &backends, "2").await;
     assert_ne!(second, first, "two requirements propose another specification");
-    let shown = roots.run_idle(&["show", "amendment"], &backends).await;
+    assert_eq!(approve(&roots, &backends, "1").await, first, "change 1 stands");
+    let shown = roots.run_idle(&["show", "change", "2"], &backends).await;
     assert_ok(&shown);
     assert!(shown.stdout.contains("farewell.behaviour"), "{}", shown.stdout);
+    let listed = roots.run_idle(&["--format", "json", "change", "--list"], &backends).await;
+    assert_ok(&listed);
+    let listed: Value = serde_json::from_str(&listed.stdout).expect("one envelope");
+    let ids: Vec<&Value> =
+        listed["changes"].as_array().expect("changes").iter().map(|c| &c["id"]).collect();
+    assert_eq!(ids, [1, 2], "{listed}");
     first_commit(&roots);
     assert_eq!(roots.git.branches(&repo), ["main"], "no result branch is created");
 }
 
 // A run that resolves no target is refused before anything loads or is
-// staged, and the hint names the table.
+// saved, and the hint names the table.
 #[tokio::test]
-async fn specify_target_required() {
+async fn change_target_required() {
     let roots = Roots::new();
     roots.stored(SOURCE, MOCK_SOURCE);
     let backends = roots.backends().await;
 
-    let run = roots.run_idle(&["--format", "json", "specify", SOURCE], &backends).await;
+    let run = roots.run_idle(&["--format", "json", "change", SOURCE], &backends).await;
 
     let envelope = refused(&run, 1, "build-target-required");
     assert_message(
         &envelope,
-        "the specification has no repository to live in: `emery specify` needs a `[target]` \
+        "the specification has no repository to live in: `emery change` needs a `[target]` \
          table naming one",
     );
     assert_hint(&envelope, "add a `[target]` table");
 }
 
-// A specification on the project checkout, read on first use, is proposed over with
-// what no claim touches carried through byte for byte. A new requirement
-// takes an id above every id the history reachable from the base held,
-// through every parent: here one a side line held and the merge dropped.
-// Nothing is committed, and the working copies the history was read in are
-// gone.
+// A specification on the project checkout, read on first use, is changed with
+// what no claim touches carried through byte for byte. Reviewed, a new
+// requirement takes an id above every id the history reachable from the
+// base held, through every parent: here one a side line held and the merge
+// dropped. Nothing is committed, and the working copies the history was
+// read in are gone.
 #[tokio::test]
 async fn propose_over_current() {
     let roots = Roots::new();
@@ -786,33 +816,33 @@ async fn propose_over_current() {
 
     let model = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
     let run =
-        roots.run(&["--format", "json", "specify", SOURCE, "--config"], &backends, &model).await;
+        roots.run(&["--format", "json", "change", SOURCE, "--config"], &backends, &model).await;
 
     assert_ok(&run);
     model.assert_exhausted();
-    let summary: Value = serde_json::from_str(&run.stdout).expect("proposal summary");
-    assert_eq!(summary["base"], head, "{summary}");
-    assert!(summary["result"].is_null(), "no result branch yet: {summary}");
-    assert_eq!(summary["changes"], serde_json::json!([{"operation": "add", "id": "REQ-006"}]));
-    let proposal = summary["proposal"].as_str().expect("staged proposal");
-    let bytes = staged_document(&backends, proposal, "spec.json").await;
-    let staged: Value = serde_json::from_slice(&bytes).unwrap();
+    let summary: Value = serde_json::from_str(&run.stdout).expect("change summary");
+    assert_eq!(summary["change"], 1, "{summary}");
+    assert_eq!((&summary["outcome"], &summary["authored-at"]), (&json!("opened"), &json!(head)));
+    let review = reviewed(&roots, &backends, "1").await;
+    let document = &review["document"];
+    assert_eq!(document["base"], head, "{review}");
+    assert_eq!(document["numbered"], serde_json::json!({"REQ-NEW-1": "REQ-006"}), "{review}");
+    let proposed = &document["spec"];
     let base: Value = serde_json::from_str(&spec_of(&[(1, "greeting.behaviour")])).expect("JSON");
-    assert_eq!(staged["requirements"][0], base["requirements"][0], "the current greeting stands");
-    assert_eq!(staged["requirements"][1]["id"], "REQ-006", "{staged}");
-    assert_eq!(staged["requirements"][1]["subject"], "welcome.behaviour");
+    assert_eq!(proposed["requirements"][0], base["requirements"][0], "the current greeting stands");
+    assert_eq!(proposed["requirements"][1]["id"], "REQ-006", "{proposed}");
+    assert_eq!(proposed["requirements"][1]["subject"], "welcome.behaviour");
     assert_eq!(roots.git.head(project), head, "nothing is committed");
     assert_eq!(roots.git.branches(project), ["main", "side"], "no branch is created");
     assert!(!project.join(".emery/vcs/history").exists(), "the history's copy is removed");
 }
 
-// Two runs of `specify` for one target over one storage: the earlier run
-// claims the target and is held reading its history while a later run
-// claims it and finds nothing to change. Released, the earlier run drafts a
-// change and is refused as superseded, so nothing is eligible, as the later
-// run said.
+// Two runs of `change` for one target over one storage: the earlier run is
+// held once it has read the target while a later run opens its own change.
+// Released, the earlier run opens the next number, and neither disturbs the
+// other.
 #[tokio::test]
-async fn specify_overlapping() {
+async fn change_overlapping() {
     let roots = Roots::new();
     roots.stored(SOURCE, MOCK_SOURCE);
     roots.targeted();
@@ -824,17 +854,20 @@ async fn specify_overlapping() {
     fs::write(repo.join("spec/contracts.json"), EMPTY_CONTRACTS).expect("writing the contracts");
     roots.git.seal(&repo, "the specification");
 
-    // hold the first history read after the claim; the wrapper lives on the
-    // read-only git mount and signals through the writable project mount
-    let held = roots.project.path().join(".emery/history-held");
-    let release = roots.project.path().join(".emery/history-release");
+    // hold the first run once it has read `spec/` and removed the working
+    // copy it read it in, which every run claims at one path; the wrapper
+    // lives on the read-only git mount and signals through the writable
+    // project mount
+    let held = roots.project.path().join(".emery/read-held");
+    let release = roots.project.path().join(".emery/read-release");
     let wrapper = roots.git.root.path().join("gated-git");
     fs::write(
         &wrapper,
         format!(
-            "#!/bin/sh\ncase \"$*\" in *'~64'*) if mkdir '{held}' 2>/dev/null; then \
-             n=0; while [ ! -e '{release}' ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done; \
-             fi;; esac\nexec '{git}' \"$@\"\n",
+            "#!/bin/sh\ncase \"$*\" in *'worktree remove'*) '{git}' \"$@\"; rc=$?; \
+             if mkdir '{held}' 2>/dev/null; then n=0; while [ ! -e '{release}' ] && \
+             [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done; fi; exit $rc;; esac\n\
+             exec '{git}' \"$@\"\n",
             held = held.display(),
             release = release.display(),
             git = roots.git.binary().display(),
@@ -846,8 +879,8 @@ async fn specify_overlapping() {
     let backends = roots.git.backends_over(&wrapper).await;
 
     let earlier = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
-    let later = ScriptedModel::answering([r#"{"claims": []}"#]);
-    let args = ["--format", "json", "specify", SOURCE, "--config"];
+    let later = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
+    let args = ["--format", "json", "change", SOURCE, "--config"];
     let (earlier_run, later_run) = tokio::join!(roots.run(&args, &backends, &earlier), async {
         for _ in 0..600 {
             if held.exists() {
@@ -855,34 +888,30 @@ async fn specify_overlapping() {
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        assert!(held.exists(), "the earlier run reached its history read");
+        assert!(held.exists(), "the earlier run reached its read of `spec/`");
         let run = roots.run(&args, &backends, &later).await;
         fs::write(&release, "").expect("releasing the earlier run");
         run
     });
 
-    assert_ok(&later_run);
-    let summary: Value = serde_json::from_str(&later_run.stdout).expect("the later summary");
-    assert!(summary["proposal"].is_null(), "the later run stages nothing: {summary}");
-    later.assert_exhausted();
-    let envelope = refused(&earlier_run, 5, "proposal-superseded");
-    assert_message(
-        &envelope,
-        "run 1 of `emery specify` for target `target` was superseded by run 2",
-    );
-    earlier.assert_exhausted();
-
-    let review = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
-    let envelope = refused(&review, 2, "nothing-staged");
-    assert_message(&envelope, "run 2 of `emery specify` found that its sources change nothing");
+    for (run, model, number) in [(&later_run, &later, 1), (&earlier_run, &earlier, 2)] {
+        assert_ok(run);
+        model.assert_exhausted();
+        let summary: Value = serde_json::from_str(&run.stdout).expect("a summary");
+        assert_eq!((&summary["outcome"], &summary["change"]), (&json!("opened"), &json!(number)));
+    }
+    let (first, second) =
+        (approve(&roots, &backends, "1").await, approve(&roots, &backends, "2").await);
+    assert_eq!(first, second, "the same sources over the same commit propose the same");
 }
 
-// A proposal is reviewed against the commit it was drafted over. Moving the
-// result branch onto another specification changes nothing the review lists; once
-// that commit is pruned from the repository, the review is refused naming
-// it, and never compared with the branch's tip instead.
+// A change is reviewed against what is current, its originals compared
+// byte for byte. Moving the result branch onto a specification that adds a
+// farewell beside the untouched greeting still resolves, the welcome now
+// numbered above the farewell; once the commit the change was authored at
+// is pruned from the repository, the review is refused naming it.
 #[tokio::test]
-async fn amendment_pinned_base() {
+async fn change_moved_base() {
     let roots = Roots::new();
     roots.stored(SOURCE, MOCK_SOURCE);
     let backends = roots.backends().await;
@@ -899,28 +928,29 @@ async fn amendment_pinned_base() {
 
     let model = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
     let run =
-        roots.run(&["--format", "json", "specify", SOURCE, "--config"], &backends, &model).await;
+        roots.run(&["--format", "json", "change", SOURCE, "--config"], &backends, &model).await;
     assert_ok(&run);
     model.assert_exhausted();
-    let summary: Value = serde_json::from_str(&run.stdout).expect("proposal summary");
-    assert_eq!(summary["changes"], serde_json::json!([{"operation": "add", "id": "REQ-002"}]));
-    let proposal = summary["proposal"].as_str().expect("staged proposal").to_owned();
+    let summary: Value = serde_json::from_str(&run.stdout).expect("change summary");
+    assert_eq!(summary["changes"], json!([{"operation": "add", "id": "REQ-NEW-1"}]));
+    let review = reviewed(&roots, &backends, "1").await;
+    assert_eq!(review["document"]["numbered"], json!({"REQ-NEW-1": "REQ-002"}), "{review}");
 
     // the result branch moves onto a specification that also states a farewell
     specified(&[(1, "greeting.behaviour"), (3, "farewell.behaviour")]);
     let moved = roots.git.seal(project, "a farewell");
     roots.git.run(project, &["branch", BRANCH, &moved]);
-    let review = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
-    assert_ok(&review);
-    let document = &serde_json::from_str::<Value>(&review.stdout).expect("review")["document"];
-    assert_eq!(document["base"]["commit"], base, "{document}");
-    assert_eq!(
-        document["changes"],
-        serde_json::json!([
-            {"operation": "add", "id": "REQ-002", "new": document["spec"]["requirements"][1]}
-        ]),
-        "compared with the base commit, not with the farewell the branch now holds"
-    );
+    let review = reviewed(&roots, &backends, "1").await;
+    let document = &review["document"];
+    assert_eq!((&document["authored-at"], &document["base"]), (&json!(base), &json!(moved)));
+    assert_eq!(document["numbered"], json!({"REQ-NEW-1": "REQ-004"}), "{document}");
+    let changes: Vec<(&Value, &Value)> = document["changes"]
+        .as_array()
+        .expect("changes")
+        .iter()
+        .map(|change| (&change["operation"], &change["id"]))
+        .collect();
+    assert_eq!(changes, [(&json!("add"), &json!("REQ-004"))], "the farewell is no change of it");
 
     // the base commit is rewritten away and pruned
     roots.git.run(project, &["switch", "--quiet", "--orphan", "rewritten"]);
@@ -940,13 +970,13 @@ async fn amendment_pinned_base() {
         "the base commit is gone"
     );
 
-    let run = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
+    let run = roots.run_idle(&["--format", "json", "show", "change", "1"], &backends).await;
     let envelope = refused(&run, 2, "revision-not-found");
     assert_message(
         &envelope,
-        &format!("proposal `{proposal}` was drafted over commit `{base}`, which cannot be read"),
+        &format!("was authored at commit `{base}`, which `.` no longer holds"),
     );
-    assert_hint(&envelope, "run `emery specify` again");
+    assert_hint(&envelope, "abandon the change and author it again");
     assert_ok(&roots.run_idle(&["show", "spec"], &backends).await);
 }
 
@@ -970,7 +1000,7 @@ async fn checkout_ahead() {
     let shown = roots.run_idle(&["--format", "json", "show", "spec"], &backends).await;
     assert_ok(&shown);
     for argv in
-        [vec!["--format", "json", "build"], vec!["--format", "json", "specify", SOURCE, "--config"]]
+        [building("1", "p").to_vec(), vec!["--format", "json", "change", SOURCE, "--config"]]
     {
         let run = roots.run_idle(&argv, &backends).await;
         let envelope = refused(&run, 1, "checkout-ahead");
@@ -987,14 +1017,14 @@ async fn checkout_ahead() {
 
     // over storage of its own, as a cleared `.emery/storage` is, the branch alone decides
     let fresh = roots.backends().await;
-    let run = roots.run_idle(&["--format", "json", "build"], &fresh).await;
+    let run = roots.run_idle(&building("1", "p"), &fresh).await;
     refused(&run, 1, "checkout-ahead");
 
     // the operator selects the checkout's commit, conditionally on the tip:
-    // the target is current again, with nothing staged for it
+    // the target is current again, with no change saved for it
     roots.git.run(&repo, &["update-ref", &format!("refs/heads/{BRANCH}"), &ahead, &tip]);
-    let run = roots.run_idle(&["--format", "json", "build"], &fresh).await;
-    refused(&run, 2, "nothing-staged");
+    let run = roots.run_idle(&building("1", "p"), &fresh).await;
+    refused(&run, 2, "not_found");
     assert_eq!(roots.git.head(&repo), ahead, "no verb moves `HEAD`");
     assert_eq!(roots.git.reflog(&repo), reflog, "the operator's commit is the last `HEAD` move");
 }
@@ -1011,7 +1041,7 @@ async fn checkout_diverged() {
     // a line of the operator's own, off the root and not through the tip
     fs::write(repo.join("notes.md"), "theirs\n").expect("writing a note");
     let theirs = roots.git.committed(&repo, "notes.md", "notes");
-    let run = roots.run_idle(&["--format", "json", "build"], &backends).await;
+    let run = roots.run_idle(&building("1", "p"), &backends).await;
     let envelope = refused(&run, 1, "checkout-diverged");
     assert_message(
         &envelope,
@@ -1027,8 +1057,8 @@ async fn checkout_diverged() {
     roots.git.run(&repo, &["merge", "--quiet", "--no-edit", BRANCH]);
     let merged = roots.git.head(&repo);
     roots.git.run(&repo, &["update-ref", &format!("refs/heads/{BRANCH}"), &merged, &tip]);
-    let run = roots.run_idle(&["--format", "json", "build"], &backends).await;
-    refused(&run, 2, "nothing-staged");
+    let run = roots.run_idle(&building("1", "p"), &backends).await;
+    refused(&run, 2, "not_found");
     assert_eq!(roots.git.result(&repo), merged);
 }
 
@@ -1040,8 +1070,8 @@ async fn orphan_with_result() {
     roots.git.run(&repo, &["switch", "--quiet", "--orphan", "empty"]);
 
     assert_ok(&roots.run_idle(&["show", "spec"], &backends).await);
-    let run = roots.run_idle(&["--format", "json", "build"], &backends).await;
-    refused(&run, 2, "nothing-staged");
+    let run = roots.run_idle(&building("1", "p"), &backends).await;
+    refused(&run, 2, "not_found");
     assert_eq!(roots.git.result(&repo), tip);
     assert_eq!(roots.git.run(&repo, &["symbolic-ref", "HEAD"]), "refs/heads/empty");
 }
@@ -1059,9 +1089,9 @@ async fn checkout_unborn() {
     roots.git.run(project, &["add", "notes.txt"]);
     let backends = roots.backends().await;
 
-    let run = roots.run_idle(&["--format", "json", "specify", SOURCE, "--config"], &backends).await;
+    let run = roots.run_idle(&["--format", "json", "change", SOURCE, "--config"], &backends).await;
     assert_hint(&refused(&run, 1, "base-not-sealed"), "omit `repository` from `[target]`");
-    let run = roots.run_idle(&["--format", "json", "build"], &backends).await;
+    let run = roots.run_idle(&building("1", "p"), &backends).await;
     assert_hint(&refused(&run, 1, "base-not-sealed"), "omit `repository` from `[target]`");
 
     assert!(roots.git.branches(project).is_empty(), "the project still has no commit");
@@ -1070,9 +1100,9 @@ async fn checkout_unborn() {
 }
 
 // A project checkout holding code and no specification is no target to propose
-// for: `specify` naming it is refused `target-unmanaged` before any adapter
+// for: `change` naming it is refused `target-unmanaged` before any adapter
 // loads, and a `spec/` of the operator's own there is refused
-// `spec-ambiguous`, naming what it holds. Nothing is staged or committed.
+// `spec-ambiguous`, naming what it holds. Nothing is saved or committed.
 #[tokio::test]
 async fn checkout_unmanaged() {
     let roots = Roots::new();
@@ -1082,7 +1112,7 @@ async fn checkout_unmanaged() {
     let base = roots.git.seal(roots.project.path(), "project");
     let project = roots.project.path();
 
-    let run = roots.run_idle(&["--format", "json", "specify", SOURCE, "--config"], &backends).await;
+    let run = roots.run_idle(&["--format", "json", "change", SOURCE, "--config"], &backends).await;
     let envelope = refused(&run, 1, "target-unmanaged");
     assert_message(
         &envelope,
@@ -1097,15 +1127,15 @@ async fn checkout_unmanaged() {
     // the operator's own `spec/`
     roots.project.write("spec/notes.md", "the operator's\n");
     let base = roots.git.seal(project, "notes");
-    let run = roots.run_idle(&["--format", "json", "specify", SOURCE, "--config"], &backends).await;
+    let run = roots.run_idle(&["--format", "json", "change", SOURCE, "--config"], &backends).await;
     let envelope = refused(&run, 1, "spec-ambiguous");
     assert_message(
         &envelope,
         &format!("`spec/` at commit `{base}` holds `notes.md` and no system specification"),
     );
     assert_eq!(roots.git.branches(project), ["main"], "nothing is committed");
-    let run = roots.run_idle(&["--format", "json", "show", "amendment"], &backends).await;
-    refused(&run, 2, "nothing-staged");
+    let run = roots.run_idle(&["--format", "json", "show", "change", "1"], &backends).await;
+    refused(&run, 2, "not_found");
 }
 
 // The tree a build claims for the target `target` under the project: a
@@ -1114,30 +1144,13 @@ async fn checkout_unmanaged() {
 const TREE: &str = ".emery/vcs/worktrees/target.1";
 const NEXT_TREE: &str = ".emery/vcs/worktrees/target.2";
 
-// The document `name` of `proposal`, as the latest run that staged it wrote it.
-async fn staged_document(backends: &Bundle, proposal: &str, name: &str) -> Vec<u8> {
-    let container =
-        backends.blobstore.get_container(emery_engine::STAGED_CONTAINER.to_owned()).await.unwrap();
-    let listed = container.list_objects(format!("{proposal}/"), None).await.unwrap();
-    let suffix = format!("/{name}");
-    let (_, latest) = listed
-        .objects
-        .into_iter()
-        .filter_map(|object| {
-            let run = object.name.strip_prefix(&format!("{proposal}/"))?.strip_suffix(&suffix)?;
-            Some((run.parse::<u64>().ok()?, object.name))
-        })
-        .max()
-        .expect("the staged document");
-    container.get_data(latest, 0..u64::MAX).await.unwrap().expect("the staged document").to_vec()
-}
-
-// A new target's staged proposal is built in a working copy of its
-// repository cut at the first commit `specify` gave it: the mock target
+// A new target's approved change is built in a working copy of its
+// repository cut at the first commit `change` gave it: the mock target
 // initialises it with its layout, and the build turn writes the greeting.
-// The candidate is a child of that first commit holding the staged specification
-// byte for byte, which the verify turn checks in a clean copy cut at it.
-// Nothing lands in the project, and no working copy remains.
+// The candidate is a child of that first commit holding the reviewed
+// specification byte for byte, which the verify turn checks in a clean copy
+// cut at it. Nothing lands in the project, no working copy remains, and the
+// change is completed.
 #[tokio::test]
 async fn build_bootstrap() {
     let (roots, backends, proposal) = staged().await;
@@ -1146,16 +1159,18 @@ async fn build_bootstrap() {
     let first = first_commit(&roots);
     let reflog = roots.git.reflog(&repo);
 
+    let review = reviewed(&roots, &backends, "1").await;
+
     let model = bootstrapping();
-    let run = roots.run(&["build"], &backends, &model).await;
+    let run = roots.run(&building("1", &proposal)[2..], &backends, &model).await;
 
     assert_ok(&run);
     model.assert_exhausted();
     assert!(
         run.stdout.starts_with(&format!(
-            "published proposal {proposal} for target target\n  base {}\n  \
+            "published change 1 (proposal {proposal}) for target target\n  base {}\n  \
              repository ./{TARGET_REPO}\n  1 change: add REQ-001\n  initialised 2 files\n  \
-             covered 1/1, written 2 files\n  verified: 1 check passed\n  candidate ",
+             covered 1/1, written 2 files\n  verified: 1 check passed\n  result branch ",
             &first[..8]
         )),
         "{}",
@@ -1179,13 +1194,15 @@ async fn build_bootstrap() {
 
     // the candidate, over the first commit in the target's own repository
     let candidate = roots.git.result(&repo);
-    assert!(run.stdout.contains(&format!("  candidate {candidate}\n")));
+    assert!(run.stdout.contains(&format!("  result branch {BRANCH} at {candidate}\n")));
+    assert!(run.stdout.contains("  change 1 completed\n"), "{}", run.stdout);
     assert_eq!(roots.git.run(&repo, &["cat-file", "-t", &candidate]), "commit");
     assert_eq!(roots.git.run(&repo, &["rev-parse", &format!("{candidate}^")]), first);
     assert_eq!(roots.git.subject(&repo, &candidate), format!("Build proposal {proposal}"));
-    for name in ["spec.json", "design.json"] {
-        let committed = roots.git.output(&repo, &["show", &format!("{candidate}:spec/{name}")]);
-        assert_eq!(committed.stdout, staged_document(&backends, &proposal, name).await, "{name}");
+    for name in ["spec", "design", "contracts"] {
+        let committed =
+            roots.git.output(&repo, &["show", &format!("{candidate}:spec/{name}.json")]);
+        assert_eq!(committed.stdout, laid_out(&review["document"][name]), "{name}");
     }
 
     // the checkout stays at the first commit, and no working copy remains
@@ -1199,15 +1216,21 @@ async fn build_bootstrap() {
     assert!(roots.project.read("build/index.md").is_none(), "nothing lands in the project");
     assert!(!mount.join(".git").exists(), "the project is no repository");
 
-    // the proposal stays staged and reviewable
-    assert_ok(&roots.run_idle(&["show", "amendment"], &backends).await);
+    // the change is completed, still readable, and the next is authored over the result
+    let read = roots.run_idle(&["--format", "json", "change", "1"], &backends).await;
+    assert_ok(&read);
+    let read: Value = serde_json::from_str(&read.stdout).expect("one envelope");
+    assert_eq!(read["state"], "completed", "{read}");
+    let delivery = json!({"id": 1, "digest": read["digest"], "proposal": proposal,
+        "commit": candidate});
+    assert_eq!(read["delivery"], delivery, "{read}");
     let model = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
     let next =
-        roots.run(&["--format", "json", "specify", SOURCE, "--config"], &backends, &model).await;
+        roots.run(&["--format", "json", "change", SOURCE, "--config"], &backends, &model).await;
     assert_ok(&next);
     model.assert_exhausted();
-    let summary: Value = serde_json::from_str(&next.stdout).expect("the proposal");
-    assert_eq!(summary["base"], candidate);
+    let summary: Value = serde_json::from_str(&next.stdout).expect("the change");
+    assert_eq!((&summary["change"], &summary["authored-at"]), (&json!(2), &json!(candidate)));
     assert_eq!(roots.git.reflog(&repo), reflog);
 }
 
@@ -1226,10 +1249,10 @@ async fn repair_scaffolded() {
         "output": "no greeting"}]}"#;
     const REPAIRED: &str = r#"{"covered": ["REQ-001"], "written": []}"#;
 
-    let (roots, backends, _) = staged().await;
+    let (roots, backends, proposal) = staged().await;
     let model = ScriptedModel::answering([REPORT_GREETING, FAILED, REPAIRED, VERDICT_GREETING])
         .calling(0, [("write_files", WRITE)]);
-    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
 
     assert_ok(&run);
     model.assert_exhausted();
@@ -1244,7 +1267,7 @@ async fn repair_scaffolded() {
         serde_json::json!([".gitattributes", "build/REQ-001.md", "build/index.md"]),
         "the scaffold the builds left as it was is not written: {receipt}"
     );
-    let candidate = receipt["candidate"].as_str().expect("the candidate");
+    let candidate = receipt["result"].as_str().expect("the candidate");
     assert!(roots.git.subject(&roots.repo(), candidate).starts_with("Build proposal "));
 }
 
@@ -1253,7 +1276,7 @@ async fn repair_scaffolded() {
 // commits a change to a tracked file whatever is ignored.
 #[tokio::test]
 async fn build_bootstrap_ignored_spec() {
-    let (roots, backends, _) = staged().await;
+    let (roots, backends, proposal) = staged().await;
     let repo = roots.repo();
     let model = ScriptedModel::answering([REPORT_GREETING, VERDICT_GREETING]).calling(
         0,
@@ -1264,12 +1287,12 @@ async fn build_bootstrap_ignored_spec() {
                 {"path": "build/REQ-001.md", "content": "# REQ-001\n\nhello\n"}]}"##,
         )],
     );
-    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
 
     assert_ok(&run);
     model.assert_exhausted();
     let receipt: Value = serde_json::from_str(&run.stdout).expect("one JSON receipt");
-    let candidate = receipt["candidate"].as_str().expect("the candidate");
+    let candidate = receipt["result"].as_str().expect("the candidate");
     assert_eq!(
         roots.git.run(&repo, &["ls-tree", "-r", "--name-only", candidate, "spec/"]),
         "spec/contracts.json\nspec/design.json\nspec/spec.json",
@@ -1287,7 +1310,7 @@ async fn build_bootstrap_ignored_spec() {
 async fn build_bootstrap_hook() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let (roots, backends, _) = staged().await;
+    let (roots, backends, proposal) = staged().await;
     let gitdir = roots.repo().join(".git");
     let marker = roots.registry.path().join("hook-ran");
 
@@ -1312,7 +1335,7 @@ async fn build_bootstrap_hook() {
         fs::write(&config, text).expect("pointing the config at the hooks");
         r#"{"covered": ["REQ-001"], "written": []}"#.to_owned()
     });
-    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
 
     assert_ok(&run);
     assert_eq!(model.seen().len(), 2, "one build turn, one verify turn");
@@ -1333,14 +1356,14 @@ async fn build_over_current() {
     let reflog = roots.git.reflog(&repo);
 
     let model = welcoming();
-    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
 
     assert_ok(&run);
     model.assert_exhausted();
     let receipt: Value = serde_json::from_str(&run.stdout).expect("one JSON receipt");
     assert_eq!(receipt["proposal"], proposal.as_str(), "{receipt}");
     assert_eq!(receipt["base"], base.as_str(), "{receipt}");
-    assert_eq!(receipt["result"], receipt["candidate"]);
+    assert_eq!(receipt["change"], 1, "{receipt}");
     assert_eq!(roots.git.run(&repo, &["rev-parse", &format!("refs/tags/{BRANCH}")]), base);
     assert_eq!(receipt["keep"], serde_json::json!(["REQ-001"]), "{receipt}");
     assert!(
@@ -1357,7 +1380,7 @@ async fn build_over_current() {
     assert_eq!(roots.git.branches(&repo), [BRANCH, "main"]);
     assert_eq!(roots.git.head(&repo), base, "`HEAD` stays");
     assert_eq!(roots.git.reflog(&repo), reflog, "`HEAD` never moves");
-    let candidate = receipt["candidate"].as_str().expect("the candidate");
+    let candidate = receipt["result"].as_str().expect("the candidate");
     assert_eq!(roots.git.run(&repo, &["rev-parse", &format!("{candidate}^")]), base);
     assert_eq!(roots.git.subject(&repo, candidate), format!("Build proposal {proposal}"));
     assert_eq!(roots.git.result(&repo), candidate);
@@ -1384,7 +1407,7 @@ async fn build_repaired() {
     fs::write(repo.join("NOTES.md"), "notes the build retires\n").expect("writing the notes");
     let base = roots.git.committed(&repo, "NOTES.md", "the notes");
     let model = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
-    let run = roots.run(&["specify", SOURCE, "--config"], &backends, &model).await;
+    let run = roots.run(&["change", SOURCE, "--config"], &backends, &model).await;
     assert_ok(&run);
     let before = roots.git.checkout(&repo);
 
@@ -1420,7 +1443,8 @@ async fn build_repaired() {
         }
         _ => VERDICT_WELCOME.to_owned(),
     });
-    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let proposal = approve(&roots, &backends, "1").await;
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
 
     assert_ok(&run);
     assert_eq!(model.seen().len(), 4, "a build and a verification, then each once more");
@@ -1438,7 +1462,7 @@ async fn build_repaired() {
     assert!(!model.seen()[0].messages[0].contains("## Failed verification"));
 
     let receipt: Value = serde_json::from_str(&run.stdout).expect("one JSON receipt");
-    let candidate = receipt["candidate"].as_str().expect("the candidate");
+    let candidate = receipt["result"].as_str().expect("the candidate");
     assert_eq!(receipt["result"], candidate, "{receipt}");
     assert_eq!(roots.git.result(&repo), candidate, "the repair is published");
     assert_eq!(roots.git.run(&repo, &["rev-parse", &format!("{candidate}^")]), base);
@@ -1466,11 +1490,11 @@ async fn build_repaired() {
 
 #[tokio::test]
 async fn publish_over_current() {
-    let (roots, backends, base, _) = welcomed().await;
+    let (roots, backends, base, proposal) = welcomed().await;
     let repo = roots.repo();
     let before = roots.git.checkout(&repo);
     let model = welcoming();
-    let run = roots.run(&["build"], &backends, &model).await;
+    let run = roots.run(&building("1", &proposal)[2..], &backends, &model).await;
     assert_ok(&run);
     model.assert_exhausted();
     let result = roots.git.result(&repo);
@@ -1479,8 +1503,8 @@ async fn publish_over_current() {
     assert_eq!(roots.git.checkout(&repo), before);
     for line in [
         format!("  repository ./{TARGET_REPO}"),
-        format!("  candidate {result}"),
         format!("  result branch {BRANCH} at {result}"),
+        "  change 1 completed".into(),
         format!("  git -C ./{TARGET_REPO} diff {base} {result}"),
         "  the checkout did not move".into(),
     ] {
@@ -1495,10 +1519,11 @@ async fn publish_checked_out() {
     roots.git.run(&repo, &["switch", "-c", BRANCH]);
     let before = roots.git.checkout(&repo);
     let model = ScriptedModel::answering([EXTRACT_REWORD, SCENARIOS_REWORD]);
-    assert_ok(&roots.run(&["specify", SOURCE, "--config"], &backends, &model).await);
+    assert_ok(&roots.run(&["change", SOURCE, "--config"], &backends, &model).await);
     model.assert_exhausted();
     let model = ScriptedModel::answering([REPORT_REWORD, VERDICT_REWORD]);
-    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let proposal = approve(&roots, &backends, "1").await;
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
     let refusal = refused(&run, 3, "server_error");
     model.assert_exhausted();
     assert_message(&refusal, BRANCH);
@@ -1524,7 +1549,7 @@ async fn build_verify_wrote() {
                 .expect("rewriting the build");
             VERDICT_WELCOME.to_owned()
         });
-    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
 
     let envelope = refused(&run, 1, "verify-failed");
     assert_message(
@@ -1563,7 +1588,8 @@ async fn build_candidate_clean() {
                 Some((shell.join("build/out.cache").exists(), shell.join(".gitignore").exists()));
             VERDICT_WELCOME.to_owned()
         });
-    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let review = reviewed(&roots, &backends, "1").await;
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
 
     assert_ok(&run);
     model.assert_exhausted();
@@ -1573,7 +1599,7 @@ async fn build_candidate_clean() {
         "the copy holds the ignore file and not what it ignores"
     );
     let receipt: Value = serde_json::from_str(&run.stdout).expect("one JSON receipt");
-    let candidate = receipt["candidate"].as_str().expect("the candidate");
+    let candidate = receipt["result"].as_str().expect("the candidate");
     assert_eq!(roots.git.run(&repo, &["cat-file", "-t", candidate]), "commit");
     assert_eq!(roots.git.run(&repo, &["rev-parse", &format!("{candidate}^")]), base);
     assert_eq!(
@@ -1581,13 +1607,10 @@ async fn build_candidate_clean() {
         ".gitignore\nbuild/REQ-002.md\nspec/spec.json",
         "the build's files and the specification it changes"
     );
-    for name in ["spec.json", "design.json"] {
-        let committed = roots.git.output(&repo, &["show", &format!("{candidate}:spec/{name}")]);
-        assert_eq!(
-            committed.stdout,
-            staged_document(&backends, &proposal, name).await,
-            "`spec/{name}` as staged"
-        );
+    for name in ["spec", "design", "contracts"] {
+        let committed =
+            roots.git.output(&repo, &["show", &format!("{candidate}:spec/{name}.json")]);
+        assert_eq!(committed.stdout, laid_out(&review["document"][name]), "`spec/{name}.json`");
     }
     assert_eq!(receipt["written"], serde_json::json!([".gitignore", "build/REQ-002.md"]));
     assert_eq!(roots.git.result(&repo), candidate);
@@ -1597,7 +1620,7 @@ async fn build_candidate_clean() {
 
 #[tokio::test]
 async fn build_verify_retry_clean() {
-    let (roots, backends, _, _) = welcomed().await;
+    let (roots, backends, _, proposal) = welcomed().await;
     let copy = roots.project.path().join(TREE);
     let model = ScriptedModel::answering([REPORT_IGNORED, "unused after upstream failure"])
         .calling(0, [("write_files", WRITE_IGNORED)])
@@ -1608,7 +1631,7 @@ async fn build_verify_retry_clean() {
             assert!(!copy.join("build/retry.cache").exists(), "the retry sees no partial output");
             VERDICT_WELCOME.to_owned()
         });
-    let run = roots.run(&["build"], &backends, &model).await;
+    let run = roots.run(&building("1", &proposal)[2..], &backends, &model).await;
     assert_ok(&run);
     model.assert_exhausted();
     assert_eq!(model.seen().len(), 3, "one build, two verification attempts");
@@ -1622,16 +1645,16 @@ async fn build_verify_retry_clean() {
 
 #[tokio::test]
 async fn build_candidate_checkout_changes_design() {
-    let (roots, backends, _, _) = welcomed().await;
+    let (roots, backends, _, proposal) = welcomed().await;
     let model = ScriptedModel::answering([REPORT_BARE]).writing(
         0,
         ".gitattributes",
         b"spec/design.json text eol=crlf\n",
     );
-    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
 
     let envelope = refused(&run, 1, "verify-failed");
-    assert_message(&envelope, "`spec/design.json` byte for byte as staged");
+    assert_message(&envelope, "`spec/design.json` byte for byte as approved");
     model.assert_exhausted();
     assert_eq!(model.seen().len(), 1, "no verifier judges the transformed document");
 }
@@ -1645,20 +1668,21 @@ async fn editorial_candidate() {
     let (roots, backends, base) = greeted().await;
     let repo = roots.repo();
     let model = ScriptedModel::answering([EXTRACT_REWORD, SCENARIOS_REWORD]);
-    let run = roots.run(&["specify", SOURCE, "--config"], &backends, &model).await;
+    let run = roots.run(&["change", SOURCE, "--config"], &backends, &model).await;
     assert_ok(&run);
     model.assert_exhausted();
     assert!(run.stdout.contains("1 change: change REQ-001"), "{}", run.stdout);
 
     let model = ScriptedModel::answering([REPORT_REWORD, VERDICT_REWORD]);
-    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let proposal = approve(&roots, &backends, "1").await;
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
 
     assert_ok(&run);
     model.assert_exhausted();
     let receipt: Value = serde_json::from_str(&run.stdout).expect("one JSON receipt");
     assert_eq!(receipt["checks"][0]["scenario"], "SCN-001", "the scenario is judged: {receipt}");
     assert_eq!(receipt["written"], serde_json::json!([]), "{receipt}");
-    let candidate = receipt["candidate"].as_str().expect("the candidate");
+    let candidate = receipt["result"].as_str().expect("the candidate");
     assert_eq!(
         roots.git.run(&repo, &["diff", "--name-only", &base, candidate]),
         "spec/spec.json",
@@ -1671,12 +1695,12 @@ async fn editorial_candidate() {
 // any verification: nothing moves, and the copy stays as written.
 #[tokio::test]
 async fn build_secret() {
-    let (roots, backends, base, _) = welcomed().await;
+    let (roots, backends, base, proposal) = welcomed().await;
     let repo = roots.repo();
     let copy = roots.project.path().join(TREE);
 
     let model = ScriptedModel::answering([REPORT_LEAK]).calling(0, [("write_files", WRITE_LEAK)]);
-    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
 
     let envelope = refused(&run, 1, "secret-detected");
     model.assert_exhausted();
@@ -1697,14 +1721,14 @@ async fn build_secret() {
 // build as a file holding it would, though the link leads nowhere.
 #[tokio::test]
 async fn build_secret_in_link() {
-    let (roots, backends, _, _) = welcomed().await;
+    let (roots, backends, _, proposal) = welcomed().await;
     let copy = roots.project.path().join(TREE);
 
     let model = shelled(copy.clone(), |copy| {
         fs::create_dir_all(copy.join("src")).expect("creating the directory");
         symlink(TOKEN, copy.join("src/hook")).expect("planting the link");
     });
-    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
 
     let envelope = refused(&run, 1, "secret-detected");
     assert_eq!(model.seen().len(), 1, "the build turn alone: no verify turn is put");
@@ -1721,7 +1745,7 @@ async fn build_secret_in_link() {
 // and nothing it passes: the run ends as the read failed.
 #[tokio::test]
 async fn build_change_unreadable() {
-    let (roots, backends, _, _) = welcomed().await;
+    let (roots, backends, _, proposal) = welcomed().await;
     let copy = roots.project.path().join(TREE);
 
     let git = roots.git.binary();
@@ -1736,7 +1760,7 @@ async fn build_change_unreadable() {
             .expect("running git");
         assert!(status.success(), "initialising the nested repository");
     });
-    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
 
     let envelope = refused(&run, 3, "server_error");
     assert_eq!(model.seen().len(), 1, "the build turn alone: no verify turn is put");
@@ -1750,7 +1774,7 @@ async fn build_change_unreadable() {
 // verification, the base still holding the document as it was.
 #[tokio::test]
 async fn build_spec_rewritten() {
-    let (roots, backends, base, _) = welcomed().await;
+    let (roots, backends, base, proposal) = welcomed().await;
     let repo = roots.repo();
     let document = roots.git.run(&repo, &["show", &format!("{base}:spec/spec.json")]);
     let copy = roots.project.path().join(TREE);
@@ -1758,7 +1782,7 @@ async fn build_spec_rewritten() {
     let model = shelled(copy.clone(), |copy| {
         fs::write(copy.join("spec/spec.json"), "{}\n").expect("rewriting the specification");
     });
-    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
 
     let envelope = refused(&run, 1, "spec-rewritten");
     assert_eq!(model.seen().len(), 1, "the build turn alone: no verify turn is put");
@@ -1780,7 +1804,7 @@ async fn build_spec_rewritten() {
 // git reports the path as it did and its bytes read alike.
 #[tokio::test]
 async fn build_verify_linked() {
-    let (roots, backends, _, _) = welcomed().await;
+    let (roots, backends, _, proposal) = welcomed().await;
     let copy = roots.project.path().join(TREE);
 
     let shell = copy.clone();
@@ -1793,7 +1817,7 @@ async fn build_verify_linked() {
             symlink(bytes, &file).expect("planting the link");
             VERDICT_WELCOME.to_owned()
         });
-    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
 
     let envelope = refused(&run, 1, "verify-failed");
     assert_message(
@@ -1809,7 +1833,7 @@ async fn build_verify_linked() {
 async fn build_verify_mode() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let (roots, backends, _, _) = welcomed().await;
+    let (roots, backends, _, proposal) = welcomed().await;
     let copy = roots.project.path().join(TREE);
 
     let shell = copy.clone();
@@ -1820,7 +1844,7 @@ async fn build_verify_mode() {
             fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("chmod");
             VERDICT_WELCOME.to_owned()
         });
-    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
 
     let envelope = refused(&run, 1, "verify-failed");
     assert_message(&envelope, "verdict is refused:\n- spec/design.json");
@@ -1831,7 +1855,7 @@ async fn build_verify_mode() {
 // both commits named, nothing verified, and the copy left as it stood.
 #[tokio::test]
 async fn build_head_moved() {
-    let (roots, backends, base, _) = welcomed().await;
+    let (roots, backends, base, proposal) = welcomed().await;
     let copy = roots.project.path().join(TREE);
 
     let git = roots.git.binary();
@@ -1843,7 +1867,7 @@ async fn build_head_moved() {
             assert!(status.success(), "git {args:?}");
         }
     });
-    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
 
     let envelope = refused(&run, 3, "server_error");
     assert_eq!(model.seen().len(), 1, "the build turn alone: no verify turn is put");
@@ -1858,12 +1882,12 @@ async fn build_head_moved() {
 // stood.
 #[tokio::test]
 async fn build_beside_left() {
-    let (roots, backends, _, _) = welcomed().await;
+    let (roots, backends, _, proposal) = welcomed().await;
     let mount = roots.project.path();
     roots.project.write(&format!("{TREE}/notes.md"), "an earlier run's\n");
 
     let model = welcoming();
-    let run = roots.run(&["build"], &backends, &model).await;
+    let run = roots.run(&building("1", &proposal)[2..], &backends, &model).await;
 
     assert_ok(&run);
     assert_eq!(lent(&model)[0], NEXT_TREE, "the build claims the next name");
@@ -1878,13 +1902,13 @@ async fn build_beside_left() {
 // tree is claimed: nothing is made or removed where it leads.
 #[tokio::test]
 async fn build_worktrees_linked() {
-    let (roots, backends, _, _) = welcomed().await;
+    let (roots, backends, _, proposal) = welcomed().await;
     let elsewhere = roots.registry.path().join("elsewhere");
     fs::create_dir_all(&elsewhere).expect("creating the link's target");
     fs::write(elsewhere.join("kept.txt"), "outside the project\n").expect("writing a file there");
     symlink(&elsewhere, roots.project.path().join(".emery/vcs/worktrees")).expect("the link");
 
-    let run = roots.run_idle(&["--format", "json", "build"], &backends).await;
+    let run = roots.run_idle(&building("1", &proposal), &backends).await;
 
     let envelope = refused(&run, 3, "server_error");
     assert_message(&envelope, "making `./.emery/vcs/worktrees`");
@@ -1899,7 +1923,7 @@ async fn build_worktrees_linked() {
 // what it wrote, beside what it added.
 #[tokio::test]
 async fn build_scaffold_removed() {
-    let (roots, backends, _) = staged().await;
+    let (roots, backends, proposal) = staged().await;
 
     let model = ScriptedModel::answering([REPORT_GREETING, VERDICT_GREETING]).calling(
         0,
@@ -1908,7 +1932,7 @@ async fn build_scaffold_removed() {
             ("write_files", r#"{"files": [], "delete": ["build/README.md"]}"#),
         ],
     );
-    let run = roots.run(&["--format", "json", "build"], &backends, &model).await;
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
 
     assert_ok(&run);
     let receipt: Value = serde_json::from_str(&run.stdout).expect("one JSON receipt");
@@ -1924,16 +1948,17 @@ async fn build_scaffold_removed() {
     );
 }
 
-// A proposal staged for a new target is never built into an unborn project
+// A change approved for a new target is never built into an unborn project
 // checkout named in its place: only a repository the engine keeps starts a
-// new target, as `specify` holds.
+// new target, as `change` holds.
 #[tokio::test]
 async fn build_unborn_named() {
-    let (roots, backends, _) = staged().await;
+    let (roots, backends, proposal) = staged().await;
     let project = roots.project.path();
     roots.git.run(project, &["init", "--quiet"]);
 
-    let run = roots.run_idle(&["--format", "json", "build", "--repository", "."], &backends).await;
+    let argv = ["--format", "json", "build", "--change", "1", "--proposal", &proposal];
+    let run = roots.run_idle(&[&argv[..], &["--repository", "."]].concat(), &backends).await;
 
     assert_hint(&refused(&run, 1, "base-not-sealed"), "omit `repository` from `[target]`");
     assert!(!project.join(TREE).exists(), "nothing is built");
@@ -1957,11 +1982,12 @@ async fn build_dirty_checkout() {
     roots.project.write("spec/contracts.json", EMPTY_CONTRACTS);
     roots.git.seal(project, "the specification");
     let model = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
-    assert_ok(&roots.run(&["specify", SOURCE, "--config"], &backends, &model).await);
+    assert_ok(&roots.run(&["change", SOURCE, "--config"], &backends, &model).await);
     roots.project.write("notes.md", "later\n");
     roots.project.write(".emery/scratch.txt", "the engine's own\n");
 
-    let run = roots.run_idle(&["--format", "json", "build"], &backends).await;
+    let proposal = approve(&roots, &backends, "1").await;
+    let run = roots.run_idle(&building("1", &proposal), &backends).await;
 
     let envelope = refused(&run, 1, "base-not-sealed");
     assert_message(&envelope, "the project checkout holds pending changes: notes.md");
@@ -1974,7 +2000,7 @@ async fn build_dirty_checkout() {
     roots.stored(TARGET, MOCK_TARGET);
     let backends = roots.backends().await;
     roots.checkout_targeted();
-    let run = roots.run_idle(&["--format", "json", "build"], &backends).await;
+    let run = roots.run_idle(&building("1", "p"), &backends).await;
     let envelope = refused(&run, 1, "repository-required");
     assert_message(&envelope, "the project directory is not a repository");
     assert_hint(&envelope, "drop the key");
@@ -2009,10 +2035,11 @@ async fn build_cloned() {
         format!("[target]\nname = \"shop\"\nadapter = \"{TARGET}\"\nrepository = \"{url}\"\n"),
     );
     let model = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
-    assert_ok(&roots.run(&["specify", SOURCE, "--config"], &backends, &model).await);
+    assert_ok(&roots.run(&["change", SOURCE, "--config"], &backends, &model).await);
 
     let model = welcoming();
-    let run = roots.run(&["build"], &backends, &model).await;
+    let proposal = approve(&roots, &backends, "1").await;
+    let run = roots.run(&building("1", &proposal)[2..], &backends, &model).await;
 
     assert_ok(&run);
     model.assert_exhausted();
@@ -2047,7 +2074,7 @@ async fn empty_remote_target() {
         ),
     );
     let backends = roots.backends().await;
-    let run = roots.run_idle(&["--format", "json", "specify", SOURCE, "--config"], &backends).await;
+    let run = roots.run_idle(&["--format", "json", "change", SOURCE, "--config"], &backends).await;
     let envelope = refused(&run, 2, "revision-not-found");
     assert_message(&envelope, "has no `origin/HEAD`");
     assert_hint(&envelope, "for a new specification omit `repository`");
@@ -2073,7 +2100,7 @@ async fn specify_repository() {
     let backends = roots.backends().await;
     let model = specifying();
 
-    let run = emery(roots.deployment(&["specify"]), &backends, &model).await;
+    let run = emery(roots.deployment(&["change"]), &backends, &model).await;
 
     assert_ok(&run);
     model.assert_exhausted();
@@ -2116,7 +2143,7 @@ async fn specify_repository_unmounted() {
     );
     let backends = roots.backends().await;
     let deployment =
-        real::deployment(&roots.project, &roots.store, &["--format", "json", "specify"])
+        real::deployment(&roots.project, &roots.store, &["--format", "json", "change"])
             .registries(local_registry_toml(roots.registry.path()));
     let model = ScriptedModel::default();
 
@@ -2141,18 +2168,19 @@ async fn specify_repository_unmounted() {
 // is routed to and kept under its reference's name; the next run reads the
 // file with the registry gone.
 #[tokio::test]
-async fn specify_fetched() {
+async fn change_fetched() {
     let roots = Roots::new();
     roots.targeted();
     roots.published(SOURCE, MOCK_SOURCE);
     let backends = roots.backends().await;
     let model = specifying();
 
-    let run = emery(roots.deployment(&["specify", SOURCE]), &backends, &model).await;
+    let run = emery(roots.deployment(&["change", SOURCE]), &backends, &model).await;
 
     assert_ok(&run);
     model.assert_exhausted();
-    let candidate = proposal_of(&run);
+    assert_eq!(change_of(&run), "1");
+    let candidate = approve(&roots, &backends, "1").await;
     assert_eq!(roots.stored_files(), [stored_name(SOURCE)], "the fetched release is kept");
     assert_eq!(
         roots.store.read(&stored_name(SOURCE)),
@@ -2163,9 +2191,11 @@ async fn specify_fetched() {
     // the registry gone, the stored file answers
     fs::remove_dir_all(roots.registry.path().join("acme")).expect("unpublishing the release");
     let model = specifying();
-    let run = emery(roots.deployment(&["specify", SOURCE]), &backends, &model).await;
+    let run = emery(roots.deployment(&["change", SOURCE]), &backends, &model).await;
     assert_ok(&run);
-    assert_eq!(proposal_of(&run), candidate, "the same release proposes the same specification");
+    assert_eq!(change_of(&run), "2");
+    let proposal = approve(&roots, &backends, "2").await;
+    assert_eq!(proposal, candidate, "the same release proposes the same specification");
     model.assert_exhausted();
 }
 
@@ -2181,7 +2211,7 @@ async fn precompiled_fetched() {
     let model = ScriptedModel::default();
 
     let run =
-        emery(roots.deployment(&["--format", "json", "specify", SOURCE]), &backends, &model).await;
+        emery(roots.deployment(&["--format", "json", "change", SOURCE]), &backends, &model).await;
 
     let envelope = refused(&run, 3, "invalid");
     assert_message(&envelope, &format!("adapter `{SOURCE}`: "));
@@ -2201,7 +2231,7 @@ async fn specify_unrouted() {
     let model = ScriptedModel::default();
 
     let run = emery(
-        roots.unrouted(&["--format", "json", "specify", "acme:nope@1.0.0"]),
+        roots.unrouted(&["--format", "json", "change", "acme:nope@1.0.0"]),
         &backends,
         &model,
     )
@@ -2229,7 +2259,7 @@ async fn file_off_reference() {
     let model = ScriptedModel::default();
 
     let run =
-        emery(roots.unrouted(&["--format", "json", "specify", SOURCE]), &backends, &model).await;
+        emery(roots.unrouted(&["--format", "json", "change", SOURCE]), &backends, &model).await;
 
     let envelope = refused(&run, 3, "not-found");
     assert_message(&envelope, &format!("holds no `{}`", stored_name(SOURCE)));
@@ -2255,7 +2285,7 @@ async fn pin_held() {
     let backends = roots.backends().await;
     let model = specifying();
 
-    let run = emery(roots.deployment(&["specify"]), &backends, &model).await;
+    let run = emery(roots.deployment(&["change"]), &backends, &model).await;
 
     assert_ok(&run);
     model.assert_exhausted();
@@ -2278,7 +2308,7 @@ async fn pin_mismatch() {
     let backends = roots.backends().await;
     let model = ScriptedModel::default();
 
-    let run = emery(roots.deployment(&["--format", "json", "specify"]), &backends, &model).await;
+    let run = emery(roots.deployment(&["--format", "json", "change"]), &backends, &model).await;
 
     let envelope = refused(&run, 1, "refused");
     assert_message(&envelope, &format!("adapter `{SOURCE}`: "));
@@ -2305,12 +2335,14 @@ async fn pin_layered() {
     let backends = roots.backends().await;
 
     let model = specifying();
-    let run = emery(roots.deployment(&["specify", SOURCE, "--config"]), &backends, &model).await;
+    let run = emery(roots.deployment(&["change", SOURCE, "--config"]), &backends, &model).await;
     assert_ok(&run);
     model.assert_exhausted();
 
+    let proposal = approve(&roots, &backends, "1").await;
     let model = bootstrapping();
-    let run = emery(roots.deployment(&["build", TARGET, "--config"]), &backends, &model).await;
+    let argv = ["build", TARGET, "--change", "1", "--proposal", &proposal, "--config"];
+    let run = emery(roots.deployment(&argv), &backends, &model).await;
     assert_ok(&run);
     model.assert_exhausted();
 }
@@ -2327,7 +2359,7 @@ async fn precompiled_in_store() {
     let model = ScriptedModel::default();
 
     let run =
-        emery(roots.deployment(&["--format", "json", "specify", SOURCE]), &backends, &model).await;
+        emery(roots.deployment(&["--format", "json", "change", SOURCE]), &backends, &model).await;
 
     let envelope = refused(&run, 3, "invalid");
     assert_message(&envelope, "raw wasm alone");
@@ -2354,7 +2386,7 @@ async fn two_versions_one_run() {
     let backends = roots.backends().await;
     let model = ScriptedModel::default();
 
-    let run = emery(roots.deployment(&["--format", "json", "specify"]), &backends, &model).await;
+    let run = emery(roots.deployment(&["--format", "json", "change"]), &backends, &model).await;
 
     let envelope = refused(&run, 1, "bad_request");
     assert_message(&envelope, "adapters `acme:source@0.1.0-dev` and `acme:source@0.1.0`");
@@ -2366,11 +2398,21 @@ async fn two_versions_one_run() {
 // build is dispatched or a turn spent.
 #[tokio::test]
 async fn build_source_only() {
-    let (roots, backends, _) = staged().await;
+    let (roots, backends, proposal) = staged().await;
 
     let model = ScriptedModel::default();
     let run = emery(
-        roots.deployment(&["--format", "json", "build", SOURCE, "--config"]),
+        roots.deployment(&[
+            "--format",
+            "json",
+            "build",
+            SOURCE,
+            "--change",
+            "1",
+            "--proposal",
+            &proposal,
+            "--config",
+        ]),
         &backends,
         &model,
     )
@@ -2400,7 +2442,7 @@ async fn store_beneath_writable() {
             fs::create_dir_all(&beneath).expect("creating the store beneath the project");
         }
         let error = roots
-            .unrouted(&["specify", SOURCE])
+            .unrouted(&["change", SOURCE])
             .store(&beneath)
             .captured()
             .run(backends.clone().model(ScriptedModel::default()), link)
@@ -2809,6 +2851,37 @@ async fn change_round_trip() {
             "unknown field `emery`, expected one of `target`, `authored-at`, `title`, `intent`, `notes`, `base`, `proposed`, `work-items`, `citations`",
         ]
     );
+}
+
+// Reading a store that holds no change writes nothing, not even the
+// container the first save creates. A pointer whose container is gone
+// reads as incomplete, and the read creates nothing.
+#[tokio::test]
+async fn empty_local_store() {
+    use serde_json::json;
+
+    let store = changes::Changes::new();
+    let read = store.run(json!([{"Read": 1}, {"List": ["orders", null, 10]}])).await;
+    assert_eq!(read, json!([{"Err": "NotFound"}, {"Ok": {"changes": [], "next": null}}]));
+    let root = store.roots.project.path().join(".emery/storage");
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        for entry in entries {
+            let path = entry.expect("a storage entry").path();
+            assert!(path.is_dir(), "a read wrote {}", path.display());
+            assert!(!path.ends_with("changes"), "a read created {}", path.display());
+            stack.push(path);
+        }
+    }
+
+    let created = store.run(json!([{"Create": change_142()}])).await;
+    assert_eq!(created[0]["Ok"]["entry"]["id"], 1, "{created}");
+
+    // the version behind a surviving pointer, its container gone
+    store.storage.delete_container("changes".into()).await.unwrap();
+    assert_eq!(store.run(json!([{"Read": 1}])).await, json!([{"Err": "Incomplete"}]));
+    assert!(!store.storage.container_exists("changes".into()).await.unwrap());
 }
 
 #[tokio::test]

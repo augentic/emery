@@ -37,17 +37,15 @@ A deployment profile is defined by a single `omnia::runtime!` macro invocation (
 
 ## The storage boundary
 
-The engine accesses staged proposals exclusively through `StateStore` and `BlobStore` using fixed, deployment-neutral identifiers:
+The engine keeps its own state only in the [change store](config.md#the-change-table). The shipped `local` store keeps it under the storage root with fixed, deployment-neutral identifiers:
 
 | Surface | Capability | Container / Bucket | Key / Object name | Description |
 | --- | --- | --- | --- | --- |
-| Proposal record | `StateStore` | default bucket | `staged.<target>` | JSON record of the latest run to claim one target: `state` (`drafting`, `unchanged`, or `ready`) and `run`, and for a `ready` record the proposal's `id` and its `binding` (`target`, `commit`, `result`). One key per target. A run claims it with a conditional write and finishes with a conditional write over its own claim. |
-| Run counter | `StateStore` | default bucket | `staged-run.<target>` | Decimal counter that hands out each run of `specify` for one target its number. Never reset. |
-| Proposal documents | `BlobStore` | `staged` | `<id>/<run>/spec.json`, `<id>/<run>/design.json`, `<id>/<run>/contracts.json`, `<id>/<run>/citations.json` | The proposed specification and the claims behind each record it touches, written by run `<run>` before the record that names them. |
+| Change counter | `StateStore` | default bucket | `change-number` | Store-wide counter that hands out each new change its number. Never reset. |
+| Change pointer | `StateStore` | default bucket | `change.<number>` | The digest of the change's current version. Replaced only by a conditional write over the version a run observed. |
+| Change versions | `BlobStore` | `changes` | `<number>/<digest>` | Each immutable version of a change: its state and the whole request. |
 
-Only a `ready` record makes a proposal buildable. If an earlier build of Emery staged a proposal without a run number, `build` and `show amendment` report `nothing-staged`. Run `emery specify` again to stage it under the current format.
-
-The [local change store](config.md#the-change-table) uses the same storage root but separate records. The default bucket holds a store-wide `change-number` counter and one `change.<number>` pointer per request. Each pointer names an immutable version in the `changes` blob container. The host writes the whole version before replacing the pointer conditionally. A competing edit or interrupted write can leave an unreferenced blob, never a partially visible request. A failed creation can leave a gap in the numbers.
+Reading, listing and opening the store write nothing; the first save creates the `changes` container. The host writes the whole version before replacing the pointer conditionally. A competing edit or interrupted write can leave an unreferenced blob, never a partially visible request. A failed creation can leave a gap in the numbers.
 
 The engine lists open requests by target. Editing, abandoning or completing one requires its observed version. Every mutation advances the version, even an edit restoring earlier content. Completed and abandoned requests remain readable but cannot be edited or built.
 
@@ -79,12 +77,12 @@ All local state created by Emery inside your project directory sits under `.emer
 
 | Path | Lifecycle | Purpose |
 | --- | --- | --- |
-| `.emery/storage/` | Persistent state | Deleting it loses staged proposals and all locally saved requests, including completed and abandoned ones. |
+| `.emery/storage/` | Persistent state | Deleting it loses all locally saved changes, including completed and abandoned ones. What is current in Git is unchanged. |
 | `.emery/vcs/repos/<key>` | Persistent cache | Bare/cached Git clones for remote `[[source]] repository` URLs (keyed by normalized URL hash). |
 | `.emery/vcs/repos/<name>` | Persistent repo | Target Git repository when `[target] repository` is a URL clone or omitted (engine-managed repo). When omitted, this directory holds the target's specification and its result branch—do not delete it unless you want to discard them. |
 | `.emery/vcs/revision` | Ephemeral worktree | Temporary Git worktree used to read `spec/` at the current commit. Removed immediately after use. |
-| `.emery/vcs/history` | Ephemeral worktree | Temporary Git worktree `specify` reads each earlier commit's `spec/` in, for the highest IDs the target's history held. Removed after each commit is read. |
-| `.emery/vcs/sources/<name>` | Ephemeral worktree | Temporary Git worktree checked out at `[[source]] revision` during `specify`. Removed as soon as extraction finishes. |
+| `.emery/vcs/history` | Ephemeral worktree | Temporary Git worktree that resolving a change (`show change`, `build`) reads each earlier commit's `spec/` in, for the highest IDs the target's history held. Removed after each commit is read. |
+| `.emery/vcs/sources/<name>` | Ephemeral worktree | Temporary Git worktree checked out at `[[source]] revision` during `change`. Removed as soon as extraction finishes. |
 | `.emery/vcs/worktrees/<target>.<n>` | Ephemeral worktree | The tree one build claims for itself, `n` the lowest free: a Git worktree of the target's repository cut at the proposal's base. Removed by its own run when the verification passes; kept on disk for inspection when anything fails, and never removed or reused by another run. |
 
 ### What each guest may reach
@@ -172,7 +170,7 @@ Custom deployments can replace `omnia-filesystem` in the `hosts:` block of `omni
 | `omnia-azure-blob` | — | Yes | — | `AZURE_BLOB_ENDPOINT` |
 | `omnia-git` | — | — | Yes | `GIT_BINARY` |
 
-Multi-tenant deployments sharing a single backing store can isolate projects by rewriting bucket and container names at the `KeyValueClient` and `BlobStoreClient` boundary (verified by the `multi_project` test in `tests/specify.rs`). Note that `omnia-filesystem` forbids `/` inside bucket/container names, so filesystem-backed prefixing must use a single-segment delimiter such as `<project>--staged`.
+Multi-tenant deployments sharing a single backing store can isolate projects by rewriting bucket and container names at the `KeyValueClient` and `BlobStoreClient` boundary (verified by the `multi_project` test in `tests/change.rs`). Note that `omnia-filesystem` forbids `/` inside bucket/container names, so filesystem-backed prefixing must use a single-segment delimiter such as `<project>--changes`.
 
 ---
 

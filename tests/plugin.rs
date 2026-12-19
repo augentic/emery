@@ -29,7 +29,7 @@ const GLOBAL_FLAGS: &[&str] = &["--format", "--help", "--version"];
 const VALUED_GLOBAL_FLAGS: &[&str] = &["--format"];
 
 // Each skill's flags validate against the one verb it wraps.
-const SKILL_VERBS: &[(&str, &str)] = &[("specify", "specify"), ("build", "build")];
+const SKILL_VERBS: &[(&str, &str)] = &[("change", "change"), ("build", "build")];
 
 const MANIFEST_SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
 
@@ -67,6 +67,34 @@ async fn skill_mentions() {
         let doc = fs::read_to_string(&path)
             .unwrap_or_else(|err| panic!("reading {}: {err}", path.display()));
         assert_mentions(&doc, &verbs).await;
+    }
+}
+
+// The change skill hands the reviewed build command over unchanged; the
+// build skill builds only the proposal ID the operator approved, and after
+// `proposal-stale` only one a fresh review printed.
+#[test]
+fn approval_handoff() {
+    let skill = |name: &str| {
+        let path = plugin_dir().join("skills").join(name).join("SKILL.md");
+        fs::read_to_string(&path).unwrap_or_else(|err| panic!("reading {}: {err}", path.display()))
+    };
+    let change = skill("change");
+    for said in [
+        "`emery build --change <number> --proposal <id>`",
+        "Relay that command unchanged, its `--config` included.",
+        "only the operator approves it",
+    ] {
+        assert!(change.contains(said), "the change skill says `{said}`");
+    }
+    let build = skill("build");
+    for said in [
+        "as the last line of `emery show change <number>` printed them",
+        "Never invent, shorten, or reuse a proposal ID from another review.",
+        "build only the proposal it prints once the operator approves it",
+        "never retry with an ID the operator has not approved",
+    ] {
+        assert!(build.contains(said), "the build skill says `{said}`");
     }
 }
 

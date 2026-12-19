@@ -113,10 +113,14 @@ pub struct Assignment {
     /// What the proposal adds, changes, or retires: requirements, then
     /// decisions, then contracts, each in id order.
     pub operations: Vec<Operation>,
-    /// The ids of the proposed records no operation names that a target's
-    /// first build keeps standing: every one on a first build over an
-    /// existing specification, none once a result exists. Each kept
-    /// requirement is judged too.
+    /// The ids of untouched proposed records the build must keep standing.
+    ///
+    /// - A target's first build over an existing specification keeps every
+    ///   record no operation names.
+    /// - Any build keeps each untouched requirement a contract the proposal
+    ///   edits applies to.
+    ///
+    /// The verification judges each kept requirement too.
     pub keep: Vec<String>,
     /// The proposed specification whole.
     pub specification: Specification,

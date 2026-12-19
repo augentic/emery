@@ -7,7 +7,7 @@ Minimal WebAssembly (Wasm) source and target adapters and a sample project fixtu
 | Path | Description |
 | --- | --- |
 | [`source/`](source/) | Minimal `emery:adapter/source` guest (`example:source@0.1.0`) that extracts claims from Markdown or inline text under `prose/extract.md`. |
-| [`target/`](target/) | Minimal `emery:adapter/target` guest (`example:target@0.1.0`) that scaffolds `build/README.md`, builds each staged proposal as Markdown files under `build/`, and verifies the result without changing it. |
+| [`target/`](target/) | Minimal `emery:adapter/target` guest (`example:target@0.1.0`) that scaffolds `build/README.md`, builds each approved proposal as Markdown files under `build/`, and verifies the result without changing it. |
 | [`docs/greeting.md`](docs/greeting.md) | Sample Markdown source document used by the tutorials. |
 | [`emery.toml`](emery.toml) | Annotated sample configuration wiring `example:source@0.1.0` and `example:target@0.1.0`. |
 
@@ -28,5 +28,5 @@ cp target/wasm32-wasip3/release/examples/target.wasm ~/.emery/adapters/example_t
 
 Step-by-step walkthroughs and explanations using these examples live in the documentation book ([`docs/`](../docs/index.md)):
 
-- **[Your first proposal](../docs/tutorials/quickstart.md):** Install `cursor-sdk-bridge`, configure a scratch project with these mock adapters, run `emery specify`, review the proposal with `emery show amendment`, and change it from a change file.
+- **[Your first change](../docs/tutorials/quickstart.md):** Install `cursor-sdk-bridge`, configure a scratch project with these mock adapters, open a change with `emery change`, review it with `emery show change`, refine it from a change file, and build the approved proposal.
 - **[Author a custom source or target adapter](../docs/how-to/author-an-adapter.md):** How `source/lib.rs`, `target/lib.rs`, `PROSE`, and model-turn tools (`list_docs`, `read_doc`, `write_files`, `edit_files`) work.
