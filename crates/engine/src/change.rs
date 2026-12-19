@@ -17,7 +17,6 @@
 
 mod author;
 mod resolve;
-#[cfg(target_arch = "wasm32")]
 mod store;
 
 mod generated {
@@ -62,8 +61,8 @@ pub use self::author::{AuthorInput, AuthorOutput, author};
 pub use self::generated::emery::change::types::{
     Citation, RecordId, Request, WorkItem, WorkItemId,
 };
-pub use self::resolve::Resolution;
-#[cfg(target_arch = "wasm32")]
+pub(crate) use self::resolve::Resolved;
+pub use self::resolve::{CHANGE_REQUEST, Resolution};
 pub use self::store::{Delivery, Entry, Failure, Id, Page, Size, State, Store, Summary, Version};
 use crate::blueprint::{self, Record};
 use crate::id::{is_placeholder, numbered_id};

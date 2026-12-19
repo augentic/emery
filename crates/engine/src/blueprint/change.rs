@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
 
-use emery_adapter::spec::{Contract, Decision, Requirement, Specification};
+use emery_adapter::spec::{Contract, Decision, Requirement, Scenario, Specification};
 use emery_adapter::target::{self, Item};
 use serde::ser::{SerializeSeq as _, Serializer};
 use serde::{Deserialize, Serialize};
@@ -155,42 +155,80 @@ impl Changes {
     }
 }
 
-// One entry per edit, requirements first, then decisions, then contracts,
-// each `{ operation, id, old, new }` with the side an add or a retire lacks
-// omitted.
-impl Serialize for Changes {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+impl Changes {
+    // One entry per edit, requirements first, then decisions, then contracts,
+    // each `{ operation, id, old, new }` with the side an add or a retire
+    // lacks omitted, and its detail beside it where `detailed` asks for it.
+    fn serialize_entries<S: Serializer>(
+        &self, serializer: S, detailed: bool,
+    ) -> Result<S::Ok, S::Error> {
         let mut list = serializer.serialize_seq(Some(
             self.requirements.len() + self.decisions.len() + self.contracts.len(),
         ))?;
         for edit in &self.requirements {
-            list.serialize_element(edit)?;
+            list.serialize_element(&edit.entry(detailed))?;
         }
         for edit in &self.decisions {
-            list.serialize_element(edit)?;
+            list.serialize_element(&edit.entry(detailed))?;
         }
         for edit in &self.contracts {
-            list.serialize_element(edit)?;
+            list.serialize_element(&edit.entry(detailed))?;
         }
         list.end()
     }
-}
 
-// `# Changes` and the summary line, then one `##` section per edit, with one
-// trailing newline.
-impl Display for Changes {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+    // `# Changes` and the summary line, then one `##` section per edit, with
+    // one trailing newline.
+    fn write_edits(&self, f: &mut Formatter<'_>, detailed: bool) -> fmt::Result {
         write!(f, "# Changes\n\n{}", self.summary())?;
         for edit in &self.requirements {
-            write!(f, "\n\n{edit}")?;
+            f.write_str("\n\n")?;
+            edit.write(f, detailed)?;
         }
         for edit in &self.decisions {
-            write!(f, "\n\n{edit}")?;
+            f.write_str("\n\n")?;
+            edit.write(f, detailed)?;
         }
         for edit in &self.contracts {
-            write!(f, "\n\n{edit}")?;
+            f.write_str("\n\n")?;
+            edit.write(f, detailed)?;
         }
         f.write_str("\n")
+    }
+}
+
+impl Serialize for Changes {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.serialize_entries(serializer, false)
+    }
+}
+
+impl Display for Changes {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.write_edits(f, false)
+    }
+}
+
+// The list as the review of a named change projects it. Each changed
+// requirement also names its scenarios added, revised and withdrawn, and
+// each changed contract whose content differs carries a line diff of it.
+pub struct Detailed<'a>(&'a Changes);
+
+impl Changes {
+    pub const fn detailed(&self) -> Detailed<'_> {
+        Detailed(self)
+    }
+}
+
+impl Serialize for Detailed<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize_entries(serializer, true)
+    }
+}
+
+impl Display for Detailed<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.0.write_edits(f, true)
     }
 }
 
@@ -200,12 +238,38 @@ trait Section: Record + Serialize {
     // The record as a section beneath an edit's `##` heading: its own
     // heading at `###`, its parts below it.
     fn write_nested(&self, f: &mut Formatter<'_>) -> fmt::Result;
+
+    // What a detailed review shows of a change from `old` to `new`.
+    fn detail(_old: &Self, _new: &Self) -> Option<Detail> {
+        None
+    }
 }
 
 impl Section for Requirement {
     // a requirement's projection already opens at `###`, as `show spec` has it
     fn write_nested(&self, f: &mut Formatter<'_>) -> fmt::Result {
         markdown::requirement(f, self)
+    }
+
+    // Scenarios are matched by id, so a reorder alone names none.
+    fn detail(old: &Self, new: &Self) -> Option<Detail> {
+        fn held<'a>(requirement: &'a Requirement, id: &str) -> Option<&'a Scenario> {
+            requirement.scenarios.iter().find(|scenario| scenario.id == id)
+        }
+        let mut scenarios = Scenarios::default();
+        for scenario in &new.scenarios {
+            match held(old, &scenario.id) {
+                None => scenarios.added.push(scenario.id.clone()),
+                Some(before) if before != scenario => scenarios.revised.push(scenario.id.clone()),
+                Some(_) => {}
+            }
+        }
+        for scenario in &old.scenarios {
+            if held(new, &scenario.id).is_none() {
+                scenarios.withdrawn.push(scenario.id.clone());
+            }
+        }
+        Some(Detail::Scenarios(scenarios))
     }
 }
 
@@ -219,6 +283,130 @@ impl Section for Contract {
     fn write_nested(&self, f: &mut Formatter<'_>) -> fmt::Result {
         markdown::contract(f, self, 3)
     }
+
+    fn detail(old: &Self, new: &Self) -> Option<Detail> {
+        (old.content != new.content).then(|| Detail::Diff(diff(&old.content, &new.content)))
+    }
+}
+
+// What a detailed review shows beside a changed record, under its own key.
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Detail {
+    Scenarios(Scenarios),
+    // A line diff of a contract's content.
+    Diff(String),
+}
+
+// A requirement's scenarios a change adds, revises and withdraws, by id.
+#[derive(Default, Serialize)]
+struct Scenarios {
+    added: Vec<String>,
+    revised: Vec<String>,
+    withdrawn: Vec<String>,
+}
+
+// `Scenarios: add SCN-002; revise SCN-001`, naming only what changed, or
+// nothing when no scenario did.
+impl Display for Scenarios {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let parts =
+            [("add", &self.added), ("revise", &self.revised), ("withdraw", &self.withdrawn)];
+        let mut parts = parts.into_iter().filter(|(_, ids)| !ids.is_empty()).peekable();
+        if parts.peek().is_none() {
+            return Ok(());
+        }
+        f.write_str("Scenarios: ")?;
+        for (position, (verb, ids)) in parts.enumerate() {
+            if position > 0 {
+                f.write_str("; ")?;
+            }
+            write!(f, "{verb} {}", ids.join(", "))?;
+        }
+        f.write_str("\n\n")
+    }
+}
+
+impl Display for Detail {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Scenarios(scenarios) => write!(f, "{scenarios}"),
+            Self::Diff(diff) => {
+                let fence = fence(diff);
+                write!(f, "Content:\n\n{fence}diff\n{diff}{fence}\n\n")
+            }
+        }
+    }
+}
+
+// The most lines of a diff's middle, the part between the lines both sides
+// open and close with, compared line by line. A longer middle is shown as
+// removed whole, then added whole.
+const DIFF_CELLS: usize = 1 << 20;
+
+// A line diff of `old` against `new`, each line opening with a space where
+// both hold it, `-` where only `old` does, and `+` where only `new` does.
+// Lines compare with their terminators, so a changed line ending or final
+// newline shows: a carriage return stays in its line, and a line with no
+// newline is followed by `\ No newline at end of file`, as Git writes it.
+fn diff(old: &str, new: &str) -> String {
+    let (old, new): (Vec<&str>, Vec<&str>) =
+        (old.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let tail =
+        old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let (a, b) = (&old[head..old.len() - tail], &new[head..new.len() - tail]);
+
+    // the longest common subsequence of each pair of suffixes
+    let compared = a.len().saturating_mul(b.len()) <= DIFF_CELLS;
+    let mut common = vec![vec![0_usize; b.len() + 1]; if compared { a.len() + 1 } else { 0 }];
+    if compared {
+        for i in (0..a.len()).rev() {
+            for j in (0..b.len()).rev() {
+                common[i][j] = if a[i] == b[j] {
+                    common[i + 1][j + 1] + 1
+                } else {
+                    common[i + 1][j].max(common[i][j + 1])
+                };
+            }
+        }
+    }
+
+    // the lines, removals before additions where either would do
+    let mut out = String::new();
+    let mut line = |mark: char, text: &str| {
+        out.push(mark);
+        if let Some(text) = text.strip_suffix('\n') {
+            out.push_str(text);
+        } else {
+            out.push_str(text);
+            out.push_str("\n\\ No newline at end of file");
+        }
+        out.push('\n');
+    };
+    old[..head].iter().for_each(|text| line(' ', text));
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        if compared && i < a.len() && j < b.len() && a[i] == b[j] {
+            line(' ', a[i]);
+            (i, j) = (i + 1, j + 1);
+        } else if i < a.len() && (j == b.len() || !compared || common[i + 1][j] >= common[i][j + 1])
+        {
+            line('-', a[i]);
+            i += 1;
+        } else {
+            line('+', b[j]);
+            j += 1;
+        }
+    }
+    old[old.len() - tail..].iter().for_each(|text| line(' ', text));
+    out
+}
+
+// A code fence longer than any run of backticks in `text`.
+fn fence(text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    "`".repeat(longest.max(2) + 1)
 }
 
 // What a proposal does to one record, with the whole record as each side
@@ -262,27 +450,36 @@ impl<R: Section> Edit<R> {
     }
 }
 
-impl<R: Section> Serialize for Edit<R> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+impl<R: Section> Edit<R> {
+    fn detail(&self, detailed: bool) -> Option<Detail> {
+        match self {
+            Self::Change { old, new } if detailed => R::detail(old, new),
+            _ => None,
+        }
+    }
+
+    fn entry(&self, detailed: bool) -> Entry<'_, R> {
         let (old, new) = self.sides();
         Entry {
             change: self.change(),
             old,
             new,
+            detail: self.detail(detailed),
         }
-        .serialize(serializer)
     }
-}
 
-impl<R: Section> Display for Edit<R> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+    fn write(&self, f: &mut Formatter<'_>, detailed: bool) -> fmt::Result {
         match self {
             Self::Add { new } => {
                 write!(f, "## Add {}\n\n", new.id())?;
                 new.write_nested(f)
             }
             Self::Change { old, new } => {
-                write!(f, "## Change {}\n\n**Before**\n\n", new.id())?;
+                write!(f, "## Change {}\n\n", new.id())?;
+                if let Some(detail) = self.detail(detailed) {
+                    write!(f, "{detail}")?;
+                }
+                f.write_str("**Before**\n\n")?;
                 old.write_nested(f)?;
                 f.write_str("\n\n**After**\n\n")?;
                 new.write_nested(f)
@@ -303,6 +500,8 @@ struct Entry<'a, R> {
     old: Option<&'a R>,
     #[serde(skip_serializing_if = "Option::is_none")]
     new: Option<&'a R>,
+    #[serde(flatten)]
+    detail: Option<Detail>,
 }
 
 // A record as the base and the proposal each hold it, either absent.

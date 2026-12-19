@@ -17,6 +17,10 @@ use omnia_wasi_vcs::WasiVcs;
 #[path = "guest.rs"]
 mod guest;
 
+// Each suite names the change host its deployments link, so a suite that
+// loads `src/main.rs` links the one its production wiring serves.
+use crate::change_host::WasiChange;
+
 pub type Bundle = <Backends<ScriptedModel> as Over<Client>>::Bundle;
 
 // Replace only the VCS backend, retaining omnia-test's other type defaults.
@@ -129,12 +133,14 @@ where
         + Provides<WasiKeyValue>
         + Provides<WasiBlobStore>
         + Provides<WasiOtel>
-        + Provides<WasiVcs>,
+        + Provides<WasiVcs>
+        + Provides<WasiChange>,
 {
     deployment.host::<WasiModel>()?;
     deployment.host::<WasiKeyValue>()?;
     deployment.host::<WasiBlobStore>()?;
     deployment.host::<WasiOtel>()?;
     deployment.host::<WasiVcs>()?;
+    deployment.host::<WasiChange>()?;
     Ok(())
 }

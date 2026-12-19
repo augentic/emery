@@ -2,6 +2,8 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+#[path = "support/change_host.rs"]
+mod change_host;
 #[path = "journey/git.rs"]
 mod git;
 #[path = "journey/oracle.rs"]

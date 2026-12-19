@@ -35,6 +35,7 @@ mod production;
 #[path = "support/real.rs"]
 mod real;
 use layout::laid_out;
+use production::change as change_host;
 use real::{Bundle, Git, emery, link, stored_name};
 
 // The mocks `build.rs` emits, raw wasm in every profile.
