@@ -175,6 +175,7 @@ fn check(obligation: &str, scenario: Option<&str>, status: Status, output: &str)
         name: "count".to_owned(),
         obligation: obligation.to_owned(),
         scenario: scenario.map(ToOwned::to_owned),
+        contracts: Vec::new(),
         command: "npm test".to_owned(),
         status,
         output: output.to_owned(),
@@ -1016,7 +1017,8 @@ async fn repair_refused() {
 // as the base held it, the proposed definition verbatim beside it, and the
 // verification must judge the contract as it judges a decision. Over a
 // result, the requirement the contract applies to is kept, though no
-// operation names it, so it is judged too.
+// operation names it, and each of its scenarios is judged against the
+// contract; the standing decision is kept and judged too.
 #[tokio::test]
 async fn changed_contract() {
     let provider = over_result(CURRENT_SPEC, CURRENT_DESIGN);
@@ -1045,21 +1047,426 @@ async fn changed_contract() {
         assignment.specification.contracts[0].content,
         "| Field | Type |\n| --- | --- |\n| orderCount | integer, never null |\n"
     );
-    assert!(
-        assignment
-            .judged()
-            .iter()
-            .any(|judged| judged.id == "CON-001" && judged.scenario.is_none()),
-        "{assignment:?}"
+    assert_eq!(assignment.keep, ["REQ-002", "ADR-001"], "the consumer and the decision are kept");
+    let judged: Vec<String> = assignment.judged().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        judged,
+        ["`CON-001`", "`REQ-002` scenario `SCN-001` against `CON-001`", "`ADR-001`"]
     );
-    assert_eq!(assignment.keep, ["REQ-002"], "the contract's untouched requirement is kept");
-    assert!(
-        assignment
-            .judged()
-            .iter()
-            .any(|judged| judged.id == "REQ-002" && judged.scenario.is_none()),
-        "{assignment:?}"
+}
+
+// The delivery outcome every scenario but the standard quote states.
+const PRICED: &str = "the price is the tariff's zone A price for up to 2 kg";
+
+fn scenario(id: &str, name: &str, when: &str, then: &str) -> Value {
+    json!({"id": id, "name": name, "given": ["a 2 kg parcel to zone A"], "when": when,
+        "then": [then]})
+}
+
+fn requirement(id: &str, subject: &str, statement: &str, scenarios: &[Value]) -> Value {
+    json!({"id": id, "subject": subject, "statement": statement, "scenarios": scenarios})
+}
+
+// Quotation, its standard quote stating `standard`, then charge and refund,
+// each priced by the tariff.
+fn delivery_spec(standard: &str) -> Vec<u8> {
+    laid_out(&json!({"requirements": [
+        requirement("REQ-001", "delivery.quote", "A customer is quoted a parcel's delivery price.", &[
+            scenario("SCN-001", "Quote a parcel", "the customer asks for a quote", PRICED),
+            scenario("SCN-002", "Quote the standard parcel", "the customer asks for the standard quote",
+                standard),
+        ]),
+        requirement("REQ-002", "delivery.charge", "A customer is charged the delivery price.", &[
+            scenario("SCN-001", "Charge a shipped parcel", "the parcel ships", PRICED),
+        ]),
+        requirement("REQ-003", "delivery.refund", "A customer is refunded the delivery price.", &[
+            scenario("SCN-001", "Refund a cancelled parcel", "the shipment is cancelled", PRICED),
+        ]),
+    ]}))
+}
+
+fn delivery_design() -> Vec<u8> {
+    laid_out(&json!({"decisions": [{"id": "ADR-001", "title": "Prices in pence",
+        "context": "Every price is stored and compared.",
+        "decision": "Hold every price as an integer number of pence.", "consequences": []}]}))
+}
+
+// The tariff, `CON-001`, pricing a 2 kg zone A parcel at `pence`.
+fn tariff(pence: u32, requirements: &[&str]) -> Value {
+    json!({"id": "CON-001", "name": "Delivery tariff",
+        "description": "The price of a parcel by zone and weight, in pence.",
+        "requirements": requirements,
+        "content": format!("| Zone | Up to 2 kg |\n| --- | --- |\n| A | {pence} |\n")})
+}
+
+// The rounding rule, `CON-002`, applying to quotation alone.
+fn rounding(rule: &str) -> Value {
+    json!({"id": "CON-002", "name": "Price rounding", "description": "How a quote rounds.",
+        "requirements": ["REQ-001"], "content": rule})
+}
+
+fn contracts(records: &[Value]) -> Vec<u8> {
+    laid_out(&json!({ "contracts": records }))
+}
+
+// The delivery specification `spec` published with the contracts `base`,
+// the checkout behind its tip, and change 1 approved turning them into
+// `proposed`; returns the proposal's id.
+async fn delivery(spec: &[u8], base: &[Value], proposed: &[Value]) -> (Provider, String) {
+    let (design, base, proposed) = (delivery_design(), contracts(base), contracts(proposed));
+    let provider = over_result(spec, &design);
+    provider.files.holds_bytes(REVISION, "spec/contracts.json", &base);
+    let id =
+        approved(&provider, ".", PUBLISHED, [spec, &design, &base], [spec, &design, &proposed])
+            .await;
+    committing(&provider, TREE);
+    (provider, id)
+}
+
+// The tariff raised from 500 to 525 pence over quotation, charge and refund,
+// the rounding rule untouched beside it.
+async fn tariff_raised(spec: &[u8]) -> (Provider, String) {
+    let all = ["REQ-001", "REQ-002", "REQ-003"];
+    let rule = rounding("Round half up to the penny.\n");
+    delivery(spec, &[tariff(500, &all), rule.clone()], &[tariff(525, &all), rule]).await
+}
+
+fn cited(
+    obligation: &str, scenario: Option<&str>, contracts: &[&str], status: Status, output: &str,
+) -> Check {
+    Check {
+        name: "price".to_owned(),
+        contracts: contracts.iter().map(|&id| id.to_owned()).collect(),
+        ..check(obligation, scenario, status, output)
+    }
+}
+
+// A passing check of each record the raised tariff is judged on, each
+// consumer scenario's naming the tariff and expecting its 525 pence.
+fn conforming() -> Vec<Check> {
+    let passed = Status::Passed;
+    vec![
+        cited("CON-001", None, &[], passed, "the tariff's zone A row reads 525"),
+        cited("REQ-001", Some("SCN-001"), &["CON-001"], passed, "expected 525, quoted 525"),
+        cited("REQ-001", Some("SCN-002"), &["CON-001"], passed, "expected 525, quoted 525"),
+        cited("REQ-002", Some("SCN-001"), &["CON-001"], passed, "expected 525, charged 525"),
+        cited("REQ-003", Some("SCN-001"), &["CON-001"], passed, "expected 525, refunded 525"),
+        cited("ADR-001", None, &[], passed, "every price is an integer"),
+    ]
+}
+
+// Builds the raised tariff over `spec`, its build and its repair each
+// verified as `checks`; asserts the run ends `verify-failed`, and the repair
+// is handed failures, naming each of `lines`, with the documents as proposed
+// and no branch moved. Returns the failures the repair was handed.
+async fn unconforming(spec: &[u8], checks: Vec<Check>, lines: &[&str]) -> Vec<Failure> {
+    let (provider, id) = tariff_raised(spec).await;
+    provider.vcs.commits.script(TREE, Ok(Some(REPAIRED.to_owned())));
+    let verdict = Verdict { checks };
+    provider.target.verdict(Ok(verdict.clone()));
+    provider.target.verdict(Ok(verdict));
+
+    let envelope = fail(&provider, &building(&id, PROJECT_CONFIG), 1, "verify-failed").await;
+
+    let (_, assignment, _) = &provider.target.calls()[0];
+    let handed = provider.target.handed().pop().expect("the repair").0;
+    let described: Vec<String> =
+        handed.iter().map(|failure| format!("- {}", failure.describe(assignment))).collect();
+    for line in lines {
+        assert_text(&envelope, "message", line);
+        assert!(described.iter().any(|handed| handed == line), "{line}: {described:#?}");
+    }
+    assert_eq!(provider.files.read_at(TREE, "spec/spec.json"), spec, "the scenarios stand");
+    assert_eq!(provider.files.read_at(TREE, "spec/design.json"), delivery_design());
+    let all = ["REQ-001", "REQ-002", "REQ-003"];
+    let proposed = contracts(&[tariff(525, &all), rounding("Round half up to the penny.\n")]);
+    assert_eq!(provider.files.read_at(TREE, "spec/contracts.json"), proposed);
+    assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
+    handed
+}
+
+// Raising a tariff leaves the text of quotation, charge and refund as it
+// was, yet changes what each must charge, so their unchanged scenarios are
+// judged against the tariff.
+#[tokio::test]
+async fn tariff_conformance() {
+    let spec = delivery_spec(PRICED);
+
+    // the assignment, and the conforming verdict published
+    let (provider, id) = tariff_raised(&spec).await;
+    provider.target.verdict(Ok(Verdict { checks: conforming() }));
+
+    let resp = cli_ok(&provider, &building_json(&id, PROJECT_CONFIG)).await;
+
+    let (_, assignment, _) = &provider.target.calls()[0];
+    assert_eq!(operations(assignment), [(Action::Change, "CON-001", true)]);
+    assert_eq!(assignment.keep, ["REQ-001", "REQ-002", "REQ-003", "ADR-001"]);
+    let judged: Vec<String> = assignment.judged().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        judged,
+        [
+            "`CON-001`",
+            "`REQ-001` scenario `SCN-001` against `CON-001`",
+            "`REQ-001` scenario `SCN-002` against `CON-001`",
+            "`REQ-002` scenario `SCN-001` against `CON-001`",
+            "`REQ-003` scenario `SCN-001` against `CON-001`",
+            "`ADR-001`",
+        ]
     );
+    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
+    assert_eq!(envelope["checks"][3]["contracts"], json!(["CON-001"]), "{envelope}");
+    delivered(&provider, &id, CANDIDATE).await;
+
+    // each piece of evidence missing or not passing
+    let mut missing = conforming();
+    missing.remove(3);
+    let ending = |at: usize, status: Status, output: &str| {
+        let mut checks = conforming();
+        checks[at].status = status;
+        checks[at].output = output.to_owned();
+        checks
+    };
+    let handed = unconforming(
+        &spec,
+        missing,
+        &["- `REQ-002` scenario `SCN-001` against `CON-001` (kept) has no check"],
+    )
+    .await;
+    assert_eq!(
+        handed,
+        [Failure::Unjudged {
+            obligation: "REQ-002".to_owned(),
+            scenario: Some("SCN-001".to_owned()),
+            contract: Some("CON-001".to_owned()),
+        }],
+        "the repair is handed the obligation by requirement, scenario and contract"
+    );
+    let mut unnamed = conforming();
+    unnamed[3].contracts.clear();
+    let mut alone = conforming();
+    alone.retain(|check| check.obligation == "CON-001");
+    let mut unproven = ending(0, Status::Unsupported, "tariff tables are not parsed");
+    unproven[4].contracts.clear();
+    let against = "against `CON-001` (kept)";
+    let unjudged = format!("{against} has no check");
+    for (checks, lines) in [
+        (
+            ending(4, Status::Skipped, ""),
+            vec![format!("- `REQ-003` scenario `SCN-001` {against}: `price` was skipped")],
+        ),
+        (
+            ending(1, Status::Unsupported, "no quote endpoint"),
+            vec![format!(
+                "- `REQ-001` scenario `SCN-001` {against}: `price` is unsupported: no quote \
+                         endpoint"
+            )],
+        ),
+        (
+            ending(2, Status::Failed, "expected 525, quoted 500"),
+            vec![format!(
+                "- `REQ-001` scenario `SCN-002` {against}: `price` failed: expected 525, \
+                         quoted 500"
+            )],
+        ),
+        (unnamed, vec![format!("- `REQ-002` scenario `SCN-001` {unjudged}")]),
+        (
+            alone,
+            vec![
+                format!("- `REQ-001` scenario `SCN-001` {unjudged}"),
+                format!("- `REQ-001` scenario `SCN-002` {unjudged}"),
+                format!("- `REQ-002` scenario `SCN-001` {unjudged}"),
+                format!("- `REQ-003` scenario `SCN-001` {unjudged}"),
+                "- `ADR-001` (kept) has no check".to_owned(),
+            ],
+        ),
+        (
+            unproven,
+            vec![
+                "- `CON-001`: `price` is unsupported: tariff tables are not parsed".to_owned(),
+                format!("- `REQ-003` scenario `SCN-001` {unjudged}"),
+            ],
+        ),
+    ] {
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        unconforming(&spec, checks, &lines).await;
+    }
+}
+
+// A scenario that still promises the old price of £5.00 contradicts the
+// raised tariff: its check fails naming both, the build ends unpublished,
+// and the scenario stands as proposed, never rewritten to fit.
+#[tokio::test]
+async fn tariff_conflict() {
+    let mut checks = conforming();
+    checks[2].status = Status::Failed;
+    checks[2].output = "conflict: `SCN-002` promises £5.00, `CON-001` states 525".to_owned();
+
+    unconforming(
+        &delivery_spec("the standard quote is £5.00"),
+        checks,
+        &["- `REQ-001` scenario `SCN-002` against `CON-001` (kept): `price` failed: conflict: \
+         `SCN-002` promises £5.00, `CON-001` states 525"],
+    )
+    .await;
+}
+
+// A tariff the adapter cannot check itself, reported `unsupported`, publishes
+// on its consumers' passing checks naming it, and one check naming two
+// edited contracts satisfies both.
+#[tokio::test]
+async fn tariff_unsupported() {
+    let spec = delivery_spec(PRICED);
+    let all = ["REQ-001", "REQ-002", "REQ-003"];
+    let (provider, id) = delivery(
+        &spec,
+        &[tariff(500, &all), rounding("Round half up to the penny.\n")],
+        &[tariff(525, &all), rounding("Round half down to the penny.\n")],
+    )
+    .await;
+    let both = ["CON-001", "CON-002"];
+    let passed = Status::Passed;
+    provider.target.verdict(Ok(Verdict {
+        checks: vec![
+            cited("CON-001", None, &[], Status::Unsupported, "tariff tables are not parsed"),
+            cited("CON-002", None, &[], passed, "2.505 rounds to 2.50"),
+            cited("REQ-001", Some("SCN-001"), &both, passed, "expected 525, quoted 525"),
+            cited("REQ-001", Some("SCN-002"), &both, passed, "expected 525, quoted 525"),
+            cited("REQ-002", Some("SCN-001"), &["CON-001"], passed, "expected 525, charged 525"),
+            cited("REQ-003", Some("SCN-001"), &["CON-001"], passed, "expected 525, refunded 525"),
+            cited("ADR-001", None, &[], passed, "every price is an integer"),
+        ],
+    }));
+
+    cli_ok(&provider, &building(&id, PROJECT_CONFIG)).await;
+
+    let (_, assignment, _) = &provider.target.calls()[0];
+    let judged = assignment.judged();
+    let quoted: Vec<String> =
+        judged.iter().filter(|j| j.id == "REQ-001").map(ToString::to_string).collect();
+    assert_eq!(
+        quoted,
+        [
+            "`REQ-001` scenario `SCN-001` against `CON-001`",
+            "`REQ-001` scenario `SCN-001` against `CON-002`",
+            "`REQ-001` scenario `SCN-002` against `CON-001`",
+            "`REQ-001` scenario `SCN-002` against `CON-002`",
+        ]
+    );
+    delivered(&provider, &id, CANDIDATE).await;
+}
+
+// An `unsupported` tariff check that names nothing it cannot check fails,
+// though every consumer's check naming the tariff passes, and the repair is
+// handed it.
+#[tokio::test]
+async fn tariff_unsupported_unexplained() {
+    let mut checks = conforming();
+    checks[0].status = Status::Unsupported;
+    checks[0].output = " \n".to_owned();
+    let blank = checks[0].clone();
+
+    let handed = unconforming(
+        &delivery_spec(PRICED),
+        checks,
+        &["- `CON-001`: `price` is unsupported and names nothing it cannot check"],
+    )
+    .await;
+
+    assert_eq!(handed, [Failure::Check(blank)], "the repair is handed the unexplained check");
+}
+
+// A check naming a contract the proposal does not hold, or one that does not
+// apply to the requirement it judges, breaks the verdict gate.
+#[tokio::test]
+async fn contract_misnamed() {
+    let spec = delivery_spec(PRICED);
+    let (provider, id) = tariff_raised(&spec).await;
+    let mut stray = conforming();
+    stray[1].contracts.push("CON-009".to_owned());
+    stray[3].contracts.push("CON-002".to_owned());
+    provider.target.verdict(Ok(Verdict { checks: stray }));
+
+    let envelope = fail(&provider, &building(&id, PROJECT_CONFIG), 3, "server_error").await;
+
+    assert_text(&envelope, "message", "returned an invalid verdict");
+    assert_text(&envelope, "message", "names contract `CON-009`, which the proposal does not hold");
+    assert_text(
+        &envelope,
+        "message",
+        "names contract `CON-002`, which does not apply to `REQ-002`",
+    );
+    assert_eq!(calls_with(&provider, "label "), [] as [String; 0]);
+}
+
+// Whatever a contract edit does to its scope, a requirement in the edited
+// contract's proposed scope is judged scenario by scenario against it, and
+// one only in its old scope, or under a retired contract, scenario by
+// scenario alone, against the specification the proposal makes current.
+// The standing decision is kept and judged on each.
+#[tokio::test]
+async fn contract_scope() {
+    // a case: its name, the contracts before and after, and what is judged
+    type Case = (&'static str, Vec<Value>, Vec<Value>, Vec<String>);
+
+    let spec = delivery_spec(PRICED);
+    let quote = |against: &str| {
+        ["SCN-001", "SCN-002"].map(|scenario| format!("`REQ-001` scenario `{scenario}`{against}"))
+    };
+    let (charge, refund) = ("`REQ-002` scenario `SCN-001`", "`REQ-003` scenario `SCN-001`");
+    let against = " against `CON-001`";
+    let cases: [Case; 6] = [
+        ("added", vec![], vec![tariff(525, &["REQ-001"])], {
+            let mut judged = vec!["`CON-001`".to_owned()];
+            judged.extend(quote(against));
+            judged
+        }),
+        ("moved", vec![tariff(500, &["REQ-001"])], vec![tariff(500, &["REQ-002"])], {
+            let mut judged = vec!["`CON-001`".to_owned()];
+            judged.extend(quote(""));
+            judged.push(format!("{charge}{against}"));
+            judged
+        }),
+        (
+            "narrowed",
+            vec![tariff(500, &["REQ-001", "REQ-002"])],
+            vec![tariff(500, &["REQ-001"])],
+            {
+                let mut judged = vec!["`CON-001`".to_owned()];
+                judged.extend(quote(against));
+                judged.push(charge.to_owned());
+                judged
+            },
+        ),
+        ("widened", vec![tariff(500, &["REQ-001"])], vec![tariff(500, &["REQ-001", "REQ-003"])], {
+            let mut judged = vec!["`CON-001`".to_owned()];
+            judged.extend(quote(against));
+            judged.push(format!("{refund}{against}"));
+            judged
+        }),
+        ("system-wide", vec![tariff(500, &[])], vec![tariff(525, &[])], {
+            let mut judged = vec!["`CON-001`".to_owned()];
+            judged.extend(quote(against));
+            judged.extend([format!("{charge}{against}"), format!("{refund}{against}")]);
+            judged
+        }),
+        ("retired", vec![tariff(500, &["REQ-001", "REQ-003"])], vec![], {
+            let mut judged: Vec<String> = quote("").into();
+            judged.push(refund.to_owned());
+            judged
+        }),
+    ];
+    for (case, base, proposed, mut expected) in cases {
+        let (provider, id) = delivery(&spec, &base, &proposed).await;
+
+        cli_ok(&provider, &building(&id, PROJECT_CONFIG)).await;
+
+        let (_, assignment, _) = &provider.target.calls()[0];
+        expected.push("`ADR-001`".to_owned());
+        let judged: Vec<String> = assignment.judged().iter().map(ToString::to_string).collect();
+        assert_eq!(judged, expected, "{case}");
+        assert_eq!(assignment.keep.last().map(String::as_str), Some("ADR-001"), "{case}");
+        delivered(&provider, &id, CANDIDATE).await;
+    }
 }
 
 // A repair whose verdict does not pass either is `verify-failed`, naming
@@ -1100,10 +1507,11 @@ async fn verify_failed() {
             .to_owned(),
         "- `REQ-003` (kept): `count` was skipped".to_owned(),
         "- `REQ-001` has no check".to_owned(),
-        "- `REQ-002` scenario `SCN-001` has no check".to_owned(),
-        "- `REQ-002` scenario `SCN-003` has no check".to_owned(),
+        "- `REQ-002` scenario `SCN-001` against `CON-001` has no check".to_owned(),
+        "- `REQ-002` scenario `SCN-003` against `CON-001` has no check".to_owned(),
         "- `ADR-001` has no check".to_owned(),
         "- `CON-001` has no check".to_owned(),
+        "- `REQ-003` scenario `SCN-001` (kept) has no check".to_owned(),
         format!(
             "the tree is left for inspection at `{TREE}`\n\ncandidate `{REPAIRED}` in repository \
              `.`, which repaired candidate `{CANDIDATE}`"
@@ -1219,6 +1627,7 @@ async fn scenario_identity() {
             Failure::Unjudged {
                 obligation: "REQ-002".to_owned(),
                 scenario: Some("SCN-001".to_owned()),
+                contract: None,
             },
         ],
         "`REQ-003`'s `SCN-001` never judges `REQ-002`'s"

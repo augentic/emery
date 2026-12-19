@@ -78,7 +78,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `retire-unmatched` | `1` | `change` | A `retire` claim matches no standing requirement, or names a decision the current design does not hold. |
 | `repository-required` | `1` | `change`, `build`, `show` | `[target] repository = "."` is set, but the project directory is not a Git repository. |
 | `base-not-sealed` | `1` | `change`, `build` | `change` or `build` found a project checkout (`repository = "."`) with no commit, which Emery never starts; or `build` found uncommitted changes outside `.emery/`. |
-| `verify-failed` | `1` | `build` | The candidate copy lacks the exact proposed documents, verification changed a tracked file, or the repair's verdict, like the first, has failed, skipped or missing checks. The message names the document, path or checks at issue, the candidate and its repository (and, after a repair, the candidate it repaired), and any copy left for inspection. |
+| `verify-failed` | `1` | `build` | The candidate copy lacks the exact proposed documents, verification changed a tracked file, or the repair's verdict, like the first, has failed, skipped, unsupported or missing checks, a missing one including a scenario check that names no contract it is judged against. The message names the document, path or checks at issue, the candidate and its repository (and, after a repair, the candidate it repaired), and any copy left for inspection. |
 | `secret-detected` | `1` | `build` | Secret gate caught a credential filename or token pattern in what the build or the initialisation wrote, or in a document of the proposal. A proposed document is checked before any adapter loads, and the message then says the proposal `as proposed carries a credential`; only a refined change, reviewed again, clears it. Nothing is committed. |
 | `spec-rewritten` | `1` | `build` | What the build or the initialisation wrote touches root-level `spec/`. |
 | `spec-not-generated` | `2` | `show`, `build` | The target's repository is absent or has no commit, as before `emery change` first runs for a new target. |
@@ -218,12 +218,12 @@ Every result is tagged by `outcome`. Opening or refining a change:
 | `base` | `string` | Always | The commit the change was resolved against and the build started from. |
 | `result` | `string` | Always | The candidate commit verification judged, now the tip of the local result branch. |
 | `changes` | `{ operation, id }[]` | Always | Each record the proposal adds, changes, or retires, by permanent ID. |
-| `keep` | `string[]` | Optional | The records the proposal leaves as they were that the checks judged too: on a target's first build over an existing specification, every one; on any build, each requirement an edited contract applies to. |
+| `keep` | `string[]` | Optional | The records the proposal leaves as they were that the build kept standing: on a target's first build over an existing specification, every one; on any build, each requirement an edited contract applies to; and on a build that adds, changes, or retires a contract, every decision. The checks judged each kept requirement, and each kept decision where a contract changed. |
 | `initialised` | `string[]` | Optional | For a new target, the paths the initialisation scaffolded, sorted. |
 | `covered` | `string[]` | Always | The record IDs the build reported satisfied. A report is never a verdict. |
 | `uncovered` | `string[]` | Optional | The assignment's record IDs the build did not report satisfied. |
 | `written` | `string[]` | Always | The paths the build changed, read from the tree rather than the report, sorted. The proposed documents are not among them. |
-| `checks` | `Check[]` | Always | Every check the verification reported, each passed: `{ name, obligation, scenario, command, status, output }`, `scenario` (the `SCN-NNN` of the requirement's scenario) omitted for a check of a record as a whole. |
+| `checks` | `Check[]` | Always | Every check the verification reported, each passed, or `unsupported`, naming what it cannot check, for a contract its consumers' checks proved: `{ name, obligation, scenario, contracts, command, status, output }`, `scenario` (the `SCN-NNN` of the requirement's scenario) omitted for a check of a record as a whole, and `contracts` (the `CON-NNN` IDs the check shows its requirement honours) omitted when empty. |
 
 ---
 

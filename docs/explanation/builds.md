@@ -7,12 +7,14 @@ This page explains how `emery build` turns the proposal a review of a numbered [
 - [From proposal to assignment](#from-proposal-to-assignment)
   - [Operations carry the old record](#operations-carry-the-old-record)
   - [Kept records on first use](#kept-records-on-first-use)
+  - [Contract edits reach their consumers](#contract-edits-reach-their-consumers)
 - [Build, commit, then verify the commit](#build-commit-then-verify-the-commit)
   - [Where the build runs](#where-the-build-runs)
   - [The candidate](#the-candidate)
   - [Why the verification cannot change the tree](#why-the-verification-cannot-change-the-tree)
   - [Repairing a failed verdict](#repairing-a-failed-verdict)
 - [Who decides the verdict](#who-decides-the-verdict)
+  - [Evidence of conformance](#evidence-of-conformance)
 - [Publishing the verified commit](#publishing-the-verified-commit)
 - [See also](#see-also)
 
@@ -34,7 +36,20 @@ The old record matters most for a retirement. A retired requirement is absent fr
 
 ### Kept records on first use
 
-The first build of a target that already holds a specification has never been verified against it. On that build, every record the change list leaves alone is **kept**: the build is told to keep it standing, and the verification judges it too. Once a result exists, a build keeps nothing else, and only what the proposal touches is judged. On any build, each requirement an edited contract applies to is kept and judged too, though no operation names it: a contract edit can break a behaviour that no requirement edit touched.
+The first build of a target that already holds a specification has never been verified against it. On that build, every record the change list leaves alone is **kept**: the build is told to keep it standing, and the verification judges it too. Once a result exists, a build keeps nothing else, and only what the proposal touches is judged, except where a contract changes.
+
+### Contract edits reach their consumers
+
+A contract names the requirements it applies to; they never name it. Raising a delivery tariff from 500 to 525 pence edits one contract and no requirement, yet quotation, charge and refund must all use the new price.
+
+So on any build whose proposal adds, changes, or retires a contract, two more kinds of record are kept and judged, though no operation names them:
+
+- each requirement the contract applies to before or after the change, a system-wide contract applying to every requirement on its side. The verification judges every scenario of each, by its `SCN-NNN`.
+- every decision. A decision names no requirement, so Emery cannot tell which ones a contract touches, and judges them all.
+
+A scenario of a requirement in the proposed scope of an added or changed contract is judged **against** that contract: its check must name the contract. A requirement that left the contract's scope, or one under a retired contract, is judged on its own scenarios, as the proposal now states them, never against the withdrawn definition.
+
+These judgements apply to a first build too. Without a contract edit, a first build judges each kept requirement once as a whole and its kept decisions not at all.
 
 ---
 
@@ -100,18 +115,31 @@ The failed candidate is never published and never built on, since publishing a c
 
 ## Who decides the verdict
 
-A verdict is one result per check: the record it judges, the scenario's ID (`SCN-NNN`) for a requirement check, the command, how it ended (`passed`, `failed`, or `skipped`), and the tail of its output. It carries no pass or fail of its own.
+A verdict is one result per check: the record it judges, the scenario's ID (`SCN-NNN`) for a requirement check, the contracts it shows that requirement honours, the command, how it ended (`passed`, `failed`, `skipped`, or `unsupported`), and the tail of its output. It carries no pass or fail of its own.
 
-The engine decides it. A verdict passes only when no check failed or was skipped, and every record the assignment needs judged has a check:
+The engine decides it. A verdict passes only when every check passed, and every record the assignment needs judged has a check:
 
 - each scenario of a requirement the proposal adds or changes;
 - each requirement it retires, as a whole;
 - each decision and each contract it adds or changes;
-- each kept requirement. A kept decision is kept standing, but needs no check of its own.
+- each kept requirement: scenario by scenario where the proposal edits a contract, else as a whole;
+- each kept decision where the proposal edits a contract. Otherwise a kept decision is kept standing, but needs no check of its own.
+
+A scenario judged against a contract needs a check that names that contract. The one exception to "every check passed" is below.
 
 A missing result is a failure, never a correction sent back to the model. Asking the model for a result it did not report would push it to invent one. The SDK sends a correction only for a malformed result, such as a check naming a record outside the assignment or a scenario the record does not hold.
 
 The check results are the adapter's own report. Emery does not independently observe the commands it reports.
+
+### Evidence of conformance
+
+A check that the tariff table is in the tree shows nothing about prices. Conformance is shown through behaviour: a check of each scenario a contract governs, naming the contract, whose expectation comes from the definition and the scenario. For the tariff, a quotation check expects 525 because the contract says so, not because the code answers it. The SDK's verification brief asks for exactly this. Emery enforces which checks exist and name which contracts; whether an expectation is independent of the code is the adapter's to keep.
+
+So the verdict fails for each consumer scenario with no check, a check naming no contract, or a check that failed, was skipped, or is `unsupported`. A passing check of the contract alone is not enough. One check may name several contracts when it shows all of them hold.
+
+An adapter may not be able to test a definition itself, such as the layout of a table. It then reports the contract's own check `unsupported`, naming in the output what it cannot check. That check passes only when its output names something, at least one scenario is judged against the contract, and each such scenario has a passing check naming it. Otherwise it fails like a skipped check, and the repair build is handed it.
+
+Emery never rewrites a scenario to fit a contract. A scenario that still promises the old price of £5.00 contradicts the new tariff: its check fails, naming both, and the operator refines the change.
 
 ---
 

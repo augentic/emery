@@ -324,6 +324,7 @@ pub fn passing(assignment: &Assignment) -> Verdict {
                 name: format!("scripted check of {judged}"),
                 obligation: judged.id.to_owned(),
                 scenario: judged.scenario.map(ToOwned::to_owned),
+                contracts: judged.contract.map(ToOwned::to_owned).into_iter().collect(),
                 command: "scripted".to_owned(),
                 status: Status::Passed,
                 output: "ok".to_owned(),

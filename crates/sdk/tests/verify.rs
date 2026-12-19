@@ -4,7 +4,8 @@
 
 mod support;
 
-use emery_sdk::target::{Grant, Status};
+use emery_sdk::spec::Contract;
+use emery_sdk::target::{Grant, Item, Operation, Status};
 use omnia_test::host::{Lent, Scratch, ScriptedModel, scratch};
 use omnia_test::{Seen, SeenFormat, SeenWorker};
 use support::build_fixtures::{assignment, order_export};
@@ -93,6 +94,7 @@ async fn request_shape() {
         "{user}"
     );
     assert!(user.contains("## Operations\n\n### Add `REQ-001`"), "{user}");
+    assert!(!user.contains("listed against a contract"), "no contract, no conformance: {user}");
     assert!(
         user.contains(
             "`skipped` for a check you did not run; a check you did not run is never `passed`"
@@ -211,6 +213,50 @@ async fn order_export_verdict() {
         ),
         "{user}"
     );
+    model.assert_exhausted();
+}
+
+// The conformance rules reach the model only through this brief: the engine
+// cannot tell an expectation taken from the definition from one read back
+// from the code.
+#[tokio::test]
+async fn conformance_brief() {
+    let project = scratch();
+    let tariff = |pence: u32| Contract {
+        id: "CON-001".to_owned(),
+        name: "Listing fee".to_owned(),
+        description: "The fee a listing costs.".to_owned(),
+        requirements: vec!["REQ-002".to_owned()],
+        content: format!("| Orders | Fee |\n| --- | --- |\n| any | {pence} |\n"),
+    };
+    let mut assignment = assignment();
+    assignment.operations.push(Operation::Change {
+        old: Item::Contract(tariff(500)),
+    });
+    assignment.specification.contracts.push(tariff(525));
+    let model = ScriptedModel::answering([r#"{"checks":[
+        {"name":"create","obligation":"REQ-001","scenario":"SCN-001","command":"cargo test create","status":"passed","output":"ok"},
+        {"name":"list","obligation":"REQ-002","scenario":"SCN-001","contracts":["CON-001"],"command":"cargo test list","status":"passed","output":"expected 525, charged 525"},
+        {"name":"fee table","obligation":"CON-001","command":"true","status":"unsupported","output":"tables are not parsed"}]}"#]);
+    let scenario = VerifyScenario::new(assignment.clone());
+
+    let verdict = verify(&project, &scenario, model.clone()).await.verdict();
+    assert!(verdict.unmet(&assignment).is_empty(), "{:?}", verdict.unmet(&assignment));
+    let user = &model.seen()[0].messages[0];
+    for fragment in [
+        "Each of these needs at least one check: `REQ-001` scenario `SCN-001`, `REQ-002` \
+         scenario `SCN-001` against `CON-001`, `CON-001`.",
+        "A scenario listed against a contract needs a check that names that contract in \
+         `contracts`",
+        "Take every expected value from the definition and the scenario, never from the code \
+         under test",
+        "Where a scenario contradicts a contract, report its check `failed`, naming both in its \
+         `output`, and change neither.",
+        "Where you cannot test a contract's definition itself, report that contract's check \
+         `unsupported`, naming in its `output` what you cannot check",
+    ] {
+        assert!(user.contains(fragment), "{fragment}: {user}");
+    }
     model.assert_exhausted();
 }
 
