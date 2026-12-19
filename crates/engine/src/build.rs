@@ -68,7 +68,11 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 /// What the build changed is held to the seal gates. The engine then writes
 /// the proposed specification under `spec/`, holds it to the secret gate, and
 /// commits everything pending as the candidate, a commit whose parent is
-/// the base and which no branch names.
+/// the base and which no branch names. Its message is the delivery's
+/// receipt: trailers naming the proposal (`Emery-Proposal`), the store
+/// (`Emery-Store`), the change (`Emery-Change`) and the digest of the
+/// change's version built (`Emery-Request`). Only a candidate on the result
+/// branch is evidence that it was delivered.
 ///
 /// Each verification attempt runs in a fresh working copy of the candidate.
 /// The three documents must match the approved proposal before the copy is lent.
@@ -222,6 +226,8 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     let run = Run {
         adapter: &adapter,
         target: &input.name,
+        store: &input.store,
+        entry: &entry,
         repo: &repo,
         initialise: current.is_new(&repo),
         assignment: &assignment,
@@ -459,11 +465,14 @@ fn leak_free(resolved: &Resolved) -> Result<(), Error> {
 }
 
 // What one build shares: the adapter, the target the tree is claimed for,
-// the repository, whether the adapter initialises the tree first, the
-// assignment, and the proposed specification's documents.
+// the store and change version it delivers, the repository, whether the
+// adapter initialises the tree first, the assignment, and the proposed
+// specification's documents.
 struct Run<'a> {
     adapter: &'a str,
     target: &'a str,
+    store: &'a str,
+    entry: &'a Entry,
     repo: &'a BuildRepo,
     initialise: bool,
     assignment: &'a Assignment,
@@ -693,8 +702,12 @@ impl Run<'_> {
             return Err(secrets::refusal("the proposal", &leaks));
         }
         let proposal = &self.assignment.proposal;
-        let trailer = if repairing { "\nEmery-Attempt: 2" } else { "" };
-        let message = format!("Build proposal {proposal}\n\nEmery-Proposal: {proposal}{trailer}");
+        let (store, change, digest) = (self.store, self.entry.id, &self.entry.digest);
+        let attempt = if repairing { "\nEmery-Attempt: 2" } else { "" };
+        let message = format!(
+            "Build proposal {proposal}\n\nEmery-Proposal: {proposal}\nEmery-Store: {store}\nEmery-Change: \
+             {change}\nEmery-Request: {digest}{attempt}"
+        );
         let commit = vcs::commit(at, &message).await?.ok_or_else(|| {
             server_error!("the candidate of proposal `{proposal}` sealed nothing")
         })?;

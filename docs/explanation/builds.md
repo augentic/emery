@@ -149,6 +149,8 @@ After a pass, Emery makes one conditional move of the local result branch from i
 
 Publication needs no second commit. Just before it, Emery reads the change again: if another run edited or abandoned it while it was built, nothing is published (`change-moved`). Emery then completes the change at the version the build read, recording the proposal and the commit; a change another run edited or abandoned meanwhile is never overwritten, and the run says so (`change-moved`). The next `emery change` starts from the published result. A completed change is closed, so building it again is refused (`change-closed`) without running the adapter or moving the branch.
 
+The branch move and the completion are separate writes, to Git and to the change store, so a run can stop between them. The candidate therefore carries its own receipt, committed before verification and so before the branch can move. Its trailers name the proposal (`Emery-Proposal`), the change store (`Emery-Store`), the change number (`Emery-Change`) and the digest of the change version built (`Emery-Request`). A failed candidate carries one too, but never reaches the result branch, so only a candidate on that branch is evidence of a delivery. The receipt travels with the repository: a machine that cannot see the branch cannot prove the delivery.
+
 ---
 
 ## See also

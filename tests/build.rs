@@ -119,6 +119,16 @@ async fn order_export() -> (Provider, String) {
     (provider, id)
 }
 
+// The message of a candidate of `proposal` built from the version of change
+// 1 in the `local` store whose digest is `digest`: the delivery's receipt.
+fn receipt(proposal: &str, digest: &Value) -> String {
+    let digest = digest.as_str().expect("a digest");
+    format!(
+        "Build proposal {proposal}\n\nEmery-Proposal: {proposal}\nEmery-Store: local\nEmery-Change: \
+         1\nEmery-Request: {digest}"
+    )
+}
+
 // Asserts change 1 was completed by `proposal`, delivered in `commit`.
 async fn delivered(provider: &Provider, proposal: &str, commit: &str) {
     let change = saved_change(&provider.storage, 1).await;
@@ -372,12 +382,14 @@ async fn published_copy_removal_fails() {
 
 // A change edited while it is built stops the build before the result
 // branch moves: the verified candidate is named and left unpublished, and
-// the edited change stays open.
+// the edited change stays open. The candidate's receipt, committed before
+// publication, names the version the run built, not the edit.
 #[tokio::test]
-async fn edited_while_building() {
+async fn pending_delivery() {
     let (provider, id) = order_export().await;
     committing(&provider, TREE);
-    let mut newer = saved_change(&provider.storage, 1).await["request"].clone();
+    let saved = saved_change(&provider.storage, 1).await;
+    let (built, mut newer) = (saved["digest"].clone(), saved["request"].clone());
     newer["notes"] = json!(["Edited during the build."]);
     written_after_read(&provider, 1, &newer).await;
 
@@ -386,6 +398,7 @@ async fn edited_while_building() {
     let calls = provider.target.calls();
     assert_eq!(calls.len(), 1, "one build: {calls:?}");
     assert_eq!(calls[0].1.proposal, id, "the proposal the build read");
+    assert_eq!(provider.vcs.messages(), [receipt(&id, &built)]);
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "nothing is published");
     assert_eq!(provider.vcs.branch(".", BRANCH), None);
     assert_text(&envelope, "message", "change 1 moved while it was built");
@@ -703,10 +716,11 @@ async fn candidate_committed() {
 
     let resp = cli_ok(&provider, &building_json(&id, PROJECT_CONFIG)).await;
 
+    let digest = &saved_change(&provider.storage, 1).await["digest"];
     assert_eq!(
         provider.vcs.messages(),
-        [format!("Build proposal {id}\n\nEmery-Proposal: {id}")],
-        "the candidate names its proposal"
+        [receipt(&id, digest)],
+        "the candidate names its proposal and the change it delivers"
     );
     provider.vcs.assert_subsequence(
         &[
@@ -902,13 +916,8 @@ async fn verify_repaired() {
         ],
         "the failed candidate's tree and copy go before the repair's tree is cut at the base",
     );
-    assert_eq!(
-        provider.vcs.messages(),
-        [
-            format!("Build proposal {id}\n\nEmery-Proposal: {id}"),
-            format!("Build proposal {id}\n\nEmery-Proposal: {id}\nEmery-Attempt: 2"),
-        ],
-    );
+    let first = receipt(&id, &saved_change(&provider.storage, 1).await["digest"]);
+    assert_eq!(provider.vcs.messages(), [first.clone(), format!("{first}\nEmery-Attempt: 2")]);
 
     // only the repair is published
     assert_eq!(calls_with(&provider, "label ").len(), 1, "one publication");
@@ -1525,7 +1534,12 @@ async fn verify_failed() {
     assert!(handed[1].0.contains(&Failure::Check(first)), "the repair is handed the first verdict");
     assert_eq!(provider.target.calls().len(), 2, "a build and its repair");
     assert_eq!(provider.target.verifies().len(), 2, "two verifications");
-    assert_eq!(calls_with(&provider, "commit ").len(), 2, "two candidates");
+    let first = receipt(&id, &saved_change(&provider.storage, 1).await["digest"]);
+    assert_eq!(
+        provider.vcs.messages(),
+        [first.clone(), format!("{first}\nEmery-Attempt: 2")],
+        "two candidates, each carrying the receipt"
+    );
     assert_eq!(provider.files.read_at(TREE, "spec/spec.json"), spec);
     assert_eq!(provider.files.read_at(TREE, "spec/design.json"), PROPOSED_DESIGN);
     assert_eq!(provider.files.read_at(TREE, "spec/contracts.json"), contracts);
