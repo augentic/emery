@@ -4,76 +4,128 @@ use std::fmt;
 
 use omnia_sdk::command::Render;
 
-use crate::build::{BuildOutcome, BuildOutput};
+use crate::blueprint::Summary;
+use crate::build::BuildOutput;
+use crate::change::{ChangeOutput, Saved, State};
 use crate::show::ShowOutput;
-use crate::specify::{RepositorySource, SpecifyOutput};
+use crate::sources::RepositorySource;
 
-impl Render for SpecifyOutput {
+impl Render for ChangeOutput {
     fn render(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        self.render_with_commands(w, "emery build", "emery show amendment")
+        self.render_with_config(w, "")
     }
 }
 
-impl SpecifyOutput {
-    /// Renders the summary with the supplied build and review commands if a proposal is staged.
+impl ChangeOutput {
+    /// Renders the outcome, carrying `config` into each command it prints.
+    ///
+    /// `config` is empty, or the ` --config <path>` argument, shell-quoted, that
+    /// selects the same target and store.
     ///
     /// # Errors
     ///
-    /// Returns [`fmt::Error`] if writing the summary fails.
-    pub fn render_with_commands(
-        &self, w: &mut dyn fmt::Write, build: &str, review: &str,
-    ) -> fmt::Result {
-        match &self.proposal {
-            Some(id) => writeln!(w, "proposal {id} staged for target {}", self.target)?,
-            None => writeln!(
-                w,
-                "nothing staged for target {}: the sources change nothing",
-                self.target
-            )?,
+    /// Returns [`fmt::Error`] if writing the outcome fails.
+    pub fn render_with_config(&self, w: &mut dyn fmt::Write, config: &str) -> fmt::Result {
+        match self {
+            Self::Opened(saved) => saved.render(w, "opened", config),
+            Self::Refined(saved) => saved.render(w, "refined", config),
+            Self::Unchanged {
+                target,
+                change,
+                repositories,
+            } => {
+                writeln!(w, "nothing saved for target {target}: the sources change nothing")?;
+                repositories_read(repositories, w)?;
+                change.map_or(Ok(()), |id| writeln!(w, "  change {id} stands as it was"))
+            }
+            Self::Read {
+                change,
+                version,
+                state,
+                request,
+                ..
+            } => {
+                writeln!(
+                    w,
+                    "change {change} ({state}) for target {}: {}",
+                    request.target, request.title
+                )?;
+                writeln!(w, "  authored at {}", short_commit(&request.authored_at))?;
+                writeln!(w, "  version {version}")?;
+                writeln!(w, "  {}", Summary::between(&request.base, &request.proposed))?;
+                for item in &request.work_items {
+                    writeln!(
+                        w,
+                        "  work item {} {}: {}",
+                        item.id,
+                        item.title,
+                        comma_separated(&item.records)
+                    )?;
+                }
+                if let State::Completed(delivery) = state {
+                    writeln!(
+                        w,
+                        "  delivered proposal {} in commit {}",
+                        delivery.proposal, delivery.commit
+                    )?;
+                }
+                writeln!(w, "  review it with `emery show change {change}{config}`")
+            }
+            Self::Listed { target, changes } => {
+                if changes.is_empty() {
+                    return writeln!(w, "no open changes for target {target}");
+                }
+                writeln!(w, "open changes for target {target}:")?;
+                for change in changes {
+                    writeln!(w, "  {}  {}", change.id, change.title)?;
+                }
+                Ok(())
+            }
+            Self::Abandoned { target, change } => {
+                writeln!(w, "abandoned change {change} for target {target}; Git is unchanged")
+            }
         }
-        let base = short_commit(&self.base);
-        if self.result.is_some() {
-            writeln!(w, "  base {base} on {}", self.branch)?;
-        } else {
-            writeln!(w, "  base {base} ({} not created yet)", self.branch)?;
-        }
+    }
+}
+
+impl Saved {
+    fn render(&self, w: &mut dyn fmt::Write, action: &str, config: &str) -> fmt::Result {
+        writeln!(w, "{action} change {} for target {}", self.change, self.target)?;
+        writeln!(w, "  authored at {}", short_commit(&self.authored_at))?;
         writeln!(w, "  {}", self.changes)?;
-        repositories(&self.repositories, w)?;
-        if self.proposal.is_some() {
-            writeln!(w, "  ready to build with `{build}`; review it with `{review}`")
-        } else {
-            writeln!(w, "  nothing is ready to build")
+        if !self.uncovered.is_empty() {
+            writeln!(w, "  no work item names: {}", self.uncovered)?;
         }
+        repositories_read(&self.repositories, w)?;
+        writeln!(w, "  review it with `emery show change {}{config}`", self.change)
     }
 }
 
 impl Render for BuildOutput {
     fn render(&self, w: &mut dyn fmt::Write) -> fmt::Result {
-        let action = match self.outcome {
-            BuildOutcome::Published(_) => "published",
-            BuildOutcome::AlreadyPublished => "already published",
-        };
-        writeln!(w, "{action} proposal {} for target {}", self.proposal, self.target)?;
+        writeln!(
+            w,
+            "published change {} (proposal {}) for target {}",
+            self.change, self.proposal, self.target
+        )?;
         writeln!(w, "  base {}", short_commit(&self.base))?;
         writeln!(w, "  repository {}", self.repository)?;
-        if let BuildOutcome::Published(run) = &self.outcome {
-            writeln!(w, "  {}", run.changes)?;
-            if !run.keep.is_empty() {
-                writeln!(w, "  kept: {}", comma_separated(&run.keep))?;
-            }
-            if !run.initialised.is_empty() {
-                writeln!(w, "  initialised {}", counted(run.initialised.len(), "file"))?;
-            }
-            let total = run.covered.len() + run.uncovered.len();
-            write!(w, "  covered {}/{total}", run.covered.len())?;
-            if !run.uncovered.is_empty() {
-                write!(w, " (uncovered {})", comma_separated(&run.uncovered))?;
-            }
-            writeln!(w, ", written {}", counted(run.written.len(), "file"))?;
-            writeln!(w, "  verified: {} passed", counted(run.checks.len(), "check"))?;
-            writeln!(w, "  candidate {}", run.candidate)?;
+        writeln!(w, "  {}", self.changes)?;
+        if !self.keep.is_empty() {
+            writeln!(w, "  kept: {}", comma_separated(&self.keep))?;
         }
+        if !self.initialised.is_empty() {
+            writeln!(w, "  initialised {}", counted(self.initialised.len(), "file"))?;
+        }
+        let total = self.covered.len() + self.uncovered.len();
+        write!(w, "  covered {}/{total}", self.covered.len())?;
+        if !self.uncovered.is_empty() {
+            write!(w, " (uncovered {})", comma_separated(&self.uncovered))?;
+        }
+        writeln!(w, ", written {}", counted(self.written.len(), "file"))?;
+        writeln!(w, "  verified: {} passed", counted(self.checks.len(), "check"))?;
         writeln!(w, "  result branch {} at {}", self.branch, self.result)?;
+        writeln!(w, "  change {} completed", self.change)?;
         writeln!(w, "  git -C {} diff {} {}", self.repository, self.base, self.result)?;
         writeln!(w, "  the checkout did not move")
     }
@@ -86,7 +138,7 @@ impl Render for ShowOutput {
     }
 }
 
-fn repositories(reads: &[RepositorySource], w: &mut dyn fmt::Write) -> fmt::Result {
+fn repositories_read(reads: &[RepositorySource], w: &mut dyn fmt::Write) -> fmt::Result {
     for read in reads {
         writeln!(
             w,

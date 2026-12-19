@@ -6,6 +6,7 @@ This glossary defines the core concepts and terminology used across the `emery` 
 
 - [Specifications and proposals](#specifications-and-proposals)
   - [System specification](#system-specification)
+  - [Change request](#change-request)
   - [Proposal](#proposal)
   - [Result branch](#result-branch)
   - [Current](#current)
@@ -34,27 +35,31 @@ A target's specification: three JSON documents under `spec/` in its repository. 
 - `design.json`: Architectural decisions (`ADR-001`), each with its context, choice and consequences. Decisions stand independently of requirements. A clarification of a choice keeps its ID; a choice that supersedes it retires it and takes a new ID.
 - `contracts.json`: Exact definitions (`CON-001`), such as a tariff table, held as verbatim Markdown strings. Each contract names the distinct requirements it covers. An empty list means the contract applies system-wide. A contract keeps its ID when its content or its requirements change; a different obligation takes a new one.
 
-A document carries no version: one that holds any other field is malformed (`spec-malformed`). Each document stands in the one layout Emery writes: fields in the format's order, two-space indentation, one field or list item per line, characters escaped only where JSON requires it, and one final newline. A document in any other layout is malformed too, so a proposal keeps the bytes of every record it does not touch. Every verb reads and validates all three documents. [`emery specify`](reference/cli/specify.md) proposes changes to all three, a contract only from a source that states it as a `contract` claim; [`emery show spec` and `emery show design`](reference/cli/show.md#reading-what-is-current) print them.
+A document carries no version: one that holds any other field is malformed (`spec-malformed`). Each document stands in the one layout Emery writes: fields in the format's order, two-space indentation, one field or list item per line, characters escaped only where JSON requires it, and one final newline. A document in any other layout is malformed too, so a proposal keeps the bytes of every record it does not touch. Every verb reads and validates all three documents. [`emery change`](reference/cli/change.md) authors changes to all three, a contract only from a source that states it as a `contract` claim; [`emery show spec` and `emery show design`](reference/cli/show.md#reading-what-is-current) print them.
+
+### Change request
+
+A numbered request to change one target's system specification, which [`emery change`](reference/cli/change.md) saves in the change store `[change] store` names, outside the target's repository. It holds only the records it edits: each original whole, as it stood at the commit the request was first authored at (`authored-at`), beside its replacement, and each addition under a placeholder (`REQ-NEW-1`). A record outside the request is untouched. Work items group its records, and citations name the source claims behind them. Each request has its own number and a version that every write checks and advances, so requests for one target stand side by side. An open request can be refined or abandoned; a completed or abandoned one stays readable and never changes again.
 
 ### Proposal
 
-The next system specification [`emery specify`](reference/cli/specify.md) proposes for a target: the three documents whole, staged under `.emery/storage/` outside the target's repository and bound to the base commit and result branch it read. Each target has one slot; a run claims it before it reads any source, which makes the earlier proposal ineligible, and only the latest run to claim the target can stage one. Its ID is a SHA-256 over the target, the base commit, and the three documents. Its changes are derived, never stored: each requirement, decision, and contract it adds, changes, or retires against the specification at its base commit, matched by ID. A run whose sources change no record stages nothing. Review it with [`emery show amendment`](reference/cli/show.md#reviewing-a-proposal-emery-show-amendment). [`emery build`](reference/cli/build.md) commits the documents with the code and publishes that commit locally once it passes verification.
+The complete next system specification a [change request](#change-request) resolves to against what is current: each original compared byte for byte with the current record of its ID, each placeholder numbered above every ID the target's history held, and every untouched record standing as it is. Its ID is a SHA-256 over the target, the commit it was resolved against, and the three documents. Its changes are derived, never stored: each requirement, decision, and contract it adds, changes, or retires against that commit, matched by ID. [`emery show change`](reference/cli/show.md#reviewing-a-saved-change-emery-show-change) reviews it and prints the build command for its ID, which is the approval. [`emery build`](reference/cli/build.md) builds only that ID, commits the documents with the code, publishes that commit locally once it passes verification, and completes the request.
 
 ### Result branch
 
-The one local Git branch `emery/<target>` in a target's repository. A passing build sets it to the verified commit only if its previous tip or absence still matches the proposal. Emery never pushes it and never reads a remote's branch of the same name.
+The one local Git branch `emery/<target>` in a target's repository. A passing build sets it to the verified commit only if its previous tip or absence still matches where the change was resolved. Emery never pushes it and never reads a remote's branch of the same name.
 
 ### Current
 
-What a verb reads for a target: the tip of its result branch where the branch exists, else the commit its repository stands at. A checkout holding commits the tip lacks is refused (`checkout-ahead`, `checkout-diverged`) until the operator moves the branch onto a commit they have verified. Nothing in `.emery/storage`, no trailer, and no earlier seal decides it.
+What a verb reads for a target: the tip of its result branch where the branch exists, else the commit its repository stands at. A checkout holding commits the tip lacks is refused (`checkout-ahead`, `checkout-diverged`) until the operator moves the branch onto a commit they have verified. Nothing in the change store, no trailer, and no earlier seal decides it.
 
 ### New target
 
-A target Emery starts and keeps: `repository` is omitted from `[target]`, and its managed repository has no result branch and holds an empty specification. While that repository is absent or has no commit, [`emery specify`](reference/cli/specify.md) creates it and makes a first commit holding the three documents with empty lists, then proposes additions alone over it. [`emery build`](reference/cli/build.md) builds a new target like any other, in a working copy cut at that first commit, after the target adapter initialises it. Emery cannot start an empty project checkout or an empty remote.
+A target Emery starts and keeps: `repository` is omitted from `[target]`, and its managed repository has no result branch and holds an empty specification. While that repository is absent or has no commit, [`emery change`](reference/cli/change.md) creates it and makes a first commit holding the three documents with empty lists, then authors additions alone over it. [`emery build`](reference/cli/build.md) builds a new target like any other, in a working copy cut at that first commit, after the target adapter initialises it. Emery cannot start an empty project checkout or an empty remote.
 
 ### Baseline
 
-The target's current documents as [`emery specify`](reference/cli/specify.md) reads them against a change. Each standing requirement joins the grouping under the reserved source name `baseline`, carrying its own `REQ-NNN`, and ranks below every source of the run whatever their ranks, so a claim that states something else always revises what it matches, and a claim that says the same thing leaves it as it stands. A claim is matched to a record by its ID, never to the first requirement sharing a subject; a withdrawal that could match two records is refused (`proposal-unresolved`).
+The target's current documents as [`emery change`](reference/cli/change.md) reads them against a change. Each standing requirement joins the grouping under the reserved source name `baseline`, carrying its own `REQ-NNN`, and ranks below every source of the run whatever their ranks, so a claim that states something else always revises what it matches, and a claim that says the same thing leaves it as it stands. A claim is matched to a record by its ID, never to the first requirement sharing a subject; a withdrawal that could match two records is refused (`proposal-unresolved`).
 
 ---
 
@@ -92,7 +97,7 @@ Adapters are loaded from `~/.emery/adapters/` under a strict W^X (Write XOR Exec
 
 ### Assignment
 
-What a build and its verification are held to: the [proposal](#proposal)'s changes as operations (each requirement, decision, or contract added, changed, or retired, with the record as the base held it beside each change and retirement), the records a target's first build keeps standing (each kept requirement judged too), and the proposed [system specification](#system-specification) whole as reference. [`emery build`](reference/cli/build.md) derives it from the proposal and the specification at its base commit.
+What a build and its verification are held to: the [proposal](#proposal)'s changes as operations (each requirement, decision, or contract added, changed, or retired, with the record as the base held it beside each change and retirement), the records the build keeps standing (each kept requirement judged too): on a target's first build, every untouched record, and on any build, each requirement an edited contract applies to, and the proposed [system specification](#system-specification) whole as reference. [`emery build`](reference/cli/build.md) derives it from the approved proposal and the specification at the commit it was resolved against.
 
 ### Verdict
 
@@ -110,7 +115,7 @@ The Git repository whose `spec/` on the result branch `emery/<target>` is the ta
 | --- | --- |
 | `"."` | Directly in your current project repository (the working tree outside `.emery/` must be clean before `emery build`). |
 | `"<url>"` | In a clone managed by Emery at `.emery/vcs/repos/<name>`, starting from `origin/HEAD`. |
-| Omitted | In a local Git repository Emery keeps at `.emery/vcs/repos/<name>`. `emery specify` creates it, with a first commit holding an empty specification, when it is absent or has no commit. While it has no result branch and holds an empty specification, the target is new. |
+| Omitted | In a local Git repository Emery keeps at `.emery/vcs/repos/<name>`. `emery change` creates it, with a first commit holding an empty specification, when it is absent or has no commit. While it has no result branch and holds an empty specification, the target is new. |
 
 ### Turn and brief
 

@@ -1,4 +1,4 @@
-//! The order-export journey's project, adapter store and staged first proposal.
+//! The order-export journey's project, adapter store and first change.
 
 use std::fs;
 
@@ -119,7 +119,7 @@ impl Journey {
     ) -> Run {
         let before = self.repo.refs();
         let run = self.attempt(step, argv, model).await;
-        assert_eq!(self.repo.refs(), before, "{step}: specify does not publish");
+        assert_eq!(self.repo.refs(), before, "{step}: change does not publish");
         assert_eq!(
             self.sources(),
             sources,
@@ -128,7 +128,7 @@ impl Journey {
         );
         assert!(
             self.repo.shows_commit(&run.stdout, base),
-            "{step}: specify must propose against {base}, not stage a fresh specification.\n{}",
+            "{step}: change must author against {base}, not a fresh specification.\n{}",
             outcome(&run)
         );
         assert_eq!(run.status.code(), 0, "{step}: emery {argv:?}\n{}", outcome(&run));
@@ -136,7 +136,21 @@ impl Journey {
         run
     }
 
-    pub async fn first_proposal(&self) {
+    // The proposal the review of change `number` shows, which a build names
+    // as approved, with the review's JSON output.
+    pub async fn approve(&self, step: &str, number: &str) -> (String, Run) {
+        let argv = ["--format", "json", "show", "change", number];
+        let review = self.invoke(step, &argv, &ScriptedModel::default(), 0).await;
+        let proposal = json(review.stdout.as_bytes())["revision"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{step}: no proposal in the review: {}", review.stdout))
+            .to_owned();
+        (proposal, review)
+    }
+
+    // Opens change 1 from the two configured sources and reviews it; returns
+    // the proposal the review shows.
+    pub async fn first_proposal(&self) -> String {
         let before = self.repo.refs();
         self.stage(&CombinedScript {
             source: serde_json::from_str(include_str!("changes/evidence.json"))
@@ -162,7 +176,7 @@ impl Journey {
         let run = self
             .propose(
                 "A1 propose",
-                &["specify", "--config", ".scratch/changes/first.toml"],
+                &["change", "--config", ".scratch/changes/first.toml"],
                 &model,
                 &sources,
                 &self.repo.seed,
@@ -173,16 +187,11 @@ impl Journey {
             "A1: the summary names each operation by id: {}",
             run.stdout
         );
-        let review = self
-            .invoke(
-                "A2 review",
-                &["--format", "json", "show", "amendment"],
-                &ScriptedModel::default(),
-                0,
-            )
-            .await;
+        assert!(run.stdout.starts_with("opened change 1 "), "A1: {}", run.stdout);
+        let (proposal, review) = self.approve("A2 review", "1").await;
         assert_eq!(self.repo.refs(), before);
         self.repo.review(&review.stdout);
+        proposal
     }
 }
 
@@ -205,7 +214,7 @@ impl Repo {
     // oracle, never input.
     pub fn review(&self, output: &str) {
         let doc = &json(output.as_bytes())["document"];
-        assert_eq!(doc["base"]["commit"], self.seed, "review of the seed commit");
+        assert_eq!(doc["base"], self.seed.as_str(), "review of the seed commit");
         let seed_spec = json(&self.file(&self.seed, "spec/spec.json"));
         let seed_design = json(&self.file(&self.seed, "spec/design.json"));
         let (spec, design) = (json(FIRST_SPEC), json(FIRST_DESIGN.as_bytes()));

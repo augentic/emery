@@ -8,8 +8,8 @@ Every skill is an invoke-and-relay wrapper: it checks for missing arguments, inv
 
 | Skill | Command | Description |
 | --- | --- | --- |
-| [specify](skills/specify/SKILL.md) | `/emery:specify` | Propose a target's next `spec.json` and `design.json` from its sources, stage them for the target, and offer `emery show amendment` (`emery specify`) |
-| [build](skills/build/SKILL.md) | `/emery:build` | Build the proposal staged for the target and verify it read-only (`emery build`) |
+| [change](skills/change/SKILL.md) | `/emery:change` | Open, refine, list, read, or abandon numbered changes to a target's specification from its sources, and offer the review `emery show change` prints (`emery change`) |
+| [build](skills/build/SKILL.md) | `/emery:build` | Build exactly the proposal a review approved and verify it read-only (`emery build --change <number> --proposal <id>`) |
 
 ## Previewing a skill locally
 
@@ -20,11 +20,11 @@ cursor-agent --plugin-dir plugins/emery
 # or: claude --plugin-dir plugins/emery
 ```
 
-To test `/emery:specify` end to end in a project whose `emery.toml` names a `[target]`:
+To test `/emery:change` end to end in a project whose `emery.toml` names a `[target]`:
 
 1. Edit a source file or documentation file in the project.
-2. Run `/emery:specify emery:documentation@<version> --config` in the agent session.
-3. Verify that the skill confirms the CLI is installed, runs `emery specify`, relays the target, the base commit, and the proposal ID, and offers `emery show amendment` without committing anything.
+2. Run `/emery:change emery:documentation@<version> --config` in the agent session.
+3. Verify that the skill confirms the CLI is installed, runs `emery change`, relays the change number, the target, and the commit it was authored at, and offers `emery show change <number>` without committing anything.
 
 ---
 

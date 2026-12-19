@@ -158,7 +158,7 @@ async fn request_shape() {
         ),
         "nothing scaffolded puts no section between the specification and the rules: {user}"
     );
-    assert!(!user.contains("## Kept records"), "a build after the first keeps nothing: {user}");
+    assert!(!user.contains("## Kept records"), "an empty `keep` puts no section: {user}");
     assert!(!user.contains("## Failed verification"), "a first build repairs nothing: {user}");
     for tools in [
         "Write through this call's two tools alone: `write_files` writes one or more files \
@@ -333,9 +333,9 @@ async fn order_export_brief() {
     );
     assert!(
         user.contains(
-            "## Kept records\n\nThe proposal leaves these as the base held them, and this is the \
-             target's first build, so they must stand in the tree, and the verification judges \
-             each kept requirement too: `REQ-003`."
+            "## Kept records\n\nThe proposal leaves these as the base held them, and they must \
+             stand in the tree, and the verification judges each kept requirement too: \
+             `REQ-003`."
         ),
         "{user}"
     );

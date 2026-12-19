@@ -64,9 +64,9 @@ pub fn work(assignment: &Assignment) -> impl Display + '_ {
         if !assignment.keep.is_empty() {
             write!(
                 f,
-                "\n\n## Kept records\n\nThe proposal leaves these as the base held them, and this \
-                 is the target's first build, so they must stand in the tree, and the \
-                 verification judges each kept requirement too: {}. Keep them as they stand.",
+                "\n\n## Kept records\n\nThe proposal leaves these as the base held them, and they \
+                 must stand in the tree, and the verification judges each kept requirement too: \
+                 {}. Keep them as they stand.",
                 quoted(&assignment.keep)
             )?;
         }

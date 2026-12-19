@@ -1,16 +1,18 @@
-//! Builds the proposal staged for a target through a target adapter, commits it as a private candidate, and verifies a clean copy of that commit.
+//! Builds a change at the proposal a reviewer approved through a target adapter, commits it as a private candidate, and verifies a clean copy of that commit.
 //!
-//! [`build`] reads what is current for the target and the proposal staged
-//! for it, derives the assignment from the two, and puts it to the adapter
-//! twice: a build, then a verification that may not change what it judges.
-//! Between the two, the engine writes the proposed specification beside what the
-//! build left and commits both as the candidate, without moving a target branch.
-//! The verification runs in a clean working copy of that commit, and the
-//! engine derives the verdict from its check results. A verdict that does
-//! not pass is repaired once: a second build in a fresh tree at the base,
-//! holding what the first wrote and handed its failures, then a second
-//! candidate and verification. A passing candidate becomes the result only
-//! while the proposal's branch precondition holds.
+//! [`build`] reads what is current for the target and the change named,
+//! resolves the change against it into a complete proposal, and holds that
+//! proposal to the one approved. It derives the assignment from the two and
+//! puts it to the adapter twice: a build, then a verification that may not
+//! change what it judges. Between the two, the engine writes the proposed
+//! specification beside what the build left and commits both as the
+//! candidate, without moving a target branch. The verification runs in a
+//! clean working copy of that commit, and the engine derives the verdict
+//! from its check results. A verdict that does not pass is repaired once: a
+//! second build in a fresh tree at the base, holding what the first wrote
+//! and handed its failures, then a second candidate and verification. A
+//! passing candidate becomes the result only while the result branch stands
+//! where it did, and the change is then completed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,28 +26,40 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::adapter::{self, AdapterRef, Loaded};
-use crate::blueprint::{Blueprint, Changes, Documents, Summary};
+use crate::blueprint::{Blueprint, Documents, Summary};
+use crate::change::{Delivery, Entry, Id, Named, Resolved, still_open};
+use crate::current::Current;
 use crate::files::{self, Blob, EntryKind};
-use crate::store::{Eligible, Standing};
 use crate::vcs::{BuildRepo, WorkingCopy};
 use crate::{RETRIES, is_retryable, secrets, vcs};
 
-/// Builds the proposal staged for the target `input` names, commits it as a private candidate, and verifies a clean copy of that commit.
+/// Builds change [`BuildInput::change`] at the proposal a reviewer approved, commits it as a private candidate, and verifies a clean copy of that commit.
 ///
 /// What is current for the target is the tip of its result branch
 /// `emery/<target>` where the branch exists, else the commit the repository
-/// stands at. The proposal must have been drafted over that commit. Its
-/// assignment is the change list between the specification that commit
+/// stands at. The change is read whole from [`BuildInput::store`] and
+/// resolved against that commit as
+/// [`Request::resolve`](crate::change::Request::resolve) does. The resolved
+/// proposal's ID must be [`BuildInput::proposal`], the ID its review showed:
+/// it binds the target, the base commit and the three documents, so an edit
+/// to the change, a moved base or a changed contract each need a fresh
+/// review. Regrouping the change's work items alone does not. Each check is
+/// made before any adapter loads or any tree is claimed.
+///
+/// The assignment is the change list between the specification that commit
 /// holds and the proposed one, the proposed specification whole beside it as
-/// reference. On a target's first build, where the result branch does not
-/// exist yet over an existing specification, every record the change list
-/// leaves untouched is kept, and the verification judges each kept
-/// requirement.
+/// reference. Its `keep` records are judged too:
+///
+/// - on a target's first build, where the result branch does not exist yet
+///   over an existing specification, every record the change list leaves
+///   untouched;
+/// - on any build, each requirement a contract the change edits applies to,
+///   before or after the change, that the change list leaves untouched.
 ///
 /// The build runs in a tree claimed for this run alone beneath
 /// [`WORKTREES`](vcs::WORKTREES), so no other run's tree is ever removed: a
 /// working copy cut at that commit. A new target's is cut at the first
-/// commit [`specify`](crate::specify::specify) gave its repository, and the
+/// commit [`author`](crate::change::author) gave its repository, and the
 /// adapter first initialises it: a repository the engine keeps, with no
 /// result branch, whose base specification holds no record.
 /// After each task the tree must still stand on the commit it was cut at.
@@ -55,7 +69,7 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 /// the base and which no branch names.
 ///
 /// Each verification attempt runs in a fresh working copy of the candidate.
-/// The three documents must match the staged proposal before the copy is lent.
+/// The three documents must match the approved proposal before the copy is lent.
 /// A verification that changes a tracked file's contents or replaces it with
 /// a link is refused; a new file it writes is its checks' own output, and an
 /// ignored file is no part of what a commit carries. The verdict passes
@@ -75,18 +89,23 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 /// A build or a verification that fails upstream or runs out of the
 /// backend's time is put once more within its attempt: a build from the
 /// base, a verification from the same candidate. A pass publishes that
-/// commit to the result branch only while it stands as it did when drafted.
-/// The checkout never moves. Building a proposal already published reports
-/// its result without loading an adapter. A post-commit error names the
-/// candidate and its repository, and an error in the repair names the
-/// candidate it repairs.
+/// commit to the result branch only while it stands as it did when the
+/// change was resolved. The checkout never moves. The change is then
+/// completed with the proposal and commit that delivered it, over the
+/// version the run read, so a later edit or abandonment is never
+/// overwritten. A post-commit error names the candidate and its repository,
+/// and an error in the repair names the candidate it repairs.
 ///
 /// # Errors
 ///
 /// - Returns [`omnia_sdk::ErrorKind::NotFound`]:
-///   - with code `nothing-staged`, when no proposal is staged for the target;
+///   - when the store holds no change of that number;
 ///   - with code `revision-not-found`, when the repository the target names
-///     does not exist or has no default branch.
+///     does not exist or has no default branch, or no longer holds the
+///     commit the change was authored at, or the current commit does not
+///     descend from it;
+///   - with code `spec-not-generated`, when the target's repository has no
+///     commit.
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when the run is refused:
 ///   - when the target's name is not kebab-case;
 ///   - with code `checkout-ahead` or `checkout-diverged`, when the
@@ -94,12 +113,17 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///   - when Git made the result branch at a new target's first commit, its
 ///     repository's initial branch spelled `emery/<target>`;
 ///   - with code `target-unmanaged`, `spec-malformed`, and the other
-///     refusals of what the target holds that
-///     [`specify`](crate::specify::specify) names;
-///   - with code `proposal-stale`, when the proposal was drafted over
-///     another commit, or another standing of the result branch, than what
-///     is current, a repository that no longer holds a commit among them;
-///   - an adapter [`specify`](crate::specify::specify) would refuse: one that
+///     refusals of what the target holds that [`author`](crate::change::author)
+///     names;
+///   - with code `change-closed`, when the change is completed or abandoned;
+///   - when the change is for another target, or fails its
+///     [check](crate::change::Request::check);
+///   - with code `proposal-unresolved`, when an original the change holds
+///     conflicts with what is current, or the result breaks a link;
+///   - with code `proposal-stale`, when the resolved proposal's ID is not
+///     the one approved, naming both;
+///   - when the change no longer changes anything at what is current;
+///   - an adapter [`author`](crate::change::author) would refuse: one that
 ///     is not a target adapter ([`Axis::Target`](crate::Axis)), an
 ///     incompatible one (code `unsupported-version`), a release the store
 ///     lacks whose namespace the deployment routes nowhere, a pre-compiled
@@ -113,89 +137,70 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///     repository the engine keeps holds a new target;
 ///   - with code `spec-rewritten`, when a path the initialisation or the
 ///     build changed lies under `spec/`, each listed;
-///   - with code `secret-detected`, when a document of the staged proposal
-///     carries a credential, before any adapter loads, its description
-///     holding [`STAGED_LEAK`]; or when such a path carries one; each
-///     listed with what it carries;
+///   - with code `secret-detected`, when a document of the proposal carries
+///     a credential, before any adapter loads, its description holding
+///     [`PROPOSAL_LEAK`]; or when such a path carries one; each listed with
+///     what it carries;
 ///   - with code `verify-failed`, when the copy lacks the exact proposed specification,
 ///     the verification changed the tree it judged, naming each path, or the
 ///     repair's verdict does not pass either, naming each check of it that
 ///     failed or was skipped and each record no check judged;
 ///   - the initialisation, when the adapter refuses the tree;
 ///   - a build or a verification the adapter refuses.
+/// - Returns [`omnia_sdk::ErrorKind::Conflict`] with code `change-moved` when
+///   the change moved after the run read it, and the change stays as the
+///   later write left it. A move found just before publication publishes
+///   nothing; one found at completion names the published commit.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when the adapter answers a task with
 ///   an outcome of another kind, a task moved the tree's head, a report
 ///   breaks the report gate, a verdict breaks
 ///   [`Verdict::findings`](emery_adapter::target::Verdict::findings), no tree
-///   can be claimed, the candidate commits nothing, or storage or version
-///   control fails.
+///   can be claimed, the candidate commits nothing, or the change store or
+///   version control fails.
 /// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when the adapter, its acquisition, the
 ///   model, or the repository's remote fails upstream; a build or a
 ///   verification is put twice before it does.
 pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
-    // what is current, and the proposal staged over it
+    // what is current, read before the change so a target no build may
+    // change is refused first
     let repo = BuildRepo::settle(&input.name, input.repository.as_deref())?;
-    let Eligible {
-        current,
-        standing,
-        proposal,
-    } = Eligible::resolve(&repo, &input.name).await?;
-    let base = match standing {
-        Standing::Pending(base) => base,
-        Standing::Published(result) => {
-            return Ok(BuildOutput {
-                proposal: proposal.id,
-                target: input.name,
-                repository: repo.path(),
-                branch: current.branch,
-                base: proposal.binding.commit().to_owned(),
-                result,
-                outcome: BuildOutcome::AlreadyPublished,
-            });
-        }
-    };
-    repo.base(proposal.binding.commit()).await?;
-
-    // the staged documents, which source text reaches, held to the secret
-    // gate before any adapter loads: no build can change them
-    let leaks: Vec<String> = proposal
-        .documents
-        .named()
-        .into_iter()
-        .filter_map(|(name, body)| {
-            let path = format!("{SPECIFICATION}/{name}");
-            secrets::carried_by(&path, body).map(|credential| format!("- {path}: {credential}"))
-        })
-        .collect();
-    if !leaks.is_empty() {
-        return Err(Error::bad_request(
-            "secret-detected",
-            format!(
-                "proposal `{}` {STAGED_LEAK}, so nothing was built:\n{}",
-                proposal.id,
-                leaks.join("\n")
-            ),
-        ));
+    let current = Current::resolve(&repo, &input.name).await?;
+    current.modifiable()?;
+    if current.blueprint()?.is_none() {
+        repo.kept()?;
+        return Err(current.not_generated());
     }
+    current.unclaimed(&repo).await?;
+
+    // the change, resolved over what is current and held to its approval
+    let store = Named::open(&input.store).await?;
+    let entry = store.read(input.change).await?;
+    still_open(&entry, "built")?;
+    let resolved = entry.request.over(&repo, &current).await?;
+    let summary = approved(entry.id, &resolved, &input.proposal)?;
+    repo.base(&resolved.base).await?;
+    leak_free(&resolved)?;
 
     let Loaded { id: adapter, .. } =
         adapter::load_target(&input.adapter, input.digest.as_deref()).await?;
 
-    // the assignment: the change list, and on a first build every record
-    // of the base it leaves as it was, none over a new target's empty
-    // specification
+    // the assignment: the change list, and the records it leaves untouched
+    // that are judged too
     let first = current.result.is_none();
-    let changes = Changes::between(&base, &proposal.blueprint);
-    let summary = changes.summary();
-    let keep = if first { untouched(&proposal.blueprint, &summary) } else { Vec::new() };
+    let affected: BTreeSet<&str> = resolved.changes.affected().iter().map(String::as_str).collect();
+    let keep = untouched(&resolved.proposed, &summary)
+        .into_iter()
+        .filter(|id| first || affected.contains(id.as_str()))
+        .collect();
     let assignment = Assignment {
-        proposal: proposal.id.clone(),
-        base: proposal.binding.commit().to_owned(),
-        operations: changes.operations(),
+        proposal: resolved.proposal.clone(),
+        base: resolved.base.clone(),
+        operations: resolved.changes.operations(),
         keep,
-        specification: proposal.blueprint.into_specification(),
+        specification: resolved.proposed.into_specification(),
     };
     tracing::info!(
+        change = entry.id,
         proposal = %assignment.proposal,
         adapter = %adapter,
         base = %assignment.base,
@@ -212,53 +217,76 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         repo: &repo,
         initialise: current.is_new(&repo),
         assignment: &assignment,
-        documents: &proposal.documents,
+        documents: &resolved.documents,
     };
     let passed = run.attempts().await?;
     let (commit, repaired) = (passed.commit, passed.repaired.as_deref());
-    run.publish(passed.copy, &commit, &current.branch, proposal.binding.result())
+    let at = repo.path();
+
+    // the change, still the version built, then the verified candidate
+    // published
+    unmoved(&store, &entry)
         .await
-        .map_err(|error| naming(error, &repo.path(), Some(commit.as_str()), repaired))?;
+        .map_err(|error| naming(left(&passed.copy, error), &at, Some(commit.as_str()), repaired))?;
+    passed
+        .copy
+        .publish(&current.branch, &commit, current.result.as_deref())
+        .await
+        .map_err(|error| naming(left(&passed.copy, error), &at, Some(commit.as_str()), repaired))?;
+
+    // the change, completed with what delivered it, then the copy removed
+    let delivered = Delivery {
+        id: entry.id,
+        digest: entry.digest.clone(),
+        proposal: assignment.proposal.clone(),
+        commit: commit.clone(),
+    };
+    deliver(&store, &entry, delivered, passed.copy, &current.branch)
+        .await
+        .map_err(|error| naming(error, &at, Some(commit.as_str()), repaired))?;
 
     let report = passed.report;
     let uncovered = report.uncovered(&assignment).into_iter().map(str::to_owned).collect();
     Ok(BuildOutput {
-        proposal: proposal.id,
+        change: entry.id,
+        proposal: assignment.proposal,
         target: input.name,
-        repository: repo.path(),
+        repository: at,
         branch: current.branch,
         base: assignment.base,
         result: commit.clone(),
-        outcome: BuildOutcome::Published(Publication {
-            changes: summary,
-            keep: assignment.keep,
-            initialised: passed.scaffolded.paths(),
-            covered: report.covered,
-            uncovered,
-            written: passed.written,
-            candidate: commit,
-            checks: passed.verdict.checks,
-        }),
+        changes: summary,
+        keep: assignment.keep,
+        initialised: passed.scaffolded.paths(),
+        covered: report.covered,
+        uncovered,
+        written: passed.written,
+        checks: passed.verdict.checks,
     })
 }
 
-/// The words a `secret-detected` refusal holds when the staged proposal's own documents carry the credential.
+/// The words a `secret-detected` refusal holds when the proposal's own documents carry the credential.
 ///
 /// [`build`] raises it before any adapter loads. Building again refuses
 /// the same documents, so a caller can key a recovery hint that sends the
-/// operator back to the sources and `specify`.
-pub const STAGED_LEAK: &str = "as staged carries a credential";
+/// operator back to the sources and the change.
+pub const PROPOSAL_LEAK: &str = "as proposed carries a credential";
 
-/// The target a build runs through, and the repository it builds in.
+/// The change a build delivers, the proposal approved for it, the target it runs through, and the repository it builds in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct BuildInput {
+    /// The change's number in the store.
+    pub change: Id,
+    /// The ID of the proposal a reviewer approved, as `emery show change` showed it.
+    pub proposal: String,
+    /// The name of the change store the change is read from, such as `local`.
+    pub store: String,
     /// The kebab-case name the target's repository is kept under.
     ///
     /// The caller's own name for the target, or the adapter's
-    /// ([`AdapterRef::name`]) when the caller gives none. Its proposal is
-    /// staged under it, and the repository a build clones or creates sits
-    /// at [`vcs::target_path`] of it.
+    /// ([`AdapterRef::name`]) when the caller gives none. The repository a
+    /// build clones or creates sits at [`vcs::target_path`] of it.
     pub name: String,
     /// The target adapter the proposal is built through.
     pub adapter: AdapterRef,
@@ -279,10 +307,12 @@ pub struct BuildInput {
     pub repository: Option<String>,
 }
 
-/// The result of a successful [`build`], including whether it published a commit.
+/// What a successful [`build`] published, and the work that verified it.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct BuildOutput {
+    /// The change built, now completed.
+    pub change: Id,
     /// The proposal built.
     pub proposal: String,
     /// The target it was built for.
@@ -293,33 +323,18 @@ pub struct BuildOutput {
     pub repository: String,
     /// The target's result branch, `emery/<target>`.
     pub branch: String,
-    /// The commit the proposal was drafted over and the build started from.
+    /// The commit the change was resolved against and the build started from.
     pub base: String,
-    /// The commit published on the result branch.
+    /// The candidate commit the verification judged, published on the result
+    /// branch: the build's changes and the proposed specification over the
+    /// base.
     pub result: String,
-    /// Whether this run published the result or found it already there.
-    #[serde(flatten)]
-    pub outcome: BuildOutcome,
-}
-
-/// Whether the build published a verified commit or recognised an existing result.
-#[derive(Debug, Serialize)]
-#[serde(tag = "outcome", rename_all = "kebab-case")]
-pub enum BuildOutcome {
-    /// This run built and verified the commit it published.
-    Published(Publication),
-    /// The proposal was already published; this run dispatched no work.
-    AlreadyPublished,
-}
-
-/// The work performed by the run that published the verified commit.
-#[derive(Debug, Serialize)]
-pub struct Publication {
     /// Every record the proposal adds, changes, or retires.
     pub changes: Summary,
-    /// The records the proposal leaves as they were that a target's first
-    /// build over an existing specification keeps standing; each kept requirement is
-    /// among what [`checks`](Self::checks) judged.
+    /// The records the proposal leaves as they were that the verification
+    /// judged too: on a target's first build over an existing specification,
+    /// every one; on any build, each requirement an edited contract applies
+    /// to.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keep: Vec<String>,
     /// The paths a new target's initialisation scaffolded, sorted.
@@ -335,11 +350,102 @@ pub struct Publication {
     /// removed, and none the initialisation scaffolded that the build left
     /// as it was.
     pub written: Vec<String>,
-    /// The candidate commit the verification judged: the build's changes and
-    /// the proposed specification over the base, now published as the result.
-    pub candidate: String,
     /// Every check the verification reported, each of which passed.
     pub checks: Vec<Check>,
+}
+
+// Refuses to publish once change `entry` moved while it was built: an edit
+// or abandonment in that time stops the build before the result branch
+// moves.
+async fn unmoved(store: &Named, entry: &Entry) -> Result<(), Error> {
+    let now = store.read(entry.id).await?;
+    if now.version == entry.version {
+        return Ok(());
+    }
+    Err(Error::conflict(
+        "change-moved",
+        format!(
+            "change {} moved while it was built, so its verified candidate was not published; the \
+             newer version stands",
+            entry.id
+        ),
+    ))
+}
+
+// Completes `entry` with `delivered`, whose commit is published on `branch`,
+// then removes `copy`. Each failure says the branch moved, and a cleanup
+// that fails beside the completion is named with it.
+async fn deliver(
+    store: &Named, entry: &Entry, delivered: Delivery, copy: WorkingCopy, branch: &str,
+) -> Result<(), Error> {
+    let commit = delivered.commit.clone();
+    let published = |error: &Error, what: &str| {
+        crate::describe(error, |description| {
+            format!("published `{commit}` to `{branch}`, but {what}: {description}")
+        })
+    };
+    let completed = store.complete(entry, delivered).await;
+    let removed = remove_copy(copy).await;
+    let incomplete = format!("change {} was not completed", entry.id);
+    match (completed, removed) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Ok(()), Err(cleanup)) => Err(published(&cleanup, "cleanup failed")),
+        (Err(error), Ok(())) => Err(published(&error, &incomplete)),
+        (Err(error), Err(cleanup)) => {
+            Err(crate::describe(&published(&error, &incomplete), |description| {
+                format!("{description}\n\ncleanup failed too: {}", cleanup.description())
+            }))
+        }
+    }
+}
+
+// The change list of change `id` as resolved, when it resolves to the
+// `approved` proposal and still changes something there.
+fn approved(id: Id, resolved: &Resolved, approved: &str) -> Result<Summary, Error> {
+    if resolved.proposal != approved {
+        return Err(Error::bad_request(
+            "proposal-stale",
+            format!(
+                "change {id} resolves to proposal `{}` at `{}`, not the approved proposal \
+                 `{approved}`; nothing was built",
+                resolved.proposal, resolved.base
+            ),
+        ));
+    }
+    let summary = resolved.changes.summary();
+    if summary.is_empty() {
+        return Err(omnia_sdk::bad_request!(
+            "change {id} changes nothing at `{}`, which holds every edit it makes already; \
+             nothing was built",
+            resolved.base
+        ));
+    }
+    Ok(summary)
+}
+
+// Refuses proposed documents that carry a credential. Source text reaches
+// them and no build can change them, so this comes before any adapter loads.
+fn leak_free(resolved: &Resolved) -> Result<(), Error> {
+    let leaks: Vec<String> = resolved
+        .documents
+        .named()
+        .into_iter()
+        .filter_map(|(name, body)| {
+            let path = format!("{SPECIFICATION}/{name}");
+            secrets::carried_by(&path, body).map(|credential| format!("- {path}: {credential}"))
+        })
+        .collect();
+    if leaks.is_empty() {
+        return Ok(());
+    }
+    Err(Error::bad_request(
+        "secret-detected",
+        format!(
+            "proposal `{}` {PROPOSAL_LEAK}, so nothing was built:\n{}",
+            resolved.proposal,
+            leaks.join("\n")
+        ),
+    ))
 }
 
 // What one build shares: the adapter, the target the tree is claimed for,
@@ -547,19 +653,6 @@ impl Run<'_> {
         self.verify(&self.repo.path(), commit).await
     }
 
-    // Publishes the candidate the verification in `copy` passed, then
-    // removes the copy.
-    async fn publish(
-        &self, copy: WorkingCopy, commit: &str, branch: &str, expected: Option<&str>,
-    ) -> Result<(), Error> {
-        copy.publish(branch, commit, expected).await.map_err(|error| left(&copy, error))?;
-        remove_copy(copy).await.map_err(|error| {
-            crate::describe(&error, |description| {
-                format!("published `{commit}` to `{branch}`, but cleanup failed: {description}")
-            })
-        })
-    }
-
     // What the build left, held to the seal gates, then committed beside the
     // proposed specification, which the secret gate holds too since source text
     // reaches it: what the build left pending, the paths it changed, and the
@@ -674,7 +767,7 @@ impl Run<'_> {
                 return Err(Error::bad_request(
                     "verify-failed",
                     format!(
-                        "the candidate copy does not hold `{path}` byte for byte as staged; check \
+                        "the candidate copy does not hold `{path}` byte for byte as approved; check \
                          the repository's ignore and checkout rules. Verification was not run"
                     ),
                 ));

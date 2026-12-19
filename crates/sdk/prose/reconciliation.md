@@ -1,6 +1,6 @@
 # From sources to a spec
 
-How one `emery specify` run turns bound sources into a reviewable specification, and where an extract prompt's output lands in that pipeline.
+How one `emery change` run turns bound sources into a reviewable change request, and where an extract prompt's output lands in that pipeline.
 
 ## The pipeline
 

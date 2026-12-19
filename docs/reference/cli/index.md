@@ -28,9 +28,9 @@ Every `emery` subcommand accepts these global options:
 
 | Command | Summary |
 | --- | --- |
-| [`emery specify`](specify.md) | Propose a target's next `spec.json` and `design.json` from its sources, changing only what they support, and stage the proposal for the target. |
-| [`emery build`](build.md) | Build the proposal staged for a target through a target adapter, and verify it without changing it. |
-| [`emery show`](show.md) | Render `spec` or `design` from what is current for a target, the proposal staged for it as `amendment`, or a saved change request resolved against what is current as `change <number>`, as Markdown or JSON. |
+| [`emery change`](change.md) | Open, refine, read, list, or abandon numbered change requests to a target's specification, each changing only what its sources support. |
+| [`emery build`](build.md) | Build exactly the proposal a review of a numbered change approved, through a target adapter, verify it without changing it, and complete the change. |
+| [`emery show`](show.md) | Render `spec` or `design` from what is current for a target, or a saved change request resolved against what is current as `change <number>`, as Markdown or JSON. |
 | `emery completions <shell>` | Print a shell-completion script (`bash`, `zsh`, `fish`, `elvish`, `powershell`) to `stdout`. |
 
 ## CLI conventions
@@ -38,4 +38,4 @@ Every `emery` subcommand accepts these global options:
 - **Streams:** Semantic command output (text or JSON) is written to `stdout`. Error envelopes and live tracing logs are written to `stderr`.
 - **Adapter references:** Every adapter is named by an exact package reference `namespace:name@version`, loaded from `~/.emery/adapters` and fetched automatically for the `emery` namespace on first use (see [Adapters](../adapters.md)).
 - **Configuration:** Project sources and target settings live in [`emery.toml`](../config.md).
-- **State integrity:** Never edit `.emery/storage/` or the root-level `spec/` directory in your target repository by hand. Always use `emery specify` (see [Specification lifecycle](../../explanation/revision-lifecycle.md)).
+- **State integrity:** Never edit `.emery/storage/` or the root-level `spec/` directory in your target repository by hand. Always use `emery change` (see [Specification lifecycle](../../explanation/revision-lifecycle.md)).

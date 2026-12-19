@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::ShowOutput;
 use crate::blueprint::Blueprint;
-use crate::change::{Entry, Resolved, State};
+use crate::change::{Entry, Resolved};
 
 impl ShowOutput {
     // The review of change `entry` as `resolved` resolves it, under the
@@ -30,14 +30,6 @@ struct Review<'a> {
 }
 
 impl Review<'_> {
-    const fn state(&self) -> &'static str {
-        match self.entry.state {
-            State::Open => "open",
-            State::Completed(_) => "completed",
-            State::Abandoned => "abandoned",
-        }
-    }
-
     fn moved(&self) -> bool {
         self.entry.request.authored_at != self.resolved.base
     }
@@ -50,7 +42,7 @@ impl Review<'_> {
         let changes = resolved.changes.detailed();
         Ok(json!({
             "change": self.entry.id,
-            "state": self.state(),
+            "state": self.entry.state.to_string(),
             "target": request.target,
             "title": request.title,
             "intent": request.intent,
@@ -172,7 +164,7 @@ impl Display for Review<'_> {
             f,
             "---\nchange: {}\nstate: {}\nproposal: {}\ntarget: {}\nauthored-at: {}\nbase: {}\n---\n\n",
             self.entry.id,
-            self.state(),
+            self.entry.state,
             resolved.proposal,
             request.target,
             request.authored_at,

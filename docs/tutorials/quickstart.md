@@ -1,15 +1,15 @@
-# Your first proposal
+# Your first change
 
-This step-by-step tutorial walks you through setting up a new Emery project, proposing a specification and design from Markdown documentation, reviewing the proposal, and changing it with a second source. It is for developers using Emery for the first time.
+This step-by-step tutorial walks you through setting up a new Emery project, opening a change to a specification from Markdown documentation, reviewing it, refining it with a second source, and building the proposal you approved. It is for developers using Emery for the first time.
 
 ## Contents
 
 - [Prerequisites](#prerequisites)
 - [1. Prepare the mock adapters and scratch project](#1-prepare-the-mock-adapters-and-scratch-project)
 - [2. Configure `emery.toml`](#2-configure-emerytoml)
-- [3. Propose and review](#3-propose-and-review)
-- [4. Change the proposal](#4-change-the-proposal)
-- [5. Publish and inspect the result](#5-publish-and-inspect-the-result)
+- [3. Open and review a change](#3-open-and-review-a-change)
+- [4. Refine the change](#4-refine-the-change)
+- [5. Build, publish, and inspect the result](#5-build-publish-and-inspect-the-result)
 - [What is next](#what-is-next)
 
 ---
@@ -83,7 +83,7 @@ EOF
 
 ## 2. Configure `emery.toml`
 
-Create an `emery.toml` file in the root of your scratch project. This file tells Emery which source adapters to read from and which target the proposal is for:
+Create an `emery.toml` file in the root of your scratch project. This file tells Emery which source adapters to read from and which target a change is for:
 
 ```bash
 cat > emery.toml <<'EOF'
@@ -107,34 +107,38 @@ The project directory itself needs no Git repository.
 
 ---
 
-## 3. Propose and review
+## 3. Open and review a change
 
-Run [`emery specify`](../reference/cli/specify.md) to extract claims from `docs/` and propose the target's system specification (`spec.json`, `design.json` and `contracts.json`):
+Run [`emery change`](../reference/cli/change.md) to extract claims from `docs/` and open a change to the target's system specification (`spec.json`, `design.json` and `contracts.json`):
 
 ```bash
-"$emery" -v specify
+"$emery" -v change
 ```
 
 ```text
-proposal <proposal-id> staged for target greeting
-  base <first-commit> (emery/greeting not created yet)
-  1 change: add REQ-001
-  ready to build with `emery build`; review it with `emery show amendment`
+opened change 1 for target greeting
+  authored at <first-commit>
+  1 change: add REQ-NEW-1
+  review it with `emery show change 1`
 ```
 
-The second line names the commit the proposal was drafted over. For a new target, `specify` creates the target's repository at `.emery/vcs/repos/greeting` and makes that first commit, holding the three documents with no records, so `emery show spec` already reads an empty specification. The third line lists each requirement or decision the proposal adds, changes, or retires, and the last names the two commands that follow. A new target starts empty, so everything is an addition. The proposal itself is not committed: it sits in the local staging area (`.emery/storage/`), in the one slot the target `greeting` has. Use the review command printed by `specify`:
+The first line gives the change its number. For a new target, `change` creates the target's repository at `.emery/vcs/repos/greeting` and makes a first commit, holding the three documents with no records, so `emery show spec` already reads an empty specification; the second line names that commit. The third line lists each record the change adds, changes, or retires. A new target starts empty, so everything is an addition, named by a placeholder until review numbers it. The change is not committed: it sits in the local change store (`.emery/storage/`). Use the review command it printed:
 
 ```bash
-"$emery" show amendment
+"$emery" show change 1
 ```
 
-The review opens with a `# Changes` section showing each added record in full, followed by the complete proposed specification and design. Check that the proposed greeting matches `docs/greeting.md`: requesting `/greeting` should return `hello`.
+The review resolves the change against what is current. It opens with a `# Changes` section showing each added record in full, now numbered (`REQ-001`), followed by the complete proposed specification and design. Check that the proposed greeting matches `docs/greeting.md`: requesting `/greeting` should return `hello`. The last line is the command that builds exactly this proposal:
+
+```text
+Build exactly this proposal with `emery build --change 1 --proposal <proposal-id>`.
+```
 
 ---
 
-## 4. Change the proposal
+## 4. Refine the change
 
-Replace the greeting with a farewell. Keep the new Markdown file outside the original `docs/` directory so the two sources stay separate:
+Add a farewell. Keep the new Markdown file outside the original `docs/` directory so the two sources stay separate:
 
 ```bash
 mkdir -p changes/docs
@@ -153,31 +157,31 @@ adapter = "example:source@0.1.0"
 path = "docs/"
 EOF
 
-"$emery" -v specify --config changes/farewell.toml
-"$emery" show amendment --config changes/farewell.toml
+"$emery" -v change 1 farewell --config changes/farewell.toml
+"$emery" show change 1 --config changes/farewell.toml
 ```
 
-The new proposal replaces the first. Each target has one slot; after the target and arguments pass validation, `specify` claims that slot, so the first proposal is no longer eligible, before reading sources. It starts from the **committed** specification, not the previous proposal. Since `greeting` is still new, this proposal contains the farewell alone. To propose both behaviours, supply both sources in the same run.
+Naming change 1 and the `farewell` source refines the change: the run reads only that source, and the greeting the change already adds stands, so the change now adds both. Without the number, the run would open change 2 beside it instead. Either way, a change never disturbs another. A number with no source only reads the change: `"$emery" change 1` prints it as saved.
 
-`specify` printed `ready to build with emery build --config changes/farewell.toml`. A change file with no `[target]` builds the project's target, so the bare `emery build` below builds the same proposal.
+The refined change resolves to a new proposal, so the review prints a new build command. The proposal ID the first review printed no longer builds: a build checks that the change still resolves to the ID you approved.
 
-In a real project, a one-sentence change needs no change file. Configure an intent source once in `emery.toml` (for example, `[[source]]` with `name = "intent"` and `adapter = "emery:intent@1.0.0"`), then name it with the text: `emery specify -d intent="Replace the greeting with a farewell."`, then `emery build`. Only that source runs, for the project's target. See [Configure sources](../how-to/configure-sources.md#pass-an-inline-text-description-description----description).
+In a real project, a one-sentence change needs no change file. Configure an intent source once in `emery.toml` (for example, `[[source]]` with `name = "intent"` and `adapter = "emery:intent@1.0.0"`), then name it with the text: `emery change -d intent="Add a farewell."`. Only that source runs, for the project's target. See [Configure sources](../how-to/configure-sources.md#pass-an-inline-text-description-description----description).
 
 ---
 
-## 5. Publish and inspect the result
+## 5. Build, publish, and inspect the result
 
-Build the reviewed farewell. On a pass, the receipt names the candidate and the local result branch at that same commit. Run the `git -C … diff …` command printed in your receipt to inspect exactly what changed.
+Run the build command the latest review printed. A change file with no `[target]` builds the project's target, so the build selects the same target and change store. On a pass, the receipt names the local result branch at the verified commit and says change 1 is completed. Run the `git -C … diff …` command printed in your receipt to inspect exactly what changed.
 
 ```bash
-"$emery" build
+"$emery" build --change 1 --proposal <proposal-id> --config changes/farewell.toml
 git -C .emery/vcs/repos/greeting log -1 --oneline refs/heads/emery/greeting
 "$emery" show spec
 ```
 
-The current specification now includes the farewell. Your checkout did not move. If you run `"$emery" build` again before staging a new proposal, it reports the already-published result without building or verifying again.
+The current specification now includes the greeting and the farewell. Your checkout did not move. Change 1 is completed: `"$emery" change 1` still reads it, with the proposal and commit that delivered it, but it never builds again. Open a new change for the next edit.
 
 ## What is next
 
-- Read [Specification lifecycle](../explanation/revision-lifecycle.md) to learn how `.emery/storage/` and the result branch interact.
+- Read [Specification lifecycle](../explanation/revision-lifecycle.md) to learn how changes, their review, and the result branch interact.
 - Explore [Configure local, inline, and remote Git sources](../how-to/configure-sources.md) to connect real TypeScript, Python, or Markdown sources.

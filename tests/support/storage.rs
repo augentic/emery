@@ -1,16 +1,15 @@
-//! In-memory staging through the same keyvalue and blobstore handles the engine uses.
+//! In-memory storage through the same keyvalue and blobstore handles the engine uses.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use emery_engine::{STAGED_CONTAINER, STAGED_KEY};
 use omnia::futures::FutureExt;
 use omnia_test::host::{Backends, STATE_BUCKET};
 use omnia_wasi_blobstore::{BlobStoreClient, BlobStoreDefault, Container, FutureResult};
 use omnia_wasi_keyvalue::{KeyValueClient, KeyValueDefault, Lifetime};
-use serde_json::Value;
 
 const ADAPTERS_CONTAINER: &str = "adapters";
+const CHANGES_CONTAINER: &str = "changes";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
@@ -104,42 +103,9 @@ impl Storage {
             .expect("written");
     }
 
-    pub async fn insert_object(&self, container: &str, name: &str, value: &[u8]) {
-        let container =
-            self.blobstore.create_container(container.to_owned()).await.expect("create container");
-        container
-            .write_data(name.to_owned(), value.to_vec().into(), None)
-            .await
-            .expect("write object")
-            .expect("an unconditional write lands");
-    }
-
     pub async fn state(&self, key: &str) -> Option<Vec<u8>> {
         let bucket = self.open_bucket().await;
         bucket.get(key.to_owned()).await.expect("read state").map(|entry| entry.value)
-    }
-
-    pub async fn list_objects(&self, container: &str) -> Vec<String> {
-        if !self.blobstore.container_exists(container.to_owned()).await.unwrap_or(false) {
-            return Vec::new();
-        }
-        let container =
-            self.blobstore.get_container(container.to_owned()).await.expect("open container");
-        let page = container.list_objects(String::new(), None).await.expect("list objects");
-        page.objects.into_iter().map(|object| object.name).collect()
-    }
-
-    pub async fn object(&self, container: &str, name: &str) -> Option<Vec<u8>> {
-        if !self.blobstore.container_exists(container.to_owned()).await.unwrap_or(false) {
-            return None;
-        }
-        let container = self.blobstore.get_container(container.to_owned()).await.ok()?;
-        container
-            .get_data(name.to_owned(), 0..u64::MAX)
-            .await
-            .ok()
-            .flatten()
-            .map(|bytes| bytes.to_vec())
     }
 
     pub async fn snapshot(&self) -> Snapshot {
@@ -152,12 +118,12 @@ impl Storage {
         }
 
         let mut containers = self.blobstore.containers();
-        containers.insert(STAGED_CONTAINER.to_owned());
         containers.insert(ADAPTERS_CONTAINER.to_owned());
+        containers.insert(CHANGES_CONTAINER.to_owned());
         for key in snap.state.keys() {
             if let Some((prefix, _)) = key.rsplit_once('/') {
-                containers.insert(format!("{prefix}/{STAGED_CONTAINER}"));
                 containers.insert(format!("{prefix}/{ADAPTERS_CONTAINER}"));
+                containers.insert(format!("{prefix}/{CHANGES_CONTAINER}"));
             }
         }
         for name in containers {
@@ -192,47 +158,4 @@ impl Storage {
     async fn open_bucket(&self) -> Arc<dyn omnia_wasi_keyvalue::Bucket> {
         self.keyvalue.open_bucket(STATE_BUCKET.to_owned()).await.expect("open default bucket")
     }
-}
-
-// The record of the proposal staged for `target`, `None` when nothing is
-// eligible.
-pub async fn staged(storage: &Storage, target: &str) -> Option<Value> {
-    staged_at(storage, &format!("{STAGED_KEY}.{target}")).await
-}
-
-async fn staged_at(storage: &Storage, key: &str) -> Option<Value> {
-    let raw = storage.state(key).await?;
-    let record: Value = serde_json::from_slice(&raw).expect("staged record JSON");
-    (record["state"] == "ready").then_some(record)
-}
-
-// The record of the proposal staged for `target` in the project scoped as
-// `project`.
-pub async fn project_staged(storage: &Storage, project: &str, target: &str) -> Option<Value> {
-    staged_at(storage, &format!("{project}/{STAGED_KEY}.{target}")).await
-}
-
-// One document of the proposal `id`, as the latest run that staged it
-// wrote it.
-pub async fn staged_document(storage: &Storage, id: &str, name: &str) -> Vec<u8> {
-    let prefix = format!("{id}/");
-    let suffix = format!("/{name}");
-    let (_, latest) = storage
-        .list_objects(STAGED_CONTAINER)
-        .await
-        .into_iter()
-        .filter_map(|object| {
-            let run = object.strip_prefix(&prefix)?.strip_suffix(&suffix)?;
-            Some((run.parse::<u64>().ok()?, object))
-        })
-        .max()
-        .unwrap_or_else(|| panic!("proposal `{id}` holds no `{name}`"));
-    storage.object(STAGED_CONTAINER, &latest).await.expect("the listed document")
-}
-
-pub async fn container_empty(storage: &Storage, container: &str) -> bool {
-    if !storage.blobstore.container_exists(container.to_owned()).await.unwrap_or(false) {
-        return true;
-    }
-    storage.list_objects(container).await.is_empty()
 }

@@ -22,9 +22,8 @@ use super::decisions::{Choice, Support};
 use super::reconcile;
 use crate::Rank;
 use crate::brief::{Brief, Review};
-use crate::id::{self, ConId, Key, Numbering, ReqId};
-use crate::specify::Extract;
-use crate::store::Citations;
+use crate::id::{self, ConId, Key, ReqId};
+use crate::sources::{Citations, Extract};
 
 // The run's contract claims, in source order.
 pub struct Definitions<'a> {
@@ -55,18 +54,18 @@ impl<'a> Definitions<'a> {
     }
 
     // Each standing contract in place, a revised one under its id, then each
-    // new contract under the keys `numbering` frees beside those `base`
-    // holds. A claim whose scope `coverage` cannot resolve, and a contract
-    // whose top-ranked definitions differ, are added to `unresolved`.
+    // new contract under a placeholder above those `base` holds. A claim
+    // whose scope `coverage` cannot resolve, and a contract whose top-ranked
+    // definitions differ, are added to `unresolved`.
     pub fn assemble(
         self, base: &[Contract], drafts: Vec<ContractDraft>, coverage: &Coverage,
-        numbering: Numbering<ConId>, citations: &mut Citations, unresolved: &mut Vec<String>,
+        citations: &mut Citations, unresolved: &mut Vec<String>,
     ) -> Result<Vec<Contract>, Error> {
         let held: Vec<(Key<ConId>, &Contract)> = base
             .iter()
             .map(|contract| Ok((id::held(&contract.id)?, contract)))
             .collect::<Result<_, Error>>()?;
-        let mut free = numbering.free(held.iter().map(|(id, _)| *id));
+        let mut free = id::placeholders(held.iter().map(|(id, _)| *id));
 
         // the definitions stated for each contract, agreeing claims together,
         // and what each claim behind them names the contract

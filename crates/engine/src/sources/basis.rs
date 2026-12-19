@@ -17,8 +17,7 @@ use serde_json::{Value, json};
 use crate::Rank;
 use crate::brief::{Brief, Review};
 use crate::id::{self, Key, ReqId};
-use crate::specify::{Extract, reconcile};
-use crate::store::Cited;
+use crate::sources::{Cited, Extract, reconcile};
 
 // The reserved source name the current specification's requirements
 // contribute under.

@@ -1,0 +1,272 @@
+//! Opens, refines, reads, lists and abandons one target's change requests in a change store.
+
+use omnia_sdk::Error;
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Serialize, Serializer};
+
+use super::{
+    AuthorInput, AuthorOutput, Entry, Id, Named, Request, State, Summary, author, still_open,
+};
+use crate::sources::{RepositorySource, SourceConfig};
+use crate::vcs::TargetRef;
+use crate::{blueprint, target_required};
+
+/// What `emery change` asks of one target's changes in a change store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Command {
+    /// What to do.
+    pub action: Action,
+    /// The name of the change store, such as `local`.
+    pub store: String,
+    /// The target the changes are for; a run naming none is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<TargetRef>,
+}
+
+/// One action [`run`] takes on a target's changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Action {
+    /// Authors a change from `sources`: opens a new one, or refines `change`.
+    Author {
+        /// The open change to refine; `None` opens a new one.
+        change: Option<Id>,
+        /// The sources, in declaration order.
+        sources: Vec<SourceConfig>,
+    },
+    /// Reads one change whole, in any state, without resolving it.
+    Read(Id),
+    /// Lists the target's open changes.
+    List,
+    /// Abandons one open change at the version this run reads.
+    Abandon(Id),
+}
+
+/// What [`run`] did, tagged by `outcome` in JSON.
+#[derive(Debug, Serialize)]
+#[serde(tag = "outcome", rename_all = "kebab-case", rename_all_fields = "kebab-case")]
+pub enum ChangeOutput {
+    /// A new change was saved under its own number.
+    Opened(Saved),
+    /// An open change was saved at a new version.
+    Refined(Saved),
+    /// The sources change nothing, so nothing was saved.
+    Unchanged {
+        /// The target.
+        target: String,
+        /// The change the run would have refined, if any.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        change: Option<Id>,
+        /// The sources read from a repository.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        repositories: Vec<RepositorySource>,
+    },
+    /// One change, read whole.
+    Read {
+        /// The change's number.
+        change: Id,
+        /// The version read.
+        version: String,
+        /// The change's state, a completed one with what delivered it.
+        ///
+        /// JSON spells it as `state` (`open`, `completed` or `abandoned`)
+        /// and, for a completed change, `delivery`.
+        #[serde(flatten, serialize_with = "state_fields")]
+        state: State,
+        /// The engine's digest of the request.
+        digest: String,
+        /// The request.
+        request: Box<Request>,
+    },
+    /// The target's open changes, in number order.
+    Listed {
+        /// The target.
+        target: String,
+        /// Each open change.
+        changes: Vec<Summary>,
+    },
+    /// A change was abandoned; Git is unchanged.
+    Abandoned {
+        /// The target.
+        target: String,
+        /// The change abandoned.
+        change: Id,
+    },
+}
+
+/// A change an authoring run saved.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Saved {
+    /// The change's number, which stays the same through edits and abandonment.
+    pub change: Id,
+    /// The version saved, which the next write must observe.
+    pub version: String,
+    /// The target.
+    pub target: String,
+    /// The commit the change was first reconciled against.
+    pub authored_at: String,
+    /// Each record the run added, changed or retired against what it refined.
+    pub changes: blueprint::Summary,
+    /// Each operation of the change no work item names.
+    pub uncovered: blueprint::Summary,
+    /// The sources read from a repository.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<RepositorySource>,
+}
+
+/// Takes one [`Action`] on the changes a change store holds for the target `command` names.
+///
+/// - Authoring reads the change it refines, refusing one that is not open,
+///   then authors as [`author`] does and saves the result: a new change under
+///   its own number, or the refined change over the version the run read.
+///   Sources that change nothing save nothing. Another change is never read
+///   or written.
+/// - Reading returns one change whole, its state, version and digest
+///   included, whatever its state, and resolves nothing against Git.
+/// - Listing returns every open change for the target, across the store's
+///   pages.
+/// - Abandoning reads the change, refuses one that is not open, and
+///   abandons the version read. It builds nothing and writes no Git.
+///
+/// # Errors
+///
+/// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code
+///   `build-target-required` when no target names the repository; with code
+///   `change-closed` when a refinement or abandonment names a completed or
+///   abandoned change; when the change is for another target, or the store
+///   refuses the request; and each refusal [`author`] makes.
+/// - Returns [`omnia_sdk::ErrorKind::NotFound`] when the store holds no change
+///   of that number, and each error of that class [`author`] returns.
+/// - Returns [`omnia_sdk::ErrorKind::Conflict`] with code `change-moved` when
+///   the change moved after the run read it; the newer version stands.
+/// - Returns [`omnia_sdk::ErrorKind::ServerError`] when the store cannot be
+///   opened, read or written, and each error of that class or
+///   [`omnia_sdk::ErrorKind::BadGateway`] [`author`] returns.
+pub async fn run(command: Command) -> Result<ChangeOutput, Error> {
+    let Command {
+        action,
+        store,
+        target,
+    } = command;
+    let required =
+        |target: Option<TargetRef>| target.ok_or_else(|| target_required("`emery change`"));
+    match action {
+        Action::Author { change, sources } => saved(&store, target, change, sources).await,
+        Action::Read(id) => read(&store, required(target)?, id).await,
+        Action::List => {
+            let target = required(target)?;
+            Ok(ChangeOutput::Listed {
+                changes: Named::open(&store).await?.list(&target.name).await?,
+                target: target.name,
+            })
+        }
+        Action::Abandon(id) => abandoned(&store, required(target)?, id).await,
+    }
+}
+
+async fn read(name: &str, target: TargetRef, id: Id) -> Result<ChangeOutput, Error> {
+    let entry = Named::open(name).await?.read(id).await?;
+    for_target(&entry, &target)?;
+    Ok(ChangeOutput::Read {
+        change: entry.id,
+        version: entry.version,
+        state: entry.state,
+        digest: entry.digest,
+        request: Box::new(entry.request),
+    })
+}
+
+async fn abandoned(name: &str, target: TargetRef, id: Id) -> Result<ChangeOutput, Error> {
+    let store = Named::open(name).await?;
+    let entry = store.read(id).await?;
+    for_target(&entry, &target)?;
+    still_open(&entry, "abandoned")?;
+    store.abandon(&entry).await?;
+    tracing::info!(change = id, target = %target.name, "abandoned");
+    Ok(ChangeOutput::Abandoned {
+        target: target.name,
+        change: id,
+    })
+}
+
+// Authors change `change`, or a new one, from `sources`, and saves it. The
+// store is opened before authoring only to read the change refined, so a
+// refused run that opens a change writes nothing. A new change's sources
+// are checked before its target, as `author` checks them.
+async fn saved(
+    name: &str, target: Option<TargetRef>, change: Option<Id>, sources: Vec<SourceConfig>,
+) -> Result<ChangeOutput, Error> {
+    let refined = match (change, &target) {
+        (Some(_), None) => return Err(target_required("`emery change`")),
+        (Some(id), Some(target)) => {
+            let store = Named::open(name).await?;
+            let entry = store.read(id).await?;
+            for_target(&entry, target)?;
+            still_open(&entry, "refined")?;
+            Some((store, entry))
+        }
+        (None, _) => None,
+    };
+    let AuthorOutput {
+        request,
+        changes,
+        uncovered,
+        repositories,
+    } = author(AuthorInput {
+        sources,
+        target: target.clone(),
+        request: refined.as_ref().map(|(_, entry)| entry.request.clone()),
+    })
+    .await?;
+    let target = target.ok_or_else(|| target_required("`emery change`"))?;
+    let Some(request) = request else {
+        return Ok(ChangeOutput::Unchanged {
+            target: target.name,
+            change,
+            repositories,
+        });
+    };
+
+    let authored_at = request.authored_at.clone();
+    let (entry, opened) = match refined {
+        Some((store, entry)) => (store.update(&entry, request).await?, false),
+        None => (Named::open(name).await?.create(request).await?, true),
+    };
+    tracing::info!(change = entry.id, target = %target.name, opened, "saved");
+    let saved = Saved {
+        change: entry.id,
+        version: entry.version,
+        target: target.name,
+        authored_at,
+        changes,
+        uncovered,
+        repositories,
+    };
+    Ok(if opened { ChangeOutput::Opened(saved) } else { ChangeOutput::Refined(saved) })
+}
+
+// `state` as its JSON fields: its name, and a completed change's delivery.
+fn state_fields<S: Serializer>(state: &State, serializer: S) -> Result<S::Ok, S::Error> {
+    let mut fields = serializer.serialize_map(None)?;
+    fields.serialize_entry("state", &state.to_string())?;
+    if let State::Completed(delivery) = state {
+        fields.serialize_entry("delivery", delivery)?;
+    }
+    fields.end()
+}
+
+// Refuses a change another target's run names: each target's changes are
+// its own, though one store may hold several targets'.
+fn for_target(entry: &Entry, target: &TargetRef) -> Result<(), Error> {
+    if entry.request.target == target.name {
+        return Ok(());
+    }
+    Err(omnia_sdk::bad_request!(
+        "change {} is for target `{}`, not `{}`",
+        entry.id,
+        entry.request.target,
+        target.name
+    ))
+}

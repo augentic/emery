@@ -44,10 +44,7 @@ async fn decision_retained_by_higher_authority() {
         vec![decision("Keep ADR-001: return a JSON object with an orders array.")],
     );
     run(&provider, &["docs", "intent"]).await;
-    assert!(
-        staged(&provider.storage, TARGET).await.is_none(),
-        "the standing decision was retained"
-    );
+    assert_eq!(last_change(&provider.storage).await, 0, "the standing decision was retained");
 }
 
 #[tokio::test]
@@ -75,14 +72,8 @@ async fn decision_edit_against_withdrawal() {
             );
             assert_eq!(citations(&provider, "ADR-001").await, [winner]);
         } else {
-            let error = fail_claimed(
-                &provider,
-                &argv(&over_current(&names)),
-                1,
-                "proposal-unresolved",
-                TARGET,
-            )
-            .await;
+            let error =
+                fail(&provider, &argv(&over_current(&names)), 1, "proposal-unresolved").await;
             for fragment in ["ADR-001", withdrawer, editor] {
                 assert_message(&error, fragment);
             }
@@ -102,14 +93,9 @@ async fn incompatible_decision_peers() {
             vec![decision("In ADR-001 return orderCount as an integer.")],
         );
         source(&mut provider, "wiki", vec![decision("In ADR-001 return orderCount as a string.")]);
-        let envelope = fail_claimed(
-            &provider,
-            &argv(&over_current(&["docs", "wiki"])),
-            1,
-            "proposal-unresolved",
-            TARGET,
-        )
-        .await;
+        let envelope =
+            fail(&provider, &argv(&over_current(&["docs", "wiki"])), 1, "proposal-unresolved")
+                .await;
         for fragment in ["ADR-001", "docs", "wiki", "integer", "string", "rank 2"] {
             assert_message(&envelope, fragment);
         }
@@ -156,15 +142,14 @@ async fn standing_scenario_outside_the_change() {
 async fn empty_scenarios() {
     let empty = r#"{"requirements":[{"subject":"greeting.behaviour","scenarios":[]}]}"#;
     let provider = Provider::answering([empty; 4]);
-    let envelope = fail_claimed(
+    let envelope = fail(
         &provider,
-        &["emery", "specify", SOURCE, "--config", CREATED_CONFIG],
+        &["emery", "change", SOURCE, "--config", CREATED_CONFIG],
         1,
         "proposal-unresolved",
-        TARGET,
     )
     .await;
-    for fragment in ["REQ-001", "greeting.behaviour", "evidence"] {
+    for fragment in ["REQ-NEW-1", "greeting.behaviour", "evidence"] {
         assert_message(&envelope, fragment);
     }
     provider.model.assert_exhausted();
@@ -228,12 +213,11 @@ async fn withdrawal_during_bootstrap() {
             retire("greeting.farewell", "Withdraw the farewell."),
         ],
     );
-    let envelope = fail_claimed(
+    let envelope = fail(
         &provider,
-        &["emery", "specify", SOURCE, "--config", CREATED_CONFIG],
+        &["emery", "change", SOURCE, "--config", CREATED_CONFIG],
         1,
         "retire-unmatched",
-        TARGET,
     )
     .await;
     assert_message(&envelope, "greeting.farewell");
@@ -276,7 +260,7 @@ async fn unchanged_record_order() {
         )],
     );
     run(&provider, &["docs"]).await;
-    assert!(staged(&provider.storage, TARGET).await.is_none(), "no record changed");
+    assert_eq!(last_change(&provider.storage).await, 0, "no record changed");
 }
 
 #[tokio::test]
@@ -296,6 +280,9 @@ async fn separate_decision_citations() {
     assert_eq!(citations(&provider, "ADR-002").await, ["wiki:-"]);
 }
 
+// Authoring reads no history; resolving the change does, to number above
+// every ID the target ever held, and a past commit it cannot read refuses
+// the review.
 #[tokio::test]
 async fn historical_document_read() {
     const ANCESTOR: &str = "c0ffee0000000000000000000000000000000000";
@@ -304,17 +291,19 @@ async fn historical_document_read() {
         provider.vcs.commit_with_parents(".", &entry(HEAD, "the specification"), &[ANCESTOR]);
         provider.vcs.commit_with_parents(".", &entry(ANCESTOR, "before the specification"), &[]);
         source(&mut provider, "docs", vec![retire("orders.export-csv", "Withdraw CSV export.")]);
+        run(&provider, &["docs"]).await;
+        assert!(
+            !provider.vcs.calls().iter().any(|call| call.starts_with(&format!("add . {HISTORY}"))),
+            "authoring reads no history"
+        );
+        let review = ["emery", "show", "change", "1", "--config", PROJECT_CONFIG];
         if let Some(path) = path {
             provider.files.unreadable(HISTORY, path);
-            let error =
-                fail_claimed(&provider, &argv(&over_current(&["docs"])), 3, "server_error", TARGET)
-                    .await;
+            let error = fail(&provider, &review, 3, "server_error").await;
             assert_message(&error, path);
             assert_message(&error, ANCESTOR);
-            assert!(provider.source.calls().is_empty(), "history failed before extraction");
         } else {
-            run(&provider, &["docs"]).await;
-            assert!(staged(&provider.storage, TARGET).await.is_some());
+            cli_ok(&provider, &review).await;
         }
         provider.vcs.assert_subsequence(
             &[format!("add . {HISTORY} {ANCESTOR}"), format!("remove {HISTORY}")],

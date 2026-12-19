@@ -82,7 +82,7 @@ pub trait Brief: Display + Sync + Sized {
                         if !gaps.is_empty()
                             && exhausted.budget == omnia_sdk::model::Budget::Responses
                         {
-                            crate::specify::unresolved_refusal(&gaps)
+                            crate::sources::unresolved_refusal(&gaps)
                         } else {
                             Error::from(exhausted)
                         }
@@ -188,7 +188,7 @@ mod tests {
     use std::path::Path;
 
     use super::Brief as _;
-    use crate::specify::{ContractBrief, DecisionBrief, GroupingBrief, SpecBrief};
+    use crate::sources::{ContractBrief, DecisionBrief, GroupingBrief, SpecBrief};
 
     #[test]
     fn corpus() {

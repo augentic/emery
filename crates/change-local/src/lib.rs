@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 pub use bindings::emery::change::store;
 use omnia::Digest;
-use omnia_wasi_blobstore::{BlobStoreClient, Container, Etag, Precondition as BlobCondition};
+use omnia_wasi_blobstore::{BlobStoreClient, Etag, Precondition as BlobCondition};
 use omnia_wasi_keyvalue::{Bucket, Error, KeyValueClient, Lifetime, Precondition};
 use serde::{Deserialize, Serialize};
 use store::{Delivery, Entry, Failure, Id, Page, Request, Size, State, Summary};
@@ -58,6 +58,16 @@ fn storage(error: &omnia::anyhow::Error, otherwise: Failure) -> Failure {
     }
 }
 
+// A pointer is published only after its version is written, so anything
+// missing behind one is a version that cannot be read whole: `Incomplete`,
+// never `Unavailable`.
+fn behind_pointer(error: omnia::anyhow::Error) -> Failure {
+    match error.downcast_ref::<Error>() {
+        Some(Error::NotFound(_)) => Failure::Incomplete,
+        _ => Failure::from(error),
+    }
+}
+
 impl From<omnia::anyhow::Error> for Failure {
     fn from(error: omnia::anyhow::Error) -> Self {
         storage(&error, Self::Unavailable)
@@ -80,26 +90,34 @@ fn object(id: Id, hash: Digest) -> String {
     format!("{id}/{}", hash.to_string().replace(':', "-"))
 }
 
+// The blob container every version is written to.
+const CONTAINER: &str = "changes";
+
 /// A local store opened over the host's storage capabilities.
 #[derive(Clone)]
 pub struct Store {
     bucket: Arc<dyn Bucket>,
-    blobs: Arc<dyn Container>,
+    blobs: Arc<dyn BlobStoreClient>,
 }
 
 impl Store {
     /// Opens the local change store in the host's default bucket and `changes` container.
     ///
+    /// Opening and reading write nothing, so reading a store that holds no
+    /// change leaves storage as it stood. The first save creates the container.
+    ///
     /// # Errors
     ///
     /// Returns [`Failure::Denied`] if the host refuses access, or [`Failure::Unavailable`]
-    /// if either capability cannot open its storage.
+    /// if the key-value capability cannot open its bucket.
     pub async fn open(
-        keys: &dyn KeyValueClient, blobs: &dyn BlobStoreClient,
+        keys: &dyn KeyValueClient, blobs: impl BlobStoreClient + 'static,
     ) -> Result<Self, Failure> {
         let bucket = keys.open_bucket("default".into()).await?;
-        let blobs = blobs.create_container("changes".into()).await?;
-        Ok(Self { bucket, blobs })
+        Ok(Self {
+            bucket,
+            blobs: Arc::new(blobs),
+        })
     }
 
     /// Saves a request under a new number, independent of its target's other requests.
@@ -130,6 +148,8 @@ impl Store {
         let name = object(record.id, hash);
         let written = self
             .blobs
+            .create_container(CONTAINER.into())
+            .await?
             .write_data(name, bytes.into(), Some(BlobCondition::Absent))
             .await
             .map_err(|err| storage(&err, Failure::Interrupted))?;
@@ -177,8 +197,12 @@ impl Store {
             .ok()
             .and_then(|s| s.parse().ok())
             .ok_or(Failure::Incomplete)?;
-        let bytes =
-            self.blobs.get_data(object(id, hash), 0..u64::MAX).await?.ok_or(Failure::Incomplete)?;
+        let blobs = self.blobs.get_container(CONTAINER.into()).await.map_err(behind_pointer)?;
+        let bytes = blobs
+            .get_data(object(id, hash), 0..u64::MAX)
+            .await
+            .map_err(behind_pointer)?
+            .ok_or(Failure::Incomplete)?;
         if Digest::of(&bytes) != hash {
             return Err(Failure::Incomplete);
         }

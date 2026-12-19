@@ -21,9 +21,9 @@ use serde_json::{Value, json};
 
 use crate::brief::{Brief, Review};
 use crate::id::{self, Key, ReqId, ScnId};
-use crate::specify::basis::{Basis, Contributor};
-use crate::specify::sections::{self, BasesSection};
-use crate::specify::{Extract, shape};
+use crate::sources::basis::{Basis, Contributor};
+use crate::sources::sections::{self, BasesSection};
+use crate::sources::{Extract, shape};
 
 /// How many requirements one `spec-draft` turn drafts at most.
 ///

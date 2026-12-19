@@ -92,7 +92,7 @@ Every adapter is a `wasm32-wasip3` component implementing one of the two worlds 
 
 ### Source adapter contract (`emery:adapter/source`)
 
-Used by [`emery specify`](cli/specify.md):
+Used by [`emery change`](cli/change.md):
 
 | Export | Purpose |
 | --- | --- |
@@ -101,7 +101,7 @@ Used by [`emery specify`](cli/specify.md):
 
 An `endpoint` carries exactly one inbound `route` or `message`. It records what the source handles and binds nothing.
 
-A `contract` carries an `id`, the required definition in `content` and a list of distinct requirement claim IDs in `requirements` (`[]` for system-wide). It cannot carry a `route` or `message`. The content cannot be blank or consist solely of a URL. The gate treats content as a URL when it is a single URI, internationalised forms included, with an authority (`https://host/…`) or the scheme `mailto:`, `urn:`, `tel:` or `data:`; a compact definition such as `HH:mm:ss` is content. The SDK checks the text against the cited UTF-8 file or inline value without changing whitespace, and accepts a `\r\n` line ending copied as `\n`. `emery specify` proposes a contract from each one: it adds a contract or revises the one it states, with the content copied and the covered IDs resolved to requirement IDs.
+A `contract` carries an `id`, the required definition in `content` and a list of distinct requirement claim IDs in `requirements` (`[]` for system-wide). It cannot carry a `route` or `message`. The content cannot be blank or consist solely of a URL. The gate treats content as a URL when it is a single URI, internationalised forms included, with an authority (`https://host/…`) or the scheme `mailto:`, `urn:`, `tel:` or `data:`; a compact definition such as `HH:mm:ss` is content. The SDK checks the text against the cited UTF-8 file or inline value without changing whitespace, and accepts a `\r\n` line ending copied as `\n`. `emery change` proposes a contract from each one: it adds a contract or revises the one it states, with the content copied and the covered IDs resolved to requirement IDs.
 
 ### Target adapter contract (`emery:adapter/target`)
 
@@ -110,8 +110,8 @@ Used by [`emery build`](cli/build.md):
 | Export / Task | Purpose |
 | --- | --- |
 | `metadata() -> TargetMetadata` | Returns the adapter's `emery-version` compatibility pin. |
-| `run(..., Task::Init)` | Runs once before a new target's first build, in the working copy the build then runs in, cut at the first commit `emery specify` made with an empty specification. Deterministically scaffolds missing project layout files with `create_new` (no model turn) and returns `Outcome::Initialised`. |
-| `run(..., Task::Build { assignment, failures })` | Runs in a tree the build claims under `.emery/vcs/worktrees/`: a working copy cut at the proposal's base, which `Assignment::base` names for every target, a new one included. `failures` is empty on a first build. After a verdict that does not pass, the engine builds once more in a fresh tree at the base holding every path the failed build changed, and `failures` holds that verdict's failed and skipped checks and each record no check judged (`Failure`). The `Assignment` carries each requirement, decision, or contract the proposal adds, changes, or retires — the old record beside each change and retirement — the records a first build keeps, and the proposed specification whole as one `emery:spec` `specification` record. A check, a failure, and a repair name a requirement's scenario by its `scenario-id` (`SCN-NNN`), never its position; a check naming one its requirement does not hold is refused. A contract's definition binds exactly; a detail no contract or decision fixes is the adapter's to choose, and an obligation it cannot tell or satisfy is left out of `covered`. Implements the assignment, never under `spec/`, and returns `Outcome::Built(Report)` (`covered` record IDs and `written` file paths). |
+| `run(..., Task::Init)` | Runs once before a new target's first build, in the working copy the build then runs in, cut at the first commit `emery change` made with an empty specification. Deterministically scaffolds missing project layout files with `create_new` (no model turn) and returns `Outcome::Initialised`. |
+| `run(..., Task::Build { assignment, failures })` | Runs in a tree the build claims under `.emery/vcs/worktrees/`: a working copy cut at the proposal's base, which `Assignment::base` names for every target, a new one included. `failures` is empty on a first build. After a verdict that does not pass, the engine builds once more in a fresh tree at the base holding every path the failed build changed, and `failures` holds that verdict's failed and skipped checks and each record no check judged (`Failure`). The `Assignment` carries each requirement, decision, or contract the proposal adds, changes, or retires — the old record beside each change and retirement — the records the build keeps (on a first build every untouched record, on any build each requirement an edited contract applies to), and the proposed specification whole as one `emery:spec` `specification` record. A check, a failure, and a repair name a requirement's scenario by its `scenario-id` (`SCN-NNN`), never its position; a check naming one its requirement does not hold is refused. A contract's definition binds exactly; a detail no contract or decision fixes is the adapter's to choose, and an obligation it cannot tell or satisfy is left out of `covered`. Implements the assignment, never under `spec/`, and returns `Outcome::Built(Report)` (`covered` record IDs and `written` file paths). |
 | `run(..., Task::Verify(Assignment))` | Runs over a clean working copy of the candidate commit the engine made of the build and the proposed specification, which it may not change. Runs the checks the assignment needs and returns `Outcome::Verified(Verdict)`: one `check` per check, naming the record and scenario it judges and how it ended (`passed`, `failed`, or `skipped`). The engine decides whether it passes. |
 
 ---
@@ -153,7 +153,7 @@ See [Security, sandboxing, and gates](../explanation/security-and-sandbox.md#1-w
 | --- | --- | --- | --- |
 | Reference is missing namespace or `@<semver>` (or is a file path / `@latest`) | `adapter-reference` / `bad_request` | `1` | Use `namespace:name@version` syntax. |
 | Two different versions of the same package in one run, or one version pinned to two different digests | `bad_request` | `1` | Align all entries of that package to one version and digest in `emery.toml`. |
-| Component exports the wrong axis (for example, a source adapter passed to `emery build`) | `bad_request` | `1` | Pass a source adapter to `specify` and a target adapter to `build`. |
+| Component exports the wrong axis (for example, a source adapter passed to `emery build`) | `bad_request` | `1` | Pass a source adapter to `change` and a target adapter to `build`. |
 | Non-`emery` namespace missing from `~/.emery/adapters` (or wrong store filename) | `not-found` | `3` | Run `wkg get <reference> -o ~/.emery/adapters/` or copy the file to the exact `<namespace>_<name>@<version>.wasm` name. |
 | Stored or fetched bytes do not match `digest` in `emery.toml` | `refused` | `1` | Verify the `digest` value or replace the file in `~/.emery/adapters/`. |
 | Stored or fetched file is precompiled (`.cwasm`) or has a mismatched WIT signature | `invalid` | `3` | Replace with a raw `.wasm` component built against the current WIT contract. |

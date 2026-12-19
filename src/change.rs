@@ -18,7 +18,7 @@ pub trait ChangeClient: Send + Sync {
 impl ChangeClient for Client {
     fn open(&self) -> BoxFuture<'static, Result<Store, Failure>> {
         let client = self.clone();
-        Box::pin(async move { Store::open(&client, &client).await })
+        Box::pin(async move { Store::open(&client, client.clone()).await })
     }
 }
 

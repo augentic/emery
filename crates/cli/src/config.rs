@@ -8,7 +8,7 @@ use anyhow::Context;
 use emery_engine::build::BuildInput;
 use emery_engine::change::Id;
 use emery_engine::show::{Artifact, ChangeInput, ShowInput};
-use emery_engine::specify::{Scope, SourceConfig, SourceContent, SourceRepository};
+use emery_engine::sources::{Scope, SourceConfig, SourceContent, SourceRepository};
 use emery_engine::vcs::TargetRef;
 use emery_engine::{AdapterRef, Rank, preopen_join, preopen_path};
 use omnia_sdk::{Error, bad_request};
@@ -36,8 +36,8 @@ pub fn change_store(config: Option<&Path>) -> Result<String, Error> {
 // place of the file source of its name, whole, and is appended otherwise,
 // in argv order. A run naming sources and no file takes no sources from
 // the project-root file, which only resolves names; one naming neither
-// discovers its sources there. The target is resolved as for proposal
-// review.
+// discovers its sources there. The target is resolved as `target`
+// resolves it.
 pub struct SourceCarriers {
     pub positional: Vec<String>,
     pub descriptions: Vec<String>,
@@ -51,7 +51,7 @@ impl SourceCarriers {
             descriptions,
             config,
         } = self;
-        let file = ConfigFile::for_proposal(config.as_deref())?;
+        let file = ConfigFile::for_change(config.as_deref())?;
         let mut over = Vec::with_capacity(positional.len() + descriptions.len());
         for selector in positional {
             over.push(argv_source(
@@ -152,24 +152,24 @@ fn carrier_label(path: Option<&Path>) -> impl fmt::Display {
 // discovered project-root file): the target's name and repository. With no
 // table the input names no target, which `show` refuses.
 pub fn show(artifact: Artifact, config: Option<&Path>) -> Result<ShowInput, Error> {
-    let file = match artifact {
-        Artifact::Amendment => ConfigFile::for_proposal(config)?,
-        _ => ConfigFile::load(config)?,
-    };
-    let target = file.and_then(|file| file.target).map(TargetEntry::into_ref);
+    let target = ConfigFile::load(config)?.and_then(|file| file.target).map(TargetEntry::into_ref);
     Ok(ShowInput::new(artifact, target))
 }
 
-// Resolves `ChangeInput` for change `change`: the target as for proposal
-// review, so a change file naming no `[target]` inherits the project's, and
-// the store `change_store` names.
+// The target a change is for: the `[target]` table of `config`, or of the
+// project-root file when a change file names none.
+pub fn target(config: Option<&Path>) -> Result<Option<TargetRef>, Error> {
+    let file = ConfigFile::for_change(config)?;
+    Ok(file.and_then(|file| file.target).map(TargetEntry::into_ref))
+}
+
+// Resolves `ChangeInput` for change `change`: the target `target` resolves,
+// and the store `change_store` names.
 pub fn change(change: Id, config: Option<&Path>) -> Result<ChangeInput, Error> {
-    let file = ConfigFile::for_proposal(config)?;
-    let target = file.and_then(|file| file.target).map(TargetEntry::into_ref);
     Ok(ChangeInput {
         change,
         store: change_store(config)?,
-        target,
+        target: target(config)?,
     })
 }
 
@@ -177,8 +177,8 @@ fn build_target_required(description: impl Into<String>) -> Error {
     Error::bad_request("build-target-required", description)
 }
 
-// A positional target adapter, a `--repository`, and an optional `--config`
-// path.
+// A positional target adapter, a `--repository`, an optional `--config`
+// path, and the change and approved proposal a build delivers.
 //
 // The file's `[target]` table is the base and the flags layer over it: an
 // argv adapter takes the place of its `adapter`, dropping the `digest` that
@@ -186,11 +186,14 @@ fn build_target_required(description: impl Into<String>) -> Error {
 // `--repository` takes the place of its `repository`. A run naming an
 // adapter and no file reads none; one naming no adapter discovers the
 // project-root file. A change file naming no `[target]` inherits the
-// project's, as staging and review do, so a build selects their slot.
+// project's, as authoring and review do, so a build reads the same change.
+// The change store is the one `change_store` names.
 pub struct TargetCarriers {
     pub adapter: Option<String>,
     pub repository: Option<String>,
     pub config: Option<PathBuf>,
+    pub change: Id,
+    pub proposal: String,
 }
 
 impl TargetCarriers {
@@ -199,13 +202,16 @@ impl TargetCarriers {
             adapter,
             repository,
             config,
+            change,
+            proposal,
         } = self;
+        let store = change_store(config.as_deref())?;
 
         // the file, named or discovered, and the target it states
         let (path, mut target) = if let (None, Some(reference)) = (&config, &adapter) {
             (None, TargetEntry::argv(reference)?)
         } else {
-            let file = ConfigFile::for_proposal(config.as_deref())?
+            let file = ConfigFile::for_change(config.as_deref())?
                 .ok_or_else(|| build_target_required("no target adapter"))?;
             let (path, target) = file.require_target()?;
             (Some(path), target)
@@ -220,7 +226,7 @@ impl TargetCarriers {
             target.repository = repository;
         }
 
-        let input = target.into_input();
+        let input = target.into_input(change, proposal, store);
         tracing::debug!(
             carrier = %carrier_label(path.as_deref()),
             adapter = %input.adapter,
@@ -247,9 +253,10 @@ struct ChangeEntry {
 }
 
 impl ConfigFile {
-    // Staging and review select the same slot. A change file inherits only
-    // the project's target, and only when it does not name its own.
-    fn for_proposal(config: Option<&Path>) -> Result<Option<Self>, Error> {
+    // Authoring, review and build select the same target. A change file
+    // inherits only the project's target, and only when it does not name
+    // its own.
+    fn for_change(config: Option<&Path>) -> Result<Option<Self>, Error> {
         let mut file = Self::load(config)?;
         if let Some(change) = &mut file
             && change.target.is_none()
@@ -427,9 +434,12 @@ impl TargetEntry {
         })
     }
 
-    fn into_input(self) -> BuildInput {
+    fn into_input(self, change: Id, proposal: String, store: String) -> BuildInput {
         let name = self.name.unwrap_or_else(|| self.adapter.name().to_owned());
         BuildInput {
+            change,
+            proposal,
+            store,
             name,
             adapter: self.adapter,
             digest: self.digest,

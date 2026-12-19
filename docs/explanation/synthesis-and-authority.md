@@ -1,6 +1,6 @@
 # Synthesis, authority, and the technology boundary
 
-This page explains how Emery extracts claims from your sources, groups them into requirements, resolves disagreements using authority ranks, and keeps specifications technology-neutral while capturing concrete technologies in the design. It is for developers and architects who want to understand how `emery specify` proposes specifications.
+This page explains how Emery extracts claims from your sources, groups them into requirements, resolves disagreements using authority ranks, and keeps specifications technology-neutral while capturing concrete technologies in the design. It is for developers and architects who want to understand how `emery change` proposes specifications.
 
 ## Contents
 
@@ -36,7 +36,7 @@ The resulting JSON documents (`spec.json`, `design.json`, `contracts.json`) are 
 
 ## 1. Source survey and claim extraction
 
-When you run `emery specify`, Emery loads every configured source adapter (WebAssembly components implementing the `emery:adapter/source` WebAssembly Interface Types (WIT) contract) and dispatches extraction across all sources concurrently.
+When you run `emery change`, Emery loads every configured source adapter (WebAssembly components implementing the `emery:adapter/source` WebAssembly Interface Types (WIT) contract) and dispatches extraction across all sources concurrently.
 
 For multi-file workspaces, an adapter first runs a **survey** pass to divide the input into bounded extraction units called **seams**. Each seam constrains what the extraction turn may inspect, which requirement stems (`<stem>.<behaviour>`) it may emit, and which source line spans (`path#Lstart-Lend`) claims may anchor to.
 
@@ -73,23 +73,23 @@ Against an existing specification, Emery includes the target's current requireme
 - Each standing requirement enters as one baseline contributor carrying its own `REQ-NNN`, so a claim is matched to a record by ID, never to the first requirement sharing a subject. A withdrawal that could match two standing records is refused with `proposal-unresolved`, naming their IDs.
 - A matched requirement keeps its `REQ-NNN` and its standing scenarios unless a source supports replacing them. A `criterion` alone can update its scenarios without changing its statement. A scenario a draft replaces keeps its `SCN-NNN`, and a new one takes the next above the highest its requirement holds.
 - A claim the grouping turn places in a standing requirement's agreement class, because it says the same thing or only says the behaviour stays ("the export's authorization is kept"), leaves that requirement's subject and statement byte for byte, whatever the claim's own ID and wording. A claim that keeps the behaviour and adds a condition takes a class of its own and changes it.
-- A claim that matches no standing requirement is added under a new ID, above the highest that kind held anywhere in the target's history.
+- A claim that matches no standing requirement is added under a placeholder; review numbers it above the highest ID that kind held anywhere in the target's history.
 - Two standing requirements are never merged into one group, and a `retire` claim that matches no standing record is refused with `retire-unmatched`.
-- A requirement no claim touches is carried through byte for byte.
+- A requirement no claim touches stays out of the change, byte for byte as Git holds it.
 
 ### How a change request is refined
 
-A change request holds only the records it edits: each original as Git holds it, and each replacement or addition. Authoring a request uses the same matching, with one difference. The claims are matched against the current specification with the request's earlier edits already applied. No command authors a request yet; these rules describe the engine's authoring step.
+A change request holds only the records it edits: each original as Git holds it, and each replacement or addition. `emery change` opens a request with the matching above, and refines one with a single difference: the claims are matched against the current specification with the request's earlier edits already applied.
 
 - **Earlier edits stand.** A record the request withdrew stays withdrawn, and a revised record keeps its revision until a claim touches it again. A `retire` of a record the request already withdrew matches nothing and is refused with `retire-unmatched`.
 - **Untouched records stay out.** A record that ends as Git holds it is in neither set, so a request to retire CSV export and count JSON orders never carries the permission requirement.
-- **Additions take placeholders.** A new requirement, decision or contract is added as `REQ-NEW-1`, `ADR-NEW-1` or `CON-NEW-1`, above the request's highest placeholder of its kind, and keeps it on every later refinement. A placeholder is never a permanent ID, and the model assigns neither. A `retire` can name a requirement or decision addition by its placeholder (`Withdraw REQ-NEW-1`), as it names a standing record by its ID. `emery specify` reads no placeholder, so there such a withdrawal is refused with `retire-unmatched`. A `retire` naming a contract, a placeholder (`CON-NEW-1`) included, is refused with `proposal-unresolved`, since no contract can be withdrawn yet.
+- **Additions take placeholders.** A new requirement, decision or contract is added as `REQ-NEW-1`, `ADR-NEW-1` or `CON-NEW-1`, above the request's highest placeholder of its kind, and keeps it on every later refinement. A placeholder is never a permanent ID, and the model assigns neither. A `retire` can name a requirement or decision addition by its placeholder (`Withdraw REQ-NEW-1`), as it names a standing record by its ID; opening a new request reads no placeholder, so there such a withdrawal is refused with `retire-unmatched`. A `retire` naming a contract, a placeholder (`CON-NEW-1`) included, is refused with `proposal-unresolved`, since no contract can be withdrawn yet.
 - **Scenario IDs are kept, never renumbered.** A rewritten scenario keeps its `SCN-NNN` only when a winning claim or covering criterion supports the rewrite. A new scenario takes the next ID, and the order the model lists them in decides nothing.
 - **Each run is one work item.** The run's words (each source's inline text, or the source's name and path) title a work item naming the records the run changed. Several items may name one record. A new request also takes its title and intent from its first run.
 - **Stale originals are refused.** Each original the request holds must still match Git byte for byte, or the run is refused with `proposal-unresolved`, naming the record. Refining keeps the commit the request was first reconciled against, so if the repository no longer holds that commit, or the current commit does not descend from it, the run is refused with `revision-not-found`: abandon the request and author it again. A record the refinement newly touches is read as Git holds it now.
 - **Edits can leave the request.** A run that withdraws an addition, or puts a record back as Git holds it, drops that record from the request, with its citations and its place in each work item. A work item left naming nothing goes. A run that would leave the request no edit at all is refused: abandon the request instead. So is a run that would leave edits but no work item naming any of them.
 
-Every refusal `emery specify` makes applies, and a refused run saves nothing. Authoring never touches the proposal `emery specify` stages.
+Every refusal above applies, and a refused run saves nothing. A run never reads or writes another request.
 
 ---
 
@@ -118,9 +118,9 @@ After grouping claims into agreement classes, Emery looks at the highest authori
 | --- | --- | --- |
 | `agreed` | All contributing sources belong to a single agreement class. | The statement is proposed. |
 | `divergence` | Sources disagree, but one agreement class holds the unique highest authority rank (for example, `intent` at rank 1 overrides `behaviour` at rank 3). | The highest-ranked statement is proposed. The proposal's `citations` name every source behind the requirement, losers included, for traceability. |
-| `conflict` | Two or more disagreeing classes tie at the top authority rank (for example, two `documentation` sources at rank 2 contradict each other). | Nothing: the run is refused with `proposal-unresolved`, naming each competing statement with its sources and ranks, and nothing is staged. |
+| `conflict` | Two or more disagreeing classes tie at the top authority rank (for example, two `documentation` sources at rank 2 contradict each other). | Nothing: the run is refused with `proposal-unresolved`, naming each competing statement with its sources and ranks, and nothing is saved. |
 
-Resolve a conflict by correcting the contradicting source or by giving one source a higher rank, then run `emery specify` again (see [Set authority ranks and resolve source conflicts](../how-to/resolve-conflicts.md)).
+Resolve a conflict by correcting the contradicting source or by giving one source a higher rank, then run `emery change` again (see [Set authority ranks and resolve source conflicts](../how-to/resolve-conflicts.md)).
 
 ### How definitions become contracts
 
@@ -176,4 +176,4 @@ Code sources' `call` and `excerpt` claims stay evidence for the scenarios; they 
 
 - [Specification lifecycle](revision-lifecycle.md) — where proposals and current specifications live, and how record IDs stay stable.
 - [Building and verifying a proposal](builds.md) — how a proposal's changes are built and verified.
-- [`emery specify` CLI reference](../reference/cli/specify.md) — command flags and configuration for generating specifications.
+- [`emery change` CLI reference](../reference/cli/change.md) — command flags and configuration for generating specifications.

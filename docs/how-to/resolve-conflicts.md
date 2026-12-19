@@ -1,6 +1,6 @@
 # Set authority ranks and resolve source conflicts
 
-This guide shows how to configure source authority ranks (`rank`) so higher-authority sources override lower-authority ones, and how to resolve a disagreement between sources tied at the top rank, which `emery specify` refuses to settle (`proposal-unresolved`). It also shows what to do when a saved change request no longer applies to what is current.
+This guide shows how to configure source authority ranks (`rank`) so higher-authority sources override lower-authority ones, and how to resolve a disagreement between sources tied at the top rank, which `emery change` refuses to settle (`proposal-unresolved`). It also shows what to do when a saved change request no longer applies to what is current.
 
 ## Contents
 
@@ -60,12 +60,12 @@ Now `production-api` (`rank = 3`) outranks `legacy-wiki` (`rank = 4`).
 When sources disagree on a requirement, one of two things happens:
 
 - **Divergence (one winner at the top rank):** One agreement class holds the unique highest authority rank. Emery proposes the winning statement; the losing sources are cited in the proposal's `citations`, and the scenarios follow the winner.
-- **Conflict (tie at the top rank):** Two or more disagreeing sources share the top rank (for example, two `documentation` sources both at `rank = 2`). Emery refuses to guess. The run stages nothing and fails with `proposal-unresolved`, naming every conflicted requirement with each competing statement, its sources, kind, and rank:
+- **Conflict (tie at the top rank):** Two or more disagreeing sources share the top rank (for example, two `documentation` sources both at `rank = 2`). Emery refuses to guess. The run saves nothing and fails with `proposal-unresolved`, naming every conflicted requirement with each competing statement, its sources, kind, and rank:
 
   ```text
-  error proposal-unresolved: the sources leave the proposal unresolved, so nothing was staged or saved:
+  error[proposal-unresolved]: the sources leave the proposal unresolved, so nothing was saved:
   - `greeting.behaviour` (REQ-001) is in conflict between sources tied at the top rank: docs (documentation, rank 2, `greeting.behaviour`): GET /greeting returns the static string 'hello, world'. | rfc (documentation, rank 2, `greeting.behaviour`): GET /greeting returns the static string 'howdy'.
-    hint: correct the named sources, or change a source's `rank` in `emery.toml`, then re-run `emery specify` with the same configuration
+    hint: correct the named sources or change a source's `rank` in `emery.toml`, then re-run `emery change`
   ```
 
 The same refusal lists, at once, any claim that could revise or withdraw two standing records, and any scenario whose outcome no source evidences.
@@ -76,7 +76,7 @@ The same refusal lists, at once, any claim that could revise or withdraw two sta
 
 ### Option 1: Correct the contradicting source
 
-Edit the outdated source so the sources agree, or remove the contradicting inline `--description`, then run `emery specify` again with the same configuration.
+Edit the outdated source so the sources agree, or remove the contradicting inline `--description`, then run `emery change` again with the same configuration.
 
 ### Option 2: Assign distinct `rank` values in `emery.toml`
 
@@ -96,7 +96,7 @@ path = "docs/greeting.md"
 rank = 2
 ```
 
-Run `emery specify` again. `rfc` (`rank = 1`) now wins over `docs` (`rank = 2`): a divergence, which Emery proposes.
+Run `emery change` again. `rfc` (`rank = 1`) now wins over `docs` (`rank = 2`): a divergence, which Emery proposes.
 
 ---
 

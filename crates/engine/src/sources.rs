@@ -1,12 +1,36 @@
-//! Proposes the next specification and design for a target from configured sources.
+//! Reads configured sources and reconciles their claims against a specification, record by record.
 //!
-//! [`specify`] resolves what is current for the target, extracts claims from
-//! each source adapter, and reconciles them against the target's system
-//! specification record by record under authority rank. It drafts only what
-//! the sources touch, carries every other requirement, decision and contract
-//! through byte for byte, and stages the three complete documents for the
-//! target. A new target's repository is started with a first commit holding
-//! an empty specification.
+//! [`change::author`](crate::change::author) binds each [`SourceConfig`],
+//! extracts its claims through its source adapter, and drafts the records
+//! the claims propose. Claims are matched to the requirements, decisions and
+//! contracts of the specification by record, every source ranked above it:
+//!
+//! - a requirement, decision, or contract no claim touches is carried
+//!   through byte for byte;
+//! - a requirement whose claims say what it states keeps its subject and
+//!   statement byte for byte;
+//! - any other matched requirement keeps its id, its statement and subject
+//!   taken from the claims and its scenarios drafted anew, a revised
+//!   scenario keeping its id;
+//! - a claim matching none is added;
+//! - a `retire` withdraws the requirement it matches, or the decision its
+//!   statement names (`ADR-NNN`). Decisions name no requirement, so none
+//!   retires with one;
+//! - a `decision` claim clarifies a standing decision under its id, keeping
+//!   its consequences, or states a new one, which may supersede a standing
+//!   decision: the old one retires and the new one is added, with no
+//!   consequence;
+//! - a `contract` claim states a definition the replacement must honour. It
+//!   revises the standing contract it states under that contract's id, or
+//!   adds one. Its content is copied byte for byte, and its scope is the
+//!   requirements its requirement claim ids name, `[]` being system-wide. Its
+//!   name and description are those the top-ranked claims behind that content
+//!   give, or the standing contract's.
+//!
+//! An `endpoint` or `type` claim is evidence of what a source does and binds
+//! nothing. Silence retires nothing, except under a behaviour source
+//! configured with [`Scope::Whole`], for the stems its requirement claims
+//! cover.
 
 mod basis;
 mod contracts;
@@ -17,6 +41,7 @@ mod shape;
 mod spec;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{self, Display, Formatter};
 use std::path::Path;
 
 use emery_adapter::is_kebab;
@@ -41,182 +66,34 @@ use self::reconcile::{ChangeSet, Class};
 pub use self::spec::SPEC_CHUNK;
 pub(crate) use self::spec::SpecBrief;
 use crate::adapter::{AdapterRef, Loaded, SourceAdapters};
-use crate::blueprint::{Blueprint, Changes};
 pub use crate::blueprint::{Change, Operation, Summary};
 use crate::brief::Brief;
-use crate::current::Current;
-use crate::id::{AdrId, ConId, Key, Numbering};
+use crate::id::Key;
 pub use crate::id::{BadId, ReqId};
-use crate::store::{self, Binding, Citations, Cited};
-use crate::vcs::{SourceClone, TargetRef, WorkingCopy};
+use crate::vcs::{SourceClone, WorkingCopy};
 use crate::{Rank, preopen_path, vcs};
 
-/// Proposes the next system specification for the target `input` names, staging it for that target.
-///
-/// The source list is checked first, then the target, before any adapter
-/// loads. What is current for the target is the tip of its result branch,
-/// `emery/<target>`, where it exists, else the commit the repository stands
-/// at: a system specification. A new target, one whose engine-managed
-/// repository is absent or has no commit, is first given its repository and
-/// a first commit holding an empty specification, which a run that then
-/// fails leaves standing. The target's earlier proposal is then cleared, so a run that
-/// fails, stops, or changes nothing leaves none eligible; another target's
-/// proposal is untouched.
-///
-/// A source read from a repository is checked out at its revision after the
-/// adapters load, each repository fetched or cloned once however many
-/// sources name it, and its working copy is removed once every source has
-/// answered. Sources are extracted concurrently, and the first failure
-/// among them ends the run.
-///
-/// Claims are matched to the requirements, decisions and contracts of the
-/// specification by record, every source ranked above it:
-///
-/// - a requirement, decision, or contract no claim touches is carried
-///   through byte for byte;
-/// - a requirement whose claims say what it states keeps its subject and
-///   statement byte for byte;
-/// - any other matched requirement keeps its id, its statement and subject
-///   taken from the claims and its scenarios drafted anew, a revised
-///   scenario keeping its id;
-/// - a claim matching none is added under an id above every id the target's
-///   history ever held;
-/// - a `retire` withdraws the requirement it matches, or the decision its
-///   statement names (`ADR-NNN`). Decisions name no requirement, so none
-///   retires with one;
-/// - a `decision` claim clarifies a standing decision under its id, keeping
-///   its consequences, or states a new one, which may supersede a standing
-///   decision: the old one retires and the new one takes the next id, with
-///   no consequence;
-/// - a `contract` claim states a definition the replacement must honour. It
-///   revises the standing contract it states under that contract's id, or
-///   adds one under the next id. Its content is copied byte for byte, and
-///   its scope is the requirements its requirement claim ids name, `[]`
-///   being system-wide. Its name and description are those the top-ranked
-///   claims behind that content give, or the standing contract's.
-///
-/// An `endpoint` or `type` claim is evidence of what a source does and binds
-/// nothing.
-///
-/// Silence retires nothing, except under a behaviour source configured with
-/// `scope = "whole"`, for the stems its requirement claims cover. The
-/// proposed specification is validated and compared with the base by
-/// record id. When it adds, changes, or retires a record, it is staged
-/// whole, all three documents written even when one is unchanged, bound to
-/// the target and the commit it was drafted over. Otherwise nothing is
-/// staged: reordering records alone is no change. [`SpecifyOutput::changes`]
-/// names each operation either way.
-///
-/// # Errors
-///
-/// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when the run is refused:
-///   - an empty source list, with code `specify-source-required`;
-///   - no target, with code `build-target-required`;
-///   - a project checkout with no commit, with code `base-not-sealed`;
-///   - the repository's head holding commits the result branch lacks, with
-///     code `checkout-ahead`, or neither holding the other, with code
-///     `checkout-diverged`;
-///   - a result branch Git made at a new target's first commit, its
-///     repository's initial branch spelled `emery/<target>`;
-///   - code with no `spec/`, with code `target-unmanaged`;
-///   - a missing document, with code `spec-incomplete`;
-///   - an invalid document, record or link, an unknown field among them,
-///     with code `spec-malformed`;
-///   - unexpected entries under `spec/`, with code `spec-ambiguous`;
-///   - a `retire` matching no standing requirement or decision, with code
-///     `retire-unmatched`;
-///   - sources tied at the top rank that disagree, a top-ranked
-///     definition's covered requirement claim that names no requirement of
-///     the proposal or several, a claim that could revise or withdraw two standing records,
-///     a scenario no claim evidences an outcome for, a retirement of a
-///     requirement a proposed contract names, or a withdrawal naming a
-///     contract, each named, with code `proposal-unresolved`;
-///   - a target whose name is not kebab-case;
-///   - a malformed or repeated source name, or one named `baseline`;
-///   - a workspace path outside the project, or outside the repository a
-///     source names;
-///   - a repository source with inline text in place of a path;
-///   - two digests on one adapter, or two adapters naming one guest — two
-///     versions of one package;
-///   - an adapter that is not a source adapter ([`Axis::Source`](crate::Axis));
-///   - a release the store lacks whose namespace the deployment routes
-///     nowhere, a pre-compiled artifact, or an adapter that resolves to other
-///     bytes than its digest pin, with code `refused`;
-///   - an incompatible adapter, with code `unsupported-version`;
-///   - a source that refuses its input;
-///   - a new target whose sources contribute no requirement claim;
-///   - a synthesis answer that cannot be accepted.
-/// - Returns [`omnia_sdk::ErrorKind::NotFound`] with code `revision-not-found` when a
-///   repository, or the revision a source reads it at, does not exist.
-/// - Returns [`omnia_sdk::ErrorKind::ServerError`] when evidence has [`Evidence::findings`],
-///   or serialisation, storage, or version control fails, the target's
-///   earlier proposal among them: nothing is drafted when it cannot be
-///   cleared. A new target's first commit that Git refuses, that holds
-///   nothing, or that would hold anything but the three documents is one,
-///   naming the repository and each path before any adapter loads.
-/// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when an adapter, its acquisition, the
-///   model, or a repository's remote fails upstream.
-///
-/// A loader's or a source's error keeps its own class and code.
-pub async fn specify(input: SpecifyInput) -> Result<SpecifyOutput, Error> {
-    let bound = Bound::all(input.sources)?;
-    let target = input.target.ok_or_else(|| store::target_required("`emery specify`"))?;
+// The explanation kept beside drafted records: the claims behind each record
+// a draft adds, changes, or retires, by record id. A citation explains; it
+// binds nothing.
+pub(crate) type Citations = BTreeMap<String, Vec<Cited>>;
 
-    // what is current for the target, read before any load so a target no
-    // proposal may start from is refused unspent
-    let repo = target.repo()?;
-    let current = Current::start(&repo, &target.name).await?;
-    let (Some(base), Some(binding)) = (current.blueprint()?, Binding::of(&current)) else {
-        return Err(server_error!("`{}` has no commit after it was started", repo.path()));
-    };
+// A claim cited by a record a draft touches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Cited {
+    // The name of the source the claim was extracted from.
+    pub source: String,
+    // The claim id within that source.
+    pub claim: String,
+    // Where in the source the claim anchors, in the claim `path` grammar
+    // (`src/orders.ts#L12-L34`), when the claim carries one.
+    pub path: Option<String>,
+}
 
-    // all arguments and the base are valid: claim the target, so even a
-    // failed history read supersedes the old proposal
-    let claim = store::claim(&target.name).await?;
-    let used = repo.used(binding.commit()).await?;
-    let Extracted {
-        extracts,
-        repositories,
-    } = Bound::extract_all(&bound).await?;
-
-    // the proposal
-    let bootstrap = current.is_new(&repo);
-    let Drafted {
-        proposed,
-        mut citations,
-    } = draft(
-        &base.clone().into_specification(),
-        bootstrap,
-        &extracts,
-        Numbering::Permanent(used.requirement),
-        Numbering::Permanent(used.decision),
-        Numbering::Permanent(used.contract),
-    )
-    .await?;
-    let blueprint =
-        Blueprint::new(proposed.requirements, proposed.decisions, proposed.contracts)
-            .map_err(|refusal| server_error!("the proposed specification is invalid: {refusal}"))?;
-
-    // a citation explains a record the proposal changes, and no other: a
-    // redraft can reproduce its base
-    let changes = Changes::between(base, &blueprint).summary();
-    citations.retain(|id, _| changes.names(id));
-    let proposal = if changes.0.is_empty() {
-        tracing::info!(target = %target.name, "the sources change nothing; nothing is staged");
-        claim.unchanged().await?;
-        None
-    } else {
-        Some(claim.stage(binding.clone(), &blueprint, &citations).await?)
-    };
-    Ok(SpecifyOutput {
-        target: target.name,
-        branch: current.branch.clone(),
-        base: binding.commit().to_owned(),
-        result: binding.result().map(str::to_owned),
-        proposal,
-        changes,
-        repositories,
-    })
+impl Display for Cited {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.source, self.claim)
+    }
 }
 
 // The proposed records and what explains each record they touched.
@@ -226,12 +103,11 @@ pub(crate) struct Drafted {
 }
 
 // Drafts the records `extracts` propose over `base`, adding requirements,
-// decisions and contracts under the keys `requirements`, `decisions` and
-// `contracts` number. The scenario, decision and contract turns run
-// together; a refusal names everything unresolved at once.
+// decisions and contracts under placeholders. The scenario, decision and
+// contract turns run together; a refusal names everything unresolved at
+// once.
 pub(crate) async fn draft(
-    base: &Specification, bootstrap: bool, extracts: &[Extract], requirements: Numbering<ReqId>,
-    decisions: Numbering<AdrId>, contracts: Numbering<ConId>,
+    base: &Specification, bootstrap: bool, extracts: &[Extract],
 ) -> Result<Drafted, Error> {
     let mut intents = Intents::of(extracts, &base.decisions)?;
     let definitions = Definitions::of(extracts);
@@ -239,7 +115,7 @@ pub(crate) async fn draft(
     // the requirements, each claim matched to what it lands on
     let grouping = GroupingBrief::new(extracts, (!bootstrap).then_some(&base.requirements))?;
     let bases = grouping.derive().await?;
-    let mut change_set = ChangeSet::derive(&base.requirements, bases, requirements)?;
+    let mut change_set = ChangeSet::derive(&base.requirements, bases)?;
     change_set.retire_by_scope(extracts);
     let ChangeSet {
         changes,
@@ -273,14 +149,12 @@ pub(crate) async fn draft(
 
     // the design, then the contracts, none naming a requirement the change
     // retires
-    let decisions =
-        intents.assemble(&base.decisions, edits, decisions, &mut citations, &mut unresolved)?;
+    let decisions = intents.assemble(&base.decisions, edits, &mut citations, &mut unresolved)?;
     let coverage = Coverage::of(&changes, &proposed)?;
     let contracts = definitions.assemble(
         &base.contracts,
         statements,
         &coverage,
-        contracts,
         &mut citations,
         &mut unresolved,
     )?;
@@ -408,26 +282,13 @@ pub(crate) fn unresolved_refusal(unresolved: &[String]) -> Error {
     Error::bad_request(
         "proposal-unresolved",
         format!(
-            "the sources leave the proposal unresolved, so nothing was staged or saved:\n{}",
+            "the sources leave the proposal unresolved, so nothing was saved:\n{}",
             listed.join("\n")
         ),
     )
 }
 
-/// The sources one run proposes from, and the target it proposes for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct SpecifyInput {
-    /// Sources in declaration order, which reconciliation preserves for
-    /// stable requirement numbering.
-    pub sources: Vec<SourceConfig>,
-    /// The target whose repository the specification lives in; a run
-    /// naming none is refused.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<TargetRef>,
-}
-
-/// Configuration for one source used by [`specify`].
+/// Configuration for one source a change is authored from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct SourceConfig {
@@ -600,31 +461,6 @@ impl SourceRepository {
     }
 }
 
-/// What a successful [`specify`] proposed.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct SpecifyOutput {
-    /// The target the proposal is for.
-    pub target: String,
-    /// The target's result branch, `emery/<target>`.
-    pub branch: String,
-    /// The commit the proposal was drafted over: for a new target, the
-    /// first commit the run gave its repository.
-    pub base: String,
-    /// Where the result branch stood; absent before it exists.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub result: Option<String>,
-    /// The id of the staged proposal; absent when the sources change nothing.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub proposal: Option<String>,
-    /// Each record the proposal adds, changes, or retires against the base; empty when nothing is staged.
-    pub changes: Summary,
-    /// The sources read from a repository, in declaration order, each at the
-    /// commit its revision resolved to.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub repositories: Vec<RepositorySource>,
-}
-
 /// A source read from a repository, at the commit its revision resolved to.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -656,7 +492,7 @@ impl Bound {
     // anything loads.
     pub(crate) fn all(sources: Vec<SourceConfig>) -> Result<Vec<Self>, Error> {
         if sources.is_empty() {
-            return Err(Error::bad_request("specify-source-required", "no sources"));
+            return Err(Error::bad_request("change-source-required", "no sources"));
         }
 
         let mut names = BTreeSet::new();

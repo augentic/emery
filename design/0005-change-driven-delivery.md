@@ -1,14 +1,14 @@
 # RFC 0005: Change-driven delivery
 
-**An idea on the whiteboard, not a delivery plan.** The commands below describe the proposed interface, not the released CLI.
+**An idea on the whiteboard, not a delivery plan.** Local changes, review and approved builds have shipped; the [CLI reference](../docs/reference/cli/index.md) describes them. The rest describes proposed interfaces, not the released CLI.
 
 **The system specification lives with the system. The change specification lives where the work is managed.**
 
 An engineer wants to retire CSV export. A client wants to keep JSON export and see how many orders it returned. They need a place to refine that change together, not a copy of every requirement in the system. Once the change ships, someone checking out the code years later should not need access to the client's issue tracker to understand it.
 
-**Rename `emery specify` to `emery change`, and `/specify` to `/change`.** This is a breaking rename, not an alias. The operator initiates or refines a change; analysis is one way to inform it. `emery build` remains the step that implements it.
+**`emery specify` became `emery change`, and `/specify` became `/change`.** This was a breaking rename, not an alias. The operator initiates or refines a change; analysis is one way to inform it. `emery build` remains the step that implements it.
 
-**Retire `emery roadmap` before defining change requests.** It publishes tasks *from* a staged proposal. Work items belong to the request *before* Emery resolves a proposal. Define grouping, references and coverage on the request itself. Remove the publisher without an alias or a publication mode on `emery change`. Leave existing issues, boards and saved breakdowns untouched. Never use `[roadmap]` to select a change store. Keep single-proposal staging until the named commands and mandatory approval ship together.
+**Retire `emery roadmap` before defining change requests.** It publishes tasks *from* a staged proposal. Work items belong to the request *before* Emery resolves a proposal. Define grouping, references and coverage on the request itself. Remove the publisher without an alias or a publication mode on `emery change`. Leave existing issues, boards and saved breakdowns untouched. Never use `[roadmap]` to select a change store. Single-proposal staging was removed when the named commands and mandatory approval shipped together.
 
 1. **Author.** Reconcile the request with the behaviour the system already promises. Save the affected records before and after the change.
 2. **Resolve.** Apply those records to the current system specification in Git. Review the complete proposal.
@@ -23,7 +23,7 @@ An engineer wants to retire CSV export. A client wants to keep JSON export and s
 | **Work item** | A part of the change that groups related records by ID | Which part of the work are we discussing? |
 | **Proposal** | The complete next system specification resolved from one change and an exact base commit | What, precisely, am I approving for this build? |
 
-Today [`emery specify`](../docs/reference/cli/specify.md) stages a whole proposal in one slot per target. Claiming that slot displaces the previous proposal. Instead, let several changes remain open against the same target. A change number stays the same as the request evolves. A proposal ID names the exact specification Emery resolved against a particular base.
+Several changes remain open against the same target, and none displaces another, as the single staging slot per target once did. A change number stays the same as the request evolves. A proposal ID names the exact specification Emery resolved against a particular base.
 
 ## The life of a change
 
@@ -42,7 +42,7 @@ Start with the [order-export system](order-export/current/spec/spec.json) and a 
 
 ![Emery compares three claims with existing behaviour. CSV is withdrawn, the count adds an outcome to REQ-002, and daily scheduling is new. The engine keeps existing IDs and gives new requirements placeholders. Ambiguity goes back to the author.](0005-change-authoring.svg)
 
-**Authoring decides which behaviour the request concerns. Resolution never has to guess.** Reuse the [claim grouping and reconciliation](../docs/explanation/synthesis-and-authority.md#how-a-change-matches-existing-records) behind `emery specify`:
+**Authoring decides which behaviour the request concerns. Resolution never has to guess.** Reuse the [claim grouping and reconciliation](../docs/explanation/synthesis-and-authority.md#how-a-change-matches-existing-records) behind [`emery change`](../docs/reference/cli/change.md):
 
 1. **Extract claims.** The source adapter separates the withdrawal, the new outcome and the scheduling request. When refining a change, consider its proposed behaviour as well as the current system in Git. A follow-up about the count does not undo the CSV retirement.
 2. **Match behaviour.** Each existing requirement contributes its ID, subject and statement. Code groups exact claim identifiers. Where wording differs, a model can judge whether claims describe the same behaviour. Source authority settles competing claims, not identity. Never pick the first record sharing a subject.
@@ -144,7 +144,7 @@ In the [delivery example](0006-system-specification.md#change-a-contract-without
 
 ![Emery resolves the affected records in change 142 against the full system specification in Git. The team approves one complete proposal by ID. Only a verified commit becomes current. Emery closes the change only if its digest still matches.](0005-change-driven-delivery.svg)
 
-`emery show change 142` takes the place of `emery show amendment`. It shows the difference against the base, including scenario changes by ID, contract content changes, affected consumers and the proposal ID. After review, the operator or skill passes that ID back:
+`emery show change 142` reviews one change. It shows the difference against the base, including scenario changes by ID, contract content changes, affected consumers and the proposal ID. After review, the operator or skill passes that ID back:
 
 ```sh
 emery build --change 142 --proposal "$reviewed_id"
@@ -155,7 +155,7 @@ emery build --change 142 --proposal "$reviewed_id"
 3. **Deliver.** The [target adapter](0006-system-specification.md#what-the-target-adapter-decides) implements the approved behaviour within the operator's architectural and contractual constraints. It decides the remaining details, deterministically where possible. Commit the approved specification with the code and tests and verify a clean copy. Only a pass can advance the [local result branch](../docs/glossary.md#result-branch), and only if it still stands where expected. A failed build leaves the change open.
 4. **Complete.** Emery keeps a digest of the typed change it built, including work item membership and contents. After publication it links the verified commit and closes the change only if the digest still matches. A newer request stays open. If the tracker is unavailable or only some children close, report that Git advanced and retry the outstanding updates without rebuilding.
 
-Ship named changes and mandatory approval together. There is no interim optional pin for staged builds. If the proposal ID differs, show both IDs and direct the operator to `emery show change <id>` for fresh review, not to recreate the request. Git publication and issue closure are separate operations. Closing an issue never makes a specification current.
+Named changes and mandatory approval shipped together, with no interim optional pin for staged builds. If the proposal ID differs, show both IDs and direct the operator to `emery show change <id>` for fresh review, not to recreate the request. Git publication and issue closure are separate operations. Closing an issue never makes a specification current.
 
 ### If publication is interrupted
 

@@ -59,11 +59,9 @@ pub fn held<T: FromStr<Err = BadId>>(text: &str) -> Result<T, omnia_sdk::Error> 
     text.parse().map_err(|bad: BadId| server_error!("the specification holds a {bad}"))
 }
 
-// A numbered id type whose records a change adds, permanently or under a
-// placeholder.
+// A numbered id type whose records a change adds under a placeholder.
 pub trait Numbered: Copy + Ord + Display + FromStr<Err = BadId> {
     const PREFIX: &'static str;
-    const FIRST: Self;
 
     fn next(self) -> Option<Self>;
 }
@@ -78,13 +76,6 @@ pub enum Key<T> {
 }
 
 impl<T: Numbered> Key<T> {
-    const fn permanent(self) -> Option<T> {
-        match self {
-            Self::Held(id) => Some(id),
-            Self::New(_) => None,
-        }
-    }
-
     const fn placeholder(self) -> Option<NonZeroU32> {
         match self {
             Self::Held(_) => None,
@@ -125,38 +116,19 @@ impl<T: Numbered> Display for Key<T> {
     }
 }
 
-// How a change numbers the records it adds.
-#[derive(Debug, Clone, Copy)]
-pub enum Numbering<T> {
-    // Permanently, above every id the change holds and every id the target's
-    // history held (`used`), so a retired id is never reused.
-    Permanent(Option<T>),
-    // Under placeholders, above every placeholder the change holds, so an
-    // addition keeps its placeholder across refinements.
-    Placeholder,
-}
-
-impl<T: Numbered> Numbering<T> {
-    // The keys in order the change adds records under, beside the keys it
-    // holds.
-    pub fn free(self, held: impl IntoIterator<Item = Key<T>>) -> impl Iterator<Item = Key<T>> {
-        let first = match self {
-            Self::Permanent(used) => held
-                .into_iter()
-                .filter_map(Key::permanent)
-                .chain(used)
-                .max()
-                .map_or(Some(T::FIRST), T::next)
-                .map(Key::Held),
-            Self::Placeholder => held
-                .into_iter()
-                .filter_map(Key::placeholder)
-                .max()
-                .map_or(Some(NonZeroU32::MIN), |number| number.checked_add(1))
-                .map(Key::New),
-        };
-        std::iter::successors(first, |key| key.next())
-    }
+// The placeholders in order a change adds records under, above every
+// placeholder of `held`, the keys it holds, so an addition keeps its
+// placeholder across refinements. Resolution gives each a permanent id.
+pub fn placeholders<T: Numbered>(
+    held: impl IntoIterator<Item = Key<T>>,
+) -> impl Iterator<Item = Key<T>> {
+    let first = held
+        .into_iter()
+        .filter_map(Key::placeholder)
+        .max()
+        .map_or(Some(NonZeroU32::MIN), |number| number.checked_add(1))
+        .map(Key::New);
+    std::iter::successors(first, |key| key.next())
 }
 
 // One identifier type over a `NonZeroU32` behind a fixed prefix: rendered
@@ -230,7 +202,6 @@ macro_rules! numbered {
 
         impl Numbered for $name {
             const PREFIX: &'static str = $prefix;
-            const FIRST: Self = Self::FIRST;
 
             fn next(self) -> Option<Self> {
                 self.next()
@@ -248,7 +219,7 @@ numbered! {
     /// # Examples
     ///
     /// ```
-    /// use emery_engine::specify::ReqId;
+    /// use emery_engine::sources::ReqId;
     ///
     /// let seventh = ReqId::sequence().nth(6).expect("ids run on");
     /// assert_eq!(seventh.to_string(), "REQ-007");
@@ -256,7 +227,7 @@ numbered! {
     /// assert_eq!(ReqId::FIRST.to_string(), "REQ-001");
     /// assert!("REQ-7".parse::<ReqId>().is_err());
     /// assert!("REQ-000".parse::<ReqId>().is_err());
-    /// # Ok::<(), emery_engine::specify::BadId>(())
+    /// # Ok::<(), emery_engine::sources::BadId>(())
     /// ```
     ReqId, "REQ-"
 }

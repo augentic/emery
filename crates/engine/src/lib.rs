@@ -1,11 +1,12 @@
-//! Provides transport-independent operations for proposing, reading, and building a target's system specification.
+//! Provides transport-independent operations for changing, reading, and building a target's system specification.
 //!
-//! [`specify`] extracts source claims, reconciles them against the target's
-//! current specification under authority rank, and stages the proposed
-//! specification for that target. [`show`] renders current requirements or
-//! decisions, or the proposal staged for the target. [`build`] builds
-//! the proposal staged for a target through a target adapter, and verifies
-//! the tree the build leaves without changing it.
+//! [`change`] authors numbered change requests from source claims, each
+//! reconciled against the target's current specification under authority
+//! rank, and keeps them in a change store. [`show`] renders current
+//! requirements or decisions, or a saved change resolved into a complete
+//! proposal. [`build`] builds the proposal a reviewer approved for a change
+//! through a target adapter, and verifies the tree the build leaves without
+//! changing it.
 //!
 //! Command-line parsing and presentation are handled outside this crate.
 
@@ -21,8 +22,7 @@ pub mod files;
 mod id;
 mod secrets;
 pub mod show;
-pub mod specify;
-mod store;
+pub mod sources;
 mod text;
 pub mod vcs;
 
@@ -33,7 +33,6 @@ pub use authority::Rank;
 pub use files::{Entry, EntryKind};
 pub use omnia_sdk::ErrorKind;
 use omnia_sdk::{Error, bad_request};
-pub use store::{RUN_KEY, STAGED_CONTAINER, STAGED_KEY, target_required};
 
 // How many times a question to the model, a build, or a verification is
 // put when it fails upstream or runs out of the backend's time: the first
@@ -63,6 +62,18 @@ pub fn is_retryable(error: &Error) -> bool {
         }
         _ => false,
     }
+}
+
+// The `build-target-required` refusal of `verb`, run with no `[target]`
+// naming a repository.
+pub(crate) fn target_required(verb: &str) -> Error {
+    Error::bad_request(
+        "build-target-required",
+        format!(
+            "the specification has no repository to live in: {verb} needs a `[target]` table \
+             naming one"
+        ),
+    )
 }
 
 /// Normalises an operator path to a path beneath the `.` project preopen.

@@ -17,6 +17,12 @@ use super::files::Files;
 // The commit every unscripted `head` answers.
 pub const HEAD: &str = "9f8e7d6c5b4a39281706f5e4d3c2b1a0f9e8d7c6";
 
+// The commit an unscripted commit whose message opens with `word` answers: a
+// full commit ID, `word`'s bytes in hex padded with zeros.
+pub fn committed_as(word: &str) -> String {
+    format!("{:0<40}", hex::encode(word.as_bytes()))
+}
+
 type Queued<T> = BTreeMap<String, VecDeque<Result<T, Error>>>;
 
 #[derive(Clone, Debug, Default)]
@@ -299,7 +305,7 @@ impl VcsClient for VcsScript {
         self.messages.lock().expect("messages").push(message);
         let answer = self.commits.take(&key).unwrap_or_else(|| {
             let word = first.split_whitespace().next().unwrap_or_default();
-            Ok(Some(format!("{word}-commit")))
+            Ok(Some(committed_as(word)))
         });
         if let Ok(Some(commit)) = &answer {
             if let Some(repo) = self.branches.lock().expect("branches").owners.get(&key)
@@ -311,6 +317,7 @@ impl VcsClient for VcsScript {
                 files.commit(&key, commit);
             }
             if self.unborn.lock().expect("unborn").remove(&key) {
+                self.commit_with_parents(&key, &entry(commit, &first), &[]);
                 self.cut.lock().expect("cut").insert(key, commit.clone());
             } else {
                 self.forget(&key);

@@ -31,7 +31,7 @@ where
     fn open(&self) -> BoxFuture<'static, Result<Store, Failure>> {
         let keys = self.keyvalue.clone();
         let blobs = self.blobstore.clone();
-        Box::pin(async move { Store::open(&keys, &blobs).await })
+        Box::pin(async move { Store::open(&keys, blobs).await })
     }
 }
 

@@ -1,6 +1,6 @@
 # Configure local, inline, and remote Git sources
 
-This guide shows how to configure local workspace directories, inline text descriptions, and remote Git repositories as inputs for `emery specify`, and how command-line flags combine with `emery.toml`.
+This guide shows how to configure local workspace directories, inline text descriptions, and remote Git repositories as inputs for `emery change`, and how command-line flags combine with `emery.toml`.
 
 ## Contents
 
@@ -49,13 +49,13 @@ description = "All order mutations must require an Idempotency-Key header. Store
 Or directly on the command line, naming the configured `intent` source so it keeps its pinned adapter and rank, and no other source runs:
 
 ```bash
-emery specify -d intent="All order mutations must require an Idempotency-Key header."
+emery change -d intent="All order mutations must require an Idempotency-Key header."
 ```
 
 A source named on the command line is lowercase kebab-case; Emery looks it up among the `[[source]]` entries of the project's `emery.toml` (or the `--config` file) and refuses a name none of them sets (`adapter-reference`). An exact adapter reference works too, with the adapter's default rank and no `digest`:
 
 ```bash
-emery specify -d "emery:intent@0.39.0=All order mutations must require an Idempotency-Key header."
+emery change -d "emery:intent@0.39.0=All order mutations must require an Idempotency-Key header."
 ```
 
 > [!NOTE]
@@ -93,13 +93,13 @@ When you name sources on the command line, Emery still discovers the project's `
 
 ```bash
 # Read only this source, for the target in emery.toml:
-emery specify emery:typescript@0.39.0
+emery change emery:typescript@0.39.0
 
 # Read only the configured `intent` source, with this text:
-emery specify -d intent="Add rate limiting."
+emery change -d intent="Add rate limiting."
 
 # Layer the CLI source over the sources in emery.toml, keeping the file's target:
-emery specify --config -d intent="Add rate limiting."
+emery change --config -d intent="Add rate limiting."
 ```
 
 When `--config` is present alongside CLI sources:
@@ -127,10 +127,10 @@ path = "014-cancel-order.md"  # beside changes/cancel-order.toml
 Then run:
 
 ```bash
-emery specify --config changes/cancel-order.toml
+emery change --config changes/cancel-order.toml
 ```
 
-The change file omits a `[target]` table, so `emery specify` takes the target from the project-root `emery.toml`, without reading the project's own `[[source]]` tables. Requirements, decisions and contracts the change does not touch stay as the target holds them.
+The change file omits a `[target]` table, so `emery change` takes the target from the project-root `emery.toml`, without reading the project's own `[[source]]` tables. Requirements, decisions and contracts the change does not touch stay as the target holds them.
 
 A change file can carry a decision and an exact definition independently. A source that states a new technology choice changes only the design. A source whose adapter emits a `contract` claim, such as a revised tariff table, changes only the contract it states, and the requirements that contract covers stay as they are. See [How definitions become contracts](../explanation/synthesis-and-authority.md#how-definitions-become-contracts).
 
