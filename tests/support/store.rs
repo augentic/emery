@@ -66,6 +66,20 @@ pub async fn resave_change(storage: &Storage, id: u64, request: &Value) {
         .expect("the change is saved");
 }
 
+// Completes change `id` with `proposal` delivered in `commit`, at the
+// version the store holds, as another run does.
+pub async fn complete_change(storage: &Storage, id: u64, proposal: &str, commit: &str) {
+    let store = local(storage).await;
+    let entry = store.read(id).await.expect("the change reads");
+    let delivered = emery_change_local::store::Delivery {
+        id,
+        digest: entry.digest,
+        proposal: proposal.to_owned(),
+        commit: commit.to_owned(),
+    };
+    store.complete(delivered, &entry.version).await.expect("the change is completed");
+}
+
 // Change `id` as the local change store holds it, its request spelled as
 // the engine's JSON spells it, beside `id`, `version`, `state` and `digest`.
 pub async fn saved_change(storage: &Storage, id: u64) -> Value {

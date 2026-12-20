@@ -12,7 +12,11 @@
 //! second build in a fresh tree at the base, holding what the first wrote
 //! and handed its failures, then a second candidate and verification. A
 //! passing candidate becomes the result only while the result branch stands
-//! where it did, and the change is then completed.
+//! where it did, and the change is then completed. A change the result
+//! branch already holds a proven delivery of is completed, or reported,
+//! without building again.
+
+mod delivery;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,6 +29,7 @@ use omnia_sdk::{Error, server_error};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use self::delivery::Receipt;
 use crate::adapter::{self, AdapterRef, Loaded};
 use crate::blueprint::{Blueprint, Documents, Summary};
 use crate::change::{Delivery, Entry, Id, Named, Resolved, still_open};
@@ -73,6 +78,20 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 /// (`Emery-Store`), the change (`Emery-Change`) and the digest of the
 /// change's version built (`Emery-Request`). Only a candidate on the result
 /// branch is evidence that it was delivered.
+///
+/// A retry finds that receipt before anything else is held to the change,
+/// and before any adapter loads or any tree is claimed. A commit is a
+/// delivery of the change only when it is reachable from the result branch,
+/// its trailers name the store and the change, and the proposal ID
+/// recomputed from its first parent and its `spec/` is the one it names. A
+/// completed change's recorded commit is held to the same proof. Where one
+/// is proven:
+///
+/// - an open change whose current version that commit built, named by its
+///   proposal, is completed and nothing else, at the version the run read;
+/// - a completed change, named by its proposal, is reported as it stands;
+/// - each answers [`Publication::AlreadyPublished`], whatever the branch
+///   holds since.
 ///
 /// Each verification attempt runs in a fresh working copy of the candidate.
 /// The three documents must match the approved proposal before the copy is lent.
@@ -123,13 +142,21 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///   - with code `target-unmanaged`, `spec-malformed`, and the other
 ///     refusals of what the target holds that [`author`](crate::change::author)
 ///     names;
-///   - with code `change-closed`, when the change is completed or abandoned;
+///   - with code `change-closed`, when the change is abandoned, or is
+///     completed by a commit the result branch does not hold, that carries
+///     no receipt of that delivery, or that does not resolve to the proposal
+///     recorded, naming it;
+///   - when a commit on the result branch carries the change's receipt but
+///     does not resolve to the proposal it names, naming both, so the
+///     delivery cannot be established;
 ///   - when the change is for another target, or fails its
 ///     [check](crate::change::Request::check);
 ///   - with code `proposal-unresolved`, when an original the change holds
 ///     conflicts with what is current, or the result breaks a link;
 ///   - with code `proposal-stale`, when the resolved proposal's ID is not
-///     the one approved, naming both;
+///     the one approved, naming both; or when the change's delivery names
+///     another proposal than the one approved, its description holding
+///     [`DELIVERED_AS`];
 ///   - when the change no longer changes anything at what is current;
 ///   - an adapter [`author`](crate::change::author) would refuse: one that
 ///     is not a target adapter ([`Axis::Target`](crate::Axis)), an
@@ -158,7 +185,9 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 /// - Returns [`omnia_sdk::ErrorKind::Conflict`] with code `change-moved` when
 ///   the change moved after the run read it, and the change stays as the
 ///   later write left it. A move found just before publication publishes
-///   nothing; one found at completion names the published commit.
+///   nothing; one found at completion names the published commit. A change
+///   edited after a version of it was delivered is refused so too, naming
+///   that commit, when the approval named is that delivery's.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when the adapter answers a task with
 ///   an outcome of another kind, a task moved the tree's head, a report
 ///   breaks the report gate, a verdict breaks
@@ -180,9 +209,14 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     }
     current.unclaimed(&repo).await?;
 
-    // the change, resolved over what is current and held to its approval
+    // the change, finished where the result branch holds its delivery
     let store = Named::open(&input.store).await?;
     let entry = store.read(input.change).await?;
+    if let Some(resumed) = delivery::resume(&repo, &current, &store, &entry, &input).await? {
+        return Ok(resumed);
+    }
+
+    // the change, resolved over what is current and held to its approval
     still_open(&entry, "built")?;
     let resolved = entry.request.over(&repo, &current).await?;
     let summary = approved(entry.id, &resolved, &input.proposal)?;
@@ -269,15 +303,24 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         branch: current.branch,
         base: assignment.base,
         result: commit.clone(),
-        changes: summary,
-        keep: assignment.keep,
-        initialised: passed.scaffolded.paths(),
-        covered: report.covered,
-        uncovered,
-        written: passed.written,
-        checks: passed.verdict.checks,
+        publication: Publication::Published(Work {
+            changes: summary,
+            keep: assignment.keep,
+            initialised: passed.scaffolded.paths(),
+            covered: report.covered,
+            uncovered,
+            written: passed.written,
+            checks: passed.verdict.checks,
+        }),
     })
 }
+
+/// The words a `proposal-stale` refusal holds when the change was delivered as another proposal.
+///
+/// [`build`] raises it before any adapter loads, naming the delivered
+/// proposal and its commit. Only that proposal ID reports or finishes the
+/// delivery, so a caller can key a recovery hint on it.
+pub const DELIVERED_AS: &str = "was delivered as proposal";
 
 /// The words a `secret-detected` refusal holds when the proposal's own documents carry the credential.
 ///
@@ -321,13 +364,13 @@ pub struct BuildInput {
     pub repository: Option<String>,
 }
 
-/// What a successful [`build`] published, and the work that verified it.
+/// What a successful [`build`] delivered, and how.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct BuildOutput {
-    /// The change built, now completed.
+    /// The change delivered, now completed.
     pub change: Id,
-    /// The proposal built.
+    /// The proposal delivered.
     pub proposal: String,
     /// The target it was built for.
     pub target: String,
@@ -343,6 +386,31 @@ pub struct BuildOutput {
     /// branch: the build's changes and the proposed specification over the
     /// base.
     pub result: String,
+    /// Whether this run built and published the result, or found it published.
+    ///
+    /// It serialises as an `outcome` field beside the others, with the
+    /// [`Work`] of a [`Publication::Published`] flattened beside it.
+    #[serde(flatten)]
+    pub publication: Publication,
+}
+
+/// How a [`build`] delivered its [`BuildOutput::result`].
+#[derive(Debug, Serialize)]
+#[serde(tag = "outcome", rename_all = "kebab-case")]
+pub enum Publication {
+    /// This run built, verified and published the result, then completed the change.
+    Published(Work),
+    /// The result branch already held the result, proven from Git, so this run built nothing.
+    ///
+    /// The branch may have moved past it since. An open change is completed;
+    /// a completed one is reported as it stands.
+    AlreadyPublished,
+}
+
+/// The build and verification a [`Publication::Published`] result came from.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Work {
     /// Every record the proposal adds, changes, or retires.
     pub changes: Summary,
     /// The records the proposal leaves as they were that the verification
@@ -395,24 +463,35 @@ async fn deliver(
     store: &Named, entry: &Entry, delivered: Delivery, copy: WorkingCopy, branch: &str,
 ) -> Result<(), Error> {
     let commit = delivered.commit.clone();
-    let published = |error: &Error, what: &str| {
-        crate::describe(error, |description| {
-            format!("published `{commit}` to `{branch}`, but {what}: {description}")
-        })
-    };
-    let completed = store.complete(entry, delivered).await;
+    let completed = complete(store, entry, delivered, branch).await;
     let removed = remove_copy(copy).await;
-    let incomplete = format!("change {} was not completed", entry.id);
     match (completed, removed) {
         (Ok(()), Ok(())) => Ok(()),
-        (Ok(()), Err(cleanup)) => Err(published(&cleanup, "cleanup failed")),
-        (Err(error), Ok(())) => Err(published(&error, &incomplete)),
-        (Err(error), Err(cleanup)) => {
-            Err(crate::describe(&published(&error, &incomplete), |description| {
-                format!("{description}\n\ncleanup failed too: {}", cleanup.description())
-            }))
-        }
+        (Ok(()), Err(cleanup)) => Err(crate::describe(&cleanup, |description| {
+            format!("published `{commit}` to `{branch}`, but cleanup failed: {description}")
+        })),
+        (Err(error), Ok(())) => Err(error),
+        (Err(error), Err(cleanup)) => Err(crate::describe(&error, |description| {
+            format!("{description}\n\ncleanup failed too: {}", cleanup.description())
+        })),
     }
+}
+
+// Completes `entry`, the version this run read, with `delivered`, whose
+// commit is published on `branch`. A failure says the branch moved.
+async fn complete(
+    store: &Named, entry: &Entry, delivered: Delivery, branch: &str,
+) -> Result<(), Error> {
+    let commit = delivered.commit.clone();
+    store.complete(entry, delivered).await.map_err(|error| {
+        crate::describe(&error, |description| {
+            format!(
+                "published `{commit}` to `{branch}`, but change {} was not completed: \
+                 {description}",
+                entry.id
+            )
+        })
+    })
 }
 
 // The change list of change `id` as resolved, when it resolves to the
@@ -702,13 +781,13 @@ impl Run<'_> {
             return Err(secrets::refusal("the proposal", &leaks));
         }
         let proposal = &self.assignment.proposal;
-        let (store, change, digest) = (self.store, self.entry.id, &self.entry.digest);
-        let attempt = if repairing { "\nEmery-Attempt: 2" } else { "" };
-        let message = format!(
-            "Build proposal {proposal}\n\nEmery-Proposal: {proposal}\nEmery-Store: {store}\nEmery-Change: \
-             {change}\nEmery-Request: {digest}{attempt}"
-        );
-        let commit = vcs::commit(at, &message).await?.ok_or_else(|| {
+        let receipt = Receipt {
+            proposal: proposal.clone(),
+            store: self.store.to_owned(),
+            change: self.entry.id,
+            request: self.entry.digest.clone(),
+        };
+        let commit = vcs::commit(at, &receipt.message(repairing)).await?.ok_or_else(|| {
             server_error!("the candidate of proposal `{proposal}` sealed nothing")
         })?;
         Ok((pending, written, commit))

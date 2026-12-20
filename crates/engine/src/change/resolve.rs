@@ -304,7 +304,7 @@ impl<'a> Edits<'a> {
 
 // A proposal's ID: a digest over the target, the commit it was resolved
 // against, and the three documents, each framed by its length.
-fn identify(target: &str, commit: &str, documents: &Documents<Vec<u8>>) -> String {
+pub fn identify(target: &str, commit: &str, documents: &Documents<Vec<u8>>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"emery proposal\n");
     let bodies = documents.named().into_iter().map(|(_, body)| body.as_slice());

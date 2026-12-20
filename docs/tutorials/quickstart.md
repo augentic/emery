@@ -179,7 +179,7 @@ git -C .emery/vcs/repos/greeting log -1 --oneline refs/heads/emery/greeting
 "$emery" show spec
 ```
 
-The current specification now includes the greeting and the farewell. Your checkout did not move. Change 1 is completed: `"$emery" change 1` still reads it, with the proposal and commit that delivered it, but it never builds again. Open a new change for the next edit.
+The current specification now includes the greeting and the farewell. Your checkout did not move. Change 1 is completed: `"$emery" change 1` still reads it, with the proposal and commit that delivered it, but it never builds again. Running the same build command again reports `already published` and builds nothing. Open a new change for the next edit.
 
 ## What is next
 

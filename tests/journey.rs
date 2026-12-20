@@ -221,12 +221,14 @@ async fn order_export() {
     repo.receipt(&run.stdout, &name, &first, &second);
     repo.result(&first, &second, SECOND, true);
 
-    // a completed change is closed: its rerun is refused before any dispatch
+    // a completed change's rerun reports its delivery before any dispatch
     let completed = repo.refs();
     journey.stage(&CombinedScript::default());
     let argv = ["build", "--change", rename.0, "--proposal", rename.1];
-    let rerun = journey.invoke("C6 completed rerun", &argv, &ScriptedModel::default(), 1).await;
-    assert!(rerun.stderr.contains("error[change-closed]"), "C6: {}", rerun.stderr);
+    let rerun = journey.invoke("C6 completed rerun", &argv, &ScriptedModel::default(), 0).await;
+    let opening = format!("already published change {} (proposal {})", rename.0, rename.1);
+    assert!(rerun.stdout.starts_with(&opening), "C6: {}", rerun.stdout);
+    assert!(rerun.stdout.contains(&second), "C6: names the delivered commit: {}", rerun.stdout);
     assert!(journey.calls().is_empty(), "completed change dispatched work");
     assert_eq!(repo.refs(), completed, "completed change was published twice");
 }

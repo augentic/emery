@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 pub use config::change_store;
-use emery_engine::build::{BuildInput, BuildOutput, PROPOSAL_LEAK, build};
+use emery_engine::build::{BuildInput, BuildOutput, DELIVERED_AS, PROPOSAL_LEAK, build};
 use emery_engine::change::{self, Action, CHANGE_REQUEST, ChangeOutput, Id};
 use emery_engine::is_retryable;
 use emery_engine::show::{Artifact, ShowOutput, review, show};
@@ -276,8 +276,13 @@ const BUILD_DESC: &str = "Build a change at the proposal a reviewer approved thr
     head, which must hold no pending change outside `.emery/`; or, with none named, the \
     repository Emery keeps at `.emery/vcs/repos/<name>`. A checkout holding commits the \
     result branch lacks is refused (`checkout-ahead`, `checkout-diverged`). The build reads \
-    the change whole and resolves it against that commit, as `emery show change` does. A \
-    completed or abandoned change is `change-closed`. A resolved proposal whose ID is not the \
+    the change whole. Where the result branch already holds a commit that delivered the \
+    approved proposal, proven by its trailers and by resolving its parent and `spec/` to \
+    that proposal ID again, the build completes the change if it is still the version built \
+    and reports `already-published` with that commit, building nothing; an approval other \
+    than the delivered one is `proposal-stale`, and a change edited since is `change-moved`. \
+    Otherwise it resolves the change against that commit, as `emery show change` does. An \
+    abandoned change is `change-closed`. A resolved proposal whose ID is not the \
     approved one is `proposal-stale`, naming both: an edit to the change, a moved base, or a \
     changed contract each need a fresh review. Each refusal comes before any adapter loads. \
     The build assigns the adapter the change list: each requirement, decision, and contract \
@@ -532,6 +537,9 @@ impl Invoked {
             "build-target-required" => self.target_hint(),
             "spec-not-generated" => {
                 "select a target with a committed specification, or open its first change with `emery change`"
+            }
+            "proposal-stale" if error.description().contains(DELIVERED_AS) => {
+                "this change was delivered as the proposal the message names, and only that proposal ID can check, report or finish that delivery; build that ID, never another"
             }
             "proposal-stale" => {
                 "the change or what is current moved since that proposal was reviewed; review it again with `emery show change <number>`, then build the proposal ID that review shows"

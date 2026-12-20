@@ -34,6 +34,7 @@ mod layout;
 mod production;
 #[path = "support/real.rs"]
 mod real;
+use changes::faults::{Faults, FaultyKeyValue};
 use layout::laid_out;
 use production::change as change_host;
 use real::{Bundle, Git, emery, link, stored_name};
@@ -387,6 +388,13 @@ async fn approve(roots: &Roots, backends: &Bundle, number: &str) -> String {
 // as JSON; `[2..]` is the same build in text.
 fn building<'a>(number: &'a str, proposal: &'a str) -> [&'a str; 7] {
     ["--format", "json", "build", "--change", number, "--proposal", proposal]
+}
+
+// `building` change 1 at `proposal` again, through an adapter the store
+// lacks under the configured target, so a run that loads it fails.
+fn retrying(proposal: &str) -> [&str; 9] {
+    let [format, json, verb, change, number, flag, id] = building("1", proposal);
+    [format, json, verb, "acme:absent@1.0.0", change, number, flag, id, "--config"]
 }
 
 fn assert_ok(run: &Run) {
@@ -1530,6 +1538,79 @@ async fn publish_checked_out() {
     assert_message(&refusal, "another working copy has checked out");
     assert_eq!(roots.git.result(&repo), base);
     assert_eq!(roots.git.checkout(&repo), before);
+}
+
+// A published change whose completion was interrupted is finished by a
+// retry of its approval after another change was delivered over it. Git
+// proves the delivery from the candidate's receipt, its parent and its
+// `spec/`, so nothing is built and no tree is claimed: each retry names an
+// adapter the store lacks, and a build loads it before claiming a tree. A retry after completion reports the
+// delivery again, and another change's approval cannot claim it.
+#[tokio::test]
+async fn resume_after_later_delivery() {
+    let (roots, backends, base, proposal) = welcomed().await;
+    let repo = roots.repo();
+    let model = ScriptedModel::answering([EXTRACT_REWORD, SCENARIOS_REWORD]);
+    assert_ok(&roots.run(&["change", SOURCE, "--config"], &backends, &model).await);
+    model.assert_exhausted();
+
+    // change 1 published, its completion interrupted
+    let faults = Faults::default();
+    let keyvalue = FaultyKeyValue::new(faults.clone(), backends.keyvalue.clone());
+    let model = welcoming();
+    faults.interrupt("change.1");
+    let run = roots
+        .deployment(&building("1", &proposal))
+        .captured()
+        .run(backends.clone().keyvalue(keyvalue).model(model.clone()), link)
+        .await
+        .expect("the deployment assembles and the command runs");
+    let refusal = refused(&run, 3, "server_error");
+    model.assert_exhausted();
+    let first = roots.git.result(&repo);
+    assert_message(
+        &refusal,
+        &format!("published `{first}` to `{BRANCH}`, but change 1 was not completed"),
+    );
+
+    // change 2 delivered over it
+    let later = approve(&roots, &backends, "2").await;
+    let model = ScriptedModel::answering([REPORT_REWORD, VERDICT_REWORD]);
+    assert_ok(&roots.run(&building("2", &later), &backends, &model).await);
+    model.assert_exhausted();
+    let second = roots.git.result(&repo);
+    assert_eq!(roots.git.run(&repo, &["rev-parse", &format!("{second}^")]), first);
+
+    // change 1 completed, building nothing
+    let run = roots.run_idle(&retrying(&proposal), &backends).await;
+    assert_ok(&run);
+    let receipt: Value = serde_json::from_str(&run.stdout).expect("one JSON receipt");
+    assert_eq!(
+        receipt,
+        serde_json::json!({"change": 1, "proposal": proposal, "target": "target",
+            "repository": format!("./{TARGET_REPO}"), "branch": BRANCH, "base": base,
+            "result": first, "outcome": "already-published"})
+    );
+    let read = roots.run_idle(&["--format", "json", "change", "1"], &backends).await;
+    let completed: Value = serde_json::from_str(&read.stdout).expect("one change");
+    assert_eq!(completed["state"], "completed", "{completed}");
+    assert_eq!(completed["delivery"]["proposal"], proposal.as_str(), "{completed}");
+    assert_eq!(completed["delivery"]["commit"], first.as_str(), "{completed}");
+    assert_eq!(roots.git.result(&repo), second, "the result branch stays");
+
+    // reported again, and claimed by no other approval
+    let run = roots.run_idle(&retrying(&proposal)[2..], &backends).await;
+    assert_ok(&run);
+    let opening = format!("already published change 1 (proposal {proposal}) for target target");
+    assert!(run.stdout.starts_with(&opening), "{}", run.stdout);
+    let run = roots.run_idle(&retrying(&later), &backends).await;
+    let refusal = refused(&run, 1, "proposal-stale");
+    for named in [proposal.as_str(), later.as_str(), first.as_str()] {
+        assert_message(&refusal, named);
+    }
+    let reread = roots.run_idle(&["--format", "json", "change", "1"], &backends).await;
+    assert_eq!(reread.stdout, read.stdout, "neither retry writes the change");
+    assert_eq!(roots.git.result(&repo), second);
 }
 
 // A verify turn whose shell rewrote a file the candidate carries is refused

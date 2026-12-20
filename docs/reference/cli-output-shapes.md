@@ -68,7 +68,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `adapter-reference` | `1` | `change`, `build` | Adapter string is not an exact `namespace:name@version` package reference, or a `change` source given by name matches no configured `[[source]]`. |
 | `unsupported-version` | `1` | `change`, `build` | Adapter component requires a newer `emery-version` than this binary supports. |
 | `proposal-unresolved` | `1` | `change`, `show change`, `build` | `change`: top-ranked sources disagree, a top-ranked `contract` claim covers a requirement claim ID that names no requirement of the proposal or several, a claim could revise or withdraw two records, a scenario lacks an evidenced outcome, a retirement withdraws a requirement a proposed contract names, or a withdrawal names a contract. Correct the sources or ranks. Nothing is saved. `show change` and `build`: an edit the saved request makes conflicts with what is current (the current record matches neither its original nor its replacement, or the edited record is now retired), or the result breaks a link. The message opens `the change request for target` and names each conflicting record, or, when no edit conflicts, a broken link. Author the change again. |
-| `proposal-stale` | `1` | `build` | The change resolves to another proposal than the one `--proposal` names, because it was edited or what is current moved since the review; the message names both IDs and the commit. Or the result branch moved during the build: the refusal names the observed standing and the candidate it did not publish. |
+| `proposal-stale` | `1` | `build` | The change resolves to another proposal than the one `--proposal` names, because it was edited or what is current moved since the review; the message names both IDs and the commit. Or the result branch moved during the build: the refusal names the observed standing and the candidate it did not publish. Or the change was delivered as another proposal: the message names that proposal, its commit, and the one `--proposal` names. |
 | `checkout-ahead` | `1` | `change`, `build` | The repository's head (`HEAD`, or `origin/HEAD` for a clone) holds commits the result branch `emery/<target>` lacks, the tip among its ancestors. The message names both refs and both commits. |
 | `checkout-diverged` | `1` | `change`, `build` | The repository's head and the result branch each hold commits the other lacks. The message names both refs and both commits. |
 | `target-unmanaged` | `1` | `change`, `build`, `show` | The commit the target resolves to holds code and no `spec/`, so the target is neither new nor holds a specification. |
@@ -82,8 +82,8 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `secret-detected` | `1` | `build` | Secret gate caught a credential filename or token pattern in what the build or the initialisation wrote, or in a document of the proposal. A proposed document is checked before any adapter loads, and the message then says the proposal `as proposed carries a credential`; only a refined change, reviewed again, clears it. Nothing is committed. |
 | `spec-rewritten` | `1` | `build` | What the build or the initialisation wrote touches root-level `spec/`. |
 | `spec-not-generated` | `2` | `show`, `build` | The target's repository is absent or has no commit, as before `emery change` first runs for a new target. |
-| `change-closed` | `1` | `change`, `build` | The numbered change is completed or abandoned, so it cannot be refined, abandoned, or built. It stays readable. |
-| `change-moved` | `5` | `change`, `build` | Another run wrote the numbered change after this run read it, and that version stands; nothing was saved over it. A build checks again just before publication and then publishes nothing; if the write lands just after publication, the message says the result branch moved and the change was not completed. |
+| `change-closed` | `1` | `change`, `build` | The numbered change is completed or abandoned, so it cannot be refined or abandoned. An abandoned change cannot be built; a completed one is refused by `build` only when the result branch does not hold its recorded commit, or that commit carries no receipt of that delivery or does not recompute to its proposal, which the message names. It stays readable. |
+| `change-moved` | `5` | `change`, `build` | Another run wrote the numbered change after this run read it, and that version stands; nothing was saved over it. A build checks again just before publication and then publishes nothing; if the write lands just after publication, the message says the result branch moved and the change was not completed. A retry of a delivered change edited since refuses the same way, naming the delivered commit. |
 | `revision-not-found` | `2` | `change`, `build`, `show` | Remote Git repository URL or `revision` ref could not be found, or (`show change`, `build`) the target repository no longer holds the commit the saved request was authored at, or what is current does not descend from it. |
 
 ---
@@ -121,7 +121,7 @@ error[change-source-required]: no sources
 
 All text-mode formatters (`crates/cli/src/text.rs`) follow a uniform layout:
 
-- **Result line first (lowercase, no trailing period):** `opened change 3 for target shop`, `published change 3 (proposal 5e1f9a0c…) for target shop`.
+- **Result line first (lowercase, no trailing period):** `opened change 3 for target shop`, `published change 3 (proposal 5e1f9a0c…) for target shop`, `already published change 3 (proposal 5e1f9a0c…) for target shop`.
 - **Two-space indented detail lines:** `  authored at 9f8e7d6c`.
 - **Explicit empty states:** Every empty state prints a lowercase line rather than silence.
 - **Exception (`emery show`):** `emery show` outputs the raw Markdown projection alone with no status header so `emery show spec > spec.md` writes a clean Markdown file.
@@ -180,6 +180,7 @@ Every result is tagged by `outcome`. Opening or refining a change:
   "repository": "./.emery/vcs/repos/shop",
   "branch": "emery/shop",
   "base": "1a2b3c4d…",
+  "outcome": "published",
   "changes": [
     { "operation": "retire", "id": "REQ-001" },
     { "operation": "change", "id": "REQ-002" },
@@ -210,20 +211,36 @@ Every result is tagged by `outcome`. Opening or refining a change:
 
 | Field | Type | Presence | Description |
 | --- | --- | --- | --- |
-| `change` | `number` | Always | The change built, now completed. |
-| `proposal` | `string` | Always | ID of the approved proposal built. |
+| `change` | `number` | Always | The change delivered, now completed. |
+| `proposal` | `string` | Always | ID of the approved proposal delivered. |
 | `target` | `string` | Always | The target it was built for. |
 | `repository` | `string` | Always | Target repository path (`"."` or `"./.emery/vcs/repos/<name>"`). |
 | `branch` | `string` | Always | The target's result branch, `emery/<target>`. |
 | `base` | `string` | Always | The commit the change was resolved against and the build started from. |
-| `result` | `string` | Always | The candidate commit verification judged, now the tip of the local result branch. |
-| `changes` | `{ operation, id }[]` | Always | Each record the proposal adds, changes, or retires, by permanent ID. |
+| `result` | `string` | Always | The candidate commit verification judged, on the local result branch: its tip after a `published` build, and reachable from it after `already-published`. |
+| `outcome` | `string` | Always | `published` when this run built, verified and published `result`; `already-published` when the result branch already delivered the change, proven from Git, so this run built nothing and only completed the change if it was open. The fields below are present only for `published`. |
+| `changes` | `{ operation, id }[]` | `published` | Each record the proposal adds, changes, or retires, by permanent ID. |
 | `keep` | `string[]` | Optional | The records the proposal leaves as they were that the build kept standing: on a target's first build over an existing specification, every one; on any build, each requirement an edited contract applies to; and on a build that adds, changes, or retires a contract, every decision. The checks judged each kept requirement, and each kept decision where a contract changed. |
 | `initialised` | `string[]` | Optional | For a new target, the paths the initialisation scaffolded, sorted. |
-| `covered` | `string[]` | Always | The record IDs the build reported satisfied. A report is never a verdict. |
+| `covered` | `string[]` | `published` | The record IDs the build reported satisfied. A report is never a verdict. |
 | `uncovered` | `string[]` | Optional | The assignment's record IDs the build did not report satisfied. |
-| `written` | `string[]` | Always | The paths the build changed, read from the tree rather than the report, sorted. The proposed documents are not among them. |
-| `checks` | `Check[]` | Always | Every check the verification reported, each passed, or `unsupported`, naming what it cannot check, for a contract its consumers' checks proved: `{ name, obligation, scenario, contracts, command, status, output }`, `scenario` (the `SCN-NNN` of the requirement's scenario) omitted for a check of a record as a whole, and `contracts` (the `CON-NNN` IDs the check shows its requirement honours) omitted when empty. |
+| `written` | `string[]` | `published` | The paths the build changed, read from the tree rather than the report, sorted. The proposed documents are not among them. |
+| `checks` | `Check[]` | `published` | Every check the verification reported, each passed, or `unsupported`, naming what it cannot check, for a contract its consumers' checks proved: `{ name, obligation, scenario, contracts, command, status, output }`, `scenario` (the `SCN-NNN` of the requirement's scenario) omitted for a check of a record as a whole, and `contracts` (the `CON-NNN` IDs the check shows its requirement honours) omitted when empty. |
+
+A retry that finds the change already published reports the delivery alone:
+
+```json
+{
+  "change": 3,
+  "proposal": "5e1f9a0c…",
+  "result": "7c1d2e3f…",
+  "target": "shop",
+  "repository": "./.emery/vcs/repos/shop",
+  "branch": "emery/shop",
+  "base": "1a2b3c4d…",
+  "outcome": "already-published"
+}
+```
 
 ---
 
