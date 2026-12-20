@@ -2,7 +2,7 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use emery_engine::change::{Delivery, Failure, Id, Request, Store, Version};
+use emery_engine::change::{Access, Delivery, Failure, Id, Request, Store, StoreRef, Version};
 use omnia_sdk::command::Response;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,11 +19,19 @@ enum Operation {
     Abandon(Id, Version),
     Complete(Delivery, Version),
     Oversized(Request),
+    // Opens the store again for editing, with this confirmation of its destination.
+    Open(Option<String>),
 }
 
 impl Operation {
-    async fn run(self, store: &Store) -> Result<Value, Failure> {
+    async fn run(self, store: &mut Store, chosen: &StoreRef) -> Result<Value, Failure> {
         let entry = match self {
+            Self::Open(confirmation) => {
+                let access = Access::Edit(confirmation);
+                *store =
+                    Store::open(chosen.name.clone(), chosen.repository.clone(), access).await?;
+                return Ok(Value::Null);
+            }
             Self::Create(request) => store.create(request).await?,
             Self::Read(id) => store.read(id).await?,
             Self::List(target, cursor, limit) => {
@@ -45,17 +53,20 @@ impl Operation {
 
 async fn run() -> Response {
     let operations: Vec<Operation> = scenario();
-    let name = match emery_cli::change_store(None) {
-        Ok(name) => name,
+    let chosen = match emery_cli::change_store(None) {
+        Ok(chosen) => chosen,
         Err(error) => return Response::success(json!({"config": error.description()}).to_string()),
     };
-    let store = match Store::open(name).await {
+    // opened to read, as a remote store needs no confirmation for that; an
+    // `Open` operation opens it again to edit
+    let opened = Store::open(chosen.name.clone(), chosen.repository.clone(), Access::Read).await;
+    let mut store = match opened {
         Ok(store) => store,
         Err(failure) => return Response::success(json!({"failure": failure}).to_string()),
     };
     let mut results = Vec::new();
     for operation in operations {
-        results.push(operation.run(&store).await);
+        results.push(operation.run(&mut store, &chosen).await);
     }
     Response::success(json!(results).to_string())
 }

@@ -122,8 +122,58 @@ interface store {
   record summary { id: id, version: version, title: string }
   record page { changes: list<summary>, next: option<string> }
 
-  /// Actual and maximum compact request JSON sizes in bytes.
-  record size { actual: u64, maximum: u64 }
+  /// What a store counts a size in.
+  enum unit {
+    /// Bytes of the request's compact JSON.
+    bytes,
+    /// Unicode characters of the text the store writes.
+    characters,
+  }
+
+  /// Actual and maximum sizes, both counted in `unit`.
+  record size { actual: u64, maximum: u64, unit: unit }
+
+  /// Who can see a remote destination.
+  enum visibility { public, internal, private }
+
+  /// A remote destination as the host resolved it.
+  record destination {
+    /// The canonical name, `owner/repository`.
+    name: string,
+    visibility: visibility,
+    /// The text the operator passes to confirm writing there.
+    ///
+    /// It names the destination, its visibility and its stable identifier,
+    /// so a rename, a replacement or a change of visibility asks again.
+    confirmation: string,
+  }
+
+  /// What another hand did to an entry.
+  enum event { edited, closed, reopened, renamed }
+
+  /// An event that came between the version a write read and the write.
+  record intervening {
+    /// The request whose write landed over it.
+    change: id,
+    event: event,
+    /// Who did it, as the remote names them.
+    actor: string,
+    /// When, as the remote reports it.
+    at: string,
+    /// Whether the remote still holds the text the write replaced.
+    kept: bool,
+  }
+
+  /// What a run means to do with the store it opens.
+  variant access {
+    /// Read and list.
+    read,
+    /// Read, create, edit and abandon. A remote destination is written only
+    /// when the confirmation is its `destination.confirmation`.
+    edit(option<string>),
+    /// Read and complete a delivered request.
+    deliver,
+  }
 
   variant failure {
     denied,
@@ -136,6 +186,13 @@ interface store {
     /// Nothing was published. The same write may be retried.
     interrupted,
     too-large(size),
+    /// The operator has not confirmed this remote destination for writing.
+    unconfirmed(destination),
+    /// A write may have landed: of this change, or of a new one when none is
+    /// named. Read again before any retry; never write again blind.
+    uncertain(option<id>),
+    /// The write landed, over an event that came after the version it read.
+    overwritten(intervening),
   }
 
   resource store {
@@ -149,7 +206,11 @@ interface store {
     complete: async func(built: delivery, expected: version) -> result<_, failure>;
   }
 
-  open: async func(name: string) -> result<store, failure>;
+  /// Opens the store `name` names, without falling back to another.
+  ///
+  /// A remote store takes its `destination`, such as `owner/repository`;
+  /// the local store takes none.
+  open: async func(name: string, destination: option<string>, access: access) -> result<store, failure>;
 }
 
 world imports {

@@ -5,7 +5,8 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 
 use super::{
-    AuthorInput, AuthorOutput, Entry, Id, Named, Request, State, Summary, author, still_open,
+    Access, AuthorInput, AuthorOutput, Entry, Id, Named, Request, State, StoreRef, Summary, author,
+    still_open,
 };
 use crate::sources::{RepositorySource, SourceConfig};
 use crate::vcs::TargetRef;
@@ -17,8 +18,8 @@ use crate::{blueprint, target_required};
 pub struct Command {
     /// What to do.
     pub action: Action,
-    /// The name of the change store, such as `local`.
-    pub store: String,
+    /// The change store, and the confirmation of a remote one's destination.
+    pub store: StoreRef,
     /// The target the changes are for; a run naming none is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<TargetRef>,
@@ -158,7 +159,7 @@ pub async fn run(command: Command) -> Result<ChangeOutput, Error> {
         Action::List => {
             let target = required(target)?;
             Ok(ChangeOutput::Listed {
-                changes: Named::open(&store).await?.list(&target.name).await?,
+                changes: Named::open(&store, Access::Read).await?.list(&target.name).await?,
                 target: target.name,
             })
         }
@@ -166,8 +167,8 @@ pub async fn run(command: Command) -> Result<ChangeOutput, Error> {
     }
 }
 
-async fn read(name: &str, target: TargetRef, id: Id) -> Result<ChangeOutput, Error> {
-    let entry = Named::open(name).await?.read(id).await?;
+async fn read(store: &StoreRef, target: TargetRef, id: Id) -> Result<ChangeOutput, Error> {
+    let entry = Named::open(store, Access::Read).await?.read(id).await?;
     for_target(&entry, &target)?;
     Ok(ChangeOutput::Read {
         change: entry.id,
@@ -178,8 +179,8 @@ async fn read(name: &str, target: TargetRef, id: Id) -> Result<ChangeOutput, Err
     })
 }
 
-async fn abandoned(name: &str, target: TargetRef, id: Id) -> Result<ChangeOutput, Error> {
-    let store = Named::open(name).await?;
+async fn abandoned(store: &StoreRef, target: TargetRef, id: Id) -> Result<ChangeOutput, Error> {
+    let store = Named::open(store, editing(store)).await?;
     let entry = store.read(id).await?;
     for_target(&entry, &target)?;
     still_open(&entry, "abandoned")?;
@@ -192,22 +193,29 @@ async fn abandoned(name: &str, target: TargetRef, id: Id) -> Result<ChangeOutput
 }
 
 // Authors change `change`, or a new one, from `sources`, and saves it. The
-// store is opened before authoring only to read the change refined, so a
-// refused run that opens a change writes nothing. A new change's sources
-// are checked before its target, as `author` checks them.
+// store is opened for editing before authoring, so a destination the
+// operator has not confirmed is refused before any source runs; opening
+// writes nothing. A new change's sources are checked before its target, as
+// `author` checks them.
 async fn saved(
-    name: &str, target: Option<TargetRef>, change: Option<Id>, sources: Vec<SourceConfig>,
+    store: &StoreRef, target: Option<TargetRef>, change: Option<Id>, sources: Vec<SourceConfig>,
 ) -> Result<ChangeOutput, Error> {
-    let refined = match (change, &target) {
+    let opened = match (change, &target) {
         (Some(_), None) => return Err(target_required("`emery change`")),
-        (Some(id), Some(target)) => {
-            let store = Named::open(name).await?;
-            let entry = store.read(id).await?;
-            for_target(&entry, target)?;
-            still_open(&entry, "refined")?;
-            Some((store, entry))
+        (None, None) => None,
+        (change, Some(target)) => {
+            let store = Named::open(store, editing(store)).await?;
+            let refined = match change {
+                Some(id) => {
+                    let entry = store.read(id).await?;
+                    for_target(&entry, target)?;
+                    still_open(&entry, "refined")?;
+                    Some(entry)
+                }
+                None => None,
+            };
+            Some((store, refined))
         }
-        (None, _) => None,
     };
     let AuthorOutput {
         request,
@@ -217,10 +225,15 @@ async fn saved(
     } = author(AuthorInput {
         sources,
         target: target.clone(),
-        request: refined.as_ref().map(|(_, entry)| entry.request.clone()),
+        request: opened
+            .as_ref()
+            .and_then(|(_, entry)| entry.as_ref())
+            .map(|entry| entry.request.clone()),
     })
     .await?;
-    let target = target.ok_or_else(|| target_required("`emery change`"))?;
+    let (Some(target), Some((store, refined))) = (target, opened) else {
+        return Err(target_required("`emery change`"));
+    };
     let Some(request) = request else {
         return Ok(ChangeOutput::Unchanged {
             target: target.name,
@@ -231,8 +244,8 @@ async fn saved(
 
     let authored_at = request.authored_at.clone();
     let (entry, opened) = match refined {
-        Some((store, entry)) => (store.update(&entry, request).await?, false),
-        None => (Named::open(name).await?.create(request).await?, true),
+        Some(entry) => (store.update(&entry, request).await?, false),
+        None => (store.create(request).await?, true),
     };
     tracing::info!(change = entry.id, target = %target.name, opened, "saved");
     let saved = Saved {
@@ -245,6 +258,11 @@ async fn saved(
         repositories,
     };
     Ok(if opened { ChangeOutput::Opened(saved) } else { ChangeOutput::Refined(saved) })
+}
+
+// Edit access, with the confirmation of a remote destination the run carries.
+fn editing(store: &StoreRef) -> Access {
+    Access::Edit(store.confirmation.clone())
 }
 
 // `state` as its JSON fields: its name, and a completed change's delivery.

@@ -56,6 +56,7 @@ Saving a change does not make it current. A passing build publishes the verified
   - **[Retire requirements and decisions](how-to/retire-requirements.md):** Withdraw obsolete requirements and decisions via `retire` claims or `scope = "whole"`.
   - **[Install, pin, and vendor Wasm adapters](how-to/manage-adapters.md):** Manage `~/.emery/adapters`, pin SHA-256 digests, and run offline.
   - **[Author a custom source or target adapter](how-to/author-an-adapter.md):** Build a custom Wasm adapter in Rust with `emery-sdk`.
+  - **[Keep change requests in GitHub Issues](how-to/review-on-github.md):** Select the GitHub change store, confirm where it writes, and recover when an edit competes or a reply is lost.
 - **Explanation:** Deep architectural guides covering how Emery works under the hood:
   - **[Specification lifecycle](explanation/revision-lifecycle.md):** How numbered changes are saved, reviewed, and approved, the three target repository modes, what decides what is current through the result branch `emery/<target>`, what a target must hold before `emery change` authors a change for it, and how record IDs stay stable.
   - **[Synthesis, authority, and the technology boundary](explanation/synthesis-and-authority.md):** How source adapters extract claims, how authority ranks settle agreement and divergence and refuse a conflict, and how the `Lexicon` gate keeps specifications technology-neutral.

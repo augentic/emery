@@ -18,7 +18,7 @@ use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 pub use config::change_store;
 use emery_engine::build::{BuildInput, BuildOutput, DELIVERED_AS, PROPOSAL_LEAK, build};
-use emery_engine::change::{self, Action, CHANGE_REQUEST, ChangeOutput, Id};
+use emery_engine::change::{self, Action, CHANGE_REQUEST, ChangeOutput, Id, StoreRef};
 use emery_engine::is_retryable;
 use emery_engine::show::{Artifact, ShowOutput, review, show};
 use omnia_sdk::command::{Format, Render, Response, Shell, Verbosity, completions};
@@ -375,6 +375,10 @@ struct ChangeArgs {
     /// selects emery.toml.
     #[arg(long, short = 'c', num_args = 0..=1, default_missing_value = config::CONFIG_FILE)]
     config: Option<PathBuf>,
+    /// Confirm writing to a remote change store's destination, as a refused run names it
+    /// (`destination-unconfirmed`); check who can see it first.
+    #[arg(long, value_name = "DESTINATION", conflicts_with = "list")]
+    confirm: Option<String>,
 }
 
 impl ChangeArgs {
@@ -387,6 +391,7 @@ impl ChangeArgs {
             list,
             abandon,
             config,
+            confirm,
         } = self;
         let number = match selectors.first() {
             Some(first) if !first.is_empty() && first.bytes().all(|byte| byte.is_ascii_digit()) => {
@@ -397,7 +402,10 @@ impl ChangeArgs {
             }
             _ => None,
         };
-        let store = change_store(config.as_deref())?;
+        let store = StoreRef {
+            confirmation: confirm,
+            ..change_store(config.as_deref())?
+        };
         let named = |action| -> Result<change::Command, Error> {
             Ok(change::Command {
                 action,
@@ -516,7 +524,9 @@ impl Invoked {
     const NEW_TARGET_HINT: &str = "for a new specification, omit `repository` from `[target]` so Emery can create the target repository";
 
     fn hint(self, error: &Error) -> Option<&'static str> {
-        if let Some(hint) = Self::adoption_hint(error.code()) {
+        if let Some(hint) =
+            Self::adoption_hint(error.code()).or_else(|| Self::store_hint(error.code()))
+        {
             return Some(hint);
         }
         let hint = match error.code() {
@@ -640,6 +650,23 @@ impl Invoked {
                 "add a `[target]` table to `emery.toml`, or pass `--config <path>` naming one"
             }
         }
+    }
+
+    // A remote change store's refusals, the same for every verb.
+    fn store_hint(code: &str) -> Option<&'static str> {
+        let hint = match code {
+            "destination-unconfirmed" => {
+                "check who can see the repository the message names, then re-run with the `--confirm` value it gives; a renamed or replaced repository, or one whose visibility changed, asks again"
+            }
+            "change-uncertain" => {
+                "the store cannot show whether the write landed; read the change with `emery change <number>`, or list the target's changes with `emery change --list`, before writing again, and never repeat the write blind"
+            }
+            "change-overwritten" => {
+                "another edit landed just before this run's write, which replaced it; compare the two versions in the issue's edit history, then refine the change with `emery change <number>` to carry over anything the replaced version held"
+            }
+            _ => return None,
+        };
+        Some(hint)
     }
 
     fn adoption_hint(code: &str) -> Option<&'static str> {

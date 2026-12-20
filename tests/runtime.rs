@@ -3092,7 +3092,7 @@ async fn change_failures() {
     let maximum = 8 * 1024 * 1024;
     assert_eq!(
         created[1]["Err"]["TooLarge"],
-        json!({"actual":maximum + request.to_string().len(),"maximum":maximum})
+        json!({"actual":maximum + request.to_string().len(),"maximum":maximum,"unit":"Bytes"})
     );
     assert_eq!(created[2]["Ok"]["entry"]["id"], 1);
     assert_eq!(created[3]["Ok"]["entry"]["id"], 2);

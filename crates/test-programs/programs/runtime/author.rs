@@ -11,7 +11,7 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use emery_engine::change::{AuthorInput, Id, Store, author};
+use emery_engine::change::{Access, AuthorInput, Id, Store, author};
 use omnia_sdk::command::Response;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -62,8 +62,10 @@ impl Operation {
 
 async fn run() -> Response {
     let operations: Vec<Operation> = scenario();
-    let name = emery_cli::change_store(None).expect("the change store is configured");
-    let store = Store::open(name).await.expect("the change store opens");
+    let chosen = emery_cli::change_store(None).expect("the change store is configured");
+    let store = Store::open(chosen.name, chosen.repository, Access::Edit(None))
+        .await
+        .expect("the change store opens");
     let mut answers = Vec::new();
     for operation in operations {
         answers.push(operation.run(&store).await);

@@ -51,13 +51,15 @@ The engine binds the package once as `emery_engine::change`, natively and on `wa
 
 A request has a digest, encoded as the `request` docs in `change.wit` state. The engine computes it from the typed request, so it is the same whatever stored the request. It is not the proposal ID, which binds a target, a base commit and a complete specification. The engine resolves a request against what is current for its target into that complete specification; [the specification lifecycle](../docs/explanation/revision-lifecycle.md#resolving-a-change-request) explains how.
 
-The engine opens a `store` resource by name. `create` assigns a positive number. `read` returns the whole request with its number, digest, state and opaque version. `list` pages through open requests for one target in number order. Pass the returned cursor with the same target for the next page.
+The engine opens a `store` resource by name, with a remote store's destination and an `access`: `read`, `edit` with the operator's confirmation of a remote destination, or `deliver`. A remote store writes only to a destination whose resolved `confirmation` the run passed; otherwise it answers `unconfirmed`, naming the destination and who can see it. `create` assigns a positive number. `read` returns the whole request with its number, digest, state and opaque version. `list` pages through open requests for one target in number order. Pass the returned cursor with the same target for the next page.
 
 Editing, abandoning or completing an open request requires its current version. Each mutation advances the version, even an edit that restores earlier content. A completed or abandoned request stays readable but cannot be edited or built.
 
 If the reply to `complete` is lost, repeat the call with the same change number, request digest, approved proposal ID and verified commit. Use either the version supplied to `complete` or the resulting version. Both retries succeed without another write. An older version or a different delivery returns `conflict`.
 
-See [the storage boundary](../docs/reference/deployment-profiles.md#the-storage-boundary) for local persistence and failure semantics.
+A store with no conditional write, such as GitHub's issues, finds a competing edit rather than prevents one. It answers `uncertain` when it cannot tell whether a write landed, distinct from `interrupted`, which promises nothing was published, and `overwritten`, naming the `intervening` event, when a write landed over another hand's edit. `too-large` reports its `size` in the store's own unit: bytes of compact request JSON, or characters of the text written.
+
+See [the storage boundary](../docs/reference/deployment-profiles.md#the-storage-boundary) for local and GitHub persistence and failure semantics.
 
 ---
 

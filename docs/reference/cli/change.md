@@ -30,6 +30,7 @@ emery change <number> -d intent="Keep the JSON count."  # refine open change <nu
 emery change --list                                 # the target's open changes
 emery change <number>                               # read one saved change, in any state
 emery change <number> --abandon                     # abandon it; Git is unchanged
+emery change <number> --abandon --confirm <destination>  # write to a remote store's destination
 ```
 
 ---
@@ -163,6 +164,7 @@ description = "Retire CSV order export."
 | `--list` | — | Print the target's open changes. Takes no number or source. |
 | `--abandon` | — | Abandon the numbered change at the version this run reads. Takes no source. |
 | `--config [<path>]` | `-c` | Path to configuration file (defaults to `emery.toml` when `<path>` is omitted). |
+| `--confirm <destination>` | — | Confirm writing to the `github` store's repository, as a `destination-unconfirmed` refusal names it: `owner/repository:visibility:id`. Takes no `--list`. Reading needs none. |
 | `--format <text\|json>` | — | Output format (`text` or `json`; env `EMERY_FORMAT`). |
 
 ---
@@ -204,7 +206,7 @@ A refinement opens `refined change <number>`. A read opens `change <number> (<st
 | `proposal-unresolved` | `1` | The sources conflict, cover a requirement no record or several records match, leave a gap, or retire a requirement a contract names or a contract. | Review the named claims and ranks. `change` cannot withdraw contracts yet. |
 | `retire-unmatched` | `1` | A `retire` withdraws a requirement or decision the target does not hold. | Compare the claim against `emery show spec` and `emery show design`, then reword or drop the withdrawal. |
 | `change-closed` | `1` | The numbered change is completed or abandoned. | Open a new change. |
-| `bad_request` | `1` | The numbered change is another target's, or, in the repository Emery keeps, Git named the initial branch `emery/<target>` (`init.defaultBranch`), so the first commit made the result branch. | Select the change's own target; or rename the branch with the `git -C <repository> branch -m emery/<target> main` the message names, then run again. |
+| `bad_request` | `1` | The shipped runtime does not write to the `github` store yet; the numbered change is another target's; or, in the repository Emery keeps, Git named the initial branch `emery/<target>` (`init.defaultBranch`), so the first commit made the result branch. | Select the change's own target; or rename the branch with the `git -C <repository> branch -m emery/<target> main` the message names, then run again. |
 | `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
 | `spec-incomplete` / `spec-malformed` / `spec-ambiguous` | `1` | Missing documents, broken records, a field the format lacks, a document laid out otherwise than Emery writes it, or unexpected entries in `spec/`. | Restore a complete, valid set on a branch you own, then select that commit. |
 | `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |
@@ -218,6 +220,9 @@ A refinement opens `refined change <number>`. A read opens `change <number> (<st
 | `server_error` | `3` | A source adapter emitted claims the claim gate rejected, a local I/O or change-store failure, or a new target's first commit failed, held nothing, or would have held anything but the three documents, naming the repository and each path. | Check `-v` logs; nothing was saved. For a first commit, nothing was committed: fix the ignore rule or remove the file each path names, then run again. |
 | `bad_gateway` / `unavailable` | `4` | Upstream model backend error, Git remote failure, or adapter registry unreachable. | Check network connectivity and model credentials, then retry. |
 | `change-moved` | `5` | Another run saved or abandoned the change after this run read it. Nothing was saved over it. | Read the change again with `emery change <number>`, then decide. |
+| `destination-unconfirmed` | `1` | The `github` store would write to a repository this run has not confirmed, or one renamed, replaced or made visible to others since. | Check who can see the repository the message names, then run again with the `--confirm` value it gives. |
+| `change-uncertain` | `3` | The `github` store cannot tell whether a write landed: this run's, or an earlier run's it settled first, of the change the message names. | Read the change with `emery change <number>`, or list them with `emery change --list`, before writing again. |
+| `change-overwritten` | `5` | The write landed over another edit, close, reopen or rename made after this run read the change. | Compare the versions in the issue's edit history, then refine the change to carry over what the replaced version held. |
 
 ---
 

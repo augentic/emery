@@ -1,0 +1,20 @@
+[package]
+name = "emery-change-github"
+description = "Change requests kept in GitHub issues, over a native GitHub client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+emery-change-host.workspace = true
+omnia.workspace = true
+omnia-wasi-keyvalue.workspace = true
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1087,6 +1087,8 @@ version = "0.39.0"
 dependencies = [
  "anyhow",
  "emery-adapter",
+ "emery-change-github",
+ "emery-change-host",
  "emery-change-local",
  "emery-cli",
  "emery-engine",
@@ -1130,9 +1132,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "emery-change-github"
+version = "0.39.0"
+dependencies = [
+ "emery-change-host",
+ "omnia",
+ "omnia-wasi-keyvalue",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "emery-change-host"
+version = "0.39.0"
+dependencies = [
+ "omnia",
+ "serde",
+]
+
+[[package]]
 name = "emery-change-local"
 version = "0.39.0"
 dependencies = [
+ "emery-change-host",
  "omnia",
  "omnia-wasi-blobstore",
  "omnia-wasi-keyvalue",

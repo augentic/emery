@@ -141,7 +141,7 @@ impl Resumed<'_> {
         let why = match logged.map(|logged| Receipt::parse(&logged.message)) {
             None => format!("result branch `{}` does not hold it", self.current.branch),
             Some(Some(receipt))
-                if receipt.store == self.input.store
+                if receipt.store == self.input.store.name
                     && receipt.change == id
                     && receipt.proposal == delivery.proposal
                     && receipt.request == delivery.digest =>
@@ -179,7 +179,7 @@ impl Resumed<'_> {
             .into_iter()
             .filter_map(|logged| {
                 let receipt = Receipt::parse(&logged.message)?;
-                (receipt.store == self.input.store && receipt.change == id)
+                (receipt.store == self.input.store.name && receipt.change == id)
                     .then_some((logged.id, receipt))
             })
             .collect();

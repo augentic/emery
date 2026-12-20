@@ -375,6 +375,23 @@ fn unloadable(provider: &Provider) -> String {
     )
 }
 
+// The GitHub store cannot record a delivery yet, so a build of a change it
+// keeps is refused when the store opens: before GitHub is asked anything or
+// any adapter loads, even one the store lacks.
+#[tokio::test]
+async fn github_store() {
+    let (provider, id) = order_export().await;
+    let config = provider.write_project(
+        "github.toml",
+        "[target]\nname = \"builder\"\nrepository = \".\"\nadapter = \"absent:builder@1.0.0\"\n\n\
+         [change]\nstore = \"github\"\nrepository = \"disposable/sandbox\"\n",
+    );
+    let refusal = fail(&provider, &building(&id, &config), 1, "bad_request").await;
+    assert_text(&refusal, "message", "the `github` change store refused to open");
+    assert_text(&refusal, "message", "cannot record a delivery yet");
+    assert_eq!(provider.vcs.branch(".", BRANCH), None);
+}
+
 // Building a completed change again at its proposal reports the delivery
 // Git proves, before any adapter loads, even one the store lacks: nothing
 // is built, moved or written.

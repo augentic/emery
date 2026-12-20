@@ -67,7 +67,10 @@ pub use self::generated::emery::change::types::{
 pub use self::lifecycle::{Action, ChangeOutput, Command, Saved, run};
 pub use self::resolve::{CHANGE_REQUEST, Resolution};
 pub(crate) use self::resolve::{Resolved, identify};
-pub use self::store::{Delivery, Entry, Failure, Id, Page, Size, State, Store, Summary, Version};
+pub use self::store::{
+    Access, Delivery, Destination, Entry, Event, Failure, Id, Intervening, Page, Size, State,
+    Store, StoreRef, Summary, Unit, Version, Visibility,
+};
 pub(crate) use self::store::{Named, still_open};
 use crate::blueprint::{self, Record};
 use crate::id::{is_placeholder, numbered_id};
