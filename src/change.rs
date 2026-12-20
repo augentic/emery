@@ -6,8 +6,9 @@
 //! no store falls back to another.
 //!
 //! The shipped runtime opens the `github` store to read alone: writing to
-//! GitHub waits until a fine-grained token with Issues read access is shown
-//! to read an issue's edit history, which every write's check reads.
+//! GitHub, a build's completion included, waits until a fine-grained token
+//! with Issues read access is shown to read an issue's edit history, which
+//! every write's check reads.
 
 use std::sync::Arc;
 
@@ -33,13 +34,13 @@ pub trait ChangeClient: Send + Sync {
 
 // Why the shipped runtime refuses to write to the `github` store.
 const WRITES_DISABLED: &str = "this build of Emery reads change requests from GitHub but does \
-     not write them yet; keep changes you edit in the `local` store";
+     not write them yet; keep changes you edit or build in the `local` store";
 
 impl ChangeClient for Client {
     fn open(
         &self, name: String, destination: Option<String>, access: Access,
     ) -> BoxFuture<'static, Result<Handle, Failure>> {
-        if name == "github" && matches!(access, Access::Edit(_)) {
+        if name == "github" && !matches!(access, Access::Read) {
             return Box::pin(std::future::ready(Err(Failure::Invalid(WRITES_DISABLED.into()))));
         }
         let client = self.clone();

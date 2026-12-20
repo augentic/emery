@@ -8,7 +8,7 @@
 use std::fmt::Write as _;
 
 use emery_change_host::spec::Specification;
-use emery_change_host::store::{Failure, Request, Size, State, Unit};
+use emery_change_host::store::{Delivery, Failure, Request, Size, State, Unit};
 use serde::{Deserialize, Serialize};
 
 // The most Unicode characters GitHub accepts in an issue body, on a create
@@ -31,17 +31,25 @@ pub struct Payload {
 
 impl Payload {
     // The issue body: the summary, then this payload, no longer than GitHub
-    // accepts. An open change is measured as it would stand abandoned, its
-    // larger form, so every change it accepts can still be abandoned.
+    // accepts. An open change is measured as it would stand completed by the
+    // longest delivery, its largest form, so every change it accepts can
+    // still be completed or abandoned.
     pub fn render(&self) -> Result<String, Failure> {
         let body = self.text()?;
         let largest = if self.state == State::Open {
-            let abandoned = Self {
+            let completed = Self {
                 previous: None,
-                state: State::Abandoned,
+                state: State::Completed(Delivery {
+                    // GitHub numbers issues with a 32-bit integer
+                    id: i32::MAX.unsigned_abs().into(),
+                    digest: self.digest.clone(),
+                    // the longest proposal and commit IDs, SHA-256 hex
+                    proposal: "f".repeat(64),
+                    commit: "f".repeat(64),
+                }),
                 ..self.clone()
             };
-            abandoned.text()?
+            completed.text()?
         } else {
             body.clone()
         };
@@ -84,9 +92,11 @@ fn summary(request: &Request, state: &State) -> String {
          and this issue's number. Comments and edits to this text never change the request.\n",
     );
     let state = match state {
-        State::Open => "open",
-        State::Completed(_) => "completed",
-        State::Abandoned => "abandoned",
+        State::Open => "open".to_owned(),
+        State::Completed(delivery) => {
+            format!("completed by commit `{}`, proposal `{}`", delivery.commit, delivery.proposal)
+        }
+        State::Abandoned => "abandoned".to_owned(),
     };
     let _ = write!(
         text,

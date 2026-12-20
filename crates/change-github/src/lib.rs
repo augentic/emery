@@ -24,8 +24,9 @@
 //! the history still cannot show, is reported once more and refuses that
 //! write; a later write proceeds from a fresh read.
 //!
-//! An open change's body is measured as it would stand abandoned, so every
-//! change the store accepts can still be abandoned within GitHub's limit.
+//! An open change's body is measured as it would stand completed, so every
+//! change the store accepts can still be completed or abandoned within
+//! GitHub's limit.
 //!
 //! [`Failure::Conflict`]: emery_change_host::store::Failure::Conflict
 //! [`Failure::Overwritten`]: emery_change_host::store::Failure::Overwritten

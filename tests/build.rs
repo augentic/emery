@@ -375,9 +375,9 @@ fn unloadable(provider: &Provider) -> String {
     )
 }
 
-// The GitHub store cannot record a delivery yet, so a build of a change it
-// keeps is refused when the store opens: before GitHub is asked anything or
-// any adapter loads, even one the store lacks.
+// A build opens the GitHub store before any adapter loads, even one the
+// store lacks: without a credential it is denied, and the run never falls
+// back to the local store that holds a change of that number.
 #[tokio::test]
 async fn github_store() {
     let (provider, id) = order_export().await;
@@ -386,9 +386,9 @@ async fn github_store() {
         "[target]\nname = \"builder\"\nrepository = \".\"\nadapter = \"absent:builder@1.0.0\"\n\n\
          [change]\nstore = \"github\"\nrepository = \"disposable/sandbox\"\n",
     );
-    let refusal = fail(&provider, &building(&id, &config), 1, "bad_request").await;
-    assert_text(&refusal, "message", "the `github` change store refused to open");
-    assert_text(&refusal, "message", "cannot record a delivery yet");
+    let refusal = fail(&provider, &building(&id, &config), 3, "server_error").await;
+    assert_text(&refusal, "message", "the `github` change store cannot be opened");
+    assert_text(&refusal, "message", "access is denied");
     assert_eq!(provider.vcs.branch(".", BRANCH), None);
 }
 

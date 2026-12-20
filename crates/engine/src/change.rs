@@ -71,7 +71,7 @@ pub use self::store::{
     Access, Delivery, Destination, Entry, Event, Failure, Id, Intervening, Page, Size, State,
     Store, StoreRef, Summary, Unit, Version, Visibility,
 };
-pub(crate) use self::store::{Named, still_open};
+pub(crate) use self::store::{Named, OVERWRITTEN, UNCERTAIN, still_open};
 use crate::blueprint::{self, Record};
 use crate::id::{is_placeholder, numbered_id};
 

@@ -1,6 +1,6 @@
 # Keep change requests in GitHub Issues
 
-This guide sets up a project so `emery change` keeps each [change request](../glossary.md#change-request) in one GitHub issue, where the team can read and discuss it before review. It is for operators who already author changes with the local store.
+This guide sets up a project so `emery change` keeps each [change request](../glossary.md#change-request) in one GitHub issue, where the team can read and discuss it before review, and `emery build` completes it there. It is for operators who already author changes with the local store.
 
 ## Contents
 
@@ -8,6 +8,7 @@ This guide sets up a project so `emery change` keeps each [change request](../gl
 - [Select the GitHub store](#select-the-github-store)
 - [Confirm where Emery writes](#confirm-where-emery-writes)
 - [Open, refine and discuss a change](#open-refine-and-discuss-a-change)
+- [Build and complete a change](#build-and-complete-a-change)
 - [When an edit competes or a reply is lost](#when-an-edit-competes-or-a-reply-is-lost)
 - [Limits](#limits)
 - [Not settled yet](#not-settled-yet)
@@ -15,7 +16,7 @@ This guide sets up a project so `emery change` keeps each [change request](../gl
 ---
 
 > [!NOTE]
-> The shipped `emery` reads and lists requests in GitHub Issues but does not write them yet: writing waits until a token with only Issues read access is shown to read an issue's edit history. Until then, a run that would write refuses with `bad_request`. This guide describes the store as it behaves where writing is enabled.
+> The shipped `emery` reads and lists requests in GitHub Issues but does not write them yet, a build's completion included: writing waits until a token with only Issues read access is shown to read an issue's edit history. Until then, a run that would write, or a build of a change kept there, refuses with `bad_request`. This guide describes the store as it behaves where writing is enabled.
 
 ## Before you start
 
@@ -72,6 +73,26 @@ The issue holds a readable summary: the intent, notes, work items and each recor
 
 Abandoning a change closes its issue. Emery lists only changes whose issues are open, so reopen an issue someone closed by hand to see its change listed again.
 
+## Build and complete a change
+
+Review the change with `emery show change <number>`, then run the build command it prints with the same `--confirm` value:
+
+```bash
+emery build --change 42 --proposal <id> --confirm <destination>
+```
+
+The proposal ID approves the build; the confirmation only lets Emery write to the issue. Once the verified commit is on the local result branch, Emery completes the change in one write to its issue: the typed request records the proposal and the commit, the summary shows them, and the issue closes. Nothing is pushed.
+
+The typed request decides the change's state, not whether its issue is open. Closing an issue by hand neither completes nor withdraws its change; it moves the change's version, so a build that read the earlier version stops (`change-moved`) and the next run completes the change at the new one, leaving the issue closed.
+
+If a build published its commit but could not complete the change, because GitHub refused it, the reply was lost, or someone edited the change, the error names the published commit. Run the same `emery build` again. It proves the delivery from Git, builds nothing and leaves the result branch where it is:
+
+- a change still open at the version built is completed, once;
+- a change whose lost completion landed reports `already-published` and writes nothing;
+- a change edited or regrouped since its build stays open (`change-moved`); review and build it again.
+
+A completion that lands over someone's edit, close or abandonment in the instant after Emery's last read is named, as below (`change-overwritten`), and the message says the change was completed: open a new change for anything the replaced version held. The same code for an earlier write, which Emery settles before completing, says the change was not completed: run the same build again. If Emery cannot read the change back to tell which happened, the message says whether it was completed is unknown: read it with `emery change <number>`, then run the same build again, which completes it only if it is still open and otherwise reports `already-published`.
+
 ## When an edit competes or a reply is lost
 
 GitHub cannot refuse an issue edit that lands over another, so Emery finds one rather than prevents it:
@@ -94,13 +115,12 @@ These hold on GitHub as observed on 2026-12-20; GitHub does not document them as
 
 | Limit | Behaviour |
 | --- | --- |
-| Issue body | At most 65,536 Unicode characters, on a create and on an edit alike. Emery counts the whole body, summary included, before writing, and refuses a longer one as `too-large` in characters. An open change is counted as it would stand abandoned, ten characters longer for a new one, so every change it accepts can still be abandoned. It never truncates. |
+| Issue body | At most 65,536 Unicode characters, on a create and on an edit alike. Emery counts the whole body, summary included, before writing, and refuses a longer one as `too-large` in characters. An open change is counted as it would stand completed by the longest proposal, commit and issue number, 414 characters longer for a new one, so every change it accepts can still be completed or abandoned. It never truncates. |
 | Conditional writes | None for issues. Emery detects a competing edit afterwards, as above. |
 | Quick edits by one login | Several edits within one second each keep their own history entry, so Emery names a version by the edit's ID, never its time. |
 | Edit history | Each entry holds that version's full body, unless someone deleted its text. |
 
 ## Not settled yet
 
-- **Builds.** `emery build` refuses a change the GitHub store keeps, before any adapter loads, until Emery can record a delivery on the issue. Build changes from the local store meanwhile.
 - **Fine-grained tokens.** Whether a fine-grained token with Issues read-only access can read the edit history is `[unknown]`. Reads need it too, so use a classic token with the `repo` scope until it is settled. The shipped `emery` does not write to GitHub until then.
 - **Larger changes.** A change that outgrows one issue cannot yet be split across a parent and its sub-issues.
