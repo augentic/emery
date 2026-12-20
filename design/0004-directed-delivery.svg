@@ -395,7 +395,7 @@ opened. The complete license is preserved in
         <text x="54" y="74" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="10px" font-weight="600">01 / Any caller: a terminal, CI or a host agent's thin skill</text>
 
         <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-1" x="40" y="176" width="848" height="170" rx="10" fill="rgba(248, 250, 252, 0.65)" stroke="rgb(203, 213, 225)" stroke-width="1px"/>
-        <text x="54" y="198" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="10px" font-weight="600">02 / emery specify · One bounded extraction turn per seam</text>
+        <text x="54" y="198" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="10px" font-weight="600">02 / emery change · One bounded extraction turn per seam</text>
 
         <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-2" x="40" y="366" width="848" height="106" rx="10" fill="rgba(248, 250, 252, 0.65)" stroke="rgb(203, 213, 225)" stroke-width="1px"/>
         <text x="54" y="388" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="10px" font-weight="600">03 / Approval of one proposal</text>
@@ -448,8 +448,8 @@ opened. The complete license is preserved in
           <text x="104" y="131" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="6.3px" font-weight="400" text-anchor="middle">Same commands, JSON out</text>
         </g>
 
-        <g id="node-unresolved" data-node-id="unresolved" data-node-label="Return conflicts" tabindex="0" role="button" aria-label="Focus Return conflicts, Nothing staged, Any caller: a terminal, CI or a host agent's thin skill" aria-pressed="false" data-node-kind="external" data-node-sublabel="Nothing staged" data-node-context="Any caller: a terminal, CI or a host agent's thin skill" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
-          <title>Return conflicts · Nothing staged · Any caller: a terminal, CI or a host agent's thin skill</title>
+        <g id="node-unresolved" data-node-id="unresolved" data-node-label="Return conflicts" tabindex="0" role="button" aria-label="Focus Return conflicts, Nothing saved, Any caller: a terminal, CI or a host agent's thin skill" aria-pressed="false" data-node-kind="external" data-node-sublabel="Nothing saved" data-node-context="Any caller: a terminal, CI or a host agent's thin skill" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
+          <title>Return conflicts · Nothing saved · Any caller: a terminal, CI or a host agent's thin skill</title>
           <rect x="448" y="93" width="104" height="52" rx="8" fill="rgb(255, 255, 255)" stroke="none" stroke-width="1px"/>
           <rect x="448" y="93" width="104" height="52" rx="8" data-animate="node" fill="rgba(148, 163, 184, 0.18)" stroke="rgb(100, 116, 139)" stroke-width="1.25px"/>
           <g aria-hidden="true" data-semantic-sigil="stop" transform="translate(454 99) scale(0.6875)" fill="none" stroke="rgb(100, 116, 139)" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round" opacity="0.76">
@@ -457,11 +457,11 @@ opened. The complete license is preserved in
             <rect x="6.1" y="6.1" width="3.8" height="3.8" rx=".5" fill="rgb(100, 116, 139)" stroke="none" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round"/>
           </g>
           <text data-node-label="" x="500" y="124" fill="rgb(17, 24, 39)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="10px" font-weight="600" text-anchor="middle">Return conflicts</text>
-          <text x="500" y="138.6" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">Nothing staged</text>
+          <text x="500" y="138.6" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">Nothing saved</text>
         </g>
 
-        <g id="node-survey" data-node-id="survey" data-node-label="Survey the source" tabindex="0" role="button" aria-label="Focus Survey the source, Identify seams 1 … N, emery specify · One bounded extraction turn per seam" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Identify seams 1 … N" data-node-context="emery specify · One bounded extraction turn per seam" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
-          <title>Survey the source · Identify seams 1 … N · emery specify · One bounded extraction turn per seam</title>
+        <g id="node-survey" data-node-id="survey" data-node-label="Survey the source" tabindex="0" role="button" aria-label="Focus Survey the source, Identify seams 1 … N, emery change · One bounded extraction turn per seam" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Identify seams 1 … N" data-node-context="emery change · One bounded extraction turn per seam" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
+          <title>Survey the source · Identify seams 1 … N · emery change · One bounded extraction turn per seam</title>
           <rect x="48" y="250" width="112" height="52" rx="8" fill="rgb(255, 255, 255)" stroke="none" stroke-width="1px"/>
           <rect x="48" y="250" width="112" height="52" rx="8" data-animate="node" fill="rgba(52, 211, 153, 0.18)" stroke="rgb(5, 150, 105)" stroke-width="1.25px"/>
           <g aria-hidden="true" data-semantic-sigil="backend" transform="translate(54 256) scale(0.6875)" fill="none" stroke="rgb(5, 150, 105)" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round" opacity="0.76">
@@ -471,8 +471,8 @@ opened. The complete license is preserved in
           <text x="104" y="295.9" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">Identify seams 1 … N</text>
         </g>
 
-        <g id="node-extract" data-node-id="extract" data-node-label="Extract seam 1" tabindex="0" role="button" aria-label="Focus Extract seam 1, One model turn, emery specify · One bounded extraction turn per seam" aria-pressed="false" data-node-kind="cloud" data-node-sublabel="One model turn" data-node-context="emery specify · One bounded extraction turn per seam" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
-          <title>Extract seam 1 · One model turn · emery specify · One bounded extraction turn per seam</title>
+        <g id="node-extract" data-node-id="extract" data-node-label="Extract seam 1" tabindex="0" role="button" aria-label="Focus Extract seam 1, One model turn, emery change · One bounded extraction turn per seam" aria-pressed="false" data-node-kind="cloud" data-node-sublabel="One model turn" data-node-context="emery change · One bounded extraction turn per seam" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
+          <title>Extract seam 1 · One model turn · emery change · One bounded extraction turn per seam</title>
           <rect x="192" y="210" width="92" height="52" rx="8" fill="rgb(255, 255, 255)" stroke="none" stroke-width="1px"/>
           <rect x="192" y="210" width="92" height="52" rx="8" data-animate="node" fill="rgba(251, 191, 36, 0.18)" stroke="rgb(217, 119, 6)" stroke-width="1.25px"/>
 
@@ -480,8 +480,8 @@ opened. The complete license is preserved in
           <text x="238" y="255.6" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">One model turn</text>
         </g>
 
-        <g id="node-extract-n" data-node-id="extract-n" data-node-label="Extract seam N" tabindex="0" role="button" aria-label="Focus Extract seam N, One model turn, emery specify · One bounded extraction turn per seam" aria-pressed="false" data-node-kind="cloud" data-node-sublabel="One model turn" data-node-context="emery specify · One bounded extraction turn per seam" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
-          <title>Extract seam N · One model turn · emery specify · One bounded extraction turn per seam</title>
+        <g id="node-extract-n" data-node-id="extract-n" data-node-label="Extract seam N" tabindex="0" role="button" aria-label="Focus Extract seam N, One model turn, emery change · One bounded extraction turn per seam" aria-pressed="false" data-node-kind="cloud" data-node-sublabel="One model turn" data-node-context="emery change · One bounded extraction turn per seam" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
+          <title>Extract seam N · One model turn · emery change · One bounded extraction turn per seam</title>
           <rect x="192" y="290" width="92" height="52" rx="8" fill="rgb(255, 255, 255)" stroke="none" stroke-width="1px"/>
           <rect x="192" y="290" width="92" height="52" rx="8" data-animate="node" fill="rgba(251, 191, 36, 0.18)" stroke="rgb(217, 119, 6)" stroke-width="1.25px"/>
 
@@ -489,8 +489,8 @@ opened. The complete license is preserved in
           <text x="238" y="335.6" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">One model turn</text>
         </g>
 
-        <g id="node-gate" data-node-id="gate" data-node-label="Check claims" tabindex="0" role="button" aria-label="Focus Check claims, Against seam 1, emery specify · One bounded extraction turn per seam" aria-pressed="false" data-node-kind="security" data-node-sublabel="Against seam 1" data-node-context="emery specify · One bounded extraction turn per seam" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
-          <title>Check claims · Against seam 1 · emery specify · One bounded extraction turn per seam</title>
+        <g id="node-gate" data-node-id="gate" data-node-label="Check claims" tabindex="0" role="button" aria-label="Focus Check claims, Against seam 1, emery change · One bounded extraction turn per seam" aria-pressed="false" data-node-kind="security" data-node-sublabel="Against seam 1" data-node-context="emery change · One bounded extraction turn per seam" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
+          <title>Check claims · Against seam 1 · emery change · One bounded extraction turn per seam</title>
           <rect x="316" y="210" width="92" height="52" rx="8" fill="rgb(255, 255, 255)" stroke="none" stroke-width="1px"/>
           <rect x="316" y="210" width="92" height="52" rx="8" data-animate="node" fill="rgba(251, 113, 133, 0.15)" stroke="rgb(225, 29, 72)" stroke-width="1.25px"/>
           <g aria-hidden="true" data-semantic-sigil="security" transform="translate(322 216) scale(0.6875)" fill="none" stroke="rgb(225, 29, 72)" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round" opacity="0.76">
@@ -501,8 +501,8 @@ opened. The complete license is preserved in
           <text x="362" y="257.1" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">Against seam 1</text>
         </g>
 
-        <g id="node-gate-n" data-node-id="gate-n" data-node-label="Check claims" tabindex="0" role="button" aria-label="Focus Check claims, Against seam N, emery specify · One bounded extraction turn per seam" aria-pressed="false" data-node-kind="security" data-node-sublabel="Against seam N" data-node-context="emery specify · One bounded extraction turn per seam" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
-          <title>Check claims · Against seam N · emery specify · One bounded extraction turn per seam</title>
+        <g id="node-gate-n" data-node-id="gate-n" data-node-label="Check claims" tabindex="0" role="button" aria-label="Focus Check claims, Against seam N, emery change · One bounded extraction turn per seam" aria-pressed="false" data-node-kind="security" data-node-sublabel="Against seam N" data-node-context="emery change · One bounded extraction turn per seam" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
+          <title>Check claims · Against seam N · emery change · One bounded extraction turn per seam</title>
           <rect x="316" y="290" width="92" height="52" rx="8" fill="rgb(255, 255, 255)" stroke="none" stroke-width="1px"/>
           <rect x="316" y="290" width="92" height="52" rx="8" data-animate="node" fill="rgba(251, 113, 133, 0.15)" stroke="rgb(225, 29, 72)" stroke-width="1.25px"/>
           <g aria-hidden="true" data-semantic-sigil="security" transform="translate(322 296) scale(0.6875)" fill="none" stroke="rgb(225, 29, 72)" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round" opacity="0.76">
@@ -513,8 +513,8 @@ opened. The complete license is preserved in
           <text x="362" y="337.1" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">Against seam N</text>
         </g>
 
-        <g id="node-reconcile" data-node-id="reconcile" data-node-label="Reconcile evidence" tabindex="0" role="button" aria-label="Focus Reconcile evidence, By record ID and rank, emery specify · One bounded extraction turn per seam" aria-pressed="false" data-node-kind="security" data-node-sublabel="By record ID and rank" data-node-context="emery specify · One bounded extraction turn per seam" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
-          <title>Reconcile evidence · By record ID and rank · emery specify · One bounded extraction turn per seam</title>
+        <g id="node-reconcile" data-node-id="reconcile" data-node-label="Reconcile evidence" tabindex="0" role="button" aria-label="Focus Reconcile evidence, By record ID and rank, emery change · One bounded extraction turn per seam" aria-pressed="false" data-node-kind="security" data-node-sublabel="By record ID and rank" data-node-context="emery change · One bounded extraction turn per seam" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
+          <title>Reconcile evidence · By record ID and rank · emery change · One bounded extraction turn per seam</title>
           <rect x="440" y="250" width="120" height="52" rx="8" fill="rgb(255, 255, 255)" stroke="none" stroke-width="1px"/>
           <rect x="440" y="250" width="120" height="52" rx="8" data-animate="node" fill="rgba(251, 113, 133, 0.15)" stroke="rgb(225, 29, 72)" stroke-width="1.25px"/>
           <g aria-hidden="true" data-semantic-sigil="security" transform="translate(446 256) scale(0.6875)" fill="none" stroke="rgb(225, 29, 72)" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round" opacity="0.76">
@@ -525,20 +525,20 @@ opened. The complete license is preserved in
           <text x="500" y="296.1" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">By record ID and rank</text>
         </g>
 
-        <g id="node-proposal" data-node-id="proposal" data-node-label="Stage one proposal" tabindex="0" role="button" aria-label="Focus Stage one proposal, If the pair changes, emery specify · One bounded extraction turn per seam" aria-pressed="false" data-node-kind="database" data-node-sublabel="If the pair changes" data-node-context="emery specify · One bounded extraction turn per seam" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
-          <title>Stage one proposal · If the pair changes · emery specify · One bounded extraction turn per seam</title>
+        <g id="node-proposal" data-node-id="proposal" data-node-label="Save one change" tabindex="0" role="button" aria-label="Focus Save one change, Affected records, emery change · One bounded extraction turn per seam" aria-pressed="false" data-node-kind="database" data-node-sublabel="Affected records" data-node-context="emery change · One bounded extraction turn per seam" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
+          <title>Save one change · Affected records · emery change · One bounded extraction turn per seam</title>
           <rect x="592" y="250" width="120" height="52" rx="8" fill="rgb(255, 255, 255)" stroke="none" stroke-width="1px"/>
           <rect x="592" y="250" width="120" height="52" rx="8" data-animate="node" fill="rgba(167, 139, 250, 0.2)" stroke="rgb(124, 58, 237)" stroke-width="1.25px"/>
           <g aria-hidden="true" data-semantic-sigil="database" transform="translate(598 256) scale(0.6875)" fill="none" stroke="rgb(124, 58, 237)" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round" opacity="0.76">
             <ellipse cx="8" cy="4" rx="5" ry="2" fill="none" stroke="rgb(124, 58, 237)" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round"/>
             <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2" fill="none" stroke="rgb(124, 58, 237)" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round"/>
           </g>
-          <text data-node-label="" x="652" y="281.4" fill="rgb(17, 24, 39)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="10.3px" font-weight="600" text-anchor="middle">Stage one proposal</text>
-          <text x="652" y="296.1" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">If the pair changes</text>
+          <text data-node-label="" x="652" y="281.4" fill="rgb(17, 24, 39)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="10.3px" font-weight="600" text-anchor="middle">Save one change</text>
+          <text x="652" y="296.1" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">Affected records</text>
         </g>
 
-        <g id="node-examples" data-node-id="examples" data-node-label="Recorded examples" tabindex="0" role="button" aria-label="Focus Recorded examples, Builder cannot write, emery specify · One bounded extraction turn per seam" aria-pressed="false" data-node-kind="database" data-node-sublabel="Builder cannot write" data-node-tag="proposed #544" data-node-context="emery specify · One bounded extraction turn per seam" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
-          <title>Recorded examples · Builder cannot write · emery specify · One bounded extraction turn per seam · proposed #544</title>
+        <g id="node-examples" data-node-id="examples" data-node-label="Recorded examples" tabindex="0" role="button" aria-label="Focus Recorded examples, Builder cannot write, emery change · One bounded extraction turn per seam" aria-pressed="false" data-node-kind="database" data-node-sublabel="Builder cannot write" data-node-tag="proposed #544" data-node-context="emery change · One bounded extraction turn per seam" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
+          <title>Recorded examples · Builder cannot write · emery change · One bounded extraction turn per seam · proposed #544</title>
           <rect x="763.6" y="242" width="112" height="68" rx="8" fill="rgb(255, 255, 255)" stroke="none" stroke-width="1px"/>
           <rect x="763.6" y="242" width="112" height="68" rx="8" data-animate="node" fill="rgba(167, 139, 250, 0.2)" stroke="rgb(124, 58, 237)" stroke-width="1.25px"/>
           <g aria-hidden="true" data-semantic-sigil="database" transform="translate(769.6 248) scale(0.6875)" fill="none" stroke="rgb(124, 58, 237)" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round" opacity="0.76">
@@ -550,27 +550,26 @@ opened. The complete license is preserved in
         <text x="819.6" y="300.7" fill="rgb(124, 58, 237)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="7px" font-weight="400" text-anchor="middle">proposed #544</text>
         </g>
 
-        <g id="node-approve" data-node-id="approve" data-node-label="Approve proposal" tabindex="0" role="button" aria-label="Focus Approve proposal, Reads show amendment, Approval of one proposal" aria-pressed="false" data-node-kind="external" data-node-sublabel="Reads show amendment" data-node-context="Approval of one proposal" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
-          <title>Approve proposal · Reads show amendment · Approval of one proposal</title>
+        <g id="node-approve" data-node-id="approve" data-node-label="Approve proposal" tabindex="0" role="button" aria-label="Focus Approve proposal, Reads show change, Approval of one proposal" aria-pressed="false" data-node-kind="external" data-node-sublabel="Reads show change" data-node-context="Approval of one proposal" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
+          <title>Approve proposal · Reads show change · Approval of one proposal</title>
           <rect x="448" y="408" width="104" height="52" rx="8" fill="rgb(255, 255, 255)" stroke="none" stroke-width="1px"/>
           <rect x="448" y="408" width="104" height="52" rx="8" data-animate="node" fill="rgba(148, 163, 184, 0.18)" stroke="rgb(100, 116, 139)" stroke-width="1.25px"/>
           <g aria-hidden="true" data-semantic-sigil="person" transform="translate(454 414) scale(0.6875)" fill="none" stroke="rgb(100, 116, 139)" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round" opacity="0.76">
             <circle cx="8" cy="4.5" r="2.5" fill="none" stroke="rgb(100, 116, 139)" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 14v-2a5 5 0 0 1 10 0v2" fill="none" stroke="rgb(100, 116, 139)" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round"/>
           </g>
           <text data-node-label="" x="500" y="439" fill="rgb(17, 24, 39)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="10px" font-weight="600" text-anchor="middle">Approve proposal</text>
-          <text x="500" y="453.6" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">Reads show amendment</text>
+          <text x="500" y="453.6" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">Reads show change</text>
         </g>
 
-        <g id="node-pin" data-node-id="pin" data-node-label="Check the pin" tabindex="0" role="button" aria-label="Focus Check the pin, Same ID and base?, Approval of one proposal" aria-pressed="false" data-node-kind="security" data-node-sublabel="Same ID and base?" data-node-tag="proposed #581" data-node-context="Approval of one proposal" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
-          <title>Check the pin · Same ID and base? · Approval of one proposal · proposed #581</title>
+        <g id="node-pin" data-node-id="pin" data-node-label="Check approval" tabindex="0" role="button" aria-label="Focus Check approval, Same proposal ID?, Approval of one proposal" aria-pressed="false" data-node-kind="security" data-node-sublabel="Same proposal ID?" data-node-context="Approval of one proposal" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
+          <title>Check approval · Same proposal ID? · Approval of one proposal</title>
           <rect x="606" y="400" width="92" height="68" rx="8" fill="rgb(255, 255, 255)" stroke="none" stroke-width="1px"/>
           <rect x="606" y="400" width="92" height="68" rx="8" data-animate="node" fill="rgba(251, 113, 133, 0.15)" stroke="rgb(225, 29, 72)" stroke-width="1.25px"/>
           <g aria-hidden="true" data-semantic-sigil="decision" transform="translate(612 406) scale(0.6875)" fill="none" stroke="rgb(225, 29, 72)" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round" opacity="0.76">
             <path d="M8 2.2 13.8 8 8 13.8 2.2 8Z" fill="none" stroke="rgb(225, 29, 72)" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round"/>
           </g>
-          <text data-node-label="" x="652" y="431.9" fill="rgb(17, 24, 39)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="10.7px" font-weight="600" text-anchor="middle">Check the pin</text>
-          <text x="652" y="446.8" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">Same ID and base?</text>
-        <text x="652" y="459.6" fill="rgb(225, 29, 72)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="7px" font-weight="400" text-anchor="middle">proposed #581</text>
+          <text data-node-label="" x="652" y="431.9" fill="rgb(17, 24, 39)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="10px" font-weight="600" text-anchor="middle">Check approval</text>
+          <text x="652" y="446.8" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">Same proposal ID?</text>
         </g>
 
         <g id="node-stale" data-node-id="stale" data-node-label="Refuse the build" tabindex="0" role="button" aria-label="Focus Refuse the build, No adapter loads, Approval of one proposal" aria-pressed="false" data-node-kind="external" data-node-sublabel="No adapter loads" data-node-context="Approval of one proposal" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
