@@ -1,6 +1,12 @@
 # RFC 0006: The system specification
 
-**An idea on the whiteboard, not a released format.** Emery reads, proposes and builds the three documents below today, with requirements, decisions and contracts proposed from sources. This RFC describes the [system specification](../docs/glossary.md#system-specification), Emery's one specification format, and what remains to name scenarios end to end. [RFC 0005](0005-change-driven-delivery.md) describes how a team changes it.
+**Archived on 21 December 2026.** This RFC is built ([#561](https://github.com/augentic/emery/issues/561)) and is kept as a record of the idea. It is not maintained: the [glossary](../../docs/glossary.md#system-specification), [`wit/spec/spec.wit`](../../wit/spec/spec.wit) and the issues below are current. [RFC 0005](0005-change-driven-delivery.md) describes how a team changes a specification.
+
+- **Built:** the three documents, one specification format, scenario IDs in review and in checks ([#571](https://github.com/augentic/emery/issues/571)), contracts authored from sources ([#577](https://github.com/augentic/emery/issues/577)) and evidence that each affected behaviour honours a changed contract ([#583](https://github.com/augentic/emery/issues/583)).
+- **Still open:**
+  - Retiring a contract through a change ([#649](https://github.com/augentic/emery/issues/649)), which the rule "amend or retire it explicitly" needs.
+  - Withdrawing a scenario, and never reusing its ID ([#650](https://github.com/augentic/emery/issues/650)).
+  - The first two "Questions for implementation" have no issue: confirming continuity when an example splits or merges, and what an adapter needs to match a contract's operations to behaviours.
 
 **The specification records what the operator needs the build to respect. The target adapter decides how to implement it, deterministically wherever possible.**
 
@@ -29,7 +35,7 @@ spec/
 
 The catalogue earns its own document because a contract can change independently and apply to many behaviours. Keep the link in one direction: **contract → requirement**. Changing an API need not rewrite a behavioural specification or an ADR.
 
-The documents carry no format version. Emery has one specification format, so a document either matches it or is malformed. A behaviour-only request can leave `decisions: []` and `contracts: []`. A missing document, unknown fields, duplicate IDs or broken links invalidate the whole specification. Preserve list order, write fields in declaration order and end each document with one newline, as [the pair does today](../crates/engine/src/pair.rs#L107-L114).
+The documents carry no format version. Emery has one specification format, so a document either matches it or is malformed. A behaviour-only request can leave `decisions: []` and `contracts: []`. A missing document, unknown fields, duplicate IDs or broken links invalidate the whole specification. Preserve list order, write fields in declaration order and end each document with one newline, as [the engine writes them](https://github.com/augentic/emery/blob/bad801ac4c1d9025ef04fc00e9d3b9e22599f3aa/crates/engine/src/blueprint.rs#L239-L241).
 
 Keep intent, sources cited in support, work items, tracker IDs, approval and delivery state in the change store. Git records history. Neither a feature hierarchy nor a separate collection of acceptance criteria is needed to describe the delivered system.
 
@@ -70,7 +76,7 @@ Each scenario has a descriptive name, zero or more `given` conditions, one `when
 
 ### Scenario identity
 
-Today a [check names a scenario by position](../wit/emery.wit#L200-L215). Inserting an example ahead of it changes that number. Instead use `REQ-006/SCN-001` in review and verification. `SCN-001` on another requirement is unrelated. Neither name nor position is identity.
+A check once named a scenario by position, so inserting an example ahead of it changed that number. A [check now names it by ID](https://github.com/augentic/emery/blob/bad801ac4c1d9025ef04fc00e9d3b9e22599f3aa/wit/emery.wit#L256-L259): `REQ-006/SCN-001` in review and verification. `SCN-001` on another requirement is unrelated. Neither name nor position is identity.
 
 - Keep the ID when rewording, reordering or revising the same example. A new independently testable case gets a new ID. Show additions, revisions and withdrawals explicitly; do not treat a move as a withdrawal.
 - The engine assigns IDs, not the model. Within each requirement, resolve new scenario placeholders in proposed order above the highest number in its reachable history. Never reuse a retired ID. A new requirement starts at `SCN-001`. If continuity is ambiguous, ask the author.
@@ -150,7 +156,7 @@ Both contracts name `REQ-006`. One fixes the business tariff and the other fixes
 
 ### Evidence, obligation and proof
 
-Finding an OpenAPI document in a legacy repository tells us something about the old system. It becomes a contract only if the operator or an authoritative source requires compatibility. A citation explains why a record exists; it cannot impose that obligation. A source states what it observed as an [`endpoint` claim](../wit/emery.wit#L89-L92) and what it requires as a [`contract` claim](../wit/emery.wit#L79-L84), the definition carried verbatim with the requirements it covers. `specify` proposes the contract a `contract` claim states: the content copied byte for byte, and its scope resolved from the requirement claims it covers.
+Finding an OpenAPI document in a legacy repository tells us something about the old system. It becomes a contract only if the operator or an authoritative source requires compatibility. A citation explains why a record exists; it cannot impose that obligation. A source states what it observed as an [`endpoint` claim](https://github.com/augentic/emery/blob/bad801ac4c1d9025ef04fc00e9d3b9e22599f3aa/wit/emery.wit#L89-L92) and what it requires as a [`contract` claim](https://github.com/augentic/emery/blob/bad801ac4c1d9025ef04fc00e9d3b9e22599f3aa/wit/emery.wit#L79-L84), the definition carried verbatim with the requirements it covers. `emery change` proposes the contract a `contract` claim states: the content copied byte for byte, and its scope resolved from the requirement claims it covers.
 
 | Concern | Who answers it | Example |
 | --- | --- | --- |
@@ -227,7 +233,7 @@ interface types {
 
 The system specification replaced the earlier two- and three-document formats outright. No Emery-managed repository is live, so nothing is converted: no conversion, no mixed-format history and no fresh approval of old work. Emery reads no older format. A document in an older shape is malformed, and the refusal names its unexpected field.
 
-This is still a breaking change to the engine, adapter contract, SDK, checks and fixtures. Settle the shared records before building the change store. First-party adapters outside this repository move straight to the new assignment once the engine's changes are done. Rewrite fixtures such as [order export](order-export/README.md) rather than converting them. Never infer an empty catalogue from a missing document.
+This is still a breaking change to the engine, adapter contract, SDK, checks and fixtures. Settle the shared records before building the change store. First-party adapters outside this repository move straight to the new assignment once the engine's changes are done. Rewrite fixtures such as [order export](../order-export/README.md) rather than converting them. Never infer an empty catalogue from a missing document.
 
 ## Questions for implementation
 

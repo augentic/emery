@@ -38,7 +38,7 @@
     },
     {
       "id": "specify",
-      "label": "emery specify · One bounded extraction turn per seam"
+      "label": "emery change · One bounded extraction turn per seam"
     },
     {
       "id": "review",
@@ -70,7 +70,7 @@
       "type": "external",
       "icon": "stop",
       "label": "Return conflicts",
-      "sublabel": "Nothing staged",
+      "sublabel": "Nothing saved",
       "explanation": "A conflict at the top rank, or a scenario no source evidences, stops the run with proposal-unresolved for the client or engineer to settle."
     },
     {
@@ -138,9 +138,9 @@
       "lane": "specify",
       "col": 4,
       "type": "database",
-      "label": "Stage one proposal",
-      "sublabel": "If the pair changes",
-      "explanation": "spec.json and design.json staged whole for one target, bound to the base commit and result branch the run read."
+      "label": "Save one change",
+      "sublabel": "Affected records",
+      "explanation": "A numbered change request for one target: the affected records before and after, saved in the change store. Review resolves it to one proposal."
     },
     {
       "id": "examples",
@@ -159,7 +159,7 @@
       "type": "external",
       "icon": "person",
       "label": "Approve proposal",
-      "sublabel": "Reads show amendment"
+      "sublabel": "Reads show change"
     },
     {
       "id": "pin",
@@ -167,10 +167,9 @@
       "col": 4,
       "type": "security",
       "icon": "decision",
-      "label": "Check the pin",
-      "sublabel": "Same ID and base?",
-      "tag": "proposed #581",
-      "explanation": "Today a build refuses a proposal whose base moved. With named changes, #581 requires the change number and the approved proposal ID. It does not add a pin to staging."
+      "label": "Check approval",
+      "sublabel": "Same proposal ID?",
+      "explanation": "A build names the change and the approved proposal ID. Emery resolves the change again and refuses any other ID before an adapter loads."
     },
     {
       "id": "stale",
@@ -351,7 +350,7 @@
       "title": "Built on both axes",
       "items": [
         "Code reads the source or lays the skeleton before each model turn, and the turn is held to one seam or to marked blocks.",
-        "The pair, the staged proposal and the candidate commit hold the state, outside any conversation."
+        "The system specification, the change request and the candidate commit hold the state, outside any conversation."
       ]
     },
     {

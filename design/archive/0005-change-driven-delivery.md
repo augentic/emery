@@ -1,6 +1,19 @@
 # RFC 0005: Change-driven delivery
 
-**An idea on the whiteboard, not a delivery plan.** Local changes, review and approved builds have shipped; the [CLI reference](../docs/reference/cli/index.md) describes them. The rest describes proposed interfaces, not the released CLI.
+**Archived on 21 December 2026.** This RFC is built and is kept as a record of the idea. It is not maintained: the [CLI reference](../../docs/reference/cli/index.md), [`wit/change/change.wit`](../../wit/change/change.wit) and the issues below are current.
+
+- **Built:** authoring, refinement, resolution, review, approved builds and recovery for numbered changes, with the local store ([#562](https://github.com/augentic/emery/issues/562), [#563](https://github.com/augentic/emery/issues/563)). The GitHub store keeps one change in one issue, and the released binary only reads it ([#564](https://github.com/augentic/emery/issues/564)).
+- **Built differently:**
+  - A delivery's receipt is the trailers on its candidate commit, proven from Git, not a record a store keeps ([#584](https://github.com/augentic/emery/issues/584), [#585](https://github.com/augentic/emery/issues/585)).
+  - The store interface is the one in `wit/change/change.wit`, not the draft under "WIT data model for review".
+  - A GitHub change is one issue. A parent with sub-issues, and its manifest, is deferred ([#590](https://github.com/augentic/emery/issues/590)).
+- **Still open:**
+  - Reconciling a change after another lands on its records, which "When another change lands first" describes, and advancing the authoring commit ([#648](https://github.com/augentic/emery/issues/648)).
+  - Work-item notes and dependencies, which no command sets ([#651](https://github.com/augentic/emery/issues/651)).
+  - Retiring a contract ([#649](https://github.com/augentic/emery/issues/649)) and withdrawing a scenario ([#650](https://github.com/augentic/emery/issues/650)).
+  - Reading a target's history without a checkout per commit ([#647](https://github.com/augentic/emery/issues/647)).
+  - For the GitHub store: checking a request for credentials before it is saved ([#654](https://github.com/augentic/emery/issues/654)), naming the repository in a receipt ([#655](https://github.com/augentic/emery/issues/655)), and enabling writes ([#656](https://github.com/augentic/emery/issues/656)).
+  - "Should a work item become a build assignment?" has no issue. A build takes one assignment for the whole change.
 
 **The system specification lives with the system. The change specification lives where the work is managed.**
 
@@ -42,7 +55,7 @@ Start with the [order-export system](order-export/current/spec/spec.json) and a 
 
 ![Emery compares three claims with existing behaviour. CSV is withdrawn, the count adds an outcome to REQ-002, and daily scheduling is new. The engine keeps existing IDs and gives new requirements placeholders. Ambiguity goes back to the author.](0005-change-authoring.svg)
 
-**Authoring decides which behaviour the request concerns. Resolution never has to guess.** Reuse the [claim grouping and reconciliation](../docs/explanation/synthesis-and-authority.md#how-a-change-matches-existing-records) behind [`emery change`](../docs/reference/cli/change.md):
+**Authoring decides which behaviour the request concerns. Resolution never has to guess.** Reuse the [claim grouping and reconciliation](../../docs/explanation/synthesis-and-authority.md#how-a-change-matches-existing-records) behind [`emery change`](../../docs/reference/cli/change.md):
 
 1. **Extract claims.** The source adapter separates the withdrawal, the new outcome and the scheduling request. When refining a change, consider its proposed behaviour as well as the current system in Git. A follow-up about the count does not undo the CSV retirement.
 2. **Match behaviour.** Each existing requirement contributes its ID, subject and statement. Code groups exact claim identifiers. Where wording differs, a model can judge whether claims describe the same behaviour. Source authority settles competing claims, not identity. Never pick the first record sharing a subject.
@@ -113,7 +126,7 @@ On GitHub a small change fits in one issue. For a larger change, the parent desc
 
 ### Deriving the difference
 
-Emery matches records by ID within each kind, not by position. This is the comparison [the engine already makes between complete specifications](../crates/engine/src/blueprint/change.rs#L86-L103). Moving it to the two sets removes the need to store an operation per record or to pair up optional fields.
+Emery matches records by ID within each kind, not by position. This is the comparison [the engine already makes between complete specifications](https://github.com/augentic/emery/blob/bad801ac4c1d9025ef04fc00e9d3b9e22599f3aa/crates/engine/src/blueprint/change.rs#L121-L135). Moving it to the two sets removes the need to store an operation per record or to pair up optional fields.
 
 | `base` | `proposed` | Meaning |
 | --- | --- | --- |
@@ -152,7 +165,7 @@ emery build --change 142 --proposal "$reviewed_id"
 
 1. **Resolve for review.** Read the whole change from the store and the current system specification from Git. Check each `base` record against its counterpart in Git byte for byte. Apply the difference, resolving placeholders and references. Validate the complete result, including links outside the change. No model turn or fresh reading of the original sources is needed.
 2. **Check the pin.** Before loading a target adapter, resolve the whole change again. The proposal ID covers the target, base commit and all three canonical documents. A different result or base stops the build for fresh review. Regrouping work items alone needs no new approval.
-3. **Deliver.** The [target adapter](0006-system-specification.md#what-the-target-adapter-decides) implements the approved behaviour within the operator's architectural and contractual constraints. It decides the remaining details, deterministically where possible. Commit the approved specification with the code and tests and verify a clean copy. Only a pass can advance the [local result branch](../docs/glossary.md#result-branch), and only if it still stands where expected. A failed build leaves the change open.
+3. **Deliver.** The [target adapter](0006-system-specification.md#what-the-target-adapter-decides) implements the approved behaviour within the operator's architectural and contractual constraints. It decides the remaining details, deterministically where possible. Commit the approved specification with the code and tests and verify a clean copy. Only a pass can advance the [local result branch](../../docs/glossary.md#result-branch), and only if it still stands where expected. A failed build leaves the change open.
 4. **Complete.** Emery keeps a digest of the typed change it built, including work item membership and contents. After publication it links the verified commit and closes the change only if the digest still matches. A newer request stays open. If the tracker is unavailable or only some children close, report that Git advanced and retry the outstanding updates without rebuilding.
 
 Named changes and mandatory approval shipped together, with no interim optional pin for staged builds. If the proposal ID differs, show both IDs and direct the operator to `emery show change <id>` for fresh review, not to recreate the request. Git publication and issue closure are separate operations. Closing an issue never makes a specification current.
@@ -212,7 +225,7 @@ Keep the useful checks from the work breakdown: group related records, validate 
 
 ## WIT data model for review
 
-The package name and fully typed grammar are agreed. The grammar, `emery:change/types`, is defined in [`wit/change/change.wit`](../wit/change/change.wit) and described in [its README](../wit/README.md#change-requests-emerychange). **The `store` draft below is for discussion**, not a shipped interface.
+The package name and fully typed grammar are agreed. The grammar, `emery:change/types`, is defined in [`wit/change/change.wit`](../../wit/change/change.wit) and described in [its README](../../wit/README.md#change-requests-emerychange). **The `store` draft below is for discussion**, not a shipped interface.
 
 **One grammar, two scopes.** Both the target adapter and the change store use [`emery:spec/types`](0006-system-specification.md#shared-wit-grammar). A change contains only the affected records; a proposal contains them all. The store imports no adapter operations. Contracts replace the pair's bound-data blocks.
 
@@ -306,7 +319,7 @@ Backends must preserve the order of each list, because the order of additions de
 | --- | --- |
 | `store.id` | The request in the opened store, stable across amendments and after closure. |
 | `version` | The backend's opaque token for the state read. An update must check it. |
-| `delivery.digest` | The [digest](../wit/change/change.wit) of the exact `types.request` value the engine built, including work items. Exclude store metadata. |
+| `delivery.digest` | The [digest](../../wit/change/change.wit) of the exact `types.request` value the engine built, including work items. Exclude store metadata. |
 | `delivery.proposal` | The proposal ID: the target, base commit and complete specification the reviewer approved. |
 
 Regrouping work items can change the version and digest without invalidating approval. To retry `complete`, read the change again, compare its digest with the saved delivery and pass the freshly observed version. A different digest leaves the newer request open. Repeating the same delivery must finish outstanding updates without closing anything twice or rebuilding.
@@ -317,7 +330,7 @@ Start with [one specification format and the adapter boundary](0006-system-speci
 
 ## Open questions
 
-- **Recovery.** Where can a retry find the receipt if it runs on another machine? The placeholder form and the digest's encoding are settled in [`wit/change/change.wit`](../wit/change/change.wit).
+- **Recovery.** Where can a retry find the receipt if it runs on another machine? The placeholder form and the digest's encoding are settled in [`wit/change/change.wit`](../../wit/change/change.wit).
 - **Store failures.** What detail must `incomplete` carry to distinguish an inconsistent read from a resumable write? How should a backend report a change too large for its native records?
 - **Should a work item become a build assignment?** Start with one assignment for the whole change. Smaller model turns may help, but shared records, dependencies and retries need a rule first. Any intermediate work stays private until the complete change passes verification.
 
