@@ -7,6 +7,9 @@ use serde_json::json;
 use test_programs::script::ScriptCall::TargetBuild;
 use test_programs::script::VerdictScript;
 
+use crate::fixtures::{
+    DELIVERY_CONTRACTS, DELIVERY_DESIGN, DELIVERY_SPEC, RAISED_ROW, ROW, raised,
+};
 use crate::git::Repo;
 use crate::oracle::node;
 use crate::proposal::{Journey, json};
@@ -15,11 +18,6 @@ use crate::stored::{contract, passed, placing, sourcing};
 const TARGET: &str = "delivery";
 const BRANCH: &str = "emery/delivery";
 const RAISE: &str = "Raise the zone A tariff for a parcel up to 2 kg from 500 to 525.";
-const SPEC: &[u8] = include_bytes!("delivery/spec/spec.json");
-const DESIGN: &[u8] = include_bytes!("delivery/spec/design.json");
-const CONTRACTS: &str = include_str!("delivery/spec/contracts.json");
-const ROW: &str = "| A | 2 | 500 | GBP |";
-const RAISED_ROW: &str = "| A | 2 | 525 | GBP |";
 
 // The tariff table as the seed's `CON-001` holds it, its zone A row at `row`.
 fn table(row: &str) -> String {
@@ -65,20 +63,15 @@ impl Repo {
     }
 }
 
-// `CON-001` raised from the seed's 500 to 525 minor units in zone A.
-fn raised() -> String {
-    CONTRACTS.replace(ROW, RAISED_ROW)
-}
-
 pub async fn journey() {
     let journey = Journey::over(Repo::seeded(
         TARGET,
         &[
             ("delivery.mjs", include_bytes!("delivery/delivery.mjs").to_vec()),
             ("delivery.test.mjs", include_bytes!("delivery/delivery.test.mjs").to_vec()),
-            ("spec/spec.json", SPEC.to_vec()),
-            ("spec/design.json", DESIGN.to_vec()),
-            ("spec/contracts.json", CONTRACTS.as_bytes().to_vec()),
+            ("spec/spec.json", DELIVERY_SPEC.to_vec()),
+            ("spec/design.json", DELIVERY_DESIGN.to_vec()),
+            ("spec/contracts.json", DELIVERY_CONTRACTS.as_bytes().to_vec()),
         ],
     ))
     .await;
@@ -97,7 +90,7 @@ pub async fn journey() {
 // diffed, its three consumers listed, and every requirement and decision as
 // the seed holds it. Returns the proposal the review shows.
 async fn open(journey: &Journey) -> String {
-    assert!(CONTRACTS.contains(&serde_json::to_string(&table(ROW)).expect("JSON string")));
+    assert!(DELIVERY_CONTRACTS.contains(&serde_json::to_string(&table(ROW)).expect("JSON string")));
     let covers = ["delivery.quote", "delivery.charge", "delivery.refund"];
     let claim = contract("delivery.tariffs", &table(RAISED_ROW), &covers);
     journey.stage(&sourcing(&[("intent", vec![claim])]));
@@ -116,7 +109,7 @@ async fn open(journey: &Journey) -> String {
 
     let (approved, review) = journey.approve("T2 review the tariff change", "1").await;
     let doc = &json(review.stdout.as_bytes())["document"];
-    let standing = &json(CONTRACTS.as_bytes())["contracts"][0];
+    let standing = &json(DELIVERY_CONTRACTS.as_bytes())["contracts"][0];
     let mut revised = standing.clone();
     revised["content"] = json!(table(RAISED_ROW));
     let header = "| Zone | Up to and including (kg) | Charge (minor units) | Currency |";
@@ -127,8 +120,8 @@ async fn open(journey: &Journey) -> String {
             "diff": diff}])
     );
     assert_eq!(doc["affected"], json!(["REQ-001", "REQ-002", "REQ-003"]));
-    assert_eq!(doc["spec"], json(SPEC), "T2: no requirement is reworded");
-    assert_eq!(doc["design"], json(DESIGN), "T2: no decision is reworded");
+    assert_eq!(doc["spec"], json(DELIVERY_SPEC), "T2: no requirement is reworded");
+    assert_eq!(doc["design"], json(DELIVERY_DESIGN), "T2: no decision is reworded");
     assert_eq!(doc["contracts"], json(raised().as_bytes()));
     approved
 }
@@ -166,8 +159,12 @@ async fn unchecked(journey: &Journey, approved: &str) {
     assert_eq!(repo.refs(), baseline, "T3: a refused candidate publishes nothing");
     assert_eq!(repo.tip(BRANCH), None);
     let candidate = repo.candidate(&refused.stderr);
-    assert_eq!(repo.file(&candidate, "spec/spec.json"), SPEC, "T3: the approved documents");
-    assert_eq!(repo.file(&candidate, "spec/design.json"), DESIGN);
+    assert_eq!(
+        repo.file(&candidate, "spec/spec.json"),
+        DELIVERY_SPEC,
+        "T3: the approved documents"
+    );
+    assert_eq!(repo.file(&candidate, "spec/design.json"), DELIVERY_DESIGN);
     assert_eq!(repo.file(&candidate, "spec/contracts.json"), raised().as_bytes());
     repo.tested(&candidate);
     assert_eq!(repo.charges(&candidate)["refund"], 500, "T3: the unchecked refund is wrong");
@@ -191,8 +188,16 @@ async fn checked(journey: &Journey, approved: &str) {
     let (name, result) = repo.published(&baseline, seed, None);
     assert_eq!(name, format!("refs/heads/{BRANCH}"));
     repo.receipt(&run.stdout, &name, seed, &result);
-    assert_eq!(repo.file(&result, "spec/spec.json"), SPEC, "T4: requirements byte for byte");
-    assert_eq!(repo.file(&result, "spec/design.json"), DESIGN, "T4: decisions byte for byte");
+    assert_eq!(
+        repo.file(&result, "spec/spec.json"),
+        DELIVERY_SPEC,
+        "T4: requirements byte for byte"
+    );
+    assert_eq!(
+        repo.file(&result, "spec/design.json"),
+        DELIVERY_DESIGN,
+        "T4: decisions byte for byte"
+    );
     assert_eq!(repo.file(&result, "spec/contracts.json"), raised().as_bytes());
     assert_eq!(
         repo.run(&["diff", "--name-only", seed, &result]),
