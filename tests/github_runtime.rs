@@ -440,7 +440,11 @@ async fn emery_change(harness: &Harness, github: &Scripted) {
     let run = harness.cli(&abandon).await;
     assert_eq!(run.status, ExitStatus::SUCCESS, "stdout: {}\nstderr: {}", run.stdout, run.stderr);
 
-    github.expect_served(&["Resolve", "Issues", "Issues"]);
+    // an issue quoting a change body that does not parse lists nothing, and
+    // the listing goes on
+    let quoted = github.model(|model| model.file("Quoted change", "<!-- emery-change {\"x\": -->"));
+    assert_eq!(quoted, 8);
+    github.expect_served(&["Resolve", "Issues", "Issues", "Issues"]);
     let run = harness.cli(&["emery", "--format", "json", "change", "--list"]).await;
     assert_eq!(run.status, ExitStatus::SUCCESS, "stdout: {}\nstderr: {}", run.stdout, run.stderr);
     let listed: Value = serde_json::from_str(&run.stdout).unwrap();
@@ -453,7 +457,7 @@ async fn emery_change(harness: &Harness, github: &Scripted) {
     let created = harness
         .store(json!([{"Open": CONFIRMATION}, {"Create": request("orders", "Bill", "Note.")}]))
         .await;
-    assert_eq!(created[1]["Ok"]["entry"]["id"], 8);
+    assert_eq!(created[1]["Ok"]["entry"]["id"], 9);
     let abandon =
         ["emery", "--format", "json", "change", "6", "--abandon", "--confirm", CONFIRMATION];
     github.expect([
@@ -470,7 +474,7 @@ async fn emery_change(harness: &Harness, github: &Scripted) {
     // the next write, of another change, settles it first: it landed over Alice's edit
     github.expect_served(&["Resolve", "Issue", "Issue"]);
     let other =
-        ["emery", "--format", "json", "change", "8", "--abandon", "--confirm", CONFIRMATION];
+        ["emery", "--format", "json", "change", "9", "--abandon", "--confirm", CONFIRMATION];
     let envelope = refused(&harness.cli(&other).await, 5, "change-overwritten");
     let message = envelope["message"].as_str().unwrap();
     assert!(

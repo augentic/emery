@@ -22,7 +22,7 @@ This guide sets up a project so `emery change` keeps each [change request](../gl
 You need:
 
 - a GitHub repository for the requests, such as `acme/orders-changes`. Emery needs no Projects board and no issue type there;
-- a token with Issues read and write access to that repository, in `GITHUB_TOKEN` where you run `emery`. The runtime reads it itself; no adapter or guest sees it, and `emery.toml` cannot hold it.
+- a token that can read the repository's issues and their edit history, in `GITHUB_TOKEN` where you run `emery`: a classic token with the `repo` scope. Reading and listing read each issue's edit history, as writing does. The runtime reads the token itself; no adapter or guest sees it, and `emery.toml` cannot hold it.
 
 Emery never adopts an issue it did not write. Other issues in the repository, including any an earlier roadmap publisher left, are ignored.
 
@@ -102,5 +102,5 @@ These hold on GitHub as observed on 2026-12-20; GitHub does not document them as
 ## Not settled yet
 
 - **Builds.** `emery build` refuses a change the GitHub store keeps, before any adapter loads, until Emery can record a delivery on the issue. Build changes from the local store meanwhile.
-- **Fine-grained tokens.** Whether a fine-grained token with Issues read-only access can read the edit history is `[unknown]`. The shipped `emery` does not write to GitHub until it is settled.
+- **Fine-grained tokens.** Whether a fine-grained token with Issues read-only access can read the edit history is `[unknown]`. Reads need it too, so use a classic token with the `repo` scope until it is settled. The shipped `emery` does not write to GitHub until then.
 - **Larger changes.** A change that outgrows one issue cannot yet be split across a parent and its sub-issues.

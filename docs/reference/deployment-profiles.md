@@ -145,7 +145,7 @@ Any grant requesting a path outside `~/`, overlapping a credential directory (`~
 | `GIT_BINARY` | `git` (on `PATH`) | Path to the host `git` executable used by `omnia-git` (requires Git 2.5+). `omnia-git` runs it inside the kernel boundary, held to the guest's mounts. |
 | `GIT_TIMEOUT_SECS` | `600` | Longest one version-control call may take, a wait for a mirror included, before it fails as unavailable. |
 | `GIT_MAX_OUTPUT_BYTES` | `268435456` (256 MiB) | Most bytes one `git` process may write to a stream before its call fails as invalid. |
-| `GITHUB_TOKEN` | *(none)* | Token the `github` change store sends GitHub, read by the host alone; no guest inherits it. Without one, opening that store is denied. Reading needs Issues read access to the repository. The shipped runtime does not write to GitHub. |
+| `GITHUB_TOKEN` | *(none)* | Token the `github` change store sends GitHub, read by the host alone; no guest inherits it. Without one, opening that store is denied. Reading reads each issue's edit history, as writing does. Whether a fine-grained token with Issues read-only access can read it is `[unknown]`; a classic token with the `repo` scope can. The shipped runtime does not write to GitHub. |
 | `PACKAGE_TIMEOUT_MS` | `30000` | Longest the loader may take to get an adapter from the store or the registry. |
 | `PACKAGE_MAX_BYTES` | `268435456` (256 MiB) | Largest adapter the loader fetches. A larger one is refused while it streams, and nothing is stored. |
 | `RUST_LOG` | `info` | Tracing filter when neither `-v` nor `-q` is passed. |

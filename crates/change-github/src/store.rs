@@ -124,8 +124,9 @@ impl Store {
             let listed = self.github.issues(&self.owner, &self.name, page.as_deref()).await?;
             let floor = after;
             for issue in listed.nodes.into_iter().filter(|issue| issue.number > floor) {
-                let Some(payload) = Payload::parse(&issue.body) else { continue };
-                let payload = payload?;
+                // an issue whose payload cannot be read is no change to list;
+                // reading it by number reports it incomplete
+                let Some(Ok(payload)) = Payload::parse(&issue.body) else { continue };
                 if payload.request.target != target || payload.state != State::Open {
                     continue;
                 }
