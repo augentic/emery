@@ -17,9 +17,9 @@ use super::{Roots, assert_ok, production};
 #[path = "faults.rs"]
 #[expect(
     dead_code,
-    reason = "the store scenario needs only the read failure, write interruption and race"
+    reason = "the store and build scenarios need only the read failure, write interruption and race"
 )]
-mod faults;
+pub mod faults;
 use faults::{Faults, FaultyKeyValue};
 
 impl<M, K, B, D, S, V, G, I, O, C> ChangeClient for Backends<M, K, B, D, S, V, G, I, O, C>

@@ -65,8 +65,8 @@ pub use self::generated::emery::change::types::{
     Citation, RecordId, Request, WorkItem, WorkItemId,
 };
 pub use self::lifecycle::{Action, ChangeOutput, Command, Saved, run};
-pub(crate) use self::resolve::Resolved;
 pub use self::resolve::{CHANGE_REQUEST, Resolution};
+pub(crate) use self::resolve::{Resolved, identify};
 pub use self::store::{Delivery, Entry, Failure, Id, Page, Size, State, Store, Summary, Version};
 pub(crate) use self::store::{Named, still_open};
 use crate::blueprint::{self, Record};

@@ -302,7 +302,7 @@ impl VcsClient for VcsScript {
         let key = self.place_key(&at);
         let first = message.lines().next().unwrap_or_default().to_owned();
         self.record(format!("commit {key} {first}"));
-        self.messages.lock().expect("messages").push(message);
+        self.messages.lock().expect("messages").push(message.clone());
         let answer = self.commits.take(&key).unwrap_or_else(|| {
             let word = first.split_whitespace().next().unwrap_or_default();
             Ok(Some(committed_as(word)))
@@ -311,13 +311,13 @@ impl VcsClient for VcsScript {
             if let Some(repo) = self.branches.lock().expect("branches").owners.get(&key)
                 && let Some(parent) = self.cut.lock().expect("cut").get(&key)
             {
-                self.commit_with_parents(repo, &entry(commit, &first), &[parent]);
+                self.commit_with_parents(repo, &entry(commit, &message), &[parent]);
             }
             if let Some(files) = self.files.lock().expect("files").as_ref() {
                 files.commit(&key, commit);
             }
             if self.unborn.lock().expect("unborn").remove(&key) {
-                self.commit_with_parents(&key, &entry(commit, &first), &[]);
+                self.commit_with_parents(&key, &entry(commit, &message), &[]);
                 self.cut.lock().expect("cut").insert(key, commit.clone());
             } else {
                 self.forget(&key);

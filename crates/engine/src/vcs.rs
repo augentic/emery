@@ -10,7 +10,7 @@ use std::fmt;
 
 pub use emery_adapter::SPECIFICATION;
 use emery_adapter::{SKIP_DIRS, is_kebab};
-use omnia_sdk::vcs::{self, Change, Workspace};
+use omnia_sdk::vcs::{self, Change, LogEntry, Workspace};
 use omnia_sdk::{Error, ErrorKind, bad_gateway, bad_request, server_error};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -643,13 +643,40 @@ impl BuildRepo {
     /// repository holds no `tip`, and [`omnia_sdk::ErrorKind::ServerError`] when the
     /// capability fails otherwise.
     pub async fn used(&self, tip: &str) -> Result<Used, Error> {
+        let (logged, roots) = self.walk(tip).await?;
+        let mut commits: Vec<String> = logged.into_iter().map(|entry| entry.id).collect();
+        commits.extend(roots);
+        commits.retain(|commit| commit != tip);
+
+        // what each held
+        let mut used = Used::default();
+        for commit in &commits {
+            let copy = WorkingCopy::cut(&self.path(), HISTORY, commit).await?;
+            let read = used.read(copy.path(), commit);
+            copy.remove().await?;
+            read.map_err(|e| {
+                server_error!("at historical commit `{commit}`: {}", e.description())
+            })?;
+        }
+        tracing::debug!(commits = commits.len(), ?used, "history read for the ids it held");
+        Ok(used)
+    }
+
+    // Each commit `tip` reaches through any parent, `tip` included, with its
+    // message. A commit with no parent is left out: no log reads its message.
+    pub(crate) async fn history(&self, tip: &str) -> Result<Vec<LogEntry>, Error> {
+        Ok(self.walk(tip).await?.0)
+    }
+
+    // Every commit `tip` reaches through any parent: each with a parent as
+    // its log entry, then each root, which no log reads.
+    async fn walk(&self, tip: &str) -> Result<(Vec<LogEntry>, Vec<String>), Error> {
         let workspace = self.open().await?;
 
-        // every commit `tip` reaches, a first-parent stride at a time; a line
-        // stops at a commit another logged, and a root, which no stride logs,
-        // is taken alone
+        // a first-parent stride at a time; a line stops at a commit another
+        // logged, and a root, which no stride logs, is taken alone
         let mut seen = BTreeSet::new();
-        let mut commits = Vec::new();
+        let (mut logged, mut roots) = (Vec::new(), Vec::new());
         let mut pending = vec![tip.to_owned()];
         'history: while let Some(at) = pending.pop() {
             if seen.contains(&at) {
@@ -657,7 +684,7 @@ impl BuildRepo {
             }
             let Some(below) = self.beneath(&workspace, &at).await? else {
                 seen.insert(at.clone());
-                commits.push(at);
+                roots.push(at);
                 continue;
             };
             let entries = workspace
@@ -682,24 +709,11 @@ impl BuildRepo {
                     let Some(parent) = parent else { break };
                     pending.push(parent);
                 }
-                commits.push(entry.id);
+                logged.push(entry);
             }
             pending.push(below);
         }
-        commits.retain(|commit| commit != tip);
-
-        // what each held
-        let mut used = Used::default();
-        for commit in &commits {
-            let copy = WorkingCopy::cut(&self.path(), HISTORY, commit).await?;
-            let read = used.read(copy.path(), commit);
-            copy.remove().await?;
-            read.map_err(|e| {
-                server_error!("at historical commit `{commit}`: {}", e.description())
-            })?;
-        }
-        tracing::debug!(commits = commits.len(), ?used, "history read for the ids it held");
-        Ok(used)
+        Ok((logged, roots))
     }
 
     // The first-parent ancestor of `commit` at most `STRIDE` commits below

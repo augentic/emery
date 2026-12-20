@@ -44,7 +44,7 @@ The target and its repository come from `[target]` in [`emery.toml`](../config.m
 
 What is current is the tip of the result branch `emery/<target>` where it exists, else the commit the repository stands at. A checkout holding commits the branch lacks is refused (`checkout-ahead`, `checkout-diverged`). The commit must hold a [system specification](../../glossary.md#system-specification) or nothing at all: code with no `spec/` is `target-unmanaged`, and an incomplete, malformed or ambiguous `spec/` is refused under its own `spec-*` code.
 
-The build reads the numbered change from the change store and resolves it against what is current by the same rule [`emery show change`](show.md) reviews it with. The change must be open and the selected target's (`change-closed`, `bad_request`), and it must resolve to exactly the proposal ID `--proposal` names: an edit to the change after its review, or a move of what is current, resolves to another ID and is refused `proposal-stale`, naming the approved ID, the resolved ID, and the commit. Regrouping the change's work items keeps its proposal ID. Every one of these checks comes before any adapter loads or any tree is claimed. A change whose repository is gone is `spec-not-generated`, and one authored at a commit what is current does not descend from is `revision-not-found`.
+The build reads the numbered change from the change store. If the result branch already delivers it, the build finishes that delivery instead of building (see [Retrying a published change](#retrying-a-published-change)). Otherwise it resolves the change against what is current by the same rule [`emery show change`](show.md) reviews it with. The change must be open and the selected target's (`change-closed`, `bad_request`), and it must resolve to exactly the proposal ID `--proposal` names: an edit to the change after its review, or a move of what is current, resolves to another ID and is refused `proposal-stale`, naming the approved ID, the resolved ID, and the commit. Regrouping the change's work items keeps its proposal ID. Every one of these checks comes before any adapter loads or any tree is claimed. A change whose repository is gone is `spec-not-generated`, and one authored at a commit what is current does not descend from is `revision-not-found`.
 
 ### The assignment
 
@@ -67,7 +67,33 @@ The proposed specification comes whole beside them, for reference: requirements 
 
 7. **Publication and completion:** Emery first reads the change again. If another run edited or abandoned it while it was built, the run fails `change-moved` and names the verified candidate, which is not published. From the passing verification copy, Emery then moves `emery/<target>` to the verified commit only if the branch is still absent or matches the tip the change was resolved against. A competing move is `proposal-stale`; the error names the observed standing and the unpublished candidate. A branch checked out by another working copy cannot be moved. Once published, Emery completes the change at the version the build read, recording the proposal and the commit. A change another run edited or abandoned in the moment between that read and the completion is never overwritten: the run fails `change-moved`, saying the branch moved and the change was not completed. The receipt is committed before verification, so it exists before the branch can move; only a candidate on the result branch is evidence that it was delivered.
 
-A verification that times out or fails upstream is retried once, in a fresh copy of the same candidate. A passing build removes its trees. A post-commit error names the full candidate ID, repository and any working copy left for inspection. If cleanup fails after publication, the result stands and the change is completed; a rerun is refused `change-closed`. Remove a tree you are done with yourself: `git -C <repository> worktree remove <tree>`.
+A verification that times out or fails upstream is retried once, in a fresh copy of the same candidate. A passing build removes its trees. A post-commit error names the full candidate ID, repository and any working copy left for inspection. If cleanup fails after publication, the result stands and the change is completed; a rerun reports `already-published`. Remove a tree you are done with yourself: `git -C <repository> worktree remove <tree>`.
+
+### Retrying a published change
+
+A run can stop after it publishes but before it completes the change, for example when the change store is unavailable. Run the same `emery build --change <number> --proposal <id>` again. It needs no fresh review, even if later builds have moved the result branch since.
+
+Before it holds the change to anything else, the build looks for the change's delivery. A commit delivers the change only when all of these hold:
+
+- it is reachable from the local result branch, through any parent;
+- its `Emery-Store` and `Emery-Change` trailers name the change;
+- the proposal ID recomputed from its first parent and its `spec/` is the one its `Emery-Proposal` trailer names.
+
+For a completed change, the commit its delivery records must be reachable, carry the receipt of that delivery, and recompute to the proposal recorded. Similar documents, an unpublished candidate or the change store alone prove nothing. These checks come before any adapter loads or any tree is claimed.
+
+| The change | The result branch holds | `--proposal` | Outcome |
+| --- | --- | --- | --- |
+| Open | a proven delivery of its current version | that delivery's | The change is completed at the version the run read, and nothing else: `already-published`. |
+| Open | a proven delivery of its current version | another | `proposal-stale`, naming both IDs and the commit. Nothing is written. |
+| Open | a proven delivery of an earlier version | that delivery's | `change-moved`, naming the published commit. The edited change stays open. |
+| Open | no delivery the approval names | any | The ordinary build. |
+| Open | a receipt for the change that does not recompute, as after a rebase | any | `bad_request`, naming the commit and both IDs, since the delivery cannot be established. |
+| Completed | its recorded commit, proven | the recorded one | `already-published`. Nothing is written. |
+| Completed | anything | another | `proposal-stale`, naming both IDs and the commit. |
+| Completed | its recorded commit, unreachable or not recomputing | the recorded one | `change-closed`, naming the commit. |
+| Abandoned | anything | any | `change-closed`. |
+
+The change's current version is the digest of its request, work items included, so regrouping them after the delivery is an edit. A completion another run races is never overwritten (`change-moved`). If the change store fails again, the error names the published commit and the change stays open for the next retry.
 
 For the design behind this, see [Building and verifying a proposal](../../explanation/builds.md).
 
@@ -110,7 +136,7 @@ repository = "git@github.com:acme/shop.git"  # URL clone, "." for project checko
 
 ## JSON output
 
-With `--format json`, the receipt identifies the change, the proposal, the target, repository, branch, base, and `result`, the verified commit now on the result branch, and reports the build and verification. See [CLI output shapes](../cli-output-shapes.md#emery-build) for the fields and an example.
+With `--format json`, the receipt identifies the change, the proposal, the target, repository, branch, base, and `result`, the verified commit. Its `outcome` is `published`, with the build and verification reported, or `already-published` for a retry that built nothing. See [CLI output shapes](../cli-output-shapes.md#emery-build) for the fields and an example.
 
 ---
 
@@ -130,6 +156,18 @@ published change 3 (proposal 5e1f9a0c…) for target shop
   the checkout did not move
 ```
 
+A retry that finds the change already published reports the delivery Git proves:
+
+```text
+already published change 3 (proposal 5e1f9a0c…) for target shop
+  base 1a2b3c4d
+  repository ./.emery/vcs/repos/shop
+  result branch emery/shop holds 7c1d2e3f77777777777777777777777777777777
+  change 3 completed
+  git -C ./.emery/vcs/repos/shop diff 1a2b3c4d11111111111111111111111111111111 7c1d2e3f77777777777777777777777777777777
+  nothing was built, and the checkout did not move
+```
+
 ---
 
 ## Errors and recovery
@@ -137,14 +175,14 @@ published change 3 (proposal 5e1f9a0c…) for target shop
 | Error code | Exit | Cause | Recovery |
 | --- | --- | --- | --- |
 | `build-target-required` | `1` | No target adapter passed and no `[target]` table found in `emery.toml`. | Pass `<adapter>` or configure `[target]` in `emery.toml`. |
-| `proposal-stale` | `1` | The change no longer resolves to the approved proposal, because it was edited or what is current moved since the review, or the result branch moved before publication. | Review the change again with `emery show change <number>`, then build the proposal ID that review prints. |
-| `change-closed` | `1` | The change is completed or abandoned. | Open a new change with `emery change`. |
+| `proposal-stale` | `1` | The change no longer resolves to the approved proposal, because it was edited or what is current moved since the review, or the result branch moved before publication. Or the change was delivered as another proposal, which the message names. | Review the change again with `emery show change <number>`, then build the proposal ID that review prints. For a delivered change, build the proposal ID the message names. |
+| `change-closed` | `1` | The change is abandoned, or completed by a commit the result branch does not hold, that carries no receipt of that delivery, or that does not recompute to its proposal. | Open a new change with `emery change`. |
 | `not_found` | `2` | The change store holds no change of that number. | List the open changes with `emery change --list`. |
 | `spec-not-generated` | `2` | The target's repository has no commit. | Open the target's first change with `emery change`. |
 | `revision-not-found` | `2` | The change was authored at a commit what is current does not descend from, or the `[target] repository` names no repository. | Abandon the change and author it again; or verify the URL. |
 | `target-unmanaged` | `1` | The target's commit holds code and no `spec/`. | Name a new `[target]`. |
 | `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |
-| `bad_request` | `1` | The change is another target's; or, in the repository Emery keeps, the result branch stands at its first commit, holding the empty specification: Git named the repository's initial branch `emery/<target>` (`init.defaultBranch`), so the first commit made the result branch. | Rename the branch with the `git -C <repository> branch -m emery/<target> main` the message names, then run again. |
+| `bad_request` | `1` | The change is another target's; or a commit on the result branch carries the change's receipt but does not recompute to the proposal it names, as after a rebase, so the delivery cannot be established; or, in the repository Emery keeps, the result branch stands at its first commit, holding the empty specification: Git named the repository's initial branch `emery/<target>` (`init.defaultBranch`), so the first commit made the result branch. | For the first commit, rename the branch with the `git -C <repository> branch -m emery/<target> main` the message names, then run again. For a receipt, inspect the commit the message names; if the change's edits are already current, abandon it with `emery change <number> --abandon`. |
 | `base-not-sealed` | `1` | Under `repository = "."`, the project working tree has uncommitted changes outside `.emery/`, or it has no commit. | Commit or stash pending changes (and add `.emery/` to `.gitignore`), then re-run. |
 | `repository-required` | `1` | Under `repository = "."`, the project directory is not a Git repository. | Initialize Git (`git init`) and commit, or remove `repository = "."`. |
 | `spec-incomplete` / `spec-malformed` / `spec-ambiguous` | `1` | `spec/` is incomplete, malformed, or ambiguous. | Fix what the message names on a branch you own, then select that commit. |
@@ -152,7 +190,7 @@ published change 3 (proposal 5e1f9a0c…) for target shop
 | `secret-detected` | `1` | What the build wrote carries a credential file or token, or a document of the proposal does (`as proposed carries a credential`, refused before any adapter loads). Nothing is committed. | For the build's files, inspect the named path in the tree the message names under `.emery/vcs/worktrees/`, keep the credential out, and re-run. For the proposal, remove the credential from the sources, refine the change with `emery change <number> <source>`, and review it again: building the same proposal refuses the same documents. |
 | `verify-failed` | `1` | The candidate copy lacks the exact proposed documents, the verification changed a tracked file, or the repair's verdict, like the first, has failed, skipped, unsupported or missing checks. | Inspect the named candidate and copy. Check the ignore and checkout rules before re-running `emery build`. |
 | `bad_gateway` | `4` | The model backend failed twice on one turn, or the remote Git repository failed. | Re-run the same build, which builds the change from its base again. |
-| `change-moved` | `5` | Another run edited or abandoned the change while it was built, so the verified candidate was not published. Rarely, the edit lands just after publication: the result branch moved, and the change was not completed. | Read the change with `emery change <number>`, then decide. |
+| `change-moved` | `5` | Another run edited or abandoned the change while it was built, so the verified candidate was not published. Rarely, the edit lands just after publication: the result branch moved, and the change was not completed. A retry refuses the same way when the change was edited after the version the result branch delivers, naming that commit. | Read the change with `emery change <number>`, then decide. |
 
 ---
 

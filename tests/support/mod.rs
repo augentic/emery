@@ -49,6 +49,17 @@ pub async fn written_after_nth_read(provider: &Provider, id: u64, nth: usize, ne
     provider.faults.after_nth_read(&key, nth, written);
 }
 
+// Has the next read of change `id` answer the version the store holds, then
+// another run complete it with `proposal` delivered in `commit`.
+pub async fn completed_after_read(provider: &Provider, id: u64, proposal: &str, commit: &str) {
+    let key = format!("change.{id}");
+    let read = provider.storage.state(&key).await.expect("a pointer");
+    store::complete_change(&provider.storage, id, proposal, commit).await;
+    let written = provider.storage.state(&key).await.expect("a pointer");
+    provider.storage.insert_state(&key, &read).await;
+    provider.faults.after_nth_read(&key, 1, written);
+}
+
 // The envelope of a refused run, whatever it wrote.
 pub async fn refuse(provider: &Provider, argv: &[&str], exit: u8, code: &str) -> Value {
     let mut json = vec!["emery", "--format", "json"];

@@ -14,11 +14,13 @@ use serde_json::{Value, json};
 use support::layout::laid_out;
 use support::provider::Provider;
 use support::store::{
-    EMPTY_CONTRACTS, EMPTY_DESIGN, EMPTY_SPEC, proposal_contracts, request_between, resave_change,
-    save_change, saved_change,
+    EMPTY_CONTRACTS, EMPTY_DESIGN, EMPTY_SPEC, complete_change, proposal_contracts,
+    request_between, resave_change, save_change, saved_change,
 };
 use support::vcs::{HEAD, entry};
-use support::{cli, cli_ok, fail, refuse, written_after_nth_read, written_after_read};
+use support::{
+    cli, cli_ok, completed_after_read, fail, refuse, written_after_nth_read, written_after_read,
+};
 
 // The config building `acme:builder@2.1.0` over the project checkout,
 // `repository = "."`, under the adapter's name, `builder`.
@@ -42,6 +44,12 @@ const PUBLISHED: &str = "e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4";
 const CANDIDATE: &str = "c4add1da7e123456789abcdef0123456789abcde";
 // The candidate a repair commits after `CANDIDATE` fails its verification.
 const REPAIRED: &str = "3ea1ed0123456789abcdef0123456789abcdef01";
+// The candidate a later build of the same change commits.
+const REBUILT: &str = "4eb1170123456789abcdef0123456789abcdef02";
+// Another line of history over the base, and a merge of it with `CANDIDATE`
+// as its second parent.
+const OTHER_LINE: &str = "0de4111e0123456789abcdef0123456789abcdef";
+const MERGED: &str = "6e46ed0123456789abcdef0123456789abcdef03";
 
 // The order-export specification, and the amendment it is proposed into.
 const CURRENT_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
@@ -159,7 +167,12 @@ fn without(document: &[u8], key: &str, keep: impl Fn(&Value) -> bool) -> Vec<u8>
 
 // Has the commit a build makes in the tree at `at` answer `CANDIDATE`.
 fn committing(provider: &Provider, at: &str) {
-    provider.vcs.commits.script(at, Ok(Some(CANDIDATE.to_owned())));
+    committing_as(provider, at, CANDIDATE);
+}
+
+// Has the commit a build makes in the tree at `at` answer `commit`.
+fn committing_as(provider: &Provider, at: &str, commit: &str) {
+    provider.vcs.commits.script(at, Ok(Some(commit.to_owned())));
 }
 
 fn change(path: &str, kind: ChangeKind) -> Change {
@@ -201,6 +214,23 @@ fn operations(assignment: &Assignment) -> Vec<(Action, &str, bool)> {
         .collect()
 }
 
+// `request` with the records of its first work item regrouped into one item
+// each, which changes its digest but not its proposal.
+fn regrouped(request: &Value) -> Value {
+    let mut regrouped = request.clone();
+    let records = regrouped["work-items"][0]["records"].as_array().expect("records").clone();
+    let items: Vec<Value> = records
+        .iter()
+        .enumerate()
+        .map(|(at, record)| {
+            let id = format!("item-{}", at + 1);
+            json!({"id": id, "title": id, "description": id, "records": [record], "depends-on": []})
+        })
+        .collect();
+    regrouped["work-items"] = json!(items);
+    regrouped
+}
+
 fn calls_with(provider: &Provider, prefix: &str) -> Vec<String> {
     provider.vcs.calls().into_iter().filter(|call| call.starts_with(prefix)).collect()
 }
@@ -218,7 +248,7 @@ fn assert_text(envelope: &Value, key: &str, fragment: &str) {
 // assignment carries each retirement and change with the record as the
 // base held it, the record no operation names kept so the first
 // verification judges it, and the proposed specification whole. The change
-// is then completed, and a rerun is refused without loading an adapter.
+// is then completed, and a rerun reports it without loading an adapter.
 #[tokio::test]
 async fn published() {
     let (provider, id) = order_export().await;
@@ -305,7 +335,7 @@ async fn published() {
         )
     );
 
-    completed(&provider, &id).await;
+    rerun(&provider, &id).await;
 }
 
 #[tokio::test]
@@ -345,15 +375,26 @@ fn unloadable(provider: &Provider) -> String {
     )
 }
 
-// A completed change is closed: building it again is refused before any
-// adapter loads, even one the store lacks, and nothing moves.
-async fn completed(provider: &Provider, proposal: &str) {
+// Building a completed change again at its proposal reports the delivery
+// Git proves, before any adapter loads, even one the store lacks: nothing
+// is built, moved or written.
+async fn rerun(provider: &Provider, proposal: &str) {
     let config = unloadable(provider);
-    let envelope = fail(provider, &building(proposal, &config), 1, "change-closed").await;
-    assert_text(&envelope, "message", "change 1 is completed");
-    assert_text(&envelope, "hint", "emery change");
+    let before = provider.storage.snapshot().await;
+    let resp = cli_ok(provider, &building(proposal, &config)).await;
+    assert_eq!(
+        String::from_utf8_lossy(&resp.stdout),
+        format!(
+            "already published change 1 (proposal {proposal}) for target {TARGET}\n  base {}\n  \
+             repository .\n  result branch {BRANCH} holds {CANDIDATE}\n  change 1 completed\n  \
+             git -C . diff {HEAD} {CANDIDATE}\n  nothing was built, and the checkout did not move\n",
+            &HEAD[..8],
+        )
+    );
+    assert_eq!(provider.storage.snapshot().await, before);
     assert_eq!(calls_with(provider, "label ").len(), 1);
     assert_eq!(calls_with(provider, "commit ").len(), 1);
+    assert_eq!(calls_with(provider, &format!("add . {TREE}")).len(), 2, "no tree is claimed");
     assert_eq!(provider.target.calls().len(), 1);
     assert_eq!(provider.target.verifies().len(), 1);
 }
@@ -377,7 +418,7 @@ async fn published_copy_removal_fails() {
     assert_text(&refusal, "message", &format!("candidate `{CANDIDATE}` in repository `.`"));
     assert_eq!(provider.vcs.branch(".", BRANCH).as_deref(), Some(CANDIDATE));
     delivered(&provider, &id, CANDIDATE).await;
-    completed(&provider, &id).await;
+    rerun(&provider, &id).await;
 }
 
 // A change edited while it is built stops the build before the result
@@ -406,6 +447,14 @@ async fn pending_delivery() {
     assert_text(&envelope, "hint", "another run wrote the change");
     let change = saved_change(&provider.storage, 1).await;
     assert_eq!((&change["request"], &change["state"]), (&newer, &json!("Open")));
+
+    // the unpublished candidate's receipt is no delivery: a retry builds
+    // the edited change, whose documents resolve to the same proposal
+    committing_as(&provider, NEXT_TREE, REBUILT);
+    cli_ok(&provider, &building(&id, PROJECT_CONFIG)).await;
+    assert_eq!(provider.target.calls().len(), 2, "the retry builds");
+    assert_eq!(provider.vcs.branch(".", BRANCH).as_deref(), Some(REBUILT));
+    delivered(&provider, &id, REBUILT).await;
 }
 
 // A change edited after the build checked it, as the result branch moves,
@@ -443,6 +492,215 @@ async fn edited_while_publishing() {
     assert_text(&envelope, "hint", "the result branch moved");
     let change = saved_change(&provider.storage, 1).await;
     assert_eq!((&change["request"], &change["state"]), (&newer, &json!("Open")));
+
+    // a retry of the approval the published version had never completes
+    // the edit
+    let absent = unloadable(&provider);
+    let envelope = fail(&provider, &building(&id, &absent), 5, "change-moved").await;
+    assert_text(&envelope, "message", "change 1 was edited after that version was built");
+    assert_text(&envelope, "message", &format!("published `{CANDIDATE}` to `{BRANCH}`"));
+    assert_eq!(provider.target.calls().len(), 1, "the retry builds nothing");
+
+    // the edit's own approval takes the ordinary path, which finds its
+    // edits current already
+    let edited =
+        proposal_contracts(TARGET, CANDIDATE, [PROPOSED_SPEC, PROPOSED_DESIGN, EMPTY_CONTRACTS]);
+    let envelope = fail(&provider, &building(&edited, &absent), 1, "bad_request").await;
+    assert_text(&envelope, "message", &format!("changes nothing at `{CANDIDATE}`"));
+}
+
+// The completion of a published change that fails is finished by a retry
+// of the same approval, which builds nothing and loads no adapter. A retry
+// whose completion fails too still names the published commit.
+#[tokio::test]
+async fn completion_retried() {
+    let (provider, id) = order_export().await;
+    committing(&provider, TREE);
+    let published =
+        format!("published `{CANDIDATE}` to `{BRANCH}`, but change 1 was not completed");
+    provider.faults.interrupt("change.1");
+    let envelope = refuse(&provider, &building(&id, PROJECT_CONFIG), 3, "server_error").await;
+    assert_text(&envelope, "message", &published);
+    assert_eq!(provider.vcs.branch(".", BRANCH).as_deref(), Some(CANDIDATE));
+
+    let absent = unloadable(&provider);
+    provider.faults.interrupt("change.1");
+    let envelope = refuse(&provider, &building(&id, &absent), 3, "server_error").await;
+    assert_text(&envelope, "message", &published);
+    assert_text(&envelope, "message", &format!("candidate `{CANDIDATE}` in repository `.`"));
+    assert_eq!(saved_change(&provider.storage, 1).await["state"], json!("Open"));
+
+    // another approval claims nothing
+    let other = "f".repeat(64);
+    let envelope = fail(&provider, &building(&other, &absent), 1, "proposal-stale").await;
+    for named in ["change 1 was delivered as proposal", &id, &other, CANDIDATE] {
+        assert_text(&envelope, "message", named);
+    }
+
+    // the delivery is found through a merge's second parent
+    provider.vcs.commit_with_parents(".", &entry(OTHER_LINE, "another line"), &[HEAD]);
+    provider.vcs.commit_with_parents(".", &entry(MERGED, "merge"), &[OTHER_LINE, CANDIDATE]);
+    provider.vcs.labelleds.script(".", Ok(MERGED.to_owned()));
+    let resp = cli_ok(&provider, &building_json(&id, &absent)).await;
+    let receipt: Value = serde_json::from_slice(&resp.stdout).expect("one JSON receipt");
+    assert_eq!(
+        receipt,
+        json!({"change": 1, "proposal": id, "target": TARGET, "repository": ".",
+            "branch": BRANCH, "base": HEAD, "result": CANDIDATE, "outcome": "already-published"})
+    );
+    delivered(&provider, &id, CANDIDATE).await;
+    assert_eq!(calls_with(&provider, "commit ").len(), 1, "nothing is committed again");
+    assert_eq!(calls_with(&provider, "label ").len(), 1, "the branch moves once");
+    assert_eq!(provider.vcs.branch(".", BRANCH).as_deref(), Some(MERGED));
+    assert_eq!(provider.target.calls().len(), 1, "nothing is built again");
+}
+
+// Another run completing the change with another delivery just after a
+// retry reads it wins: the retry's completion is refused, naming the
+// published commit. The other delivery's commit, which the result branch
+// does not hold, confirms nothing to a later retry.
+#[tokio::test]
+async fn completed_while_resuming() {
+    let (provider, id) = order_export().await;
+    committing(&provider, TREE);
+    provider.faults.interrupt("change.1");
+    refuse(&provider, &building(&id, PROJECT_CONFIG), 3, "server_error").await;
+
+    completed_after_read(&provider, 1, &id, ELSEWHERE).await;
+    let absent = unloadable(&provider);
+    let envelope = refuse(&provider, &building(&id, &absent), 5, "change-moved").await;
+    assert_text(
+        &envelope,
+        "message",
+        &format!("published `{CANDIDATE}` to `{BRANCH}`, but change 1 was not completed"),
+    );
+    delivered(&provider, &id, ELSEWHERE).await;
+
+    let envelope = fail(&provider, &building(&id, &absent), 1, "change-closed").await;
+    for named in [ELSEWHERE, "does not hold it", "cannot be confirmed"] {
+        assert_text(&envelope, "message", named);
+    }
+    assert_eq!(provider.target.calls().len(), 1, "nothing is built again");
+}
+
+// A change regrouped just after a retry reads it keeps the regrouping: the
+// retry's completion over the version it read is refused, naming the
+// published commit. Once abandoned, the change stays closed whatever the
+// result branch holds.
+#[tokio::test]
+async fn regrouped_while_resuming() {
+    let (provider, id) = order_export().await;
+    committing(&provider, TREE);
+    provider.faults.interrupt("change.1");
+    refuse(&provider, &building(&id, PROJECT_CONFIG), 3, "server_error").await;
+
+    let regrouped = regrouped(&saved_change(&provider.storage, 1).await["request"]);
+    written_after_read(&provider, 1, &regrouped).await;
+    let absent = unloadable(&provider);
+    let envelope = refuse(&provider, &building(&id, &absent), 5, "change-moved").await;
+    assert_text(
+        &envelope,
+        "message",
+        &format!("published `{CANDIDATE}` to `{BRANCH}`, but change 1 was not completed"),
+    );
+    assert_text(&envelope, "hint", "the result branch moved");
+    let change = saved_change(&provider.storage, 1).await;
+    assert_eq!((&change["request"], &change["state"]), (&regrouped, &json!("Open")));
+
+    cli_ok(&provider, &["emery", "change", CHANGE, "--abandon", "--config", PROJECT_CONFIG]).await;
+    let envelope = fail(&provider, &building(&id, &absent), 1, "change-closed").await;
+    assert_text(&envelope, "message", "change 1 is abandoned");
+    assert_eq!(provider.target.calls().len(), 1, "nothing is built again");
+}
+
+// A commit on the result branch carrying the change's receipt, but whose
+// parent and `spec/` resolve to another proposal, as after a rebase, proves
+// nothing: the run stops, naming the commit and both proposals, before any
+// adapter loads.
+#[tokio::test]
+async fn rebased_receipt() {
+    let provider = over_result(CURRENT_SPEC, CURRENT_DESIGN);
+    let current = [CURRENT_SPEC, CURRENT_DESIGN, EMPTY_CONTRACTS];
+    let id = approved(
+        &provider,
+        ".",
+        PUBLISHED,
+        current,
+        [PROPOSED_SPEC, PROPOSED_DESIGN, EMPTY_CONTRACTS],
+    )
+    .await;
+    let digest = saved_change(&provider.storage, 1).await["digest"].clone();
+    provider.vcs.commit_with_parents(".", &entry(HEAD, "the seed"), &[]);
+    provider.vcs.commit_with_parents(".", &entry(PUBLISHED, &receipt(&id, &digest)), &[HEAD]);
+    let absent = unloadable(&provider);
+
+    let envelope = fail(&provider, &building(&id, &absent), 1, "bad_request").await;
+
+    let resolved = proposal_contracts(TARGET, HEAD, current);
+    for named in [PUBLISHED, id.as_str(), resolved.as_str(), "cannot be established"] {
+        assert_text(&envelope, "message", named);
+    }
+    assert_eq!(provider.target.calls().len(), 0, "nothing is built");
+    assert_eq!(calls_with(&provider, "label "), [] as [String; 0]);
+
+    // recorded as the change's delivery, it confirms nothing either
+    complete_change(&provider.storage, 1, &id, PUBLISHED).await;
+    let envelope = fail(&provider, &building(&id, &absent), 1, "change-closed").await;
+    for named in [PUBLISHED, resolved.as_str(), "cannot be confirmed"] {
+        assert_text(&envelope, "message", named);
+    }
+}
+
+// Receipt lines quoted in a commit's body, outside its trailer block or
+// beside prose in its last paragraph, are no receipt: the build goes the
+// ordinary way. Recorded as the change's delivery, that commit confirms
+// nothing.
+#[tokio::test]
+async fn quoted_receipt() {
+    let quotes: [fn(&str) -> String; 2] = [
+        |trailers| format!("An operator's commit\n\n{trailers}\n\nFollow-up edits."),
+        |trailers| {
+            format!("An operator's commit\n\nQuoted from the build:\n{trailers}\nFollow-up edits.")
+        },
+    ];
+    for quote in quotes {
+        let provider = over_result(CURRENT_SPEC, CURRENT_DESIGN);
+        let id = quoting(&provider, quote).await;
+        committing(&provider, TREE);
+        cli_ok(&provider, &building(&id, PROJECT_CONFIG)).await;
+        assert_eq!(provider.target.calls().len(), 1, "the build runs");
+        delivered(&provider, &id, CANDIDATE).await;
+    }
+
+    let provider = over_result(CURRENT_SPEC, CURRENT_DESIGN);
+    let id = quoting(&provider, quotes[0]).await;
+    complete_change(&provider.storage, 1, &id, PUBLISHED).await;
+    let envelope =
+        fail(&provider, &building(&id, &unloadable(&provider)), 1, "change-closed").await;
+    for named in [PUBLISHED, "carries no receipt of that delivery"] {
+        assert_text(&envelope, "message", named);
+    }
+}
+
+// Change 1 approved over `PUBLISHED`, an operator's commit over `HEAD` whose
+// message `quote` makes of the change's receipt trailers; returns the
+// proposal's id.
+async fn quoting(provider: &Provider, quote: fn(&str) -> String) -> String {
+    let id = approved(
+        provider,
+        ".",
+        PUBLISHED,
+        [CURRENT_SPEC, CURRENT_DESIGN, EMPTY_CONTRACTS],
+        [PROPOSED_SPEC, PROPOSED_DESIGN, EMPTY_CONTRACTS],
+    )
+    .await;
+    let digest = saved_change(&provider.storage, 1).await["digest"].clone();
+    let message = receipt(&id, &digest);
+    let (_, trailers) = message.split_once("\n\n").expect("a receipt's trailer block");
+    let quoted = quote(trailers);
+    provider.vcs.commit_with_parents(".", &entry(HEAD, "the seed"), &[]);
+    provider.vcs.commit_with_parents(".", &entry(PUBLISHED, &quoted), &[HEAD]);
+    id
 }
 
 // A retirement over an existing result, with no contract edited, keeps
@@ -478,6 +736,7 @@ async fn published_over_result() {
     assert_eq!(envelope["base"], PUBLISHED, "{envelope}");
     assert_eq!(envelope["result"], CANDIDATE);
     assert_eq!(envelope["change"], 1, "{envelope}");
+    assert_eq!(envelope["outcome"], "published", "{envelope}");
     assert_eq!(envelope["changes"], json!([{"operation": "retire", "id": "REQ-003"}]));
     assert!(envelope.get("keep").is_none(), "{envelope}");
     assert_eq!(envelope["covered"], json!(["REQ-003"]), "{envelope}");
@@ -1798,8 +2057,9 @@ async fn change_file_inherited() {
 
 // Every refusal to build a change that is not the one approved comes before
 // any adapter loads or tree is claimed, and writes nothing: an edit after
-// approval, in text and JSON, a closed change, another target's change, and
-// an original that conflicts with what is current. Each runs through an
+// approval, in text and JSON, a completed change named by another approval,
+// another target's change, and an original that conflicts with what is
+// current. Each runs through an
 // adapter the store lacks, so a load would fail first. Regrouping the
 // change's work items keeps the approval, and the freshly approved proposal
 // builds. `moved_base` and `authored_elsewhere` refuse the same way.
@@ -1841,17 +2101,7 @@ async fn stored_approval() {
     assert_eq!(traces(&provider), before, "the stale approval builds nothing");
 
     // regrouping the edit's work items keeps its approval, which builds
-    let mut regrouped = edit.clone();
-    let records = regrouped["work-items"][0]["records"].clone();
-    let item = |id: &str, record: &Value| json!({"id": id, "title": id, "description": id, "records": [record], "depends-on": []});
-    let items: Vec<Value> = records
-        .as_array()
-        .expect("records")
-        .iter()
-        .enumerate()
-        .map(|(at, record)| item(&format!("item-{}", at + 1), record))
-        .collect();
-    regrouped["work-items"] = json!(items);
+    let regrouped = regrouped(&edit);
     resave_change(&provider.storage, 1, &regrouped).await;
     cli_ok(&provider, &building(&resolved, PROJECT_CONFIG)).await;
     assert_eq!(provider.target.calls()[0].1.proposal, resolved);
@@ -1859,11 +2109,14 @@ async fn stored_approval() {
     assert_eq!(change["request"]["work-items"], regrouped["work-items"]);
     delivered(&provider, &resolved, CANDIDATE).await;
 
-    // the completed change is closed
+    // the completed change's delivery is claimed by its own approval alone
     let before = traces(&provider);
-    let envelope = fail(&provider, &building(&resolved, &absent), 1, "change-closed").await;
-    assert_text(&envelope, "message", "change 1 is completed");
-    assert_eq!(traces(&provider), before, "the closed change builds nothing");
+    let envelope = fail(&provider, &building(&approved_id, &absent), 1, "proposal-stale").await;
+    for named in ["change 1 was delivered as proposal", &resolved, CANDIDATE, &approved_id] {
+        assert_text(&envelope, "message", named);
+    }
+    assert_text(&envelope, "hint", "only that proposal ID can check");
+    assert_eq!(traces(&provider), before, "the completed change builds nothing");
 
     // another target's change is no change of this one
     save_change(

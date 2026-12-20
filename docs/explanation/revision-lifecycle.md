@@ -54,6 +54,8 @@ A build resolves the change again by the same rule and builds only when it yield
 
 A build reads the change again just before it publishes, so a change edited or abandoned while it was built is never published (`change-moved`). Once a build publishes the verified commit to the result branch, it completes the change at the version it read, recording the proposal and the commit. A change another run edited or abandoned meanwhile is never overwritten: the run says the branch moved and the change was not completed (`change-moved`). A completed change is never built again.
 
+If a build stops after publishing but before completing the change, run the same build command again. Emery finds the published commit by the receipt its message carries and proves it from Git, then completes the change without building, even after later deliveries have moved the result branch. Building a completed change again reports that delivery in the same way. See [Retrying after publication](builds.md#retrying-after-publication).
+
 ---
 
 ## Target repository modes
