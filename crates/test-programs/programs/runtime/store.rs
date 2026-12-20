@@ -21,16 +21,18 @@ enum Operation {
     Oversized(Request),
     // Opens the store again for editing, with this confirmation of its destination.
     Open(Option<String>),
+    // Opens the store again to complete a change, with this confirmation of its destination.
+    Deliver(Option<String>),
 }
 
 impl Operation {
     async fn run(self, store: &mut Store, chosen: &StoreRef) -> Result<Value, Failure> {
         let entry = match self {
             Self::Open(confirmation) => {
-                let access = Access::Edit(confirmation);
-                *store =
-                    Store::open(chosen.name.clone(), chosen.repository.clone(), access).await?;
-                return Ok(Value::Null);
+                return reopen(store, chosen, Access::Edit(confirmation)).await;
+            }
+            Self::Deliver(confirmation) => {
+                return reopen(store, chosen, Access::Deliver(confirmation)).await;
             }
             Self::Create(request) => store.create(request).await?,
             Self::Read(id) => store.read(id).await?,
@@ -51,6 +53,11 @@ impl Operation {
     }
 }
 
+async fn reopen(store: &mut Store, chosen: &StoreRef, access: Access) -> Result<Value, Failure> {
+    *store = Store::open(chosen.name.clone(), chosen.repository.clone(), access).await?;
+    Ok(Value::Null)
+}
+
 async fn run() -> Response {
     let operations: Vec<Operation> = scenario();
     let chosen = match emery_cli::change_store(None) {
@@ -58,7 +65,7 @@ async fn run() -> Response {
         Err(error) => return Response::success(json!({"config": error.description()}).to_string()),
     };
     // opened to read, as a remote store needs no confirmation for that; an
-    // `Open` operation opens it again to edit
+    // `Open` or `Deliver` operation opens it again to write
     let opened = Store::open(chosen.name.clone(), chosen.repository.clone(), Access::Read).await;
     let mut store = match opened {
         Ok(store) => store,

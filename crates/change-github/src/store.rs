@@ -13,9 +13,6 @@ use crate::body::Payload;
 use crate::history::{self, Expected, Issue, Outcome};
 use crate::journal::{Journal, Pending};
 
-// Why the store refuses to complete a change.
-const DELIVERY: &str = "it cannot record a delivery yet, so its changes cannot be built";
-
 /// A change store over the issues of one GitHub repository, opened for one run.
 pub struct Store {
     github: Github,
@@ -24,7 +21,24 @@ pub struct Store {
     name: String,
     // the repository as resolved when the store opened, and confirmed when writable
     repository: Repository,
-    writable: bool,
+    writes: Writes,
+}
+
+// What a run opened the store to write.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writes {
+    Nothing,
+    // create, refine and abandon
+    Edits,
+    // complete
+    Deliveries,
+}
+
+// What one write does to an open change.
+enum Change {
+    Refine(Box<Request>, String),
+    Abandon,
+    Complete(Delivery),
 }
 
 // What the newest issues hold of one request's creation.
@@ -37,19 +51,19 @@ enum Created {
 impl Store {
     /// Opens the store over the repository `destination` names, `owner/repository`.
     ///
-    /// Reading needs no confirmation. With [`Access::Edit`], the store writes
-    /// only when the confirmation is the resolved destination's, and checks
-    /// the repository again before each write. `journal` keeps the writes
-    /// that have not settled.
+    /// Reading needs no confirmation. With [`Access::Edit`], the store
+    /// creates, refines and abandons changes; with [`Access::Deliver`], it
+    /// completes them. Either writes only when the confirmation is the
+    /// resolved destination's, and checks the repository again before each
+    /// write. `journal` keeps the writes that have not settled.
     ///
     /// # Errors
     ///
-    /// - [`Failure::Invalid`] for a destination that is not `owner/repository`,
-    ///   or for [`Access::Deliver`], since the store cannot complete a change.
+    /// - [`Failure::Invalid`] for a destination that is not `owner/repository`.
     /// - [`Failure::Denied`] without a credential, or for a repository the
     ///   credential cannot see.
-    /// - [`Failure::Unconfirmed`] for edit access without the destination's
-    ///   confirmation.
+    /// - [`Failure::Unconfirmed`] for edit or deliver access without the
+    ///   destination's confirmation.
     /// - [`Failure::Unavailable`] when GitHub cannot answer.
     pub async fn open(
         github: Github, journal: Arc<dyn Bucket>, destination: &str, access: Access,
@@ -67,14 +81,14 @@ impl Store {
                 "`{destination}` is not a repository as `owner/repository`"
             )));
         };
-        let writable = match access {
-            Access::Deliver => return Err(Failure::Invalid(DELIVERY.into())),
-            Access::Read => false,
-            Access::Edit(_) => true,
+        let (writes, confirmation) = match access {
+            Access::Read => (Writes::Nothing, None),
+            Access::Edit(confirmation) => (Writes::Edits, Some(confirmation)),
+            Access::Deliver(confirmation) => (Writes::Deliveries, Some(confirmation)),
         };
         let repository = github.resolve(owner, name).await?.repository;
         let destination = repository.destination();
-        if let Access::Edit(confirmation) = access
+        if let Some(confirmation) = confirmation
             && confirmation.as_deref() != Some(destination.confirmation.as_str())
         {
             return Err(Failure::Unconfirmed(destination));
@@ -85,7 +99,7 @@ impl Store {
             owner: owner.to_owned(),
             name: name.to_owned(),
             repository,
-            writable,
+            writes,
         })
     }
 
@@ -151,8 +165,8 @@ impl Store {
         }
     }
 
-    const fn writable(&self) -> Result<(), Failure> {
-        if self.writable { Ok(()) } else { Err(Failure::Denied) }
+    fn writable(&self, writes: Writes) -> Result<(), Failure> {
+        if self.writes == writes { Ok(()) } else { Err(Failure::Denied) }
     }
 
     // Refuses a repository renamed, replaced or made visible to others since
@@ -247,7 +261,7 @@ impl Store {
     }
 
     async fn create(&self, request: Request, digest: String) -> Result<Entry, Failure> {
-        self.writable()?;
+        self.writable(Writes::Edits)?;
         let body = Payload {
             previous: None,
             state: State::Open,
@@ -296,31 +310,41 @@ impl Store {
         })
     }
 
-    // Replaces the open change `id` at the version `expected`: its request
-    // with `replacement`, or, with none, its state with abandonment.
-    async fn edit(
-        &self, id: Id, expected: &str, replacement: Option<(Request, String)>,
-    ) -> Result<Entry, Failure> {
-        self.writable()?;
+    // Writes `change` over the open change `id` at the version `expected`.
+    async fn edit(&self, id: Id, expected: &str, change: Change) -> Result<Entry, Failure> {
+        self.writable(match change {
+            Change::Refine(..) | Change::Abandon => Writes::Edits,
+            Change::Complete(_) => Writes::Deliveries,
+        })?;
         self.settle(None).await?;
         let (repository, issue) = self.issue(id).await?;
         self.same(&repository)?;
         let issue = issue.ok_or(Failure::NotFound)?;
         let current = entry(&issue)?;
+        if let (Change::Complete(built), State::Completed(delivery)) = (&change, &current.state) {
+            if delivery != built || current.digest != built.digest {
+                return Err(Failure::Conflict);
+            }
+            return completed(&issue, current, expected);
+        }
         if current.version != expected || current.state != State::Open {
             return Err(Failure::Conflict);
         }
-        let close = replacement.is_none();
-        let (request, digest) = match replacement {
-            Some((request, _)) if request.target != current.request.target => {
+        let (state, request, digest) = match change {
+            Change::Refine(request, _) if request.target != current.request.target => {
                 return Err(Failure::Conflict);
             }
-            Some(replacement) => replacement,
-            None => (current.request, current.digest),
+            Change::Refine(request, digest) => (State::Open, *request, digest),
+            Change::Abandon => (State::Abandoned, current.request, current.digest),
+            Change::Complete(built) if built.digest != current.digest => {
+                return Err(Failure::Conflict);
+            }
+            Change::Complete(built) => (State::Completed(built), current.request, current.digest),
         };
-        // abandonment changes the state, so its body needs no previous
-        // version to differ, and stays within the size an open one checked
-        let state = if close { State::Abandoned } else { State::Open };
+        // abandonment and completion change the state, so their bodies need
+        // no previous version to differ, and stay within the size an open
+        // one checked
+        let close = state != State::Open;
         let body = Payload {
             previous: (!close).then(|| expected.to_owned()),
             state: state.clone(),
@@ -372,6 +396,32 @@ impl Store {
     }
 }
 
+// The answer to completing `current` again with the delivery it records, at
+// the version `expected`: the version that completion left, or the one it
+// directly followed, writes nothing; any other conflicts.
+fn completed(issue: &Issue, current: Entry, expected: &str) -> Result<Entry, Failure> {
+    if current.version == expected {
+        return Ok(current);
+    }
+    let body = Payload {
+        previous: None,
+        state: current.state.clone(),
+        request: current.request.clone(),
+        digest: current.digest.clone(),
+    }
+    .render()?;
+    // the completion restored the request's title if it found another, so
+    // a title that stands as the request's may carry that rename
+    let doing = Expected {
+        renamed: issue.title == current.request.title,
+        closed: true,
+    };
+    match issue.judge(expected, &history::digest(&body), doing) {
+        Outcome::Landed(version) if version == current.version => Ok(current),
+        _ => Err(Failure::Conflict),
+    }
+}
+
 // The change `issue` keeps, at the version it was read at.
 fn entry(issue: &Issue) -> Result<Entry, Failure> {
     let payload = Payload::parse(&issue.body).ok_or(Failure::NotFound)??;
@@ -405,14 +455,17 @@ impl Backend for Store {
     fn update<'a>(
         &'a self, id: Id, expected: &'a str, request: Request, digest: String,
     ) -> Answer<'a, Entry> {
-        Box::pin(self.edit(id, expected, Some((request, digest))))
+        Box::pin(self.edit(id, expected, Change::Refine(Box::new(request), digest)))
     }
 
     fn abandon<'a>(&'a self, id: Id, expected: &'a str) -> Answer<'a, ()> {
-        Box::pin(async move { self.edit(id, expected, None).await.map(drop) })
+        Box::pin(async move { self.edit(id, expected, Change::Abandon).await.map(drop) })
     }
 
-    fn complete<'a>(&'a self, _built: Delivery, _expected: &'a str) -> Answer<'a, ()> {
-        Box::pin(async { Err(Failure::Invalid(DELIVERY.into())) })
+    fn complete<'a>(&'a self, built: Delivery, expected: &'a str) -> Answer<'a, ()> {
+        Box::pin(async move {
+            let id = built.id;
+            self.edit(id, expected, Change::Complete(built)).await.map(drop)
+        })
     }
 }

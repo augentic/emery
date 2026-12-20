@@ -171,8 +171,9 @@ interface store {
     /// Read, create, edit and abandon. A remote destination is written only
     /// when the confirmation is its `destination.confirmation`.
     edit(option<string>),
-    /// Read and complete a delivered request.
-    deliver,
+    /// Read and complete a delivered request. A remote destination is
+    /// written only when the confirmation is its `destination.confirmation`.
+    deliver(option<string>),
   }
 
   variant failure {

@@ -195,13 +195,15 @@ fn build_target_required(description: impl Into<String>) -> Error {
 // adapter and no file reads none; one naming no adapter discovers the
 // project-root file. A change file naming no `[target]` inherits the
 // project's, as authoring and review do, so a build reads the same change.
-// The change store is the one `change_store` names.
+// The change store is the one `change_store` names, with the operator's
+// `--confirm` of its destination.
 pub struct TargetCarriers {
     pub adapter: Option<String>,
     pub repository: Option<String>,
     pub config: Option<PathBuf>,
     pub change: Id,
     pub proposal: String,
+    pub confirm: Option<String>,
 }
 
 impl TargetCarriers {
@@ -212,8 +214,12 @@ impl TargetCarriers {
             config,
             change,
             proposal,
+            confirm,
         } = self;
-        let store = change_store(config.as_deref())?;
+        let store = StoreRef {
+            confirmation: confirm,
+            ..change_store(config.as_deref())?
+        };
 
         // the file, named or discovered, and the target it states
         let (path, mut target) = if let (None, Some(reference)) = (&config, &adapter) {

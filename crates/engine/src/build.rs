@@ -32,7 +32,10 @@ use sha2::{Digest as _, Sha256};
 use self::delivery::Receipt;
 use crate::adapter::{self, AdapterRef, Loaded};
 use crate::blueprint::{Blueprint, Documents, Summary};
-use crate::change::{Access, Delivery, Entry, Id, Named, Resolved, StoreRef, still_open};
+use crate::change::{
+    Access, Delivery, Entry, Id, Named, OVERWRITTEN, Resolved, State, StoreRef, UNCERTAIN,
+    still_open,
+};
 use crate::current::Current;
 use crate::files::{self, Blob, EntryKind};
 use crate::vcs::{BuildRepo, WorkingCopy};
@@ -142,6 +145,10 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///   - with code `target-unmanaged`, `spec-malformed`, and the other
 ///     refusals of what the target holds that [`author`](crate::change::author)
 ///     names;
+///   - with code `destination-unconfirmed`, when a remote change store's
+///     destination is not the one [`StoreRef::confirmation`] names, before
+///     the change is read;
+///   - when the change store refuses to open for a delivery;
 ///   - with code `change-closed`, when the change is abandoned, or is
 ///     completed by a commit the result branch does not hold, that carries
 ///     no receipt of that delivery, or that does not resolve to the proposal
@@ -188,12 +195,18 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///   nothing; one found at completion names the published commit. A change
 ///   edited after a version of it was delivered is refused so too, naming
 ///   that commit, when the approval named is that delivery's.
+/// - Returns [`omnia_sdk::ErrorKind::Conflict`] with code
+///   `change-overwritten` when the store found a write landed over another
+///   hand's edit or event, as a store that cannot refuse one does, naming
+///   the published commit and whether the change stands completed.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when the adapter answers a task with
 ///   an outcome of another kind, a task moved the tree's head, a report
 ///   breaks the report gate, a verdict breaks
 ///   [`Verdict::findings`](emery_adapter::target::Verdict::findings), no tree
 ///   can be claimed, the candidate commits nothing, or the change store or
-///   version control fails.
+///   version control fails; with code `change-uncertain` when the change
+///   store cannot show whether the completion landed, naming the published
+///   commit.
 /// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when the adapter, its acquisition, the
 ///   model, or the repository's remote fails upstream; a build or a
 ///   verification is put twice before it does.
@@ -210,7 +223,8 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     current.unclaimed(&repo).await?;
 
     // the change, finished where the result branch holds its delivery
-    let store = Named::open(&input.store, Access::Deliver).await?;
+    let store =
+        Named::open(&input.store, Access::Deliver(input.store.confirmation.clone())).await?;
     let entry = store.read(input.change).await?;
     if let Some(resumed) = delivery::resume(&repo, &current, &store, &entry, &input).await? {
         return Ok(resumed);
@@ -478,20 +492,31 @@ async fn deliver(
 }
 
 // Completes `entry`, the version this run read, with `delivered`, whose
-// commit is published on `branch`. A failure says the branch moved.
+// commit is published on `branch`. A failure says the branch moved, and
+// what became of the completion: an overwrite may be an earlier write's
+// the store settled first, so the change as it now stands decides it.
 async fn complete(
     store: &Named, entry: &Entry, delivered: Delivery, branch: &str,
 ) -> Result<(), Error> {
     let commit = delivered.commit.clone();
-    store.complete(entry, delivered).await.map_err(|error| {
-        crate::describe(&error, |description| {
-            format!(
-                "published `{commit}` to `{branch}`, but change {} was not completed: \
-                 {description}",
-                entry.id
-            )
-        })
-    })
+    let Err(error) = store.complete(entry, delivered.clone()).await else {
+        return Ok(());
+    };
+    let id = entry.id;
+    let outcome = match error.code() {
+        OVERWRITTEN => match store.read(id).await.map(|now| now.state) {
+            Ok(State::Completed(recorded)) if recorded == delivered => {
+                format!(" and completed change {id}, but")
+            }
+            Ok(_) => format!(", but change {id} was not completed:"),
+            Err(_) => format!(", but whether change {id} was completed is unknown:"),
+        },
+        UNCERTAIN => format!(", but whether change {id} was completed is unknown:"),
+        _ => format!(", but change {id} was not completed:"),
+    };
+    Err(crate::describe(&error, |description| {
+        format!("published `{commit}` to `{branch}`{outcome} {description}")
+    }))
 }
 
 // The change list of change `id` as resolved, when it resolves to the

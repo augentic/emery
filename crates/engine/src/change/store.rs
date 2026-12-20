@@ -87,9 +87,9 @@ impl Delivery {
 impl Store {
     /// Opens only the named store, without falling back to another.
     ///
-    /// A remote store takes its `destination`; with [`Access::Edit`], it
-    /// writes only there, and only when the confirmation names it as the host
-    /// resolved it.
+    /// A remote store takes its `destination`; with [`Access::Edit`] or
+    /// [`Access::Deliver`], it writes only there, and only when the
+    /// confirmation names it as the host resolved it.
     ///
     /// # Errors
     ///
@@ -385,8 +385,14 @@ fn uncertain(name: &str, id: Option<Id>) -> Error {
             )
         },
     );
-    Error::server_error("change-uncertain", message)
+    Error::server_error(UNCERTAIN, message)
 }
+
+// The code of a write the store cannot show landed or not.
+pub const UNCERTAIN: &str = "change-uncertain";
+
+// The code of a write that landed over another hand's event.
+pub const OVERWRITTEN: &str = "change-overwritten";
 
 // A write that landed over another hand's event, named.
 fn overwritten(name: &str, over: &Intervening) -> Error {
@@ -396,7 +402,7 @@ fn overwritten(name: &str, over: &Intervening) -> Error {
         "what it replaced is no longer in the store's history"
     };
     Error::conflict(
-        "change-overwritten",
+        OVERWRITTEN,
         format!(
             "change {} in the `{name}` change store was saved over {} by `{}` at {}; {kept}",
             over.change,

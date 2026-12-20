@@ -458,6 +458,10 @@ struct BuildArgs {
     /// Operator-owned config; the omitted value selects emery.toml.
     #[arg(long, short = 'c', num_args = 0..=1, default_missing_value = config::CONFIG_FILE)]
     config: Option<PathBuf>,
+    /// Confirm completing the change in a remote change store's destination, as a refused run
+    /// names it (`destination-unconfirmed`); check who can see it first. It approves no build.
+    #[arg(long, value_name = "DESTINATION")]
+    confirm: Option<String>,
 }
 
 impl TryFrom<BuildArgs> for BuildInput {
@@ -470,6 +474,7 @@ impl TryFrom<BuildArgs> for BuildInput {
             config: args.config,
             change: args.change,
             proposal: args.proposal,
+            confirm: args.confirm,
         }
         .resolve()
     }
@@ -524,8 +529,9 @@ impl Invoked {
     const NEW_TARGET_HINT: &str = "for a new specification, omit `repository` from `[target]` so Emery can create the target repository";
 
     fn hint(self, error: &Error) -> Option<&'static str> {
-        if let Some(hint) =
-            Self::adoption_hint(error.code()).or_else(|| Self::store_hint(error.code()))
+        if let Some(hint) = Self::published_hint(error)
+            .or_else(|| Self::adoption_hint(error.code()))
+            .or_else(|| Self::store_hint(error.code()))
         {
             return Some(hint);
         }
@@ -553,9 +559,6 @@ impl Invoked {
             }
             "proposal-stale" => {
                 "the change or what is current moved since that proposal was reviewed; review it again with `emery show change <number>`, then build the proposal ID that review shows"
-            }
-            "change-moved" if error.description().starts_with("published `") => {
-                "the result branch moved, but the change was not completed because another run wrote it first; that version stands, so read it with `emery change <number>`"
             }
             "change-moved" => {
                 "another run wrote the change after this one read it, and that version stands; read it with `emery change <number>` and review it with `emery show change <number>` before trying again"
@@ -650,6 +653,33 @@ impl Invoked {
                 "add a `[target]` table to `emery.toml`, or pass `--config <path>` naming one"
             }
         }
+    }
+
+    // A build's refusals once its result branch moved, whose descriptions
+    // open by naming the published commit.
+    fn published_hint(error: &Error) -> Option<&'static str> {
+        if !error.description().starts_with("published `") {
+            return None;
+        }
+        let hint = match error.code() {
+            "change-moved" => {
+                "the result branch moved, but the change was not completed because another run wrote it first; that version stands, so read it with `emery change <number>`"
+            }
+            "change-uncertain" => {
+                "the result branch moved, but the store cannot show whether the completion landed; read the change with `emery change <number>`, then re-run the same `emery build`, which completes it only if it is still open"
+            }
+            "change-overwritten" if error.description().contains(" and completed change ") => {
+                "the result branch moved and the change was completed, over another hand's edit or event; compare the two versions in the issue's edit history, and open a new change with `emery change` for anything the replaced version held"
+            }
+            "change-overwritten" if error.description().contains(" was completed is unknown") => {
+                "the result branch moved, and the store found a write saved over another hand's edit or event, but could not read the change back to show whether it was completed; read it with `emery change <number>`, compare the two versions in that issue's edit history, then re-run the same `emery build`, which completes the change only if it is still open"
+            }
+            "change-overwritten" => {
+                "the result branch moved, and the store found a write saved over another hand's edit or event, which the message names; compare the two versions in that issue's edit history, then re-run the same `emery build`, which completes the change only if it is still open"
+            }
+            _ => return None,
+        };
+        Some(hint)
     }
 
     // A remote change store's refusals, the same for every verb.
