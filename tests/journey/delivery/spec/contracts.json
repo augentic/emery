@@ -1,0 +1,15 @@
+{
+  "contracts": [
+    {
+      "id": "CON-001",
+      "name": "Delivery tariffs",
+      "description": "The delivery charge for a parcel by zone and weight.",
+      "requirements": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003"
+      ],
+      "content": "| Zone | Up to and including (kg) | Charge (minor units) | Currency |\n| --- | --- | --- | --- |\n| A | 2 | 500 | GBP |\n"
+    }
+  ]
+}

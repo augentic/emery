@@ -1,0 +1,58 @@
+{
+  "requirements": [
+    {
+      "id": "REQ-001",
+      "subject": "delivery.quote",
+      "statement": "A customer can obtain the delivery charge for a parcel under the applicable tariff.",
+      "scenarios": [
+        {
+          "id": "SCN-001",
+          "name": "Quote a zone A parcel",
+          "given": [
+            "a 2 kg parcel to zone A"
+          ],
+          "when": "the customer requests a delivery quotation",
+          "then": [
+            "the quotation states the tariff's zone A charge for up to 2 kg"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "REQ-002",
+      "subject": "delivery.charge",
+      "statement": "A customer is charged the tariff's delivery charge when their parcel ships.",
+      "scenarios": [
+        {
+          "id": "SCN-001",
+          "name": "Charge a shipped zone A parcel",
+          "given": [
+            "a 2 kg parcel to zone A"
+          ],
+          "when": "the parcel ships",
+          "then": [
+            "the customer is charged the tariff's zone A charge for up to 2 kg"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "REQ-003",
+      "subject": "delivery.refund",
+      "statement": "A customer whose shipment is cancelled is refunded the delivery charge they paid.",
+      "scenarios": [
+        {
+          "id": "SCN-001",
+          "name": "Refund a cancelled zone A parcel",
+          "given": [
+            "a 2 kg parcel to zone A was charged"
+          ],
+          "when": "the shipment is cancelled",
+          "then": [
+            "the customer is refunded the tariff's zone A charge for up to 2 kg"
+          ]
+        }
+      ]
+    }
+  ]
+}

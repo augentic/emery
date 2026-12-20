@@ -181,7 +181,10 @@ git -C .emery/vcs/repos/greeting log -1 --oneline refs/heads/emery/greeting
 
 The current specification now includes the greeting and the farewell. Your checkout did not move. Change 1 is completed: `"$emery" change 1` still reads it, with the proposal and commit that delivered it, but it never builds again. Running the same build command again reports `already published` and builds nothing. Open a new change for the next edit.
 
+If a build publishes but stops before it completes the change, for example because the change store was unavailable, the error names the published commit and the change stays open. Run the same build command again, with the same proposal ID. Emery finds the commit on the result branch, completes the change, and reports `already published` without building, even after later changes have been delivered over it.
+
 ## What is next
 
 - Read [Specification lifecycle](../explanation/revision-lifecycle.md) to learn how changes, their review, and the result branch interact.
+- Read the [order-export acceptance journeys](../../design/order-export/README.md#run-the-acceptance-journeys) to see two changes open side by side, a delivery price change verified against every behaviour it affects, and a build retried after publication.
 - Explore [Configure local, inline, and remote Git sources](../how-to/configure-sources.md) to connect real TypeScript, Python, or Markdown sources.

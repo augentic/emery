@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::git::{Refs, Repo};
 use crate::proposal::{FIRST_DESIGN, FIRST_SPEC, json};
 
-fn node(at: &Path, args: &[&str]) -> Vec<u8> {
+pub fn node(at: &Path, args: &[&str]) -> Vec<u8> {
     let output =
         Command::new("node").current_dir(at).args(args).output().expect("Node 22+ on PATH");
     assert!(
@@ -22,7 +22,7 @@ fn node(at: &Path, args: &[&str]) -> Vec<u8> {
 }
 
 // Compare the untouched record as written, not re-serialised with sorted keys.
-fn permission(spec: &[u8]) -> &str {
+pub fn permission(spec: &[u8]) -> &str {
     let doc: BTreeMap<&str, &RawValue> = serde_json::from_slice(spec).expect("spec document");
     let records: Vec<&RawValue> =
         serde_json::from_str(doc["requirements"].get()).expect("requirements");

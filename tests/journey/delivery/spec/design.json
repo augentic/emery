@@ -1,0 +1,11 @@
+{
+  "decisions": [
+    {
+      "id": "ADR-001",
+      "title": "Charges in minor units",
+      "context": "Quotations, charges and refunds compare amounts exactly.",
+      "decision": "Hold every charge as an integer number of minor units.",
+      "consequences": []
+    }
+  ]
+}
