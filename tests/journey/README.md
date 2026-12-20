@@ -1,6 +1,6 @@
 # Reading an order-export journey run
 
-Use the [command and prerequisites in the fixture](../../design/order-export/README.md#run-the-two-amendment-acceptance-journey). The checked-in data here drives test doubles; it is not a second implementation of `change` or `build`.
+Use the [command and prerequisites in the fixture](../../design/order-export/README.md#run-the-acceptance-journeys). The checked-in data here drives test doubles; it is not a second implementation of `change` or `build`. `order_export` is described first, then [`stored_change_journey`](#the-stored-change-journey).
 
 | Phase | What must be observable |
 | --- | --- |
@@ -26,3 +26,31 @@ A1 and A2 assert #421's change list. Two builds run before A3's publication:
 Each candidate and its outcomes are printed. C1 starts from A3's published result, which completed change 1; C6 must report the change C3 completed without another dispatch or branch move.
 
 The journey runs in `make test` and the required `ci / Test` check. Repeating both amendments with the real first-party adapter is augentic/emery-adapters#253.
+
+## The stored-change journey
+
+`stored_change_journey` drives two targets, each in its own disposable repository with its own local change store. Changes are opened from inline sources (`-d intent=…`, `-d acme:design-note@0.1.0=…`) over the project's `emery.toml`. Every build is held to the dispatches it makes: a build and its verification per attempt, and none for a refusal or a recovery.
+
+### Order export with a response contract (`S`)
+
+The seed is `current/` with one inline contract, `CON-003`, defining the JSON response for `REQ-002`.
+
+| Phase | What must be observable |
+| --- | --- |
+| S1–S3: two changes | Change 1 withdraws CSV and change 2 sorts the response by revising `CON-003`, both opened at the seed. Each review prints its proposal ID. |
+| S4–S5: refine and review | Refining change 1 adds the JSON counts and the counted `CON-003`. Its review lists `retire REQ-001`, `change REQ-002` (adding `SCN-002` and `SCN-003`) and `change CON-003` with its content diff. `REQ-003` and `ADR-001` stand as the seed holds them. Change 2's proposal is unchanged. |
+| S6: earlier approval | Building change 1 at the proposal approved before the refinement is `proposal-stale`, naming the new ID, with no dispatch and no ref moved. |
+| S7: interrupted completion | The build at the fresh approval publishes, but its completion is interrupted (exit 3, naming the published commit). The commit holds the reviewed `spec.json` byte for byte, the seed's `design.json`, and the counted contract; its tests pass and the HTTP probe holds. Change 1 is still open. |
+| S8: competing edit | Change 2's original `CON-003` no longer matches. Its old approval, its review and its refinement are each `proposal-unresolved`, the refinement telling the operator to abandon and author again. It is abandoned. |
+| S9: reconcile | Change 3 states the sort over the delivered contract. Its review is based on the published commit and diffs `CON-003` from the counted definition. A fresh approval builds and publishes a child of the first delivery. |
+| S10–S11: recover | Change 1's original build command reports `already published` with the first commit, dispatches nothing and moves no ref. Change 1 is completed by that commit, change 2 stays abandoned, change 3 stays completed, and no change is left open. |
+
+### A delivery tariff (`T`)
+
+The seed is [`delivery/`](delivery/): quotation, charge and refund requirements, an integer-charges decision, and `CON-001`, a tariff charging 500 minor units for a 2 kg zone A parcel, applying to all three requirements.
+
+| Phase | What must be observable |
+| --- | --- |
+| T1–T2: one row | Raising the zone A row to 525 is `change CON-001` alone. The review shows the one-row content diff and lists the three requirements as affected; `spec.json` and `design.json` are the seed's. |
+| T3: missing evidence | The build writes [refunds that keep the old row](build/delivery-refund-stale.mjs) with tests that never check refunds. Its verdict and its repair's both leave out the refund scenario's check against `CON-001`. The run is `verify-failed`, naming only that scenario, the repair is handed that one missing check, and nothing publishes. The refused candidate's own tests pass, yet it refunds 500. |
+| T4: every consumer checked | A [correct build](build/delivery.mjs), with a check of the tariff, of each consumer scenario against it and of the decision, publishes. Only the code, its tests and `contracts.json` change. The committed code [quotes, charges and refunds 525](tariff-probe.mjs), and the change is completed by that commit. |

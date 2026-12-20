@@ -22,7 +22,7 @@ Exit status 1 means differences were found. Read the JSON diffs together: removi
 
 This is a hand-written illustration of an amendment before its build, not a capture from the released CLI. The directory names show the two locations; in a real run a change holds only the records it edits, and its review resolves them against the exact current commit into these complete documents. Run `node --test design/order-export/current/exports.test.mjs` (Node 22+) to check the **baseline**, including that CSV still works and JSON has no count.
 
-## Run the two-amendment acceptance journey
+## Run the acceptance journeys
 
 From the Emery repository root, with the project's Rust toolchain and `wasm32-wasip3` target installed, Git and Node 22+ on `PATH`:
 
@@ -30,6 +30,13 @@ From the Emery repository root, with the project's Rust toolchain and `wasm32-wa
 cargo test --locked --test journey -- --nocapture
 ```
 
-The [driver](../../tests/journey.rs) seeds a disposable Git repository from `current/` and serves its handler on loopback. It runs the real Emery command guest under `omnia_test::host` with local scripted adapters and model answers: no operator repository, remote registry or model credentials. `proposed/` is read only by the assertions.
+The [driver](../../tests/journey.rs) runs the real Emery command guest under `omnia_test::host` with local scripted adapters and model answers, over the local change store: no operator repository, remote registry, network beyond loopback, or model credentials. Each journey seeds its own disposable Git repository and judges every result by Git and by running the committed code. `proposed/` is read only by the assertions.
 
-The command exits nonzero at the first unmet expectation. Later steps have **not been reached**; a red run is not a pass. See [the journey notes](../../tests/journey/README.md) for the phases. The journey runs in `make test` and the required `ci / Test` check.
+- **`order_export`** seeds `current/` as it is and runs the two amendments above: CSV retired with the count added, then the count renamed under the same decision, with one failed verification and a retry of the same approval.
+- **`stored_change_journey`** runs two independent targets, each in its own repository:
+  - **Order export with a response contract.** `current/` plus an inline contract for the JSON response. Two changes open side by side. The first is refined into CSV withdrawal, counts of two and zero and a revised contract, and is built at its fresh approval while the earlier approval is refused. The second change edits the same contract, so once the first lands it is refused, abandoned and authored again over the result. The first build's completion is interrupted after publication; after a later delivery, the same build command completes it without building again.
+  - **A delivery tariff.** One contract row raised from 500 to 525 minor units, which quotation, charge and refund all depend on. The review shows the one-row diff and no reworded requirement. A build whose verification misses the refund check is refused, though its own tests pass and its refunds are wrong. A build with every consumer checked publishes.
+
+The command exits nonzero at the first unmet expectation. Later steps have **not been reached**; a red run is not a pass. See [the journey notes](../../tests/journey/README.md) for the phases. The journeys run in `make test` and the required `ci / Test` check.
+
+To retry after publication yourself, run the same `emery build --change <number> --proposal <id>`. It finds the delivered commit on the result branch and only completes the change.

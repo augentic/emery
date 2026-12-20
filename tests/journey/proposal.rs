@@ -27,7 +27,11 @@ pub struct Journey {
 impl Journey {
     // The journey over a project whose target is named `target`.
     pub async fn new(target: &str) -> Self {
-        let repo = Repo::new(target);
+        Self::over(Repo::new(target)).await
+    }
+
+    // The journey over the seeded project `repo`.
+    pub async fn over(repo: Repo) -> Self {
         let backends = repo.git.backends().await;
         let store = scratch();
         for (reference, component) in [
@@ -140,7 +144,9 @@ impl Journey {
     // as approved, with the review's JSON output.
     pub async fn approve(&self, step: &str, number: &str) -> (String, Run) {
         let argv = ["--format", "json", "show", "change", number];
+        let refs = self.repo.refs();
         let review = self.invoke(step, &argv, &ScriptedModel::default(), 0).await;
+        assert_eq!(self.repo.refs(), refs, "{step}: a review moves no ref");
         let proposal = json(review.stdout.as_bytes())["revision"]
             .as_str()
             .unwrap_or_else(|| panic!("{step}: no proposal in the review: {}", review.stdout))

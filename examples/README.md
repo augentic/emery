@@ -29,4 +29,5 @@ cp target/wasm32-wasip3/release/examples/target.wasm ~/.emery/adapters/example_t
 Step-by-step walkthroughs and explanations using these examples live in the documentation book ([`docs/`](../docs/index.md)):
 
 - **[Your first change](../docs/tutorials/quickstart.md):** Install `cursor-sdk-bridge`, configure a scratch project with these mock adapters, open a change with `emery change`, review it with `emery show change`, refine it from a change file, and build the approved proposal.
+- **[Acceptance journeys](../design/order-export/README.md#run-the-acceptance-journeys):** Two independent local journeys under scripted adapters rather than these mocks: an order export whose changes open side by side, compete, and recover from an interrupted completion by rerunning the same build command; and a delivery tariff change verified against quotation, charge and refund. `cargo test --locked --test journey -- --nocapture` runs them.
 - **[Author a custom source or target adapter](../docs/how-to/author-an-adapter.md):** How `source/lib.rs`, `target/lib.rs`, `PROSE`, and model-turn tools (`list_docs`, `read_doc`, `write_files`, `edit_files`) work.

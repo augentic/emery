@@ -4,14 +4,28 @@
 
 #[path = "support/change_host.rs"]
 mod change_host;
+#[path = "support/faults.rs"]
+#[expect(
+    dead_code,
+    reason = "the stored journeys interrupt one completion and inject nothing else"
+)]
+mod faults;
 #[path = "journey/git.rs"]
 mod git;
+#[path = "support/layout.rs"]
+mod layout;
 #[path = "journey/oracle.rs"]
 mod oracle;
+#[path = "journey/orders.rs"]
+mod orders;
 #[path = "journey/proposal.rs"]
 mod proposal;
 #[path = "support/real.rs"]
 mod real;
+#[path = "journey/stored.rs"]
+mod stored;
+#[path = "journey/tariff.rs"]
+mod tariff;
 
 use emery_adapter::source::SourceInput;
 use emery_adapter::target::{Check, Failure, Status};
@@ -231,4 +245,14 @@ async fn order_export() {
     assert!(rerun.stdout.contains(&second), "C6: names the delivered commit: {}", rerun.stdout);
     assert!(journey.calls().is_empty(), "completed change dispatched work");
     assert_eq!(repo.refs(), completed, "completed change was published twice");
+}
+
+// Two independent targets, each in its own repository over the local change
+// store: order export, whose changes stand side by side, compete and recover
+// from an interrupted completion; and a delivery tariff, whose one-row
+// contract change needs every consumer checked against it.
+#[tokio::test]
+async fn stored_change_journey() {
+    orders::journey().await;
+    tariff::journey().await;
 }

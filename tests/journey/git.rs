@@ -8,6 +8,22 @@ use crate::real::Git;
 
 pub type Refs = BTreeMap<String, Vec<String>>;
 
+// The order-export fixture's code and documents, each of `replaced` in
+// place of the fixture's file at its path.
+pub fn order_export(replaced: &[(&str, Vec<u8>)]) -> Vec<(&'static str, Vec<u8>)> {
+    let current = Path::new(env!("CARGO_MANIFEST_DIR")).join("design/order-export/current");
+    ["exports.mjs", "exports.test.mjs", "spec/spec.json", "spec/design.json", "spec/contracts.json"]
+        .into_iter()
+        .map(|file| {
+            let bytes = replaced.iter().find(|(path, _)| *path == file).map_or_else(
+                || fs::read(current.join(file)).expect("read seed fixture"),
+                |(_, bytes)| bytes.clone(),
+            );
+            (file, bytes)
+        })
+        .collect()
+}
+
 pub struct Repo {
     pub project: Scratch,
     pub git: Git,
@@ -17,18 +33,21 @@ pub struct Repo {
 }
 
 impl Repo {
-    // A seeded project whose `emery.toml` names the target `target`.
+    // The order-export project from its fixture, whose `emery.toml` names
+    // the target `target`, with the inputs of the first change beside it.
     pub fn new(target: &str) -> Self {
+        let repo = Self::seeded(target, &order_export(&[]));
+        repo.project.write(".scratch/changes/first.toml", include_str!("changes/first.toml"));
+        repo.project.write(".scratch/changes/note.md", include_str!("changes/note.md"));
+        repo
+    }
+
+    // A project seeded with `files` alone, each a path and its bytes, whose
+    // `emery.toml` names the target `target` and an `intent` source.
+    pub fn seeded(target: &str, files: &[(&str, Vec<u8>)]) -> Self {
         let project = scratch();
-        let current = Path::new(env!("CARGO_MANIFEST_DIR")).join("design/order-export/current");
-        for file in [
-            "exports.mjs",
-            "exports.test.mjs",
-            "spec/spec.json",
-            "spec/design.json",
-            "spec/contracts.json",
-        ] {
-            project.write(file, fs::read(current.join(file)).expect("read seed fixture"));
+        for (file, bytes) in files {
+            project.write(file, bytes);
         }
         project.write(".gitignore", "/.emery/\n/.scratch/\n");
         project.write(
@@ -49,8 +68,6 @@ impl Repo {
         let remote = origin.path().to_str().expect("scratch path is UTF-8");
         git.run(at, &["clone", "--quiet", "--bare", ".", remote]);
         git.run(at, &["remote", "add", "origin", remote]);
-        project.write(".scratch/changes/first.toml", include_str!("changes/first.toml"));
-        project.write(".scratch/changes/note.md", include_str!("changes/note.md"));
         Self {
             project,
             git,
@@ -104,6 +121,13 @@ impl Repo {
         }
         let resolved = self.git.output(self.project.path(), &["rev-parse", "--verify", word]);
         resolved.status.success() && String::from_utf8_lossy(&resolved.stdout).trim() == commit
+    }
+
+    // The tip of `branch`, or `None` while it is absent.
+    pub fn tip(&self, branch: &str) -> Option<String> {
+        let name = format!("refs/heads/{branch}");
+        let output = self.git.output(self.project.path(), &["rev-parse", "--verify", &name]);
+        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
 
     pub fn shows_commit(&self, stdout: &str, commit: &str) -> bool {
