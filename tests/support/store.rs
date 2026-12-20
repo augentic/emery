@@ -71,7 +71,7 @@ pub async fn resave_change(storage: &Storage, id: u64, request: &Value) {
 pub async fn complete_change(storage: &Storage, id: u64, proposal: &str, commit: &str) {
     let store = local(storage).await;
     let entry = store.read(id).await.expect("the change reads");
-    let delivered = emery_change_local::store::Delivery {
+    let delivered = emery_change_host::store::Delivery {
         id,
         digest: entry.digest,
         proposal: proposal.to_owned(),

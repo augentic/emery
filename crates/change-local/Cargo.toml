@@ -9,6 +9,7 @@ rust-version.workspace = true
 publish = false
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+emery-change-host.workspace = true
 omnia.workspace = true
 omnia-wasi-blobstore.workspace = true
 omnia-wasi-keyvalue.workspace = true

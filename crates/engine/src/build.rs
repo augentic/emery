@@ -32,7 +32,7 @@ use sha2::{Digest as _, Sha256};
 use self::delivery::Receipt;
 use crate::adapter::{self, AdapterRef, Loaded};
 use crate::blueprint::{Blueprint, Documents, Summary};
-use crate::change::{Delivery, Entry, Id, Named, Resolved, still_open};
+use crate::change::{Access, Delivery, Entry, Id, Named, Resolved, StoreRef, still_open};
 use crate::current::Current;
 use crate::files::{self, Blob, EntryKind};
 use crate::vcs::{BuildRepo, WorkingCopy};
@@ -210,7 +210,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     current.unclaimed(&repo).await?;
 
     // the change, finished where the result branch holds its delivery
-    let store = Named::open(&input.store).await?;
+    let store = Named::open(&input.store, Access::Deliver).await?;
     let entry = store.read(input.change).await?;
     if let Some(resumed) = delivery::resume(&repo, &current, &store, &entry, &input).await? {
         return Ok(resumed);
@@ -260,7 +260,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     let run = Run {
         adapter: &adapter,
         target: &input.name,
-        store: &input.store,
+        store: &input.store.name,
         entry: &entry,
         repo: &repo,
         initialise: current.is_new(&repo),
@@ -337,8 +337,8 @@ pub struct BuildInput {
     pub change: Id,
     /// The ID of the proposal a reviewer approved, as `emery show change` showed it.
     pub proposal: String,
-    /// The name of the change store the change is read from, such as `local`.
-    pub store: String,
+    /// The change store the change is read from and completed in.
+    pub store: StoreRef,
     /// The kebab-case name the target's repository is kept under.
     ///
     /// The caller's own name for the target, or the adapter's

@@ -151,9 +151,26 @@ The optional `[change]` table names the store for requests to edit the specifica
 store = "local"
 ```
 
-`store` is required when the table is present. The shipped host offers only `local`. Opening an unavailable store fails without falling back to another. The table accepts no credentials, permissions, provider locations or other keys.
+`store` is required when the table is present. The shipped host offers `local` and `github`; any other name is unavailable. Opening an unavailable store fails without falling back to another. The table accepts no credentials, permissions or other keys.
 
-The [local store](deployment-profiles.md#the-storage-boundary) keeps independently numbered requests under `.emery/storage/`. The limit is 8 MiB (8,388,608 bytes) per request in compact JSON. [`emery change`](cli/change.md) saves, refines, lists, reads and abandons requests in it, [`emery show change <number>`](cli/show.md#reviewing-a-saved-change-emery-show-change) reviews one, and [`emery build`](cli/build.md) builds and completes one. Each takes `[change]` from the file `--config` names, or from the project-root `emery.toml` when no `--config` is given.
+| Key | Type | Description |
+| --- | --- | --- |
+| `store` | string | `local` or `github`. |
+| `repository` | string | For `github`, the repository that holds the requests, as `owner/repository`. The `local` store refuses it, and `github` requires it. |
+
+The [local store](deployment-profiles.md#the-storage-boundary) keeps independently numbered requests under `.emery/storage/`. The limit is 8 MiB (8,388,608 bytes) per request in compact JSON.
+
+The `github` store keeps each request in one issue of `repository`, numbered by the issue:
+
+```toml
+[change]
+store = "github"
+repository = "acme/orders-changes"
+```
+
+The runtime reads the GitHub token from `GITHUB_TOKEN` in its own environment; no guest sees it, and the project file cannot supply it. Reading and listing read each issue's edit history, so the token must be able to read it: a classic token with the `repo` scope can, and a fine-grained token with Issues read-only access is `[unknown]`. The shipped runtime reads and lists requests in the `github` store, and refuses to write to it (`bad_request`) until a token with only Issues read access is shown to read an issue's edit history, which each write's check reads. Where writing is enabled, `emery change` refuses with `destination-unconfirmed`, naming the repository and who can see it, until the operator passes that destination as `--confirm`; a renamed or replaced repository, or one whose visibility changed, asks again. An issue body holds at most 65,536 characters, counted for an open change as it would stand abandoned. `emery build` refuses a change the `github` store keeps until it can record a delivery there. See [Keep change requests in GitHub Issues](../how-to/review-on-github.md).
+
+[`emery change`](cli/change.md) saves, refines, lists, reads and abandons requests, [`emery show change <number>`](cli/show.md#reviewing-a-saved-change-emery-show-change) reviews one, and [`emery build`](cli/build.md) builds and completes one. Each takes `[change]` from the file `--config` names, or from the project-root `emery.toml` when no `--config` is given.
 
 ---
 
@@ -173,6 +190,7 @@ Emery parses the entire configuration file strictly (`#[serde(deny_unknown_field
 | Two different versions of the same adapter package in one run, or one package pinned to two different `digest` values | `bad_request` | `1` |
 | `[target] name` is not kebab-case | `bad_request` | `1` |
 | No `[target]` table in the file read or the project-root `emery.toml`, for `change` or `show`; no target adapter for `build` | `build-target-required` | `1` |
+| `[change] repository` with `store = "local"`, none with `store = "github"`, or one that is not `owner/repository` | `bad_request` | `1` |
 
 `[roadmap]` is not accepted: Emery no longer publishes to GitHub, so delete the table. Issues, boards and saved breakdowns an earlier build published are left as they are.
 

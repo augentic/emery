@@ -2,26 +2,16 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-mod bindings {
-    #![allow(missing_docs, reason = "generated bindings include undocumented helpers")]
-
-    omnia::wasmtime::component::bindgen!({
-        path: ["../../wit/spec", "../../wit/change"],
-        world: "emery:change/imports",
-        wasmtime_crate: ::omnia::wasmtime,
-        with: { "emery:change/store.store": super::Store },
-        additional_derives: [serde::Serialize, serde::Deserialize, PartialEq, Eq],
-    });
-}
-
 use std::sync::Arc;
 
-pub use bindings::emery::change::store;
+use emery_change_host::store::{
+    Delivery, Entry, Failure, Id, Page, Request, Size, State, Summary, Unit,
+};
+use emery_change_host::{Answer, Backend};
 use omnia::Digest;
 use omnia_wasi_blobstore::{BlobStoreClient, Etag, Precondition as BlobCondition};
 use omnia_wasi_keyvalue::{Bucket, Error, KeyValueClient, Lifetime, Precondition};
 use serde::{Deserialize, Serialize};
-use store::{Delivery, Entry, Failure, Id, Page, Request, Size, State, Summary};
 
 const PREFIX: &str = "change.";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
@@ -61,17 +51,15 @@ fn storage(error: &omnia::anyhow::Error, otherwise: Failure) -> Failure {
 // A pointer is published only after its version is written, so anything
 // missing behind one is a version that cannot be read whole: `Incomplete`,
 // never `Unavailable`.
-fn behind_pointer(error: omnia::anyhow::Error) -> Failure {
+fn behind_pointer(error: &omnia::anyhow::Error) -> Failure {
     match error.downcast_ref::<Error>() {
         Some(Error::NotFound(_)) => Failure::Incomplete,
-        _ => Failure::from(error),
+        _ => unavailable(error),
     }
 }
 
-impl From<omnia::anyhow::Error> for Failure {
-    fn from(error: omnia::anyhow::Error) -> Self {
-        storage(&error, Self::Unavailable)
-    }
+fn unavailable(error: &omnia::anyhow::Error) -> Failure {
+    storage(error, Failure::Unavailable)
 }
 
 // The host's field names replace each WIT hyphen with one underscore.
@@ -81,6 +69,7 @@ fn check_size(request: &Request) -> Result<(), Failure> {
         return Err(Failure::TooLarge(Size {
             actual,
             maximum: MAX_BYTES,
+            unit: Unit::Bytes,
         }));
     }
     Ok(())
@@ -113,7 +102,8 @@ impl Store {
     pub async fn open(
         keys: &dyn KeyValueClient, blobs: impl BlobStoreClient + 'static,
     ) -> Result<Self, Failure> {
-        let bucket = keys.open_bucket("default".into()).await?;
+        let bucket =
+            keys.open_bucket("default".into()).await.map_err(|error| unavailable(&error))?;
         Ok(Self {
             bucket,
             blobs: Arc::new(blobs),
@@ -127,7 +117,11 @@ impl Store {
     /// Returns [`Failure::TooLarge`] before allocating a number, or a storage [`Failure`].
     pub async fn create(&self, request: Request, digest: String) -> Result<Entry, Failure> {
         check_size(&request)?;
-        let next = self.bucket.increment("change-number".into(), 1, None).await?;
+        let next = self
+            .bucket
+            .increment("change-number".into(), 1, None)
+            .await
+            .map_err(|error| unavailable(&error))?;
         let id = Id::try_from(next).map_err(|_negative| Failure::Incomplete)?;
         if id == 0 {
             return Err(Failure::Incomplete);
@@ -149,7 +143,8 @@ impl Store {
         let written = self
             .blobs
             .create_container(CONTAINER.into())
-            .await?
+            .await
+            .map_err(|error| unavailable(&error))?
             .write_data(name, bytes.into(), Some(BlobCondition::Absent))
             .await
             .map_err(|err| storage(&err, Failure::Interrupted))?;
@@ -192,16 +187,25 @@ impl Store {
     }
 
     async fn load(&self, id: Id) -> Result<(Record, String), Failure> {
-        let pointer = self.bucket.get(format!("{PREFIX}{id}")).await?.ok_or(Failure::NotFound)?;
+        let pointer = self
+            .bucket
+            .get(format!("{PREFIX}{id}"))
+            .await
+            .map_err(|error| unavailable(&error))?
+            .ok_or(Failure::NotFound)?;
         let hash = std::str::from_utf8(&pointer.value)
             .ok()
             .and_then(|s| s.parse().ok())
             .ok_or(Failure::Incomplete)?;
-        let blobs = self.blobs.get_container(CONTAINER.into()).await.map_err(behind_pointer)?;
+        let blobs = self
+            .blobs
+            .get_container(CONTAINER.into())
+            .await
+            .map_err(|error| behind_pointer(&error))?;
         let bytes = blobs
             .get_data(object(id, hash), 0..u64::MAX)
             .await
-            .map_err(behind_pointer)?
+            .map_err(|error| behind_pointer(&error))?
             .ok_or(Failure::Incomplete)?;
         if Digest::of(&bytes) != hash {
             return Err(Failure::Incomplete);
@@ -237,7 +241,8 @@ impl Store {
         let mut ids = self
             .bucket
             .keys()
-            .await?
+            .await
+            .map_err(|error| unavailable(&error))?
             .iter()
             .filter_map(|key| key.strip_prefix(PREFIX))
             .map(|number| number.parse::<Id>().map_err(|_invalid| Failure::Incomplete))
@@ -332,5 +337,35 @@ impl Store {
             }
             _ => Err(Failure::Conflict),
         }
+    }
+}
+
+impl Backend for Store {
+    fn create(&self, request: Request, digest: String) -> Answer<'_, Entry> {
+        Box::pin(self.create(request, digest))
+    }
+
+    fn read(&self, id: Id) -> Answer<'_, Entry> {
+        Box::pin(self.read(id))
+    }
+
+    fn list<'a>(
+        &'a self, target: &'a str, cursor: Option<&'a str>, limit: u32,
+    ) -> Answer<'a, Page> {
+        Box::pin(self.list(target, cursor, limit))
+    }
+
+    fn update<'a>(
+        &'a self, id: Id, expected: &'a str, request: Request, digest: String,
+    ) -> Answer<'a, Entry> {
+        Box::pin(self.update(id, expected, request, digest))
+    }
+
+    fn abandon<'a>(&'a self, id: Id, expected: &'a str) -> Answer<'a, ()> {
+        Box::pin(self.abandon(id, expected))
+    }
+
+    fn complete<'a>(&'a self, built: Delivery, expected: &'a str) -> Answer<'a, ()> {
+        Box::pin(self.complete(built, expected))
     }
 }

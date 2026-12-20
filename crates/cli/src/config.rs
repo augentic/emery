@@ -6,7 +6,7 @@ use std::str::FromStr as _;
 
 use anyhow::Context;
 use emery_engine::build::BuildInput;
-use emery_engine::change::Id;
+use emery_engine::change::{Id, StoreRef};
 use emery_engine::show::{Artifact, ChangeInput, ShowInput};
 use emery_engine::sources::{Scope, SourceConfig, SourceContent, SourceRepository};
 use emery_engine::vcs::TargetRef;
@@ -16,15 +16,23 @@ use omnia_sdk::{Error, bad_request};
 // The config file a run naming no adapters looks for at the project root.
 pub const CONFIG_FILE: &str = "emery.toml";
 
-/// Returns the configured change store name, defaulting to `local`.
+/// Returns the configured change store and its destination, defaulting to `local`.
+///
+/// The result carries no confirmation: only the operator's command line
+/// confirms a remote destination.
 ///
 /// # Errors
 ///
 /// Returns an [`Error`] if the selected configuration cannot be read or decoded.
-pub fn change_store(config: Option<&Path>) -> Result<String, Error> {
-    Ok(ConfigFile::load(config)?
-        .and_then(|file| file.change)
-        .map_or_else(|| "local".to_owned(), |change| change.store))
+pub fn change_store(config: Option<&Path>) -> Result<StoreRef, Error> {
+    Ok(ConfigFile::load(config)?.and_then(|file| file.change).map_or_else(
+        StoreRef::local,
+        |change| StoreRef {
+            name: change.store,
+            repository: change.repository,
+            confirmation: None,
+        },
+    ))
 }
 
 // Positional sources, `--description` values, and an optional `--config` path.
@@ -250,6 +258,7 @@ struct ConfigFile {
 #[serde(deny_unknown_fields)]
 struct ChangeEntry {
     store: String,
+    repository: Option<String>,
 }
 
 impl ConfigFile {
@@ -434,7 +443,7 @@ impl TargetEntry {
         })
     }
 
-    fn into_input(self, change: Id, proposal: String, store: String) -> BuildInput {
+    fn into_input(self, change: Id, proposal: String, store: StoreRef) -> BuildInput {
         let name = self.name.unwrap_or_else(|| self.adapter.name().to_owned());
         BuildInput {
             change,

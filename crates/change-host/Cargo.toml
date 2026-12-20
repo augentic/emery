@@ -1,0 +1,16 @@
+[package]
+name = "emery-change-host"
+description = "Native host bindings of emery:change and the backend each change store implements"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+omnia.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

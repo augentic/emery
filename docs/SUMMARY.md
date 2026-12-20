@@ -18,6 +18,7 @@
 - [Retire requirements and decisions](how-to/retire-requirements.md)
 - [Install, pin, and vendor Wasm adapters](how-to/manage-adapters.md)
 - [Author a custom source or target adapter](how-to/author-an-adapter.md)
+- [Keep change requests in GitHub Issues](how-to/review-on-github.md)
 
 ---
 

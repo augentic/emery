@@ -3,7 +3,10 @@
 use std::fmt::{self, Display, Formatter};
 
 use omnia_sdk::{Error, bad_request, not_found, server_error};
-pub use wit::{Delivery, Entry, Failure, Id, Page, Size, State, Summary, Version};
+pub use wit::{
+    Access, Delivery, Destination, Entry, Event, Failure, Id, Intervening, Page, Size, State,
+    Summary, Unit, Version, Visibility,
+};
 
 use super::generated::emery::change::store as wit;
 use super::{Request, is_commit};
@@ -13,6 +16,32 @@ const PAGE: u32 = 100;
 
 /// A change store opened by name for one run.
 pub struct Store(wit::Store);
+
+/// The change store a run names, and where a remote one writes.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct StoreRef {
+    /// The store's name, such as `local` or `github`.
+    pub name: String,
+    /// A remote store's destination, such as `owner/repository`; `None` for the local store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    /// The operator's confirmation of a remote destination, for a run that writes there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmation: Option<String>,
+}
+
+impl StoreRef {
+    /// The local store, which takes no destination or confirmation.
+    #[must_use]
+    pub fn local() -> Self {
+        Self {
+            name: "local".to_owned(),
+            repository: None,
+            confirmation: None,
+        }
+    }
+}
 
 fn checked_digest(request: &Request) -> Result<String, Failure> {
     request.check().map_err(|reason| Failure::Invalid(reason.to_string()))?;
@@ -58,11 +87,19 @@ impl Delivery {
 impl Store {
     /// Opens only the named store, without falling back to another.
     ///
+    /// A remote store takes its `destination`; with [`Access::Edit`], it
+    /// writes only there, and only when the confirmation names it as the host
+    /// resolved it.
+    ///
     /// # Errors
     ///
-    /// Returns [`Failure::Denied`] or [`Failure::Unavailable`] if the host cannot open it.
-    pub async fn open(name: String) -> Result<Self, Failure> {
-        wit::open(name).await.map(Self)
+    /// Returns [`Failure::Denied`] or [`Failure::Unavailable`] if the host cannot open it,
+    /// [`Failure::Invalid`] if the store refuses the destination or access, or
+    /// [`Failure::Unconfirmed`] for an unconfirmed remote destination.
+    pub async fn open(
+        name: String, destination: Option<String>, access: Access,
+    ) -> Result<Self, Failure> {
+        wit::open(name, destination, access).await.map(Self)
     }
 
     /// Saves a new request under its own number.
@@ -138,16 +175,33 @@ impl Store {
 pub struct Named {
     store: Store,
     name: String,
+    confirmation: Option<String>,
 }
 
 impl Named {
-    pub async fn open(name: &str) -> Result<Self, Error> {
-        let store = Store::open(name.to_owned()).await.map_err(|failure| {
-            server_error!("the `{name}` change store cannot be opened: {}", described(&failure))
+    // Opens the store `store` names for `access`.
+    pub async fn open(store: &StoreRef, access: Access) -> Result<Self, Error> {
+        let StoreRef {
+            name,
+            repository,
+            confirmation,
+        } = store;
+        let opened = Store::open(name.clone(), repository.clone(), access).await;
+        let store = opened.map_err(|failure| match failure {
+            Failure::Unconfirmed(destination) => {
+                unconfirmed(name, &destination, confirmation.as_deref())
+            }
+            Failure::Invalid(reason) => {
+                bad_request!("the `{name}` change store refused to open: {reason}")
+            }
+            failure => {
+                server_error!("the `{name}` change store cannot be opened: {}", described(&failure))
+            }
         })?;
         Ok(Self {
             store,
-            name: name.to_owned(),
+            name: name.clone(),
+            confirmation: confirmation.clone(),
         })
     }
 
@@ -164,6 +218,11 @@ impl Named {
                     described(&failure)
                 )
             }
+            Failure::Unconfirmed(destination) => {
+                unconfirmed(name, &destination, self.confirmation.as_deref())
+            }
+            Failure::Uncertain(id) => uncertain(name, id),
+            Failure::Overwritten(over) => overwritten(name, &over),
             failure => {
                 server_error!(
                     "the `{name}` change store cannot save the change: {}",
@@ -233,6 +292,11 @@ impl Named {
                 "the `{name}` change store refused change {id}: {}",
                 described(&failure)
             ),
+            Failure::Unconfirmed(destination) => {
+                unconfirmed(name, &destination, self.confirmation.as_deref())
+            }
+            Failure::Uncertain(id) => uncertain(name, id),
+            Failure::Overwritten(over) => overwritten(name, &over),
             failure => server_error!(
                 "the `{name}` change store cannot {doing} change {id}: {}",
                 described(&failure)
@@ -267,7 +331,87 @@ fn described(failure: &Failure) -> String {
         Failure::Incomplete => "the change cannot be read whole".to_owned(),
         Failure::Interrupted => "the write was interrupted".to_owned(),
         Failure::TooLarge(size) => {
-            format!("the request is {} bytes, over the {} allowed", size.actual, size.maximum)
+            let unit = match size.unit {
+                Unit::Bytes => "bytes",
+                Unit::Characters => "characters",
+            };
+            format!("the request is {} {unit}, over the {} allowed", size.actual, size.maximum)
         }
+        Failure::Unconfirmed(destination) => {
+            format!("writing to `{}` is not confirmed", destination.name)
+        }
+        Failure::Uncertain(_) => "a write may have landed".to_owned(),
+        Failure::Overwritten(over) => {
+            format!("the write of change {} landed over {}", over.change, event(over.event))
+        }
+    }
+}
+
+// Refuses writing to `destination` until the operator confirms it.
+fn unconfirmed(name: &str, destination: &Destination, given: Option<&str>) -> Error {
+    let visibility = match destination.visibility {
+        Visibility::Public => "public",
+        Visibility::Internal => "internal",
+        Visibility::Private => "private",
+    };
+    let asked = given.map_or_else(String::new, |given| {
+        format!(" `--confirm {given}` does not name it as it stands now.")
+    });
+    Error::bad_request(
+        "destination-unconfirmed",
+        format!(
+            "the `{name}` change store writes to `{}`, a {visibility} repository, which this run \
+             has not confirmed.{asked} Once you have checked who can see it, re-run with \
+             `--confirm {}`",
+            destination.name, destination.confirmation
+        ),
+    )
+}
+
+// A write the store cannot show landed or not: of change `id`, or of a new
+// change when none is named. It may be an earlier run's, settled first.
+fn uncertain(name: &str, id: Option<Id>) -> Error {
+    let message = id.map_or_else(
+        || {
+            format!(
+                "the `{name}` change store cannot tell whether a new change was saved; list the \
+                 target's changes with `emery change --list` before trying again"
+            )
+        },
+        |id| {
+            format!(
+                "the `{name}` change store cannot tell whether a write of change {id} landed; \
+                 read it with `emery change {id}` before writing again"
+            )
+        },
+    );
+    Error::server_error("change-uncertain", message)
+}
+
+// A write that landed over another hand's event, named.
+fn overwritten(name: &str, over: &Intervening) -> Error {
+    let kept = if over.kept {
+        "the store's history still holds what it replaced"
+    } else {
+        "what it replaced is no longer in the store's history"
+    };
+    Error::conflict(
+        "change-overwritten",
+        format!(
+            "change {} in the `{name}` change store was saved over {} by `{}` at {}; {kept}",
+            over.change,
+            event(over.event),
+            over.actor,
+            over.at
+        ),
+    )
+}
+
+const fn event(event: Event) -> &'static str {
+    match event {
+        Event::Edited => "an edit",
+        Event::Closed => "a close",
+        Event::Reopened => "a reopen",
+        Event::Renamed => "a rename",
     }
 }

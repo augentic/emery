@@ -15,7 +15,7 @@ use serde_json::Value;
 use strum::{AsRefStr, EnumString, VariantArray};
 
 use crate::blueprint::Blueprint;
-use crate::change::{Id, Named};
+use crate::change::{Access, Id, Named, StoreRef};
 use crate::current::{Base, Current};
 use crate::target_required;
 use crate::vcs::TargetRef;
@@ -79,7 +79,7 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
 ///   them.
 pub async fn review(input: ChangeInput) -> Result<ShowOutput, Error> {
     let target = input.target.as_ref().ok_or_else(|| target_required("`emery show`"))?;
-    let entry = Named::open(&input.store).await?.read(input.change).await?;
+    let entry = Named::open(&input.store, Access::Read).await?.read(input.change).await?;
     let resolved = entry.request.resolved(target).await?;
     tracing::debug!(change = input.change, proposal = %resolved.proposal, "change resolved");
     ShowOutput::review(&entry, &resolved)
@@ -91,8 +91,8 @@ pub async fn review(input: ChangeInput) -> Result<ShowOutput, Error> {
 pub struct ChangeInput {
     /// The change's number in the store.
     pub change: Id,
-    /// The name of the change store the request is read from, such as `local`.
-    pub store: String,
+    /// The change store the request is read from.
+    pub store: StoreRef,
     /// The target the request changes; a run naming none is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<TargetRef>,

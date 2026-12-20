@@ -964,12 +964,14 @@ async fn change_config() {
     let envelope = fail(
         &provider,
         &["emery", "show", "change", &id, "--config", &elsewhere],
-        3,
-        "server_error",
+        1,
+        "bad_request",
     )
     .await;
     assert_eq!(
-        envelope["message"], "the `github` change store cannot be opened: it is unavailable",
+        envelope["message"],
+        "the `github` change store refused to open: the github store needs a repository, as \
+         `[change] repository`",
         "{envelope}"
     );
 
