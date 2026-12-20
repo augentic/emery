@@ -10,6 +10,8 @@ mod change_host;
     reason = "the stored journeys interrupt one completion and inject nothing else"
 )]
 mod faults;
+#[path = "journey/fixtures.rs"]
+mod fixtures;
 #[path = "journey/git.rs"]
 mod git;
 #[path = "support/layout.rs"]

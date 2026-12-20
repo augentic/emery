@@ -6,6 +6,7 @@ This guide sets up a project so `emery change` keeps each [change request](../gl
 
 - [Before you start](#before-you-start)
 - [Select the GitHub store](#select-the-github-store)
+- [What the choice of store changes](#what-the-choice-of-store-changes)
 - [Confirm where Emery writes](#confirm-where-emery-writes)
 - [Open, refine and discuss a change](#open-refine-and-discuss-a-change)
 - [Build and complete a change](#build-and-complete-a-change)
@@ -38,6 +39,25 @@ repository = "acme/orders-changes"
 ```
 
 `emery change`, `emery show change` and `emery build` read the same table. A store that cannot open fails the run; Emery never falls back to the local store. See [the `[change]` table](../reference/config.md#the-change-table).
+
+## What the choice of store changes
+
+The store keeps a change request; it never decides what the request resolves to. Both stores hand back the typed request exactly as it was saved, under the same digest, so for the same target and base commit:
+
+- `emery show change` reviews the same records and prints the same [proposal](../glossary.md#proposal) ID, whichever store holds the change;
+- `emery build` builds the same proposal and holds the build to the same records;
+- regrouping a change's work items moves its digest in either store and leaves its proposal ID standing.
+
+What differs is where the request lives and how it is written:
+
+| | Local store | GitHub store |
+| --- | --- | --- |
+| Change number | Counted by the store, from 1 | The issue's number |
+| Summary outside Emery | None | A readable issue summary; Emery reads only the typed request |
+| Confirmation | None | `--confirm` before any write |
+| Size limit | 8 MiB of compact JSON | 65,536 characters of issue body, [below](#limits) |
+
+A build's receipt names the store and the change number (`Emery-Store`, `Emery-Change`), so the commit records which store's change it completed. A change that fits the local store but not one issue is refused by the GitHub store with both sizes; it is never shortened.
 
 ## Confirm where Emery writes
 

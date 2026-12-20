@@ -24,6 +24,8 @@ use test_programs::RUNTIME_STORE;
 
 #[path = "support/envelope.rs"]
 mod envelope;
+#[path = "journey/fixtures.rs"]
+mod fixtures;
 #[path = "support/github.rs"]
 mod github;
 #[path = "support/guest.rs"]
@@ -45,8 +47,8 @@ use production::change::{ChangeClient, WasiChange};
 
 // The confirmation of the scripted repository as it stands: private.
 const CONFIRMATION: &str = "disposable/sandbox:private:R_1";
-const PROJECT: &str = "[target]\nname = \"orders\"\nadapter = \"acme:target@0.1.0\"\n\n\
-    [change]\nstore = \"github\"\nrepository = \"disposable/sandbox\"\n";
+// The `[change]` table selecting the GitHub store over the scripted repository.
+const GITHUB_STORE: &str = "[change]\nstore = \"github\"\nrepository = \"disposable/sandbox\"\n";
 
 // omnia-test's defaults with a Git backend, which the production wiring links.
 type Base = <Backends as WithVcs<omnia_git::Client>>::Bundle;
@@ -148,9 +150,15 @@ struct Harness {
 }
 
 impl Harness {
+    // A project of the target `orders` keeping its changes in `github`.
     async fn new(github: &Scripted) -> Self {
+        Self::configured(github, &project("orders", GITHUB_STORE)).await
+    }
+
+    // A project whose `emery.toml` is `file`.
+    async fn configured(github: &Scripted, file: &str) -> Self {
         let project = scratch();
-        project.write("emery.toml", PROJECT);
+        project.write("emery.toml", file);
         let storage = Client::open(project.path().join(".emery/storage")).unwrap();
         let git = Git::new();
         let client = omnia_git::Client::connect_with(omnia_git::ConnectOptions {
@@ -209,12 +217,37 @@ impl Harness {
         self.deploy(guest::engine_guest(), &args).await
     }
 
+    // The review `emery show change` prints of change `id`.
+    async fn review(&self, id: u64) -> Value {
+        let run = self.cli(&["emery", "--format", "json", "show", "change", &id.to_string()]).await;
+        assert_eq!(
+            run.status,
+            ExitStatus::SUCCESS,
+            "stdout: {}\nstderr: {}",
+            run.stdout,
+            run.stderr
+        );
+        let review: Value = serde_json::from_str(&run.stdout).unwrap();
+        review["document"].clone()
+    }
+
+    // Where the engine keeps the repository of `target`.
+    fn repository(&self, target: &str) -> PathBuf {
+        self.project.path().join(".emery/vcs/repos").join(target)
+    }
+
     // The version of change `id` the store reads now.
     async fn version(&self, github: &Scripted, id: u64) -> Value {
         github.expect_served(&["Resolve", "Issue"]);
         let read = self.store(json!([{"Read": id}])).await;
         read[0]["Ok"]["entry"]["version"].clone()
     }
+}
+
+// The project file of `target`, whose change store `change` selects, the
+// local one when empty.
+fn project(target: &str, change: &str) -> String {
+    format!("[target]\nname = \"{target}\"\nadapter = \"acme:target@0.1.0\"\n\n{change}")
 }
 
 // A request adding one requirement to `target`, with one note.
@@ -1130,20 +1163,26 @@ fn authored(base: &str, subject: &str, statement: &str) -> Value {
 // The target's repository, holding an empty specification at one commit on
 // `main`, and that commit.
 fn kept(harness: &Harness) -> (PathBuf, String) {
-    let repo = harness.project.path().join(TARGET_REPO);
+    let documents =
+        ["requirements", "decisions", "contracts"].map(|key| layout::laid_out(&json!({key: []})));
+    let base = seeded(harness, "orders", documents.each_ref().map(Vec::as_slice));
+    (harness.project.path().join(TARGET_REPO), base)
+}
+
+// The repository of `target`, holding `documents` as `spec.json`,
+// `design.json` and `contracts.json` at one commit on `main`, and that
+// commit.
+fn seeded(harness: &Harness, target: &str, documents: [&[u8]; 3]) -> String {
+    let repo = harness.repository(target);
     fs::create_dir_all(repo.join("spec")).unwrap();
-    for (name, key) in [
-        ("spec.json", "requirements"),
-        ("design.json", "decisions"),
-        ("contracts.json", "contracts"),
-    ] {
-        fs::write(repo.join("spec").join(name), layout::laid_out(&json!({key: []}))).unwrap();
+    for (name, bytes) in ["spec.json", "design.json", "contracts.json"].into_iter().zip(documents) {
+        fs::write(repo.join("spec").join(name), bytes).unwrap();
     }
     harness.git.run(&repo, &["init", "--quiet"]);
     harness.git.run(&repo, &["add", "--all"]);
-    harness.git.run(&repo, &["commit", "--quiet", "--message", "Start target orders"]);
-    let base = harness.git.run(&repo, &["rev-parse", "HEAD"]);
-    (repo, base)
+    let message = format!("Start target {target}");
+    harness.git.run(&repo, &["commit", "--quiet", "--message", &message]);
+    harness.git.run(&repo, &["rev-parse", "HEAD"])
 }
 
 // Publishes what a build of change `id`, holding `request`, commits, as a
@@ -1154,12 +1193,17 @@ async fn published(
     harness: &Harness, github: &Scripted, id: u64, request: &Value,
 ) -> (String, String) {
     github.expect_served(&["Resolve", "Issue"]);
-    let run = harness.cli(&["emery", "--format", "json", "show", "change", &id.to_string()]).await;
+    let document = harness.review(id).await;
     github.assert_exhausted();
-    assert_eq!(run.status, ExitStatus::SUCCESS, "stdout: {}\nstderr: {}", run.stdout, run.stderr);
-    let review: Value = serde_json::from_str(&run.stdout).unwrap();
-    let document = &review["document"];
-    let proposal = document["proposal"].as_str().unwrap().to_owned();
+    let commit = publish(harness, "github", id, request, &document);
+    (document["proposal"].as_str().unwrap().to_owned(), commit)
+}
+
+// Commits the proposal `document` reviews as a build of change `id`,
+// holding `request`, in the change store `store` would, and moves the
+// result branch to it. Answers the commit.
+fn publish(harness: &Harness, store: &str, id: u64, request: &Value, document: &Value) -> String {
+    let proposal = document["proposal"].as_str().unwrap();
     let (git, repo) = (&harness.git, harness.project.path().join(TARGET_REPO));
     git.run(&repo, &["checkout", "--quiet", "--detach", document["base"].as_str().unwrap()]);
     for (name, key) in
@@ -1168,7 +1212,7 @@ async fn published(
         fs::write(repo.join("spec").join(name), layout::laid_out(&document[key])).unwrap();
     }
     let message = format!(
-        "Build proposal {proposal}\n\nEmery-Proposal: {proposal}\nEmery-Store: github\n\
+        "Build proposal {proposal}\n\nEmery-Proposal: {proposal}\nEmery-Store: {store}\n\
          Emery-Change: {id}\nEmery-Request: {}",
         digest(request)
     );
@@ -1176,7 +1220,7 @@ async fn published(
     let commit = git.run(&repo, &["rev-parse", "HEAD"]);
     git.run(&repo, &["branch", "--force", BRANCH, &commit]);
     git.run(&repo, &["checkout", "--quiet", "main"]);
-    (proposal, commit)
+    commit
 }
 
 // `emery build` of a change its result branch delivers completes it, and
@@ -1525,4 +1569,423 @@ async fn settled_build(harness: &Harness, github: &Scripted, base: &str) {
     succeeded(&building(harness, &build).await, &commit);
     github.assert_exhausted();
     assert_eq!(standing(harness), before);
+}
+
+// The order-export seed, and the requirements its counted export proposes.
+const ORDERS_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
+const ORDERS_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spec/design.json");
+const ORDERS_PROPOSED: &[u8] = include_bytes!("../design/order-export/proposed/spec.json");
+
+// The same requests kept in the local store and in GitHub, under different
+// numbers, read, reviewed and completed alike over one base commit: the
+// order export's CSV retirement refined to JSON counts, and a tariff edit
+// to one contract. GitHub's lost replies, an interrupted completion, hand
+// edits and its size limit leave the local control's result standing.
+#[tokio::test]
+async fn change_store_parity() {
+    orders_parity().await;
+    tariff_parity().await;
+}
+
+// One target at one commit in two projects, one keeping its changes in the
+// local store, the other in the scripted GitHub. Nothing is ever scripted
+// for the local project's GitHub, so any request it made would fail.
+struct Parity {
+    local: Harness,
+    remote: Harness,
+    github: Scripted,
+    base: String,
+}
+
+impl Parity {
+    async fn new(github: &Scripted, target: &str, documents: [&[u8]; 3]) -> Self {
+        let local = Harness::configured(&Scripted::new(&[]), &project(target, "")).await;
+        let remote = Harness::configured(github, &project(target, GITHUB_STORE)).await;
+        let base = seeded(&remote, target, documents);
+        let (from, to) = (remote.repository(target), local.repository(target));
+        let clone = ["clone", "--quiet", from.to_str().unwrap(), to.to_str().unwrap()];
+        local.git.run(local.project.path(), &clone);
+        local.git.run(&to, &["remote", "remove", "origin"]);
+        assert_eq!(local.git.run(&to, &["rev-parse", "HEAD"]), base);
+        Self {
+            local,
+            remote,
+            github: github.clone(),
+            base,
+        }
+    }
+
+    // Opens a change holding `request` in each store, GitHub answering
+    // `exchanges`. Answers each store's number for it.
+    async fn create(&self, request: &Value, exchanges: Vec<Exchange>) -> (u64, u64) {
+        let local = self.local.store(json!([{"Create": request}])).await;
+        self.github.expect(exchanges);
+        let remote = self.remote.store(json!([{"Open": CONFIRMATION}, {"Create": request}])).await;
+        self.github.assert_exhausted();
+        let id = |answer: &Value| {
+            answer["Ok"]["entry"]["id"].as_u64().unwrap_or_else(|| panic!("{answer}"))
+        };
+        (id(&local[0]), id(&remote[1]))
+    }
+
+    // Saves `request` over each store's version of change `ids`, GitHub
+    // answering `exchanges` for the write.
+    async fn update(&self, ids: (u64, u64), request: &Value, exchanges: Vec<Exchange>) {
+        let (local, remote) = self.read(ids).await;
+        let saved = self.local.store(json!([{"Update": [ids.0, local["version"], request]}])).await;
+        assert_eq!(saved[0]["Ok"]["entry"]["request"], *request, "{saved}");
+        self.github.expect(exchanges);
+        let saved = self
+            .remote
+            .store(json!([{"Open": CONFIRMATION}, {"Update": [ids.1, remote["version"], request]}]))
+            .await;
+        self.github.assert_exhausted();
+        assert_eq!(saved[1]["Ok"]["entry"]["request"], *request, "{saved}");
+    }
+
+    // Each store's entry for change `ids`, holding the same typed request
+    // under the same digest.
+    async fn read(&self, ids: (u64, u64)) -> (Value, Value) {
+        let local = self.local.store(json!([{"Read": ids.0}])).await;
+        self.github.expect_served(&["Resolve", "Issue"]);
+        let remote = self.remote.store(json!([{"Read": ids.1}])).await;
+        self.github.assert_exhausted();
+        let (local, remote) = (&local[0]["Ok"]["entry"], &remote[0]["Ok"]["entry"]);
+        assert_eq!((&local["request"], &local["digest"]), (&remote["request"], &remote["digest"]));
+        (local.clone(), remote.clone())
+    }
+
+    // The review of change `ids`, the same from each store but for the
+    // change's number.
+    async fn reviewed(&self, ids: (u64, u64)) -> Value {
+        self.read(ids).await;
+        let mut local = self.local.review(ids.0).await;
+        self.github.expect_served(&["Resolve", "Issue"]);
+        let mut remote = self.remote.review(ids.1).await;
+        self.github.assert_exhausted();
+        assert_eq!((local["change"].take(), remote["change"].take()), (json!(ids.0), json!(ids.1)));
+        assert_eq!(local, remote);
+        local
+    }
+
+    // The numbers of the open changes `emery change --list` prints from each
+    // store, whose titles are the same in the same order, GitHub answering
+    // `exchanges`.
+    async fn listed(&self, exchanges: &[&'static str]) -> (Vec<Value>, Vec<Value>) {
+        let list = ["emery", "--format", "json", "change", "--list"];
+        let listed = |run: Run| -> Vec<(Value, Value)> {
+            assert_eq!(
+                run.status,
+                ExitStatus::SUCCESS,
+                "stdout: {}\nstderr: {}",
+                run.stdout,
+                run.stderr
+            );
+            let listed: Value = serde_json::from_str(&run.stdout).unwrap();
+            listed["changes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|change| (change["id"].clone(), change["title"].clone()))
+                .collect()
+        };
+        let local = listed(self.local.cli(&list).await);
+        self.github.expect_served(exchanges);
+        let remote = listed(self.remote.cli(&list).await);
+        self.github.assert_exhausted();
+        let titles = |listed: &[(Value, Value)]| -> Vec<Value> {
+            listed.iter().map(|(_, title)| title.clone()).collect()
+        };
+        assert_eq!(titles(&local), titles(&remote));
+        let ids = |listed: Vec<(Value, Value)>| -> Vec<Value> {
+            listed.into_iter().map(|(id, _)| id).collect()
+        };
+        (ids(local), ids(remote))
+    }
+}
+
+// The order export's CSV retirement, refined to JSON counts and the counted
+// response contract, regrouped, then published and completed.
+async fn orders_parity() {
+    // two issues filed by hand, so GitHub numbers the change 3 and the
+    // local store 1
+    let github =
+        Scripted::new(&[("A question", "Is the export slow?"), ("Another", "Can it page?")]);
+    let seed_contracts = fixtures::response(fixtures::RESPONSE);
+    let parity =
+        Parity::new(&github, "orders", [ORDERS_SPEC, ORDERS_DESIGN, &seed_contracts]).await;
+    let base = &parity.base;
+    let csv = record(ORDERS_SPEC, "REQ-001");
+    let (exported, counted_export) =
+        (record(ORDERS_SPEC, "REQ-002"), record(ORDERS_PROPOSED, "REQ-002"));
+    let response = record(&seed_contracts, "CON-003");
+    let counted_response = record(&fixtures::response(fixtures::COUNTED), "CON-003");
+    let retire = edit(
+        "orders",
+        base,
+        "Retire CSV order export",
+        (side(&[&csv], &[]), side(&[], &[])),
+        &[&["REQ-001"]],
+    );
+    let sides =
+        (side(&[&csv, &exported], &[&response]), side(&[&counted_export], &[&counted_response]));
+    let title = "Count exported orders";
+    let counted =
+        edit("orders", base, title, sides.clone(), &[&["REQ-001"], &["REQ-002", "CON-003"]]);
+    let regrouped = edit("orders", base, title, sides, &[&["REQ-001", "REQ-002", "CON-003"]]);
+
+    // the create's reply lost: the issue it filed is found, never filed twice
+    let lost = [
+        Exchange::new("Resolve"),
+        Exchange::new("Resolve"),
+        Exchange::new("Resolve"),
+        Exchange::new("Create").ending(Outcome::Lost),
+        Exchange::new("Recent"),
+        Exchange::new("Issue"),
+    ];
+    let ids = parity.create(&retire, lost.into()).await;
+    assert_eq!(ids, (1, 3));
+    github.model(|model| assert_eq!(model.issues.len(), 3, "no issue filed twice"));
+
+    // a summary edited by hand moves the issue's version, never its request
+    github.model(|model| {
+        let body = model.issues[&3].body.replace("## Intent", "## Why");
+        model.edit(3, "alice", &body);
+    });
+    assert_eq!(operations(&parity.reviewed(ids).await), ["retire REQ-001"]);
+
+    // refined, the edit's reply lost: the history shows it landed
+    let lost = [
+        Exchange::new("Resolve"),
+        Exchange::new("Resolve"),
+        Exchange::new("Issue"),
+        Exchange::new("Update").ending(Outcome::Lost),
+        Exchange::new("Issue"),
+    ];
+    parity.update(ids, &counted, lost.into()).await;
+    let review = parity.reviewed(ids).await;
+    assert_eq!(operations(&review), ["retire REQ-001", "change REQ-002", "change CON-003"]);
+    assert_eq!(review["affected"], json!(["REQ-002"]));
+    assert_eq!(layout::laid_out(&review["spec"]), ORDERS_PROPOSED, "REQ-003 as the seed holds it");
+    assert_eq!(layout::laid_out(&review["design"]), ORDERS_DESIGN, "ADR-001 as the seed holds it");
+    assert_eq!(layout::laid_out(&review["contracts"]), fixtures::response(fixtures::COUNTED));
+
+    // regrouped: another digest, the same proposal
+    assert_ne!(digest(&regrouped), digest(&counted));
+    parity
+        .update(ids, &regrouped, served(&["Resolve", "Resolve", "Issue", "Update", "Issue"]))
+        .await;
+    let regrouped_review = parity.reviewed(ids).await;
+    assert_eq!(regrouped_review["proposal"], review["proposal"]);
+    assert_ne!(regrouped_review["work-items"], review["work-items"]);
+
+    completed(&parity, ids, (&counted, &regrouped), &regrouped_review).await;
+}
+
+// The `regrouped` change, published in each project as a build that stopped
+// before completing it leaves it, then completed by the same build command.
+// A version edited since that build stays open in both stores, and GitHub's
+// completion, never sent, is finished by a retry. No run builds, since
+// neither project installs its target adapter, and none moves a ref.
+async fn completed(
+    parity: &Parity, ids: (u64, u64), (counted, regrouped): (&Value, &Value), review: &Value,
+) {
+    let proposal = review["proposal"].as_str().unwrap();
+    let commits = (
+        publish(&parity.local, "local", ids.0, regrouped, review),
+        publish(&parity.remote, "github", ids.1, regrouped, review),
+    );
+    let before = (standing(&parity.local), standing(&parity.remote));
+    let build = |id: u64| -> Vec<String> {
+        ["emery", "--format", "json", "build", "--change", &id.to_string(), "--proposal", proposal]
+            .map(str::to_owned)
+            .to_vec()
+    };
+    let local_build = build(ids.0);
+    let remote_build =
+        [build(ids.1), vec!["--confirm".to_owned(), CONFIRMATION.to_owned()]].concat();
+    let edited = || served(&["Resolve", "Resolve", "Issue", "Update", "Issue"]);
+
+    // edited since its build: the newer version stays open in both stores
+    parity.update(ids, counted, edited()).await;
+    let envelope = refused(&building(&parity.local, &local_build).await, 5, "change-moved");
+    assert!(envelope["message"].as_str().unwrap().contains(&commits.0), "{envelope}");
+    parity.github.expect_served(&["Resolve", "Issue"]);
+    let envelope = refused(&building(&parity.remote, &remote_build).await, 5, "change-moved");
+    parity.github.assert_exhausted();
+    assert!(envelope["message"].as_str().unwrap().contains(&commits.1), "{envelope}");
+    let (local, remote) = parity.read(ids).await;
+    assert_eq!((&local["state"], &remote["state"]), (&json!("Open"), &json!("Open")));
+    assert_eq!(local["request"], *counted);
+
+    // the delivered version again: the local store completes it, and
+    // GitHub's completion, never sent, is uncertain until a retry writes it
+    // once
+    parity.update(ids, regrouped, edited()).await;
+    succeeded(&building(&parity.local, &local_build).await, &commits.0);
+    parity.github.expect([
+        Exchange::new("Resolve"),
+        Exchange::new("Issue"),
+        Exchange::new("Issue"),
+        Exchange::new("Update").ending(Outcome::Unsent),
+        Exchange::new("Issue"),
+    ]);
+    refused(&building(&parity.remote, &remote_build).await, 3, "change-uncertain");
+    parity.github.expect_served(&["Resolve", "Issue", "Issue", "Issue", "Update", "Issue"]);
+    succeeded(&building(&parity.remote, &remote_build).await, &commits.1);
+    parity.github.assert_exhausted();
+    assert_eq!((standing(&parity.local), standing(&parity.remote)), before);
+
+    // each store records the same proposal, delivered by its own commit
+    let (local, remote) = parity.read(ids).await;
+    for (entry, id, commit) in [(&local, ids.0, &commits.0), (&remote, ids.1, &commits.1)] {
+        let delivery =
+            json!({"id": id, "digest": digest(regrouped), "proposal": proposal, "commit": commit});
+        assert_eq!(entry["state"], json!({"Completed": delivery}));
+    }
+    parity.github.model(|model| assert!(!model.issues[&ids.1].open));
+    assert_eq!(parity.listed(&["Resolve", "Issues"]).await, (vec![], vec![]));
+}
+
+// A change to one tariff row, and the same request pricing that row
+// differently. A payload holding part of its request, and a refinement
+// GitHub cannot hold, are refused.
+async fn tariff_parity() {
+    let github = Scripted::new(&[("A question", "Is the export slow?")]);
+    let seed = fixtures::DELIVERY_CONTRACTS.as_bytes();
+    let parity = Parity::new(
+        &github,
+        "delivery",
+        [fixtures::DELIVERY_SPEC, fixtures::DELIVERY_DESIGN, seed],
+    )
+    .await;
+    let raised = fixtures::raised();
+    let sides = (
+        side(&[], &[&record(seed, "CON-001")]),
+        side(&[], &[&record(raised.as_bytes(), "CON-001")]),
+    );
+    let raise = edit("delivery", &parity.base, "Raise the zone A tariff", sides, &[&["CON-001"]]);
+    let mut reprice = raise.clone();
+    let content = &mut reprice["proposed"]["contracts"][0]["content"];
+    *content =
+        json!(content.as_str().unwrap().replace(fixtures::RAISED_ROW, "| A | 2 | 530 | GBP |"));
+    assert_ne!(reprice, raise);
+    let created = || served(&["Resolve", "Resolve", "Resolve", "Create", "Issue"]);
+    let raising = parity.create(&raise, created()).await;
+    let repricing = parity.create(&reprice, created()).await;
+    assert_eq!((raising, repricing), ((1, 2), (2, 3)));
+    assert_eq!(
+        parity.listed(&["Resolve", "Issues", "Issues"]).await,
+        (vec![json!(1), json!(2)], vec![json!(2), json!(3)])
+    );
+
+    // one contract's content alone, reaching its three consumers
+    let review = parity.reviewed(raising).await;
+    assert_eq!(operations(&review), ["change CON-001"]);
+    assert_eq!(review["affected"], json!(["REQ-001", "REQ-002", "REQ-003"]));
+    assert_eq!(layout::laid_out(&review["spec"]), fixtures::DELIVERY_SPEC);
+    assert_eq!(layout::laid_out(&review["design"]), fixtures::DELIVERY_DESIGN);
+    assert_eq!(layout::laid_out(&review["contracts"]), fixtures::raised().as_bytes());
+
+    // a request differing only in that content is another proposal, so the
+    // comparison tells stores that disagree apart
+    assert_ne!(parity.reviewed(repricing).await["proposal"], review["proposal"]);
+
+    // a payload missing the replacement, under the whole request's digest,
+    // cannot be read whole, and is never read as retiring the tariff
+    let body = github.model(|model| model.issues[&raising.1].body.clone());
+    github.model(|model| model.edit(raising.1, "alice", &partial(&body)));
+    github.expect_served(&["Resolve", "Issue"]);
+    let show = ["emery", "--format", "json", "show", "change", &raising.1.to_string()];
+    let envelope = refused(&parity.remote.cli(&show).await, 3, "server_error");
+    let message = envelope["message"].as_str().unwrap();
+    assert!(message.contains("the change cannot be read whole"), "{envelope}");
+    github.assert_exhausted();
+    github.model(|model| model.edit(raising.1, "alice", &body));
+    assert_eq!(parity.reviewed(raising).await, review);
+
+    // a refinement over GitHub's limit is refused with its size, and
+    // nothing is written
+    let mut oversized = raise.clone();
+    let content = &mut oversized["proposed"]["contracts"][0]["content"];
+    *content =
+        json!(format!("{}{}", content.as_str().unwrap(), "| B | 2 | 500 | GBP |\n".repeat(3_500)));
+    let (_, remote) = parity.read(raising).await;
+    let edits = github.model(|model| model.issues[&raising.1].edits.len());
+    github.expect_served(&["Resolve", "Resolve", "Issue"]);
+    let answer = parity
+        .remote
+        .store(
+            json!([{"Open": CONFIRMATION}, {"Update": [raising.1, remote["version"], oversized]}]),
+        )
+        .await;
+    github.assert_exhausted();
+    let size = &answer[1]["Err"]["TooLarge"];
+    assert_eq!(
+        (&size["maximum"], &size["unit"]),
+        (&json!(65_536), &json!("Characters")),
+        "{answer}"
+    );
+    assert!(size["actual"].as_u64().unwrap() > 65_536, "{answer}");
+    github.model(|model| assert_eq!(model.issues[&raising.1].edits.len(), edits));
+    assert_eq!(parity.reviewed(raising).await, review);
+}
+
+// Reads `document` as a specification document, one list of records under
+// its only field.
+fn record(document: &[u8], id: &str) -> Value {
+    let document: Value = serde_json::from_slice(document).unwrap();
+    let (_, records) = document.as_object().unwrap().iter().next().unwrap();
+    records.as_array().unwrap().iter().find(|record| record["id"] == id).unwrap().clone()
+}
+
+// One side of a request: `requirements` and `contracts`, and no decision.
+fn side(requirements: &[&Value], contracts: &[&Value]) -> Value {
+    json!({"requirements": requirements, "decisions": [], "contracts": contracts})
+}
+
+// A request to `target`, first reconciled at `base`, turning the records
+// `from` holds into those `to` holds, with a work item for each group of
+// record IDs in `work`.
+fn edit(
+    target: &str, base: &str, title: &str, (from, to): (Value, Value), work: &[&[&str]],
+) -> Value {
+    let items: Vec<Value> = (1..)
+        .zip(work)
+        .map(|(n, records)| {
+            json!({"id": format!("item-{n}"), "title": format!("Work item {n}"),
+                "description": "Edit the records it names.", "records": records, "depends-on": []})
+        })
+        .collect();
+    json!({
+        "target": target, "authored-at": base, "title": title, "intent": title, "notes": [],
+        "base": from, "proposed": to, "work-items": items, "citations": [],
+    })
+}
+
+// Each operation a review lists, beside the record it edits.
+fn operations(review: &Value) -> Vec<String> {
+    let changes = review["changes"].as_array().unwrap();
+    changes
+        .iter()
+        .map(|change| {
+            format!("{} {}", change["operation"].as_str().unwrap(), change["id"].as_str().unwrap())
+        })
+        .collect()
+}
+
+fn served(operations: &[&'static str]) -> Vec<Exchange> {
+    operations.iter().map(|&operation| Exchange::new(operation)).collect()
+}
+
+// `body` with the request it keeps missing its proposed contracts, under
+// the whole request's digest: a read that lost part of the request.
+fn partial(body: &str) -> String {
+    const MARKER: &str = "<!-- emery-change ";
+    let start = body.rfind(MARKER).unwrap() + MARKER.len();
+    let end = start + body[start..].find(" -->").unwrap();
+    let mut payload: Value = serde_json::from_str(&body[start..end]).unwrap();
+    payload["request"]["proposed"]["contracts"] = json!([]);
+    let payload = payload.to_string().replace('<', "\\u003c").replace('>', "\\u003e");
+    format!("{}{payload}{}", &body[..start], &body[end..])
 }

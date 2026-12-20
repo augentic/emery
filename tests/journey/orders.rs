@@ -5,8 +5,8 @@ use omnia_test::host::ScriptedModel;
 use serde_json::{Value, json};
 use test_programs::script::CombinedScript;
 
+use crate::fixtures::{COUNTED, RESPONSE, response};
 use crate::git::{Repo, order_export};
-use crate::layout::laid_out;
 use crate::oracle::permission;
 use crate::proposal::{FIRST_SPEC, Journey, json};
 use crate::stored::{contract, placing, sourcing};
@@ -19,12 +19,9 @@ const COUNT_NOTE: &str = "Return an integer orderCount equal to the length of or
 const SORT_NOTE: &str = "Sort exported orders by id.";
 const RESORT_NOTE: &str = "Sort exported orders by id, keeping the orderCount.";
 
-// The response contract's definition: as the seed holds it, counted by
-// change 1, sorted by change 2 over the seed, and sorted by change 3 over
-// change 1's delivery.
-const RESPONSE: &str = "A JSON object with an `orders` array.\n";
-const COUNTED: &str =
-    "A JSON object with an `orders` array and an integer `orderCount` equal to its length.\n";
+// The response contract's definition beside the seed's and change 1's
+// counted one: sorted by change 2 over the seed, and sorted by change 3
+// over change 1's delivery.
 const SORTED: &str = "A JSON object with an `orders` array sorted by `id`.\n";
 const SORTED_COUNTED: &str = "A JSON object with an `orders` array sorted by `id` and an integer \
                               `orderCount` equal to its length.\n";
@@ -34,14 +31,6 @@ const TESTS: &str = include_str!("build/exports.test.mjs");
 const VISIBLE: &str = "const orders = visibleOrders(operator);";
 const SORTING: &str =
     "const orders = [...visibleOrders(operator)].sort((a, b) => a.id.localeCompare(b.id));";
-
-// `spec/contracts.json` holding the response contract `CON-003` over the
-// JSON export, defined by `content`, laid out as Emery writes it.
-fn response(content: &str) -> Vec<u8> {
-    laid_out(&json!({"contracts": [{"id": "CON-003", "name": "Order export response",
-        "description": "The JSON body clients require.", "requirements": ["REQ-002"],
-        "content": content}]}))
-}
 
 // The response claim a design note states, defined by `content`.
 fn response_claim(content: &str) -> Claim {

@@ -122,7 +122,7 @@ opened change 1 for target greeting
   review it with `emery show change 1`
 ```
 
-The first line gives the change its number. For a new target, `change` creates the target's repository at `.emery/vcs/repos/greeting` and makes a first commit, holding the three documents with no records, so `emery show spec` already reads an empty specification; the second line names that commit. The third line lists each record the change adds, changes, or retires. A new target starts empty, so everything is an addition, named by a placeholder until review numbers it. The change is not committed: it sits in the local change store (`.emery/storage/`). Use the review command it printed:
+The first line gives the change its number. For a new target, `change` creates the target's repository at `.emery/vcs/repos/greeting` and makes a first commit, holding the three documents with no records, so `emery show spec` already reads an empty specification; the second line names that commit. The third line lists each record the change adds, changes, or retires. A new target starts empty, so everything is an addition, named by a placeholder until review numbers it. The change is not committed: it sits in the local change store (`.emery/storage/`). Where GitHub writes are enabled, [keeping a change in GitHub Issues](../how-to/review-on-github.md) can give it a different number, but does not change the proposal you review or what the build implements. The shipped `emery` only reads changes kept in GitHub, so this tutorial uses the local store. Use the review command it printed:
 
 ```bash
 "$emery" show change 1
