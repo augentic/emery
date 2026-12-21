@@ -13,9 +13,10 @@
 //!   taken from the claims and its scenarios drafted anew, a revised
 //!   scenario keeping its id;
 //! - a claim matching none is added;
-//! - a `retire` withdraws the requirement it matches, or the decision its
-//!   statement names (`ADR-NNN`). Decisions name no requirement, so none
-//!   retires with one;
+//! - a `retire` withdraws the requirement it matches, or the decision
+//!   (`ADR-NNN`) or contract (`CON-NNN`) its statement names. Decisions name
+//!   no requirement, so none retires with one, and a contract retires only
+//!   when withdrawn, never with the requirements it names;
 //! - a `decision` claim clarifies a standing decision under its id, keeping
 //!   its consequences, or states a new one, which may supersede a standing
 //!   decision: the old one retires and the new one is added, with no
@@ -110,7 +111,7 @@ pub(crate) async fn draft(
     base: &Specification, bootstrap: bool, extracts: &[Extract],
 ) -> Result<Drafted, Error> {
     let mut intents = Intents::of(extracts, &base.decisions)?;
-    let definitions = Definitions::of(extracts);
+    let mut definitions = Definitions::of(extracts, &base.contracts)?;
 
     // the requirements, each claim matched to what it lands on
     let grouping = GroupingBrief::new(extracts, (!bootstrap).then_some(&base.requirements))?;
@@ -123,6 +124,7 @@ pub(crate) async fn draft(
         mut unresolved,
     } = change_set;
     unresolved.append(&mut intents.unresolved);
+    unresolved.append(&mut definitions.unresolved);
 
     // the scenarios, the decisions and the contracts, drafted together
     let drafted_by_id: BTreeMap<Key<ReqId>, &basis::Basis<'_>> =
@@ -186,7 +188,7 @@ where
 // A contract names the requirements it applies to, so a requirement a
 // proposed contract names cannot retire: dropping the link would widen the
 // contract unseen. Each such retirement is a gap the operator resolves by
-// stating the contract without it.
+// stating the contract without it, or by withdrawing the contract.
 fn orphaned(
     contracts: &[Contract], retired: &BTreeMap<Key<ReqId>, Vec<Cited>>,
 ) -> Result<Vec<String>, Error> {
@@ -198,7 +200,8 @@ fn orphaned(
             };
             let by: Vec<String> = cited.iter().map(ToString::to_string).collect();
             gaps.push(format!(
-                "`{}` ({}) names `{id}`, which {} retires; state the contract without it first",
+                "`{}` ({}) names `{id}`, which {} retires; state the contract without it, or \
+                 withdraw the contract",
                 contract.id,
                 contract.name,
                 by.join(", ")

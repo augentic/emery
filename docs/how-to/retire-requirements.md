@@ -115,7 +115,7 @@ When you run `emery change`:
 
 - **Specification (`spec.json`):** The requirement is left out. Remaining requirements keep their `REQ-NNN` IDs without renumbering, and the retired ID is never given to another requirement.
 - **Design (`design.json`):** Unchanged. A decision names no requirement, so retiring a requirement retires no decision. Withdraw a decision explicitly ([Method 2](#method-2-withdraw-a-design-decision)).
-- **Contracts (`contracts.json`):** Unchanged unless a source states a contract. A requirement a proposed contract names cannot retire: the run is refused (`proposal-unresolved`), naming the contract. To retire it, state the contract in the same run as a `contract` claim that no longer covers it. A withdrawal that names a contract (`Withdraw CON-001`) is refused the same way, since `emery change` retires no contract.
+- **Contracts (`contracts.json`):** Unchanged unless a source states or withdraws a contract. A requirement a proposed contract names cannot retire: the run is refused (`proposal-unresolved`), naming the contract. To retire it, state the contract in the same run as a `contract` claim that no longer covers it, or withdraw the contract in the same run with a `retire` whose statement names it (`Withdraw CON-001.`). A contract never retires with its requirements, so retiring a behaviour with a contract of its own takes both withdrawals: `Retire CSV order export. Withdraw CON-001.`
 
 ---
 

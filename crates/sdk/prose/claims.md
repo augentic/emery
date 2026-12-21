@@ -56,6 +56,8 @@ A `retire` claim states that a behaviour no longer applies: the source itself wi
 
 A `retire` can also withdraw a design decision the current design holds: `Withdraw ADR-001, the JSON order export response decision.` Make the record being withdrawn the explicit object of the withdrawal. Merely mentioning a decision that remains in force does not withdraw it. The claim's `id` is still a claim id under the seam's stem (`orders.export-response`), never the decision's id. A withdrawal of a decision may name what it chose; a source that changes the choice states a `decision`.
 
+A `retire` can likewise withdraw a contract the current specification holds: `Withdraw CON-001.` Make the contract the explicit object of the withdrawal, and name one record per `retire`. The claim's `id` is still a claim id under the seam's stem, and its `statement` describes the contract by role, never by technology. A contract never retires because the behaviours it applies to do, so a source that withdraws a behaviour together with a contract of its own emits two `retire` claims, one for each; a source that changes the definition states a `contract`.
+
 ## The fail-closed gate
 
 - Required body fields are a closed table: `requirement` → `statement`, `criterion` → `criterion`, `retire` → `statement`, `contract` → `content` and `requirements`, `example` → `replay-digest`. A claim missing its required field, carrying an `id` outside the grammar, or carrying a `path` outside the grammar or the tree, fails the **whole run** closed as a typed `bad_request` naming the source, claim, and key. There is no partial acceptance and no fallback to `synopsis`.

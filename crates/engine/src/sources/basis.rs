@@ -394,8 +394,11 @@ impl Display for GroupingBrief<'_> {
     }
 }
 
+// What a `retire` withdraws. A decision or a contract it names is matched by
+// that id beside the claims of its kind, never read as the behaviour its
+// claim id would name.
 enum Withdrawal {
-    Decision,
+    Record,
     Requirement(Option<Key<ReqId>>),
 }
 
@@ -410,16 +413,8 @@ fn withdrawal(
             claim.statement()
         )])
     })?;
-    // a run retires no contract, so a withdrawal naming one is never read as
-    // the behavioural withdrawal its id would otherwise make it
-    if let Some(contract) = records.iter().find(|name| name.starts_with("CON-")) {
-        return Err(super::unresolved_refusal(&[format!(
-            "`{id}` from `{source}` withdraws contract `{contract}`, and Emery retires no \
-             contract yet; leave the withdrawal out of the source"
-        )]));
-    }
-    if records.iter().any(|name| name.starts_with("ADR-")) {
-        return Ok(Withdrawal::Decision);
+    if records.iter().any(|name| name.starts_with("ADR-") || name.starts_with("CON-")) {
+        return Ok(Withdrawal::Record);
     }
     let unmatched = || {
         Error::bad_request(

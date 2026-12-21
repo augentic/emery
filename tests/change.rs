@@ -656,10 +656,8 @@ async fn retired_to_empty() {
 
 // A requirement a proposed contract names cannot retire: the run is
 // unresolved, naming the contract and the withdrawal, and stages nothing.
-// Stating the contract without it lets it retire. A contract cannot be
-// withdrawn, and a withdrawal naming one never retires the requirement its
-// claim id would match. A requirement no contract names retires as before,
-// and the contract is carried byte for byte.
+// Stating the contract without it lets it retire. A requirement no contract
+// names retires as before, and the contract is carried byte for byte.
 #[tokio::test]
 async fn retire_under_contract() {
     let documents = [CURRENT_SPEC, CURRENT_DESIGN, PERMISSION_CONTRACT.as_bytes()];
@@ -673,7 +671,7 @@ async fn retire_under_contract() {
     assert_message(
         &envelope,
         "`CON-001` (Export roles) names `REQ-003`, which intent:orders.export-permission \
-         retires; state the contract without it first",
+         retires; state the contract without it, or withdraw the contract",
     );
     assert_eq!(last_change(&provider.storage).await, 0, "nothing is staged");
 
@@ -695,26 +693,162 @@ async fn retire_under_contract() {
     let mut provider = holding_contracts(&[], documents);
     provider.source.evidence.insert(
         "intent".to_owned(),
-        Ok(evidence(vec![retire("orders.export-csv", "Withdraw the contract CON-001.")])),
-    );
-    let envelope =
-        fail(&provider, &argv(&over_current(&["intent"])), 1, "proposal-unresolved").await;
-    assert_message(
-        &envelope,
-        "`orders.export-csv` from `intent` withdraws contract `CON-001`, and Emery retires no \
-         contract yet",
-    );
-    assert_eq!(last_change(&provider.storage).await, 0, "REQ-001 is not retired");
-
-    let mut provider = holding_contracts(&[], documents);
-    provider.source.evidence.insert(
-        "intent".to_owned(),
         Ok(evidence(vec![retire("orders.export-csv", "Retire CSV order export.")])),
     );
     let resp = cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
     assert_changes(&resp.stdout, "1 change: retire REQ-001");
     let contracts = resolved_contracts(&provider).await;
     assert_eq!(contracts, PERMISSION_CONTRACT.as_bytes(), "carried byte for byte");
+    provider.model.assert_exhausted();
+}
+
+// The latest change retires every contract and leaves the requirements and
+// decisions as they stand.
+async fn retired(provider: &Provider) {
+    let (_, spec, design) = proposal(provider).await;
+    assert_eq!((spec.as_slice(), design.as_slice()), (CURRENT_SPEC, CURRENT_DESIGN));
+    assert_eq!(resolved_contracts(provider).await, EMPTY_CONTRACTS, "every contract is retired");
+}
+
+// A `retire` whose statement names a contract withdraws that contract, with
+// no turn spent, and competes with the definitions stated for it by rank. A
+// withdrawal naming a contract the specification lacks is
+// `retire-unmatched`, and one naming two records is unresolved.
+#[tokio::test]
+async fn contract_retired() {
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, PERMISSION_CONTRACT.as_bytes()];
+    let withdrawn = |id: &str| retire(id, "Withdraw the contract CON-001.");
+    let raised = "| Role | Export |\n| --- | --- |\n| operator | yes |\n| auditor | yes |\n";
+    let restated = |covers: &str| contract("orders.export-roles", raised, json!([covers]));
+
+    // alone, under a claim id that would match `REQ-001`, which stands
+    let mut provider = holding_contracts(&[], documents);
+    provider
+        .source
+        .evidence
+        .insert("intent".to_owned(), Ok(evidence(vec![withdrawn("orders.export-csv")])));
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
+    assert_changes(&resp.stdout, "1 change: retire CON-001");
+    retired(&provider).await;
+    assert_eq!(citations(&provider, "CON-001").await, ["intent:orders.export-csv"]);
+    provider.model.assert_exhausted();
+
+    // with the one requirement it names
+    let mut provider = holding_contracts(&[], documents);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![
+            retire("orders.export-permission", "Retire the export permission."),
+            withdrawn("orders.export-roles"),
+        ])),
+    );
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
+    assert_changes(&resp.stdout, "2 changes: retire REQ-003, retire CON-001");
+    assert_eq!(resolved_contracts(&provider).await, EMPTY_CONTRACTS, "CON-001 is retired");
+    provider.model.assert_exhausted();
+
+    // outranked by a restatement
+    let claims = vec![
+        ("intent", restated("orders.export-permission")),
+        ("docs", withdrawn("orders.export-roles")),
+    ];
+    let provider = defining(&placing("CON-001", 1), documents, claims);
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent", "docs"]))).await;
+    assert_changes(&resp.stdout, "1 change: change CON-001");
+    let contracts = parsed(&resolved_contracts(&provider).await);
+    assert_eq!(contracts["contracts"][0]["content"], raised, "{contracts}");
+    assert_eq!(citations(&provider, "CON-001").await, ["intent:orders.export-roles"]);
+    provider.model.assert_exhausted();
+
+    // tied with a restatement
+    let claims = vec![
+        ("docs", restated("orders.export-permission")),
+        ("wiki", withdrawn("orders.export-roles")),
+    ];
+    let provider = defining(&placing("CON-001", 1), documents, claims);
+    let envelope = unresolved(&provider, &["docs", "wiki"]).await;
+    assert_message(&envelope, "CON-001 is in conflict between sources tied at the top rank");
+    assert_eq!(last_change(&provider.storage).await, 0, "nothing is staged");
+    provider.model.assert_exhausted();
+
+    // above a restatement whose scope names no requirement, which loses it
+    let claims =
+        vec![("intent", withdrawn("orders.export-roles")), ("docs", restated("orders.export-xml"))];
+    let provider = defining(&placing("CON-001", 1), documents, claims);
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent", "docs"]))).await;
+    assert_changes(&resp.stdout, "1 change: retire CON-001");
+    retired(&provider).await;
+    provider.model.assert_exhausted();
+
+    // twice, by sources that agree
+    let mut provider = holding_contracts(&[], documents);
+    for (source, claim) in [("docs", "orders.export-roles"), ("wiki", "orders.roles")] {
+        provider.source.evidence.insert(source.to_owned(), Ok(evidence(vec![withdrawn(claim)])));
+    }
+    let resp = cli_ok(&provider, &argv(&over_current(&["docs", "wiki"]))).await;
+    assert_changes(&resp.stdout, "1 change: retire CON-001");
+    let cited = citations(&provider, "CON-001").await;
+    assert_eq!(cited, ["docs:orders.export-roles", "wiki:orders.roles"]);
+    provider.model.assert_exhausted();
+
+    // a contract the specification lacks, and two records
+    for (statement, code, fragment) in [
+        (
+            "Withdraw CON-009.",
+            "retire-unmatched",
+            "retire `orders.export-roles` from `intent` (CON-009) withdraws a contract the \
+             current specification does not hold",
+        ),
+        (
+            "Withdraw CON-001 and REQ-003.",
+            "proposal-unresolved",
+            "`orders.export-roles` from `intent` withdraws CON-001, REQ-003; one withdrawal \
+             names one contract",
+        ),
+    ] {
+        let mut provider = holding_contracts(&[], documents);
+        let claim = retire("orders.export-roles", statement);
+        provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![claim])));
+        let envelope = fail(&provider, &argv(&over_current(&["intent"])), 1, code).await;
+        assert_message(&envelope, fragment);
+        assert_eq!(last_change(&provider.storage).await, 0, "nothing is staged");
+        provider.model.assert_exhausted();
+    }
+}
+
+// Refining a request withdraws a contract it added by its placeholder,
+// which leaves the request with no trace of it and its other edit standing.
+#[tokio::test]
+async fn contract_placeholder_retired() {
+    let current = [CURRENT_SPEC, CURRENT_DESIGN, PERMISSION_CONTRACT.as_bytes()];
+    let mut proposed = parsed(PERMISSION_CONTRACT.as_bytes());
+    proposed["contracts"][0]["description"] = json!("The roles that may export orders.");
+    proposed["contracts"].as_array_mut().expect("contracts").push(json!({
+        "id": "CON-002", "name": "Export schedule", "description": "When exports run.",
+        "requirements": [], "content": "Daily at 02:00.\n"}));
+    let proposed = serde_json::to_vec(&proposed).expect("JSON");
+    let earlier = request_between(TARGET, HEAD, current, [CURRENT_SPEC, CURRENT_DESIGN, &proposed]);
+    let mut provider = holding_contracts(&[], current);
+    save_change(&provider.storage, &earlier).await;
+    let claim = retire("orders.export-schedule", "Withdraw CON-NEW-1.");
+    provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![claim])));
+
+    let mut refine = over_current(&["intent"]);
+    refine.insert(2, "1".to_owned());
+    let resp = cli_ok(&provider, &argv(&refine)).await;
+
+    assert_changes(&resp.stdout, "1 change: retire CON-NEW-1");
+    let request = saved_change(&provider.storage, 1).await["request"].clone();
+    let ids = |side: &str| -> Vec<Value> {
+        request[side]["contracts"]
+            .as_array()
+            .expect("contracts")
+            .iter()
+            .map(|c| c["id"].clone())
+            .collect()
+    };
+    assert_eq!((ids("base"), ids("proposed")), (vec![json!("CON-001")], vec![json!("CON-001")]));
+    assert_eq!(request["work-items"][0]["records"], json!(["CON-001"]), "{request}");
     provider.model.assert_exhausted();
 }
 
@@ -1381,8 +1515,9 @@ async fn placeholder_withdrawal() {
         ),
         (
             retire("orders.export-csv", "Withdraw the contract CON-NEW-1."),
-            "proposal-unresolved",
-            "`orders.export-csv` from `intent` withdraws contract `CON-NEW-1`",
+            "retire-unmatched",
+            "`orders.export-csv` from `intent` (CON-NEW-1) withdraws a contract the current \
+             specification does not hold",
         ),
         (
             retire("orders.export-xml", "XML export goes, per ADR-NEW-1."),

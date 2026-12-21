@@ -7,6 +7,11 @@
 //! claim covers and ranks the definitions stated for each contract,
 //! comparing them by bytes. The winning definition's top-ranked claims
 //! decide the name and description, which the answer gives once per rank.
+//!
+//! A `retire` claim whose statement names a contract (`CON-NNN`) withdraws
+//! it. Code matches it by that id, and it competes with the definitions
+//! stated for the contract by rank. A contract never retires by silence, or
+//! because the requirements it names retire.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
@@ -25,25 +30,69 @@ use crate::brief::{Brief, Review};
 use crate::id::{self, ConId, Key, ReqId};
 use crate::sources::{Citations, Extract};
 
-// The run's contract claims, in source order.
+// The run's contract claims, in source order, and the withdrawals naming
+// each standing contract.
 pub struct Definitions<'a> {
     claims: Vec<Support<'a>>,
+    withdrawals: BTreeMap<Key<ConId>, Vec<Support<'a>>>,
+    pub unresolved: Vec<String>,
 }
 
 impl<'a> Definitions<'a> {
-    pub fn of(extracts: &'a [Extract]) -> Self {
-        let claims = extracts
-            .iter()
-            .flat_map(|extract| {
-                extract
-                    .evidence
-                    .claims
-                    .iter()
-                    .filter(|claim| claim.kind == ClaimKind::Contract)
-                    .map(move |claim| Support { extract, claim })
-            })
-            .collect();
-        Self { claims }
+    // A withdrawal naming a decision is the decisions' to match, even beside
+    // a contract, and one whose wording names no record plainly is the
+    // grouping's to refuse.
+    pub fn of(extracts: &'a [Extract], standing: &[Contract]) -> Result<Self, Error> {
+        let mut definitions = Self {
+            claims: Vec::new(),
+            withdrawals: BTreeMap::new(),
+            unresolved: Vec::new(),
+        };
+        let mut unmatched = Vec::new();
+        for extract in extracts {
+            for claim in &extract.evidence.claims {
+                let support = Support { extract, claim };
+                if claim.kind == ClaimKind::Contract {
+                    definitions.claims.push(support);
+                    continue;
+                }
+                let Ok(named) = claim.withdrawn_records() else { continue };
+                let withdraws = |prefix: &str| named.iter().any(|name| name.starts_with(prefix));
+                if !withdraws("CON-") || withdraws("ADR-") {
+                    continue;
+                }
+                let cited = support.cited();
+                match named.as_slice() {
+                    [name] => match standing.iter().find(|contract| contract.id == *name) {
+                        Some(contract) => definitions
+                            .withdrawals
+                            .entry(id::held(&contract.id)?)
+                            .or_default()
+                            .push(support),
+                        None => unmatched
+                            .push(format!("`{}` from `{}` ({name})", cited.claim, cited.source)),
+                    },
+                    _ => definitions.unresolved.push(format!(
+                        "`{}` from `{}` withdraws {}; one withdrawal names one contract",
+                        cited.claim,
+                        cited.source,
+                        named.join(", ")
+                    )),
+                }
+            }
+        }
+        if !unmatched.is_empty() {
+            let what =
+                if unmatched.len() > 1 { "withdraw contracts" } else { "withdraws a contract" };
+            return Err(Error::bad_request(
+                "retire-unmatched",
+                format!(
+                    "retire {} {what} the current specification does not hold",
+                    unmatched.join(", ")
+                ),
+            ));
+        }
+        Ok(definitions)
     }
 
     pub fn brief<'b>(&'b self, standing: &'b [Contract]) -> Option<ContractBrief<'b>> {
@@ -53,23 +102,40 @@ impl<'a> Definitions<'a> {
         })
     }
 
-    // Each standing contract in place, a revised one under its id, then each
-    // new contract under a placeholder above those `base` holds. A claim
-    // whose scope `coverage` cannot resolve, and a contract whose top-ranked
-    // definitions differ, are added to `unresolved`.
+    // Each standing contract in place, a revised one under its id and a
+    // withdrawn one gone, then each new contract under a placeholder above
+    // those `base` holds. A claim whose scope `coverage` cannot resolve, and
+    // a contract whose top-ranked choices differ, are added to `unresolved`.
     pub fn assemble(
         self, base: &[Contract], drafts: Vec<ContractDraft>, coverage: &Coverage,
         citations: &mut Citations, unresolved: &mut Vec<String>,
     ) -> Result<Vec<Contract>, Error> {
+        let Self {
+            claims, withdrawals, ..
+        } = self;
         let held: Vec<(Key<ConId>, &Contract)> = base
             .iter()
             .map(|contract| Ok((id::held(&contract.id)?, contract)))
             .collect::<Result<_, Error>>()?;
         let mut free = id::placeholders(held.iter().map(|(id, _)| *id));
 
-        // the definitions stated for each contract, agreeing claims together,
-        // and what each claim behind them names the contract
-        let mut stated = BTreeMap::new();
+        // the choices stated for each contract, its withdrawals first
+        let mut stated: BTreeMap<Key<ConId>, Stated<'_>> = withdrawals
+            .into_iter()
+            .map(|(id, support)| {
+                let withdrawn = Choice {
+                    record: None,
+                    support,
+                };
+                (
+                    id,
+                    Stated {
+                        choices: vec![withdrawn],
+                        named: Vec::new(),
+                    },
+                )
+            })
+            .collect();
         for draft in drafts {
             let standing =
                 draft.id.as_ref().and_then(|id| held.iter().find(|(_, c)| c.id == *id)).copied();
@@ -83,18 +149,22 @@ impl<'a> Definitions<'a> {
                 .claims
                 .iter()
                 .map(|placement| {
-                    let support = self.claims.get(placement.claim).copied().ok_or_else(|| {
+                    let support = claims.get(placement.claim).copied().ok_or_else(|| {
                         server_error!("accepted contract names unknown claim {}", placement.claim)
                     })?;
                     Ok((support, placement.naming(standing.map(|(_, contract)| contract))))
                 })
                 .collect::<Result<Vec<_>, Error>>()?;
 
-            // a claim below the top rank loses whatever it covers, so only a
-            // top-ranked claim's scope gap leaves the run unresolved
-            let top = placed.iter().map(|(support, _)| support.extract.rank).min();
-            let mut choices: Vec<Choice<'_, Definition>> = Vec::new();
-            let mut named = Vec::new();
+            // a claim below the top rank, a withdrawal's included, loses
+            // whatever it covers, so only a top-ranked claim's scope gap leaves
+            // the run unresolved
+            let Stated { choices, named } = stated.entry(id).or_default();
+            let top = placed
+                .iter()
+                .map(|(support, _)| support.extract.rank)
+                .chain(choices.iter().flat_map(|c| &c.support).map(|s| s.extract.rank))
+                .min();
             for (support, naming) in placed {
                 let mut outranked = Vec::new();
                 let gaps = if Some(support.extract.rank) == top {
@@ -106,6 +176,7 @@ impl<'a> Definitions<'a> {
                     continue;
                 };
                 named.push((support, naming));
+                let record = Some(record);
                 if let Some(agree) = choices.iter_mut().find(|c| c.record == record) {
                     agree.support.push(support);
                 } else {
@@ -115,7 +186,6 @@ impl<'a> Definitions<'a> {
                     });
                 }
             }
-            stated.insert(id, (named, choices));
         }
 
         let mut contracts = Vec::with_capacity(base.len() + stated.len());
@@ -123,29 +193,38 @@ impl<'a> Definitions<'a> {
         let added: Vec<_> = stated.keys().copied().filter(|id| !existing.contains(id)).collect();
         let standing = held.iter().map(|&(id, contract)| (id, Some(contract)));
         for (id, standing) in standing.chain(added.into_iter().map(|id| (id, None))) {
-            let Some((named, choices)) = stated.remove(&id) else {
+            let Some(Stated { choices, named }) = stated.remove(&id) else {
                 contracts.extend(standing.cloned());
                 continue;
             };
-            let Some(winner) = Choice::resolve(id, choices, unresolved) else {
+            let Some(Choice { record, support }) = Choice::resolve(id, choices, unresolved) else {
                 contracts.extend(standing.cloned());
                 continue;
             };
-            let Some(naming) = Naming::resolve(&winner, named) else {
+            let Some(definition) = record else {
+                citations.insert(id.to_string(), support.into_iter().map(Support::cited).collect());
+                continue;
+            };
+            let Some(naming) = Naming::resolve(&support, named) else {
                 contracts.extend(standing.cloned());
                 continue;
             };
-            let record = winner.record.contract(id, naming, standing)?;
+            let record = definition.contract(id, naming, standing)?;
             if Some(&record) != standing {
-                citations.insert(
-                    id.to_string(),
-                    winner.support.into_iter().map(Support::cited).collect(),
-                );
+                citations.insert(id.to_string(), support.into_iter().map(Support::cited).collect());
             }
             contracts.push(record);
         }
         Ok(contracts)
     }
+}
+
+// The choices stated for one contract, `None` withdrawing it and agreeing
+// claims together, and what each definition's claim names it.
+#[derive(Default)]
+struct Stated<'a> {
+    choices: Vec<Choice<'a, Option<Definition>>>,
+    named: Vec<(Support<'a>, Naming)>,
 }
 
 // What one claim requires: the content byte for byte, and the requirements
@@ -236,10 +315,11 @@ struct Naming {
 }
 
 impl Naming {
-    // The naming of the winning definition's top-ranked claims. The answer
-    // gives the claims of one rank one naming, so any of them serves.
-    fn resolve(winner: &Choice<'_, Definition>, named: Vec<(Support<'_>, Self)>) -> Option<Self> {
-        let top = winner.support.iter().map(|support| support.extract.rank).min()?;
+    // The naming of the top-ranked claims among `winner`, the winning
+    // definition's. The answer gives the claims of one rank one naming, so
+    // any of them serves.
+    fn resolve(winner: &[Support<'_>], named: Vec<(Support<'_>, Self)>) -> Option<Self> {
+        let top = winner.iter().map(|support| support.extract.rank).min()?;
         named.into_iter().find(|(support, _)| support.extract.rank == top).map(|(_, naming)| naming)
     }
 }

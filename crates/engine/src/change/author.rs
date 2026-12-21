@@ -112,15 +112,15 @@ pub struct AuthorOutput {
 ///   - an original the request holds differs from the current record of its
 ///     ID, or a contract names a requirement the result lacks, each named,
 ///     with code `proposal-unresolved`;
-///   - a `retire` matching no standing requirement or decision, with code
-///     `retire-unmatched`;
+///   - a `retire` matching no standing requirement, decision or contract,
+///     with code `retire-unmatched`;
 ///   - sources tied at the top rank that disagree, a top-ranked
 ///     definition's covered requirement claim that names no requirement of
 ///     the result or several, a claim that could revise or withdraw two
 ///     standing records, a scenario no claim evidences an outcome for, a
 ///     retirement of a requirement a proposed contract names, or a
-///     withdrawal naming a contract, each named, with code
-///     `proposal-unresolved`;
+///     withdrawal naming a contract beside another record, each named, with
+///     code `proposal-unresolved`;
 ///   - a target whose name is not kebab-case;
 ///   - a malformed or repeated source name, or one named `baseline`;
 ///   - a workspace path outside the project, or outside the repository a

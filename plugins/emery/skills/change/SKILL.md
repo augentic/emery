@@ -57,7 +57,7 @@ Opening or refining a change dispatches model judgment and can take a while on l
 - `emery show spec` and `emery show design` print what is current for the target. Nothing printed is a source: to change a saved change, refine it with `/emery:change <number>` and a source, then review it again. Never read or edit `.emery/storage` state by hand, and never edit `spec/` in the target repository.
 - On non-zero exit, surface the structured error and stop — never hand-roll spec documents:
   - `proposal-unresolved` lists everything the sources leave open: each conflict between sources tied at the top rank, with their statements and ranks; each claim that could revise or withdraw two records; and each scenario no source evidences an outcome for. Relay the list and the hint — correct a source, or change a source's `rank` — and let the operator decide. Nothing is saved.
-  - `retire-unmatched` names a withdrawal of a requirement or decision the target does not hold: relay it.
+  - `retire-unmatched` names a withdrawal of a requirement, decision or contract the target does not hold: relay it.
   - `change-moved` means another writer saved or abandoned the change after this run read it, and this run saved nothing over it: read the change again before deciding.
   - `change-closed` means the change is completed or abandoned and cannot be refined: offer to open a new one.
   - `destination-unconfirmed` means the project's GitHub store would write to a repository the operator has not confirmed: relay the repository and who can see it as the message names them, and ask the operator. Only after they confirm, run again with the `--confirm` value the message gives. Never pass `--confirm` on your own judgement.

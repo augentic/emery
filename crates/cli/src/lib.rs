@@ -254,10 +254,10 @@ const CHANGE_DESC: &str = "Open, refine, read, list, or abandon a numbered chang
     change's earlier edits applied, by record, every source ranked above them: what no claim \
     touches is kept byte for byte, a matched record keeps its id, a new one takes a \
     placeholder such as `REQ-NEW-1`, and a `retire` withdraws the requirement it matches or \
-    the decision its statement names. Silence retires nothing, except under a behaviour \
-    source with `scope = \"whole\"`. Sources tied at the top rank that disagree, a claim that \
-    could revise two records, a scenario no source evidences, or a retirement of a \
-    requirement a contract names refuse the run (`proposal-unresolved`), naming each; a \
+    the decision or contract its statement names. Silence retires nothing, except under a \
+    behaviour source with `scope = \"whole\"`. Sources tied at the top rank that disagree, a \
+    claim that could revise two records, a scenario no source evidences, or a retirement of \
+    a requirement a contract names refuse the run (`proposal-unresolved`), naming each; a \
     withdrawal matching nothing is `retire-unmatched`. A refused run, or one whose sources \
     change nothing, saves nothing. Review the complete proposal with `emery show change \
     <number>`.";
