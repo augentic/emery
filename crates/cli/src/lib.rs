@@ -18,7 +18,9 @@ use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 pub use config::change_store;
 use emery_engine::build::{BuildInput, BuildOutput, DELIVERED_AS, PROPOSAL_LEAK, build};
-use emery_engine::change::{self, Action, CHANGE_REQUEST, ChangeOutput, Id, StoreRef};
+use emery_engine::change::{
+    self, Action, CHANGE_REQUEST, ChangeOutput, Id, SPECIFICATION_LEAK, StoreRef,
+};
 use emery_engine::is_retryable;
 use emery_engine::show::{Artifact, ShowOutput, review, show};
 use omnia_sdk::command::{Format, Render, Response, Shell, Verbosity, completions};
@@ -595,12 +597,7 @@ impl Invoked {
             "verify-failed" => {
                 "inspect the tree the message names under `.emery/vcs/worktrees/`, then re-run `emery build`; a needed repair is the build's to make, never the verification's"
             }
-            "secret-detected" if error.description().contains(PROPOSAL_LEAK) => {
-                "the credential came from the sources into the change; remove it from them, open the change again with `emery change`, review it with `emery show change <number>`, then build it"
-            }
-            "secret-detected" => {
-                "inspect the tree the message names under `.emery/vcs/worktrees/`, keep the credential out of what the build writes or of the sources, and re-run"
-            }
+            "secret-detected" => self.secret_hint(error.description()),
             "spec-rewritten" => {
                 "the build may not write `spec/`; correct the target adapter or its prompt and re-run `emery build`"
             }
@@ -623,6 +620,25 @@ impl Invoked {
             _ => return None,
         };
         Some(hint)
+    }
+
+    // A credential the gate found: in the target's specification, in the
+    // sources an authoring run read, in a build's proposal, or in what a
+    // build wrote.
+    fn secret_hint(self, description: &str) -> &'static str {
+        if description.starts_with(SPECIFICATION_LEAK) {
+            "the credential is in the target's committed `spec/`, not in the sources, so no \
+             change can edit a record that carries it; remove it from the named record in \
+             `spec/` on a branch you own, then re-run"
+        } else if self == Self::Change {
+            "remove the credential from the sources and run `emery change` again; if the change \
+             you refine already holds it, in any part the message names, abandon it with \
+             `emery change <number> --abandon` and open a new one"
+        } else if description.contains(PROPOSAL_LEAK) {
+            "the credential came from the sources into the change; remove it from them, open the change again with `emery change`, review it with `emery show change <number>`, then build it"
+        } else {
+            "inspect the tree the message names under `.emery/vcs/worktrees/`, keep the credential out of what the build writes or of the sources, and re-run"
+        }
     }
 
     fn unsealed_hint(description: &str) -> &'static str {

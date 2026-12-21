@@ -1,8 +1,10 @@
-//! Scans pending working-copy changes before commit for credentials.
+//! Finds credentials in what Emery would commit or save.
 //!
-//! Flags known credential filenames (such as private keys, `.env`, and
-//! `.npmrc`) and scans remaining file contents or symlink targets for private
-//! key blocks and token prefixes.
+//! - A pending working-copy change is flagged by a known credential filename
+//!   (such as a private key, `.env`, or `.npmrc`), or by a private key block
+//!   or token prefix in its contents or symlink target.
+//! - Any other text, such as a change request before a store keeps it, is
+//!   flagged by its contents alone.
 
 use omnia_sdk::Error;
 use omnia_sdk::vcs::{Change, ChangeKind};
@@ -98,7 +100,7 @@ fn named(path: &str) -> Option<Credential> {
 
 // The credential `bytes` carry by their content alone; `None` when they
 // carry none.
-fn carried(bytes: &[u8]) -> Option<Credential> {
+pub fn carried(bytes: &[u8]) -> Option<Credential> {
     if pem_private_key(bytes) {
         return Some(Credential::PemPrivateKey);
     }

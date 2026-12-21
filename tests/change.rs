@@ -857,6 +857,106 @@ async fn contract_placeholder_retired() {
     provider.model.assert_exhausted();
 }
 
+// A credential the secret gate recognises, and one a contract's table holds.
+const AWS_KEY: &str = "AKIAABCDEFGHIJKLMNOP";
+const GITHUB_TOKEN: &str = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+
+// A credential anywhere in the request a run would save refuses the run
+// before any store keeps it, naming each part that carries one and never
+// the credential. A refinement is held to the whole request it would save,
+// so the stored change keeps its version.
+#[tokio::test]
+async fn secret_in_change() {
+    let refused = |envelope: &Value, parts: &[&str]| {
+        let listed: Vec<String> = parts.iter().map(|part| format!("- {part}")).collect();
+        assert_eq!(
+            envelope["message"],
+            format!(
+                "the change request carries a credential, so nothing was saved:\n{}",
+                listed.join("\n")
+            )
+        );
+        let hint = envelope["hint"].as_str().unwrap_or("");
+        assert!(hint.contains("remove the credential from the sources"), "{envelope}");
+        assert!(hint.contains("run `emery change` again"), "{envelope}");
+    };
+    let retiring = |provider: &mut Provider, subject: &str| {
+        let claim = retire(subject, "Retire the export.");
+        provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![claim])));
+    };
+    let words = describing("intent", &format!("Retire CSV export; deploy with {AWS_KEY}."));
+
+    // in the author's words, which title and intend the change and its work item
+    let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
+    retiring(&mut provider, "orders.export-csv");
+    let opening = ["emery", "change", "-d", &words, "--config", PROJECT_CONFIG];
+    let envelope = fail(&provider, &opening, 1, "secret-detected").await;
+    let aws = "an AWS access key id";
+    refused(
+        &envelope,
+        &[&format!("title: {aws}"), &format!("intent: {aws}"), &format!("work item 1: {aws}")],
+    );
+
+    // in a contract's definition, copied byte for byte from its source
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, PERMISSION_CONTRACT.as_bytes()];
+    let mut provider = holding_contracts(&[&placing("CON-001", 1)], documents);
+    let table = format!("| Role | Export |\n| --- | --- |\n| operator | {GITHUB_TOKEN} |\n");
+    let claim = contract("orders.export-roles", &table, json!(["orders.export-permission"]));
+    provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![claim])));
+    let envelope = fail(&provider, &argv(&over_current(&["intent"])), 1, "secret-detected").await;
+    refused(&envelope, &["proposed CON-001: a GitHub token"]);
+    assert!(!envelope.to_string().contains(GITHUB_TOKEN), "{envelope}");
+    provider.model.assert_exhausted();
+
+    // in a refinement's words, which reach only its new work item
+    let mut without_csv = parsed(CURRENT_SPEC);
+    without_csv["requirements"].as_array_mut().expect("requirements").remove(0);
+    let without_csv = laid_out(&without_csv);
+    let earlier = request_between(
+        TARGET,
+        HEAD,
+        [CURRENT_SPEC, CURRENT_DESIGN, EMPTY_CONTRACTS],
+        [&without_csv, CURRENT_DESIGN, EMPTY_CONTRACTS],
+    );
+    let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
+    save_change(&provider.storage, &earlier).await;
+    retiring(&mut provider, "orders.export-json");
+    let refining = ["emery", "change", "1", "-d", &words, "--config", PROJECT_CONFIG];
+    let envelope = fail(&provider, &refining, 1, "secret-detected").await;
+    refused(&envelope, &[&format!("work item 2: {aws}")]);
+
+    // in what the change already holds, whatever the run's words
+    let mut noted = earlier;
+    noted["notes"] = json!([format!("Deploy with {AWS_KEY}.")]);
+    let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
+    save_change(&provider.storage, &noted).await;
+    retiring(&mut provider, "orders.export-json");
+    let clean = describing("intent", "Retire JSON export.");
+    let refining = ["emery", "change", "1", "-d", &clean, "--config", PROJECT_CONFIG];
+    let envelope = fail(&provider, &refining, 1, "secret-detected").await;
+    refused(&envelope, &[&format!("note 1: {aws}")]);
+    assert!(!envelope.to_string().contains(AWS_KEY), "{envelope}");
+
+    // in the target's specification alone, which no source can clear: even
+    // the change withdrawing the record is refused, sent to `spec/`
+    let leaking =
+        PERMISSION_CONTRACT.replace("| operator | yes |", &format!("| {GITHUB_TOKEN} | yes |"));
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, leaking.as_bytes()];
+    let mut provider = holding_contracts(&[], documents);
+    let claim = retire("orders.export-roles", "Withdraw the contract CON-001.");
+    provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![claim])));
+    let envelope = fail(&provider, &argv(&over_current(&["intent"])), 1, "secret-detected").await;
+    assert_eq!(
+        envelope["message"],
+        "the target's specification already carries a credential in the records this change \
+         edits, so nothing was saved:\n- base CON-001: a GitHub token"
+    );
+    let hint = envelope["hint"].as_str().unwrap_or("");
+    assert!(hint.contains("remove it from the named record in `spec/`"), "{envelope}");
+    assert!(!envelope.to_string().contains(GITHUB_TOKEN), "{envelope}");
+    provider.model.assert_exhausted();
+}
+
 // An observed surface or type binds nothing, so it never becomes a
 // contract, and a malformed definition refuses the run before any turn.
 #[tokio::test]
