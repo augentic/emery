@@ -12,8 +12,9 @@ interface types {
   ///
   /// A permanent identifier is the one the record holds in Git, `REQ-001`.
   /// A placeholder names a record the request adds: `REQ-NEW-`, `ADR-NEW-` or
-  /// `CON-NEW-` and then a positive integer with no leading zero, as in
-  /// `REQ-NEW-1`. It is unique within its kind. A scenario never carries one.
+  /// `CON-NEW-` and then an integer from 1 to 4294967295 with no leading zero,
+  /// as in `REQ-NEW-1`. It is unique within its kind. A scenario never carries
+  /// one.
   type record-id = string;
 
   /// A work item identifier, unique within its request.

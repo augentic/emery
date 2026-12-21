@@ -2800,6 +2800,12 @@ fn broken_requests() -> Vec<Value> {
         edited(&[("/proposed/requirements/1/id", json!("REQ-NEW-01"))]),
         edited(&[("/proposed/requirements/1/id", json!("REQ-NEW-0"))]),
         edited(&[("/proposed/requirements/1/id", json!("REQ-NEW-1a"))]),
+        edited(&[
+            ("/proposed/requirements/1/id", json!("REQ-NEW-4294967296")),
+            ("/proposed/contracts/1/requirements/0", json!("REQ-NEW-4294967296")),
+            ("/work-items/2/records/0", json!("REQ-NEW-4294967296")),
+        ]),
+        edited(&[("/proposed/contracts/1/id", json!("CON-NEW-4294967296"))]),
         edited(&[("/proposed/requirements/0/id", json!("REQ-004"))]),
         edited(&[("/proposed/requirements/0", change_142()["base"]["requirements"][1].clone())]),
         edited(&[("/proposed/contracts/1/requirements", json!(["REQ-NEW-2"]))]),
@@ -2834,15 +2840,15 @@ async fn change_round_trip() {
     moved["work-items"][1]["records"] = json!(["REQ-002"]);
     let mut reordered = change_142.clone();
     reordered["work-items"].as_array_mut().unwrap().swap(0, 1);
-    let large = "REQ-NEW-4294967296";
+    let largest = "REQ-NEW-4294967295";
     let accepted = [
         moved,
         reordered,
         scheduled(),
         edited(&[
-            ("/proposed/requirements/1/id", json!(large)),
-            ("/proposed/contracts/1/requirements/0", json!(large)),
-            ("/work-items/2/records/0", json!(large)),
+            ("/proposed/requirements/1/id", json!(largest)),
+            ("/proposed/contracts/1/requirements/0", json!(largest)),
+            ("/work-items/2/records/0", json!(largest)),
         ]),
         // a contract may name a requirement the request leaves untouched
         edited(&[("/proposed/contracts/0/requirements", json!(["REQ-002", "REQ-003"]))]),
@@ -2886,7 +2892,7 @@ async fn change_round_trip() {
     }
     assert_ne!(answers[2]["digest"], answers[3]["digest"]);
 
-    // items may share a record, a placeholder has no upper bound, a contract
+    // items may share a record, a placeholder may reach `u32::MAX`, a contract
     // may name an untouched requirement, and an addition no item names is reported
     for (answer, sent) in answers[4..7].iter().zip(&accepted[2..]) {
         assert_eq!(answer["request"], *sent);
@@ -2920,6 +2926,8 @@ async fn change_round_trip() {
             "`proposed` holds `REQ-NEW-01`, which is no permanent ID or placeholder of its kind",
             "`proposed` holds `REQ-NEW-0`, which is no permanent ID or placeholder of its kind",
             "`proposed` holds `REQ-NEW-1a`, which is no permanent ID or placeholder of its kind",
+            "`proposed` holds `REQ-NEW-4294967296`, which is no permanent ID or placeholder of its kind",
+            "`proposed` holds `CON-NEW-4294967296`, which is no permanent ID or placeholder of its kind",
             "`proposed` holds `REQ-004`, which `base` lacks",
             "`base` and `proposed` hold `REQ-002` identically",
             "`CON-NEW-1` names unknown requirement `REQ-NEW-2`",
