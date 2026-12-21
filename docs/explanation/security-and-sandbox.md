@@ -160,6 +160,8 @@ When any secret is detected, Emery stops before verifying, prints every offendin
 
 Source text reaches a change request, and a change store keeps it outside Git: under `.emery/storage/`, or in a GitHub issue whose edit history keeps every body it held. So `emery change` holds the whole request it would save to the content patterns above, whatever the store, when it opens a change and when it refines one: the title, intent and notes, every record on both sides, each work item and each citation. A contract's definition is copied byte for byte from its source, so a configuration file stated as a contract is checked too. A request that carries a credential is refused with `secret-detected` before the store is asked to write, naming each part (`intent`, a record as `proposed CON-001`, or a work item or citation by position) and never the credential. Nothing is saved, so a refined change keeps its earlier version.
 
+A `base` record is an original copied whole from the target's committed `spec/`, so a credential there came from Git, not the sources. When only `base` records carry one, the refusal says `the target's specification already carries a credential`, and the hint sends the operator to remove it from that record in `spec/` on a branch they own. Even the change that would rewrite the record is refused, because its `base` side still holds the old text, and saving it would copy the credential into the store.
+
 The build's own checks still run, independently: a credential in a document of the proposal is refused when a build starts, whenever its change was saved. The build's proposal secret check scans only the proposed documents, not the request's words, notes, work items or citations.
 
 ---

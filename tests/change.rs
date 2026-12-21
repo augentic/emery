@@ -936,6 +936,25 @@ async fn secret_in_change() {
     let envelope = fail(&provider, &refining, 1, "secret-detected").await;
     refused(&envelope, &[&format!("note 1: {aws}")]);
     assert!(!envelope.to_string().contains(AWS_KEY), "{envelope}");
+
+    // in the target's specification alone, which no source can clear: even
+    // the change withdrawing the record is refused, sent to `spec/`
+    let leaking =
+        PERMISSION_CONTRACT.replace("| operator | yes |", &format!("| {GITHUB_TOKEN} | yes |"));
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, leaking.as_bytes()];
+    let mut provider = holding_contracts(&[], documents);
+    let claim = retire("orders.export-roles", "Withdraw the contract CON-001.");
+    provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![claim])));
+    let envelope = fail(&provider, &argv(&over_current(&["intent"])), 1, "secret-detected").await;
+    assert_eq!(
+        envelope["message"],
+        "the target's specification already carries a credential in the records this change \
+         edits, so nothing was saved:\n- base CON-001: a GitHub token"
+    );
+    let hint = envelope["hint"].as_str().unwrap_or("");
+    assert!(hint.contains("remove it from the named record in `spec/`"), "{envelope}");
+    assert!(!envelope.to_string().contains(GITHUB_TOKEN), "{envelope}");
+    provider.model.assert_exhausted();
 }
 
 // An observed surface or type binds nothing, so it never becomes a

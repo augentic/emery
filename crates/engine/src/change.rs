@@ -64,7 +64,7 @@ pub use self::author::{AuthorInput, AuthorOutput, author};
 pub use self::generated::emery::change::types::{
     Citation, RecordId, Request, WorkItem, WorkItemId,
 };
-pub use self::lifecycle::{Action, ChangeOutput, Command, Saved, run};
+pub use self::lifecycle::{Action, ChangeOutput, Command, SPECIFICATION_LEAK, Saved, run};
 pub use self::resolve::{CHANGE_REQUEST, Resolution};
 pub(crate) use self::resolve::{Resolved, identify};
 pub use self::store::{

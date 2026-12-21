@@ -137,7 +137,9 @@ pub struct Saved {
 ///   `build-target-required` when no target names the repository; with code
 ///   `change-closed` when a refinement or abandonment names a completed or
 ///   abandoned change; with code `secret-detected` when the request an
-///   authoring run would save carries a credential, so nothing is saved;
+///   authoring run would save carries a credential, so nothing is saved,
+///   the description holding [`SPECIFICATION_LEAK`] when only the
+///   originals Git holds carry it;
 ///   when the change is for another target, or the store refuses the
 ///   request; and each refusal [`author`] makes.
 /// - Returns [`omnia_sdk::ErrorKind::NotFound`] when the store holds no change
@@ -264,9 +266,17 @@ async fn saved(
     Ok(if opened { ChangeOutput::Opened(saved) } else { ChangeOutput::Refined(saved) })
 }
 
+/// The words a `secret-detected` refusal from [`run`] holds when only the records Git holds carry the credential.
+///
+/// No source can clear it: the request copies each original whole from the
+/// target's specification. A caller can key a recovery hint that sends the
+/// operator to the specification rather than the sources.
+pub const SPECIFICATION_LEAK: &str = "the target's specification already carries a credential";
+
 // Refuses a request that carries a credential in any part a store keeps,
-// naming each part without the credential: records by ID, work items and
-// citations by position.
+// naming each part without the credential: records by side and ID, work
+// items and citations by position. When only `base` records carry one, the
+// credential came from Git, not the run, so the refusal says so.
 fn leak_free(request: &Request) -> Result<(), Error> {
     let mut leaks = Vec::new();
     let mut scan = |part: String, bytes: &[u8]| {
@@ -306,13 +316,15 @@ fn leak_free(request: &Request) -> Result<(), Error> {
     if leaks.is_empty() {
         return Ok(());
     }
-    Err(Error::bad_request(
-        "secret-detected",
+    let listed = leaks.join("\n");
+    let description = if leaks.iter().all(|leak| leak.starts_with("- base ")) {
         format!(
-            "the change request carries a credential, so nothing was saved:\n{}",
-            leaks.join("\n")
-        ),
-    ))
+            "{SPECIFICATION_LEAK} in the records this change edits, so nothing was saved:\n{listed}"
+        )
+    } else {
+        format!("the change request carries a credential, so nothing was saved:\n{listed}")
+    };
+    Err(Error::bad_request("secret-detected", description))
 }
 
 // One part of a request laid out as a specification document is, one field
