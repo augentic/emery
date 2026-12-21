@@ -29,6 +29,7 @@ use omnia_sdk::{Error, server_error};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+pub(crate) use self::delivery::Proof;
 use self::delivery::Receipt;
 use crate::adapter::{self, AdapterRef, Loaded};
 use crate::blueprint::{Blueprint, Documents, Summary};

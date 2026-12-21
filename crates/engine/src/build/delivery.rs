@@ -65,7 +65,7 @@ impl Receipt {
 
 // Whether a commit's first parent and `spec/` resolve to the proposal its
 // receipt or delivery names.
-enum Proof {
+pub enum Proof {
     // The base it was built over: its first parent.
     Proven(String),
     // Why it does not, as a clause.
@@ -73,6 +73,39 @@ enum Proof {
 }
 
 impl Proof {
+    // Whether `delivery`, change `id`'s in the store named `store`, carries
+    // the receipt of what the store records and resolves to its proposal;
+    // `None` when the result branch does not reach its commit.
+    pub async fn recorded(
+        repo: &BuildRepo, current: &Current, store: &str, id: Id, delivery: &Delivery,
+    ) -> Result<Option<Self>, Error> {
+        let commit = delivery.commit.as_str();
+        let Some(tip) = &current.result else {
+            return Ok(None);
+        };
+        let logged = repo.history(tip).await?.into_iter().find(|logged| logged.id == commit);
+        let Some(logged) = logged else {
+            // `history` leaves out a root the branch reaches, which carries
+            // no receipt
+            if repo.holds(commit).await? && repo.descends(commit, tip).await? {
+                return Ok(Some(Self::Unproven("it has no parent".to_owned())));
+            }
+            return Ok(None);
+        };
+        let proof = match Receipt::parse(&logged.message) {
+            Some(receipt)
+                if receipt.store == store
+                    && receipt.change == id
+                    && receipt.proposal == delivery.proposal
+                    && receipt.request == delivery.digest =>
+            {
+                Self::of(repo, &current.target, commit, &delivery.proposal).await?
+            }
+            _ => Self::Unproven("its message carries no receipt of that delivery".to_owned()),
+        };
+        Ok(Some(proof))
+    }
+
     async fn of(
         repo: &BuildRepo, target: &str, commit: &str, proposal: &str,
     ) -> Result<Self, Error> {
@@ -130,28 +163,12 @@ impl Resumed<'_> {
             return Err(self.stale(&delivery.proposal, commit));
         }
 
-        // reachable, carrying the receipt of what the store records, and
-        // resolving to its proposal
-        let logged = match &self.current.result {
-            Some(tip) => {
-                self.repo.history(tip).await?.into_iter().find(|logged| logged.id == commit)
-            }
-            None => None,
-        };
-        let why = match logged.map(|logged| Receipt::parse(&logged.message)) {
+        let proof =
+            Proof::recorded(self.repo, self.current, &self.input.store.name, id, delivery).await?;
+        let why = match proof {
+            Some(Proof::Proven(base)) => return Ok(self.report(base, commit)),
+            Some(Proof::Unproven(why)) => why,
             None => format!("result branch `{}` does not hold it", self.current.branch),
-            Some(Some(receipt))
-                if receipt.store == self.input.store.name
-                    && receipt.change == id
-                    && receipt.proposal == delivery.proposal
-                    && receipt.request == delivery.digest =>
-            {
-                match Proof::of(self.repo, &self.input.name, commit, &delivery.proposal).await? {
-                    Proof::Proven(base) => return Ok(self.report(base, commit)),
-                    Proof::Unproven(why) => why,
-                }
-            }
-            Some(_) => "its message carries no receipt of that delivery".to_owned(),
         };
         Err(Error::bad_request(
             "change-closed",

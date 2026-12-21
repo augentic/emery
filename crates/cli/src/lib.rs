@@ -22,7 +22,7 @@ use emery_engine::change::{
     self, Action, CHANGE_REQUEST, ChangeOutput, Id, SPECIFICATION_LEAK, StoreRef,
 };
 use emery_engine::is_retryable;
-use emery_engine::show::{Artifact, ShowOutput, review, show};
+use emery_engine::show::{Artifact, DELIVERY_LOST, ShowOutput, review, show};
 use omnia_sdk::command::{Format, Render, Response, Shell, Verbosity, completions};
 use omnia_sdk::{Error, Handlers, Router, bad_request};
 use serde::Serialize;
@@ -331,8 +331,13 @@ const SHOW_DESC: &str = "Print an artifact of what is current for a target, or a
     contract edit reaches, and, once the target has moved since the request was authored, \
     the operations that no longer change anything and the records Git added since. A \
     conflicting edit is `proposal-unresolved`, and history the repository no longer holds \
-    is `revision-not-found`. Text output contains the artifact body; the review of an open \
-    change ends with the `emery build` command for exactly the proposal it shows.";
+    is `revision-not-found`. A completed change is shown as delivered instead: once Git \
+    proves the commit the store records delivered it, the review resolves the change over \
+    that commit's first parent, as its build did, and names the commit beside the approved \
+    proposal. A delivery the result branch no longer reaches is `revision-not-found`. An \
+    abandoned change is resolved against what is current. Text output contains the artifact \
+    body; only the review of an open change ends with the `emery build` command for exactly \
+    the proposal it shows.";
 
 #[derive(Debug, Subcommand)]
 enum Verb {
@@ -510,7 +515,7 @@ enum View {
     Spec,
     /// The rebuild design artifact.
     Design,
-    /// Review a saved change request, resolved against what is current for the selected target.
+    /// Review a saved change request: resolved against what is current, or a completed one as delivered.
     Change {
         /// The change's number in the configured change store.
         number: Id,
@@ -588,6 +593,9 @@ impl Invoked {
             "base-not-sealed" => Self::unsealed_hint(error.description()),
             "revision-not-found" if error.description().ends_with("has no `origin/HEAD`") => {
                 "check that the remote has a default branch with a commit; for a new specification omit `repository` from `[target]`"
+            }
+            "revision-not-found" if error.description().ends_with(DELIVERY_LOST) => {
+                "the store still records the change as completed by that commit; read what it records with `emery change <number>`, or restore the result branch to a commit that reaches it to review the delivery"
             }
             "revision-not-found" if error.description().starts_with(CHANGE_REQUEST) => {
                 "the target no longer holds the commit the change was authored at, or what is current does not descend from it; abandon the change and author it again over the current specification"
