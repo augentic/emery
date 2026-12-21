@@ -1499,6 +1499,22 @@ async fn decision_withdrawn() {
         fail(&provider, &argv(&over_current(&["intent"])), 1, "proposal-unresolved").await;
     assert_message(&envelope, "withdraws ADR-001, ADR-002; one withdrawal names one decision");
 
+    // named once, however the statement's verbs and description run
+    for statement in [
+        "Deprecate and remove ADR-001.",
+        "Withdraw ADR-001, the choice to archive or remove stale orders.",
+        "Withdraw ADR-001; drop it from the design.",
+    ] {
+        let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
+        let claim = retire("orders.export-response", statement);
+        provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![claim])));
+        cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
+        let (_, spec, design) = proposal(&provider).await;
+        assert_eq!(spec, CURRENT_SPEC, "{statement}");
+        assert_eq!(String::from_utf8_lossy(&design), EMPTY_DESIGN, "{statement}");
+        provider.model.assert_exhausted();
+    }
+
     // beside a behaviour the statement names by no record id
     let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
     provider.source.evidence.insert(

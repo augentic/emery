@@ -174,6 +174,25 @@ async fn selected_requirement_with_shared_subject() {
     assert_eq!(design, CURRENT_DESIGN);
 }
 
+// A requirement id names a behaviour itself, so a clause withdrawing a
+// behaviour by its words beside one is no mixed withdrawal.
+#[tokio::test]
+async fn requirement_named_beside_behaviour() {
+    let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
+    source(
+        &mut provider,
+        "intent",
+        vec![retire("orders.export-csv", "Retire CSV order export. Withdraw REQ-001.")],
+    );
+    run(&provider, &["intent"]).await;
+    let (_, spec, design) = proposal(&provider).await;
+    assert_eq!(
+        parsed(&spec)["requirements"],
+        json!(parsed(CURRENT_SPEC)["requirements"].as_array().unwrap()[1..])
+    );
+    assert_eq!(design, CURRENT_DESIGN);
+}
+
 #[tokio::test]
 async fn equivalent_requirement_peers() {
     let answer = scenarios(&["orders.export-json"]);
