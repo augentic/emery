@@ -71,13 +71,14 @@ Every requirement has a dotted subject identifier such as `orders.cancel` or `or
 
 ### Retire claim and whole-scope retirement
 
-A change can remove ("retire") an existing requirement or decision in these ways:
+A change can remove ("retire") an existing requirement, decision or contract in these ways:
 
 1. **Explicit withdrawal of a behaviour (`retire` claim):** A source emits a claim of kind `retire` matched to an existing requirement (for example, when an operator note states "Retire CSV order export").
 2. **Explicit withdrawal of a decision:** A `retire` whose statement names one decision by ID (`Withdraw ADR-001, the JSON order export response decision.`) withdraws that decision and leaves the behaviour standing. Its claim ID is still the source's own (`orders.export-response`).
-3. **Implicit withdrawal (`scope = "whole"`):** A behaviour source configured with `scope = "whole"` in `emery.toml` is treated as exhaustive for every stem its extracted `requirement` claims mention. Any existing requirement under one of those stems that no claim touches is retired ("retired by scope"). Silence retires nothing otherwise.
+3. **Explicit withdrawal of a contract:** A `retire` whose statement names one contract by ID (`Withdraw CON-001.`) withdraws that contract. It competes by rank with any `contract` claim that states the same contract.
+4. **Implicit withdrawal (`scope = "whole"`):** A behaviour source configured with `scope = "whole"` in `emery.toml` is treated as exhaustive for every stem its extracted `requirement` claims mention. Any existing requirement under one of those stems that no claim touches is retired ("retired by scope"). Silence retires nothing otherwise.
 
-Decisions name no requirement, so retiring a requirement retires no decision. A requirement a proposed contract names cannot retire: the run is refused (`proposal-unresolved`) naming the contract, unless the same run states the contract without it. A `retire` that names a contract is refused the same way. Retired IDs are never reused.
+Decisions name no requirement, so retiring a requirement retires no decision. A requirement a proposed contract names cannot retire: the run is refused (`proposal-unresolved`) naming the contract, unless the same run states the contract without it or withdraws the contract. A contract never retires by silence, or with its requirements. Retired IDs are never reused.
 
 ---
 

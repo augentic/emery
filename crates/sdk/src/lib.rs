@@ -79,7 +79,7 @@ pub mod workspace;
 pub use emery_adapter::source::export;
 pub use emery_adapter::source::{
     Anchor, BadAnchor, Claim, ClaimKind, Evidence, SourceContent, SourceInput, SourceKind,
-    SourceMetadata,
+    SourceMetadata, UnclearWithdrawal,
 };
 pub use emery_adapter::{
     BadMessage, BadPath, BadRoute, BadTrigger, METHODS, NoFollow, Route, Standing, Trigger,

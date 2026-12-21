@@ -33,6 +33,23 @@ fn record_id(word: &str) -> bool {
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
+// One withdrawal verb's directive within a clause: whether it has named a
+// record, and whether it leads the clause rather than joining a verb before
+// it with `and` or `or`.
+#[derive(Clone, Copy)]
+struct Directive {
+    named: bool,
+    leads: bool,
+}
+
+impl Directive {
+    // Only a directive leading its clause withdraws something on its own; a
+    // joined verb may sit inside a description of the record.
+    const fn unnamed(self) -> bool {
+        self.leads && !self.named
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Object {
     Unknown,
@@ -155,6 +172,33 @@ impl Display for BadAnchor {
         }
     }
 }
+
+/// Why the records a `retire` claim withdraws are unclear.
+///
+/// [`Claim::withdrawn_records`] returns it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UnclearWithdrawal {
+    /// The statement mentions this record without making it the object of a withdrawal.
+    Mention(String),
+    /// The statement withdraws these records, a decision or contract among them, and in a clause of its own something it names by no record ID.
+    Mixed(Vec<String>),
+}
+
+impl Display for UnclearWithdrawal {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mention(id) => write!(f, "mentions {id} without identifying what is withdrawn"),
+            Self::Mixed(ids) => write!(
+                f,
+                "withdraws {} and, in another directive, something it names by no record ID; \
+                 name one record per withdrawal",
+                ids.join(", ")
+            ),
+        }
+    }
+}
+
+impl std::error::Error for UnclearWithdrawal {}
 
 impl std::error::Error for BadAnchor {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
@@ -538,19 +582,28 @@ impl Claim {
     /// # Examples
     ///
     /// ```
-    /// use emery_adapter::source::{Claim, ClaimKind};
+    /// use emery_adapter::source::{Claim, ClaimKind, UnclearWithdrawal};
     ///
-    /// let claim = Claim::new(ClaimKind::Retire)
-    ///     .with_id("orders.export-roles")
-    ///     .with_extra("statement", "Withdraw the contract CON-001, under ADR-002.");
+    /// let retire = |statement: &str| {
+    ///     Claim::new(ClaimKind::Retire)
+    ///         .with_id("orders.export-roles")
+    ///         .with_extra("statement", statement)
+    /// };
+    /// let claim = retire("Withdraw the contract CON-001, under ADR-002.");
     /// assert_eq!(claim.withdrawn_records()?, ["CON-001"]);
-    /// # Ok::<(), String>(())
+    ///
+    /// let claim = retire("Retire CSV order export. Withdraw CON-001.");
+    /// let mixed = UnclearWithdrawal::Mixed(vec!["CON-001".to_owned()]);
+    /// assert_eq!(claim.withdrawn_records(), Err(mixed));
+    /// # Ok::<(), UnclearWithdrawal>(())
     /// ```
     ///
     /// # Errors
     ///
-    /// Returns the ambiguous reference if it is unclear whether a named record is withdrawn.
-    pub fn withdrawn_records(&self) -> Result<Vec<String>, String> {
+    /// Returns [`UnclearWithdrawal`] when the statement mentions a record it
+    /// does not plainly withdraw, or withdraws a decision or contract beside a
+    /// clause whose own withdrawal names no record.
+    pub fn withdrawn_records(&self) -> Result<Vec<String>, UnclearWithdrawal> {
         if self.kind != ClaimKind::Retire {
             return Ok(Vec::new());
         }
@@ -558,7 +611,10 @@ impl Claim {
         let mut named = Vec::new();
         let mut directive = false;
         let mut incidental = None;
+        // whether a directive leading its clause names no record
+        let mut unnamed = false;
         for clause in statement.split([';', ',', '.', '!', '?']) {
+            let mut open: Option<Directive> = None;
             let words = clause
                 .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '\'' | '’')))
                 .filter(|word| !word.is_empty())
@@ -569,8 +625,21 @@ impl Claim {
                     "retire" | "withdraw" | "remove" | "deprecate" | "drop" => {
                         let previous = i.checked_sub(1).map(|j| words[j].to_ascii_lowercase());
                         object = match previous.as_deref() {
+                            // a verb chained to one that has not reached its
+                            // object shares that object
+                            Some("and" | "or")
+                                if object == Object::Direct
+                                    && open.is_some_and(|open| !open.named) =>
+                            {
+                                Object::Direct
+                            }
                             None | Some("and" | "or" | "also" | "please") => {
                                 directive = true;
+                                unnamed |= open.is_some_and(Directive::unnamed);
+                                open = Some(Directive {
+                                    named: false,
+                                    leads: !matches!(previous.as_deref(), Some("and" | "or")),
+                                });
                                 Object::Direct
                             }
                             Some("not" | "never" | "don't" | "don’t") => Object::Reference,
@@ -589,6 +658,11 @@ impl Claim {
                     }
                     "the" | "decision" | "decisions" | "requirement" | "requirements"
                     | "contract" | "contracts" | "and" | "or" => {}
+                    "it" | "them" if object == Object::Direct && !named.is_empty() => {
+                        if let Some(open) = &mut open {
+                            open.named = true;
+                        }
+                    }
                     _ if record_id(word) && object == Object::Reference => incidental = Some(word),
                     _ if record_id(word) => {
                         let passive = words.get(i + 1..i + 3).is_some_and(|pair| {
@@ -599,7 +673,10 @@ impl Claim {
                                 )
                         });
                         if object != Object::Direct && !passive {
-                            return Err(word.to_owned());
+                            return Err(UnclearWithdrawal::Mention(word.to_owned()));
+                        }
+                        if let Some(open) = &mut open {
+                            open.named = true;
                         }
                         if !named.iter().any(|id| id == word) {
                             named.push(word.to_owned());
@@ -609,12 +686,18 @@ impl Claim {
                     _ => {}
                 }
             }
+            unnamed |= open.is_some_and(Directive::unnamed);
         }
         if named.is_empty()
             && !directive
             && let Some(reference) = incidental
         {
-            return Err(reference.to_owned());
+            return Err(UnclearWithdrawal::Mention(reference.to_owned()));
+        }
+        // a requirement id names a behaviour itself, so only a decision or a
+        // contract beside a behaviour named by its words is unclear
+        if unnamed && named.iter().any(|id| id.starts_with("ADR-") || id.starts_with("CON-")) {
+            return Err(UnclearWithdrawal::Mixed(named));
         }
         Ok(named)
     }
