@@ -119,8 +119,9 @@ pub struct AuthorOutput {
 ///     the result or several, a claim that could revise or withdraw two
 ///     standing records, a scenario no claim evidences an outcome for, a
 ///     retirement of a requirement a proposed contract names, or a
-///     withdrawal naming a contract beside another record, each named, with
-///     code `proposal-unresolved`;
+///     withdrawal naming a contract beside another record or a decision or
+///     contract beside a behaviour it names by no record id, each named,
+///     with code `proposal-unresolved`;
 ///   - a target whose name is not kebab-case;
 ///   - a malformed or repeated source name, or one named `baseline`;
 ///   - a workspace path outside the project, or outside the repository a

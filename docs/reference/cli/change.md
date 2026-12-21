@@ -113,7 +113,8 @@ The run is refused and nothing is saved when the sources leave the change unreso
 - a claim that could revise or withdraw two standing records sharing a subject, with their IDs;
 - a scenario whose outcome no source evidences;
 - a retirement of a requirement a proposed contract names, with the contract;
-- a withdrawal that names a contract beside another record, with the claim and the records.
+- a withdrawal that names a contract beside another record, with the claim and the records;
+- a withdrawal that names a decision or contract beside a behaviour it names by no record ID (`Retire CSV order export. Withdraw CON-001.` as one claim), with the claim and the records: one `retire` claim names one record.
 
 Correct the named sources or their ranks, then run `emery change` again. A withdrawal that matches no standing requirement, decision or contract is `retire-unmatched`.
 

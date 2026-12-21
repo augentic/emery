@@ -156,6 +156,33 @@ impl Display for BadAnchor {
     }
 }
 
+/// Why the records a `retire` claim withdraws are unclear.
+///
+/// [`Claim::withdrawn_records`] returns it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UnclearWithdrawal {
+    /// The statement mentions this record without making it the object of a withdrawal.
+    Mention(String),
+    /// The statement withdraws these records, and in another directive something it names by no record ID.
+    Mixed(Vec<String>),
+}
+
+impl Display for UnclearWithdrawal {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mention(id) => write!(f, "mentions {id} without identifying what is withdrawn"),
+            Self::Mixed(ids) => write!(
+                f,
+                "withdraws {} and, in another directive, something it names by no record ID; \
+                 name one record per withdrawal",
+                ids.join(", ")
+            ),
+        }
+    }
+}
+
+impl std::error::Error for UnclearWithdrawal {}
+
 impl std::error::Error for BadAnchor {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
@@ -538,19 +565,28 @@ impl Claim {
     /// # Examples
     ///
     /// ```
-    /// use emery_adapter::source::{Claim, ClaimKind};
+    /// use emery_adapter::source::{Claim, ClaimKind, UnclearWithdrawal};
     ///
-    /// let claim = Claim::new(ClaimKind::Retire)
-    ///     .with_id("orders.export-roles")
-    ///     .with_extra("statement", "Withdraw the contract CON-001, under ADR-002.");
+    /// let retire = |statement: &str| {
+    ///     Claim::new(ClaimKind::Retire)
+    ///         .with_id("orders.export-roles")
+    ///         .with_extra("statement", statement)
+    /// };
+    /// let claim = retire("Withdraw the contract CON-001, under ADR-002.");
     /// assert_eq!(claim.withdrawn_records()?, ["CON-001"]);
-    /// # Ok::<(), String>(())
+    ///
+    /// let claim = retire("Retire CSV order export. Withdraw CON-001.");
+    /// let mixed = UnclearWithdrawal::Mixed(vec!["CON-001".to_owned()]);
+    /// assert_eq!(claim.withdrawn_records(), Err(mixed));
+    /// # Ok::<(), UnclearWithdrawal>(())
     /// ```
     ///
     /// # Errors
     ///
-    /// Returns the ambiguous reference if it is unclear whether a named record is withdrawn.
-    pub fn withdrawn_records(&self) -> Result<Vec<String>, String> {
+    /// Returns [`UnclearWithdrawal`] when the statement mentions a record it
+    /// does not plainly withdraw, or withdraws records beside a directive that
+    /// names none.
+    pub fn withdrawn_records(&self) -> Result<Vec<String>, UnclearWithdrawal> {
         if self.kind != ClaimKind::Retire {
             return Ok(Vec::new());
         }
@@ -558,7 +594,11 @@ impl Claim {
         let mut named = Vec::new();
         let mut directive = false;
         let mut incidental = None;
+        // whether some directive names no record, and whether the clause's
+        // open directive has named one yet
+        let mut unnamed = false;
         for clause in statement.split([';', ',', '.', '!', '?']) {
+            let mut open: Option<bool> = None;
             let words = clause
                 .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '\'' | '’')))
                 .filter(|word| !word.is_empty())
@@ -571,6 +611,8 @@ impl Claim {
                         object = match previous.as_deref() {
                             None | Some("and" | "or" | "also" | "please") => {
                                 directive = true;
+                                unnamed |= open == Some(false);
+                                open = Some(false);
                                 Object::Direct
                             }
                             Some("not" | "never" | "don't" | "don’t") => Object::Reference,
@@ -599,8 +641,9 @@ impl Claim {
                                 )
                         });
                         if object != Object::Direct && !passive {
-                            return Err(word.to_owned());
+                            return Err(UnclearWithdrawal::Mention(word.to_owned()));
                         }
+                        open = Some(true);
                         if !named.iter().any(|id| id == word) {
                             named.push(word.to_owned());
                         }
@@ -609,12 +652,16 @@ impl Claim {
                     _ => {}
                 }
             }
+            unnamed |= open == Some(false);
         }
         if named.is_empty()
             && !directive
             && let Some(reference) = incidental
         {
-            return Err(reference.to_owned());
+            return Err(UnclearWithdrawal::Mention(reference.to_owned()));
+        }
+        if unnamed && !named.is_empty() {
+            return Err(UnclearWithdrawal::Mixed(named));
         }
         Ok(named)
     }

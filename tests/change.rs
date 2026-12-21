@@ -791,7 +791,10 @@ async fn contract_retired() {
     assert_eq!(cited, ["docs:orders.export-roles", "wiki:orders.roles"]);
     provider.model.assert_exhausted();
 
-    // a contract the specification lacks, and two records
+    // a contract the specification lacks, two records, and a contract beside
+    // a behaviour the statement names by no record id
+    let mixed = "`orders.export-roles` from `intent` withdraws CON-001 and, in another \
+                 directive, something it names by no record ID; name one record per withdrawal";
     for (statement, code, fragment) in [
         (
             "Withdraw CON-009.",
@@ -805,6 +808,8 @@ async fn contract_retired() {
             "`orders.export-roles` from `intent` withdraws CON-001, REQ-003; one withdrawal \
              names one contract",
         ),
+        ("Retire the export permission. Withdraw CON-001.", "proposal-unresolved", mixed),
+        ("Retire the export permission and withdraw CON-001.", "proposal-unresolved", mixed),
     ] {
         let mut provider = holding_contracts(&[], documents);
         let claim = retire("orders.export-roles", statement);
@@ -1493,6 +1498,25 @@ async fn decision_withdrawn() {
     let envelope =
         fail(&provider, &argv(&over_current(&["intent"])), 1, "proposal-unresolved").await;
     assert_message(&envelope, "withdraws ADR-001, ADR-002; one withdrawal names one decision");
+
+    // beside a behaviour the statement names by no record id
+    let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![retire(
+            "orders.export-json",
+            "Retire JSON order export. Withdraw ADR-001.",
+        )])),
+    );
+    let envelope =
+        fail(&provider, &argv(&over_current(&["intent"])), 1, "proposal-unresolved").await;
+    assert_message(
+        &envelope,
+        "`orders.export-json` from `intent` withdraws ADR-001 and, in another directive, \
+         something it names by no record ID",
+    );
+    assert_eq!(last_change(&provider.storage).await, 0, "nothing is staged");
+    provider.model.assert_exhausted();
 }
 
 // A change request's placeholder names a record as a numbered id does, and

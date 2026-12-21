@@ -407,9 +407,9 @@ fn withdrawal(
 ) -> Result<Withdrawal, Error> {
     let source = &extract.source;
     let id = claim.id.as_deref().unwrap_or("-");
-    let records = claim.withdrawn_records().map_err(|name| {
+    let records = claim.withdrawn_records().map_err(|unclear| {
         super::unresolved_refusal(&[format!(
-            "`{id}` from `{source}` mentions {name} without identifying what is withdrawn: {}",
+            "`{id}` from `{source}` {unclear}: {}",
             claim.statement()
         )])
     })?;
