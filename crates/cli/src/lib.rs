@@ -596,9 +596,9 @@ impl Invoked {
                 "inspect the tree the message names under `.emery/vcs/worktrees/`, then re-run `emery build`; a needed repair is the build's to make, never the verification's"
             }
             "secret-detected" if self == Self::Change => {
-                "remove the credential from the sources and run `emery change` again; if a change \
-                 you refine still holds it, in its words or notes, abandon it with `emery change \
-                 <number> --abandon` and open a new one"
+                "remove the credential from the sources and run `emery change` again; if the change \
+                 you refine already holds it, in any part the message names, abandon it with \
+                 `emery change <number> --abandon` and open a new one"
             }
             "secret-detected" if error.description().contains(PROPOSAL_LEAK) => {
                 "the credential came from the sources into the change; remove it from them, open the change again with `emery change`, review it with `emery show change <number>`, then build it"

@@ -1,6 +1,5 @@
 //! Opens, refines, reads, lists and abandons one target's change requests in a change store.
 
-use anyhow::Context as _;
 use omnia_sdk::Error;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
@@ -11,7 +10,7 @@ use super::{
 };
 use crate::sources::{RepositorySource, SourceConfig};
 use crate::vcs::TargetRef;
-use crate::{blueprint, secrets, target_required};
+use crate::{blueprint, document, secrets, target_required};
 
 /// What `emery change` asks of one target's changes in a change store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,9 +315,10 @@ fn leak_free(request: &Request) -> Result<(), Error> {
     ))
 }
 
-// One part of a request as the compact JSON a store keeps it in.
+// One part of a request laid out as a specification document is, one field
+// a line, so the gate reads its line breaks as the build's gate reads them.
 fn encoded(part: &impl Serialize) -> Result<Vec<u8>, Error> {
-    Ok(serde_json::to_vec(part).context("serialising the change request")?)
+    Ok(document::canonical(part, "the change request")?.into_bytes())
 }
 
 // Edit access, with the confirmation of a remote destination the run carries.
