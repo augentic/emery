@@ -40,16 +40,17 @@ pub fn numbered_id(text: &str, prefix: &str) -> Result<NonZeroU32, BadId> {
     Ok(number)
 }
 
-// Whether `text` is the placeholder an addition carries in a change request
-// until resolution numbers it: the prefix, `NEW-`, then a positive integer with
-// no leading zero. The integer is only a name, so it has no upper bound. No
-// placeholder parses as a numbered id.
+// The number of the placeholder an addition carries in a change request until
+// resolution numbers it: the prefix, `NEW-`, then an integer from one to
+// `u32::MAX` with no leading zero. No placeholder parses as a numbered id.
+fn placeholder(text: &str, prefix: &str) -> Option<NonZeroU32> {
+    let digits = text.strip_prefix(prefix)?.strip_prefix("NEW-")?;
+    let number: NonZeroU32 = digits.parse().ok()?;
+    (number.to_string() == digits).then_some(number)
+}
+
 pub fn is_placeholder(text: &str, prefix: &str) -> bool {
-    let Some(digits) = text.strip_prefix(prefix).and_then(|rest| rest.strip_prefix("NEW-")) else {
-        return false;
-    };
-    digits.starts_with(|first: char| matches!(first, '1'..='9'))
-        && digits.bytes().all(|byte| byte.is_ascii_digit())
+    placeholder(text, prefix).is_some()
 }
 
 // The id a record of a specification the engine read or built carries.
@@ -98,12 +99,7 @@ impl<T: Numbered> FromStr for Key<T> {
         if let Ok(id) = text.parse() {
             return Ok(Self::Held(id));
         }
-        let number = text
-            .strip_prefix(T::PREFIX)
-            .and_then(|rest| rest.strip_prefix("NEW-"))
-            .filter(|_| is_placeholder(text, T::PREFIX))
-            .and_then(|digits| digits.parse().ok());
-        number.map(Self::New).ok_or_else(|| BadId(text.to_owned()))
+        placeholder(text, T::PREFIX).map(Self::New).ok_or_else(|| BadId(text.to_owned()))
     }
 }
 
