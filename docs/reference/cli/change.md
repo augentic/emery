@@ -51,7 +51,7 @@ You can provide sources on the command line, in [`emery.toml`](../config.md), or
 
 ### The target
 
-Every run acts for one target: the `[target]` table of the file the run reads, else of the project-root `emery.toml`. A change file that names only `[[source]]` tables therefore inherits the project's target, and the project's own sources are never read with it. A run naming sources on the command line and no `--config` runs only those sources: the project file supplies the target and resolves any source given by name, and its other sources do not run. A run that resolves no target is refused with `build-target-required` before any source is extracted.
+Every run acts for one target: the `[target]` table of the file the run reads, else of the project-root `emery.toml`. A change file that names only `[[source]]` tables therefore inherits the project's target, and the project's own sources are never read with it. The change store is chosen the same way: the `[change]` table of the file the run reads, else of the project-root `emery.toml`, so a change file naming no `[change]` table saves to the project's store, and one with `store = "local"` keeps its changes local whatever the project's says. A run naming sources on the command line and no `--config` runs only those sources: the project file supplies the target and resolves any source given by name, and its other sources do not run. A run that resolves no target is refused with `build-target-required` before any source is extracted.
 
 With an `intent` source configured in `emery.toml`, this is the one-line change:
 

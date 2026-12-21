@@ -239,8 +239,9 @@ const CHANGE_DESC: &str = "Open, refine, read, list, or abandon a numbered chang
     takes that entry's place whole; any other is appended. A name no `[[source]]` sets is \
     refused (`adapter-reference`).\n\n\
     The target is the `[target]` table of the file read, else of the project-root \
-    `emery.toml`. A run with no target is refused (`build-target-required`). What is current \
-    is resolved before any adapter loads: the tip of the result branch `emery/<target>` where \
+    `emery.toml`; the change store is its `[change]` table, inherited the same way. A run \
+    with no target is refused (`build-target-required`). What is current is resolved \
+    before any adapter loads: the tip of the result branch `emery/<target>` where \
     it exists, else the commit the repository stands at. A new target's repository, the one \
     Emery keeps when no `repository` key is set, is created first where it is absent or has \
     no commit, with a first commit holding an empty specification, and its first change \
@@ -268,10 +269,10 @@ const BUILD_DESC: &str = "Build a change at the proposal a reviewer approved thr
     Name the change with `--change <number>` and the proposal ID its review showed with \
     `--proposal <id>`; both are required. Name the adapter, or use `--config [<path>]` \
     (default: `emery.toml`) to read its `[target]` table and `[change] store`; a change file \
-    with no `[target]` inherits the project's. With no adapter, Emery looks for `emery.toml` \
-    in the project root. A command-line adapter layers over the config, taking the place of \
-    its `adapter` under its `name` and dropping its `digest`; `--repository` takes the place \
-    of its `repository`.\n\n\
+    with no `[target]` or no `[change]` inherits the project's table. With no adapter, Emery \
+    looks for `emery.toml` in the project root. A command-line adapter layers over the \
+    config, taking the place of its `adapter` under its `name` and dropping its `digest`; \
+    `--repository` takes the place of its `repository`.\n\n\
     What is current is the tip of the target's result branch `emery/<name>` where it \
     exists, else the commit the repository stands at: a URL's clone under \
     `.emery/vcs/repos/<name>` at its default branch; `.`, the project checkout, at its \
@@ -324,9 +325,9 @@ const SHOW_DESC: &str = "Print an artifact of what is current for a target, or a
     exists, from the commit the repository stands at. `spec` and `design` read the complete \
     system specification. `change <number>` reads that request whole from the \
     `[change] store` (default: `local`) and resolves it against what is current for the \
-    same target, inheriting the project's target when the named file has none, and writing \
-    nothing: the proposal ID, each record added, changed or retired, a changed requirement's \
-    scenarios by ID, a changed contract's content as a line diff, the requirements a \
+    same target, inheriting the project's target and store where the named file has none, \
+    and writing nothing: the proposal ID, each record added, changed or retired, a changed \
+    requirement's scenarios by ID, a changed contract's content as a line diff, the requirements a \
     contract edit reaches, and, once the target has moved since the request was authored, \
     the operations that no longer change anything and the records Git added since. A \
     conflicting edit is `proposal-unresolved`, and history the repository no longer holds \

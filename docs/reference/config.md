@@ -36,7 +36,7 @@ How a command locates `emery.toml` depends on the flags you pass:
 > [!IMPORTANT]
 > Passing sources or `--description` on the command line stops the project's `[[source]]` tables from running, except a source you name. Add `--config` whenever you want command-line sources to combine with them.
 
-The target is resolved separately from the sources. [`emery change`](cli/change.md) takes the `[target]` table of the file it read, else of the project-root `emery.toml`, so a change file naming only `[[source]]` tables inherits the project's target without replaying the project's sources. [`emery build`](cli/build.md) and [`emery show change`](cli/show.md) select the target and change store the same way. A run that resolves no target is refused (`build-target-required`); there is no change without a target.
+The target is resolved separately from the sources. [`emery change`](cli/change.md) takes the `[target]` table of the file it read, else of the project-root `emery.toml`, so a change file naming only `[[source]]` tables inherits the project's target without replaying the project's sources. [`emery build`](cli/build.md) and [`emery show change`](cli/show.md) select the target the same way, and all three select the change store that way too, each table inherited on its own (see [the `[change]` table](#the-change-table)). A run that resolves no target is refused (`build-target-required`); there is no change without a target.
 
 ---
 
@@ -170,7 +170,12 @@ repository = "acme/orders-changes"
 
 The runtime reads the GitHub token from `GITHUB_TOKEN` in its own environment; no guest sees it, and the project file cannot supply it. Reading and listing read each issue's edit history, so the token must be able to read it: a classic token with the `repo` scope can, and a fine-grained token with Issues read-only access is `[unknown]`. The shipped runtime reads and lists requests in the `github` store, and refuses to write to it (`bad_request`) until a token with only Issues read access is shown to read an issue's edit history, which each write's check reads. Where writing is enabled, `emery change`, and `emery build` for the completion it writes, refuse with `destination-unconfirmed`, naming the repository and who can see it, until the operator passes that destination as `--confirm`; a renamed or replaced repository, or one whose visibility changed, asks again. An issue body holds at most 65,536 characters, counted for an open change as it would stand completed. See [Keep change requests in GitHub Issues](../how-to/review-on-github.md).
 
-[`emery change`](cli/change.md) saves, refines, lists, reads and abandons requests, [`emery show change <number>`](cli/show.md#reviewing-a-saved-change-emery-show-change) reviews one, and [`emery build`](cli/build.md) builds and completes one. Each takes `[change]` from the file `--config` names, or from the project-root `emery.toml` when no `--config` is given.
+[`emery change`](cli/change.md) saves, refines, lists, reads and abandons requests, [`emery show change <number>`](cli/show.md#reviewing-a-saved-change-emery-show-change) reviews one, and [`emery build`](cli/build.md) builds and completes one. Each takes the `[change]` table of the file it reads, else of the project-root `emery.toml`, as it takes the target. A change file naming no `[change]` table therefore keeps its changes in the project's store, even when it names its own `[target]`. A change file with its own `[change]` table uses that table whole, never the project's `repository` with its own `store`, so a change file that must keep its changes locally in a project using `github` says so:
+
+```toml
+[change]
+store = "local"
+```
 
 ---
 

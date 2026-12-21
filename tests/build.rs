@@ -2056,16 +2056,31 @@ async fn malformed_adapter_reference() {
     );
 }
 
-// A change file naming no target builds the project's change, the one
-// `change` saved and `show change` reviewed for it.
+// A change file naming no target or store builds the project's change, the
+// one `change` saved and `show change` reviewed for it, from the project's
+// store: its own `[change]` table alone keeps it elsewhere.
 #[tokio::test]
 async fn change_file_inherited() {
     let (provider, id) = order_export().await;
-    provider.write_project("emery.toml", include_str!("build/project.toml"));
+    provider.write_project(
+        "emery.toml",
+        format!(
+            "{}\n[change]\nstore = \"github\"\nrepository = \"disposable/sandbox\"\n",
+            include_str!("build/project.toml")
+        ),
+    );
+    let sources = "[[source]]\nadapter = \"acme:intent@1.0.0\"\n";
+    let inherited = provider.write_project("changes/inherited.toml", sources);
     let change = provider
-        .write_project("changes/export.toml", "[[source]]\nadapter = \"acme:intent@1.0.0\"\n");
-    committing(&provider, TREE);
+        .write_project("changes/export.toml", format!("{sources}[change]\nstore = \"local\"\n"));
 
+    // the project's store, which the suite's offline GitHub client denies,
+    // never the local change of that number
+    let refusal = fail(&provider, &building(&id, &inherited), 3, "server_error").await;
+    assert_text(&refusal, "message", "the `github` change store cannot be opened");
+    assert!(provider.target.calls().is_empty(), "nothing is built");
+
+    committing(&provider, TREE);
     cli_ok(&provider, &building(&id, &change)).await;
 
     assert_eq!(provider.target.calls()[0].1.proposal, id);
