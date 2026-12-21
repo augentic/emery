@@ -359,7 +359,6 @@ async fn github_single_change() {
     assert_eq!(title, "Count exported orders");
     assert!(body.starts_with("> [!NOTE]\n> Emery keeps a change request in this issue."), "{body}");
     assert!(body.contains("## Intent\n\nShow how many orders"), "{body}");
-    assert!(body.contains("- `REQ-NEW-1` added: An operator sees"), "{body}");
     assert!(body.trim_end().ends_with(" -->"), "{body}");
 
     // a hand edit of the summary changes the version, never the request
@@ -618,6 +617,158 @@ async fn sized(harness: &Harness, github: &Scripted) -> (Value, Value) {
     // the delivery for `Open` in the payload, and its commit and proposal in
     // the summary
     (padded(65_122), padded(65_123))
+}
+
+// The first change of a mid-sized service, adding its whole specification,
+// fits one issue as it would stand completed.
+#[tokio::test]
+async fn first_change_fits() {
+    let github = Scripted::new(&[]);
+    let harness = Harness::new(&github).await;
+    github.expect_served(&["Resolve", "Resolve", "Resolve", "Create", "Issue"]);
+    let created = harness.store(json!([{"Open": CONFIRMATION}, {"Create": first_change()}])).await;
+    assert_eq!(created[1]["Ok"]["entry"]["id"], 1, "{}", created[1]);
+    github.assert_exhausted();
+}
+
+// The summary names what a change touches and leaves each text the request
+// holds at length to the request: a work item's description, a title that
+// only repeats the intent, and each record's statement or definition.
+#[tokio::test]
+async fn summary_repeats_nothing() {
+    let github = Scripted::new(&[]);
+    let harness = Harness::new(&github).await;
+    let intent = "Count exported orders, including an empty export.";
+    let requirement = |statement: &str| {
+        json!({"id": "REQ-001", "subject": "orders.export-count", "statement": statement,
+            "scenarios": [{"id": "SCN-001", "name": "Count two orders",
+                "given": ["two orders are visible"], "when": "the operator exports",
+                "then": ["the export reports 2"]}]})
+    };
+    let csv = json!({"id": "CON-001", "name": "CSV export layout",
+        "description": "The columns of a CSV export.", "requirements": [],
+        "content": "| id | total |\n| --- | --- |\n"});
+    let decision = json!({"id": "ADR-NEW-1", "title": "Count in the database",
+        "context": "Exports can be large.", "decision": "Count with one query.",
+        "consequences": []});
+    let request = json!({
+        "target": "orders",
+        "authored-at": "0123456789abcdef0123456789abcdef01234567",
+        "title": intent,
+        "intent": intent,
+        "notes": [],
+        "base": {"requirements": [requirement("An operator sees an export.")],
+            "decisions": [], "contracts": [csv]},
+        "proposed": {"requirements": [requirement("An operator sees how many orders.")],
+            "decisions": [decision], "contracts": []},
+        "work-items": [
+            {"id": "item-1", "title": intent, "description": "Report the count, even zero.",
+                "records": ["REQ-001", "ADR-NEW-1"], "depends-on": []},
+            {"id": "item-2", "title": "Retire the CSV layout",
+                "description": "JSON replaces it.", "records": ["CON-001"], "depends-on": []},
+        ],
+        "citations": [],
+    });
+    github.expect_served(&["Resolve", "Resolve", "Resolve", "Create", "Issue"]);
+    let created = harness.store(json!([{"Open": CONFIRMATION}, {"Create": request}])).await;
+    assert_eq!(created[1]["Ok"]["entry"]["id"], 1, "{}", created[1]);
+    github.assert_exhausted();
+
+    let body = github.model(|model| model.issues[&1].body.clone());
+    let (summary, _) = body.split_once("\n<!-- emery-change ").unwrap();
+    assert_eq!(
+        summary,
+        "> [!NOTE]\n> Emery keeps a change request in this issue. Refine it with `emery change` \
+         and this issue's number. Comments and edits to this text never change the request.\n\
+         \n**Target:** `orders` · **State:** open\n\
+         \n## Intent\n\nCount exported orders, including an empty export.\n\
+         \n## Work items\n\n\
+         - **item-1** Records: `REQ-001`, `ADR-NEW-1`.\n\
+         - **item-2: Retire the CSV layout** Records: `CON-001`.\n\
+         \n## Records\n\n\
+         - `REQ-001` changed: orders.export-count\n\
+         - `ADR-NEW-1` added: Count in the database\n\
+         - `CON-001` retired: CSV export layout\n"
+    );
+}
+
+// A new target's first change: 36 requirements and 8 decisions, one
+// citation each, and one work item naming them all. Each field is as long
+// as its average across the specification fixtures under
+// `design/order-export/` and `tests/journey/delivery/spec/`, rounded up to
+// ten, and each list holds at least the most they hold. Consequences, which
+// none of them has, are as long as a decision.
+fn first_change() -> Value {
+    const REQUIREMENTS: usize = 36;
+    const SCENARIOS: usize = 3;
+    const DECISIONS: usize = 8;
+    const SUBJECT: usize = 20;
+    const STATEMENT: usize = 80;
+    const NAME: usize = 30;
+    const GIVEN: usize = 40;
+    const WHEN: usize = 40;
+    const THEN: usize = 60;
+    const TITLE: usize = 30;
+    const CONTEXT: usize = 60;
+    const DECISION: usize = 80;
+    // the author's words: a title line, then a paragraph
+    const HEADLINE: usize = 80;
+    const PARAGRAPH: usize = 240;
+
+    let requirements: Vec<Value> = (1..=REQUIREMENTS)
+        .map(|n| {
+            let scenarios: Vec<Value> = (1..=SCENARIOS)
+                .map(|s| {
+                    let at = format!("REQ-NEW-{n} SCN-{s:03}");
+                    json!({"id": format!("SCN-{s:03}"), "name": prose(&at, NAME),
+                        "given": [prose(&at, GIVEN), prose(&at, GIVEN)],
+                        "when": prose(&at, WHEN),
+                        "then": [prose(&at, THEN), prose(&at, THEN)]})
+                })
+                .collect();
+            let stem = "orders.behaviour-";
+            let subject = format!("{stem}{n:0width$}", width = SUBJECT - stem.len());
+            json!({"id": format!("REQ-NEW-{n}"), "subject": subject,
+                "statement": prose(&format!("REQ-NEW-{n}"), STATEMENT), "scenarios": scenarios})
+        })
+        .collect();
+    let decisions: Vec<Value> = (1..=DECISIONS)
+        .map(|n| {
+            let at = format!("ADR-NEW-{n}");
+            json!({"id": at, "title": prose(&at, TITLE), "context": prose(&at, CONTEXT),
+                "decision": prose(&at, DECISION),
+                "consequences": [prose(&at, DECISION), prose(&at, DECISION)]})
+        })
+        .collect();
+    let ids: Vec<Value> =
+        requirements.iter().chain(&decisions).map(|record| record["id"].clone()).collect();
+    let citations: Vec<Value> = (1..)
+        .zip(&ids)
+        .map(|(n, id)| {
+            json!({"record-id": id, "source": "typescript", "claim": format!("claim-{n}"),
+                "path": "src/services/orders.ts#L40-L60"})
+        })
+        .collect();
+    let title = prose("Specify", HEADLINE);
+    let intent = format!("{title}\n{}", prose("Cover", PARAGRAPH));
+    json!({
+        "target": "orders",
+        "authored-at": "0123456789abcdef0123456789abcdef01234567",
+        "title": title,
+        "intent": intent,
+        "notes": [],
+        "base": {"requirements": [], "decisions": [], "contracts": []},
+        "proposed": {"requirements": requirements, "decisions": decisions, "contracts": []},
+        "work-items": [{"id": "item-1", "title": title, "description": intent,
+            "records": ids, "depends-on": []}],
+        "citations": citations,
+    })
+}
+
+// `length` characters of plain prose opening with `label`.
+fn prose(label: &str, length: usize) -> String {
+    let filler = " an operator places an order and sees its total";
+    label.chars().chain(filler.chars().cycle()).take(length).collect()
 }
 
 // A credential in the author's words is refused once the request is

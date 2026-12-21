@@ -85,7 +85,8 @@ impl Payload {
 }
 
 // What a person reads of a change: what it asks for, its work items, and
-// each record it adds, changes or retires.
+// each record it adds, changes or retires. It repeats nothing the payload
+// holds at length, since both count against GitHub's limit.
 fn summary(request: &Request, state: &State) -> String {
     let mut text = String::from(
         "> [!NOTE]\n> Emery keeps a change request in this issue. Refine it with `emery change` \
@@ -111,7 +112,11 @@ fn summary(request: &Request, state: &State) -> String {
     }
     text.push_str("\n## Work items\n\n");
     for item in &request.work_items {
-        let _ = write!(text, "- **{}: {}** {}", item.id, item.title, item.description);
+        if item.title == request.intent {
+            let _ = write!(text, "- **{}**", item.id);
+        } else {
+            let _ = write!(text, "- **{}: {}**", item.id, item.title);
+        }
         let _ = write!(text, " Records: {}.", ids(&item.records));
         if !item.depends_on.is_empty() {
             let _ = write!(text, " After: {}.", ids(&item.depends_on));
@@ -136,7 +141,7 @@ fn records<'a>(
 ) -> Vec<(&'a str, &'static str, &'a str)> {
     let labelled = |specification: &'a Specification| -> Vec<(&'a str, &'a str)> {
         let requirements =
-            specification.requirements.iter().map(|r| (r.id.as_str(), r.statement.as_str()));
+            specification.requirements.iter().map(|r| (r.id.as_str(), r.subject.as_str()));
         let decisions = specification.decisions.iter().map(|d| (d.id.as_str(), d.title.as_str()));
         let contracts = specification.contracts.iter().map(|c| (c.id.as_str(), c.name.as_str()));
         requirements.chain(decisions).chain(contracts).collect()

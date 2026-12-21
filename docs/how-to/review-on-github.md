@@ -89,7 +89,7 @@ emery show change 42                                      # review it
 emery change 42 --abandon --confirm <destination>         # closes the issue
 ```
 
-The issue holds a readable summary: the intent, notes, work items and each record the change adds, changes or retires. After it, an HTML comment GitHub does not render holds the typed request. Emery reads only the typed request back. Comments, and edits to the summary, are discussion: they never change the request. Refine the change with `emery change <number>`.
+The issue holds a readable summary: the intent and notes, the work items, and each record the change adds, changes or retires. A work item shows its ID, its title unless that only repeats the intent, and the records it names. A record shows its ID and one label: a requirement's subject, a decision's title or a contract's name. Read the records whole with `emery show change <number>`. After it, an HTML comment GitHub does not render holds the typed request. Emery reads only the typed request back. Comments, and edits to the summary, are discussion: they never change the request. Refine the change with `emery change <number>`.
 
 Abandoning a change closes its issue. Emery lists only changes whose issues are open, so reopen an issue someone closed by hand to see its change listed again.
 
@@ -141,6 +141,17 @@ These hold on GitHub as observed on 2026-12-20; GitHub does not document them as
 | Conditional writes | None for issues. Emery detects a competing edit afterwards, as above. |
 | Quick edits by one login | Several edits within one second each keep their own history entry, so Emery names a version by the edit's ID, never its time. |
 | Edit history | Each entry holds that version's full body, unless someone deleted its text. |
+
+### How large a change fits
+
+The typed request takes most of an issue body: every record whole, each citation and each work item. The summary adds about 60 characters for each record. A contract counts its whole definition, each `<` and `>` as six characters.
+
+A new target's first change, adding its whole specification, is usually the largest. Emery's test `first_change_fits` builds one of 36 requirements with three scenarios each and 8 decisions, its text as long as the specification fixtures in Emery's own repository. Its body is 55,392 characters, and 55,806 counted as it would stand completed, leaving 9,730 to spare. Each further requirement of that shape takes about 1,350 characters. The same change with every text 30% longer does not fit.
+
+A change that does not fit is refused with `bad_request`, giving its size and the maximum in characters, and no issue is created or edited. Either:
+
+- author part of it: run `emery change` with fewer sources, build that change, then add the rest in another change;
+- or keep it in the local store, whose limit is 8 MiB: a [change file with its own `[change]` table](#select-the-github-store) and `store = "local"` keeps its changes on your machine.
 
 ## Not settled yet
 
