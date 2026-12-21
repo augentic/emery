@@ -38,7 +38,7 @@ store = "github"
 repository = "acme/orders-changes"
 ```
 
-`emery change`, `emery show change` and `emery build` read the same table. A store that cannot open fails the run; Emery never falls back to the local store. See [the `[change]` table](../reference/config.md#the-change-table).
+`emery change`, `emery show change` and `emery build` read the same table. A change file passed with `--config` that has no `[change]` table uses the project's, as it uses the project's `[target]`, so changes authored from a separate file of sources land in GitHub too. A change file with its own `[change]` table uses that table instead; `store = "local"` keeps its changes on the author's machine. A store that cannot open fails the run; Emery never falls back to the local store. See [the `[change]` table](../reference/config.md#the-change-table).
 
 ## What the choice of store changes
 

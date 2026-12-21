@@ -518,6 +518,20 @@ async fn emery_change(harness: &Harness, github: &Scripted) {
     refused(&run, 1, "destination-unconfirmed");
     github.assert_exhausted();
 
+    // a change file naming only sources writes to the project's repository
+    harness.project.write("changes/count.toml", "[[source]]\nadapter = \"acme:source@0.1.0\"\n");
+    github.expect([Exchange::new("Resolve").after(|_, variables| {
+        assert_eq!(
+            (&variables["owner"], &variables["name"]),
+            (&json!("disposable"), &json!("sandbox"))
+        );
+    })]);
+    let run = harness
+        .cli(&["emery", "--format", "json", "change", "--config", "changes/count.toml"])
+        .await;
+    refused(&run, 1, "destination-unconfirmed");
+    github.assert_exhausted();
+
     github.expect_served(&["Resolve"]);
     let run = harness.cli(&["emery", "--format", "json", "change", "3", "--abandon"]).await;
     let envelope = refused(&run, 1, "destination-unconfirmed");

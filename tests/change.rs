@@ -525,6 +525,37 @@ async fn target_inherited() {
     }
 }
 
+// The change store is the project's unless the change file names its own
+// `[change]` table: a file naming only sources, or its own target, opens the
+// project's `github` store, which the suite's offline client denies, and
+// never saves to the local store; a file naming `local` saves there. The
+// draft each refused run could save locally is scripted, and only the
+// explicit `local` file consumes it.
+#[tokio::test]
+async fn store_inherited() {
+    let project = format!(
+        "{TARGET_TABLE}\n[change]\nstore = \"github\"\nrepository = \"disposable/sandbox\"\n"
+    );
+    let sources = "[[source]]\nname = \"change\"\nadapter = \"acme:change@1.0.0\"\n";
+    for own in ["", TARGET_TABLE] {
+        let provider = Provider::answering([GREETING_DRAFT]);
+        provider.write_project("emery.toml", &project);
+        let file = provider.write_project("changes/change.toml", format!("{sources}{own}"));
+
+        let envelope =
+            fail(&provider, &["emery", "change", "--config", &file], 3, "server_error").await;
+
+        assert_message(&envelope, "the `github` change store cannot be opened: access is denied");
+        assert!(provider.source.calls().is_empty(), "no source is extracted");
+
+        let local = provider
+            .write_project("changes/local.toml", format!("{sources}[change]\nstore = \"local\"\n"));
+        cli_ok(&provider, &["emery", "change", "--config", &local]).await;
+        assert_eq!(saved_change(&provider.storage, 1).await["request"]["target"], TARGET);
+        provider.model.assert_exhausted();
+    }
+}
+
 // --- against a current specification ---
 
 // The order-export amendment: CSV retired, JSON and its decision changed,

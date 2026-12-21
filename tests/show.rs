@@ -944,21 +944,38 @@ async fn stale_change() {
 }
 
 // `[change] store` selects the store with no fallback, a change file naming
-// no `[target]` reviews the project's, and a target the request does not
-// change is refused.
+// no `[change]` reviews from the project's store and one naming no
+// `[target]` the project's target, and a target the request does not change
+// is refused.
 #[tokio::test]
 async fn change_config() {
     let current = orders(&[csv_export(), json_export(), permission(REFUSED)]);
     let provider = history(&[(HEAD, &current)]);
     let id = save_change(&provider.storage, &change_142(HEAD)).await.to_string();
     let target = "[target]\nadapter = \"acme:builder@2.1.0\"\nrepository = \".\"\n";
-    provider.write_project("emery.toml", target);
+    provider.write_project(
+        "emery.toml",
+        format!("{target}[change]\nstore = \"github\"\nrepository = \"disposable/sandbox\"\n"),
+    );
     let elsewhere =
         provider.write_project("elsewhere.toml", format!("{target}[change]\nstore = \"github\"\n"));
+    let sources =
+        provider.write_project("sources.toml", "[[source]]\nadapter = \"acme:intent@1.0.0\"\n");
     let inherited = provider.write_project("changes.toml", "[change]\nstore = \"local\"\n");
     let other = provider.write_project(
         "other.toml",
-        "[target]\nname = \"other\"\nadapter = \"acme:builder@2.1.0\"\nrepository = \".\"\n",
+        "[target]\nname = \"other\"\nadapter = \"acme:builder@2.1.0\"\nrepository = \".\"\n\n\
+         [change]\nstore = \"local\"\n",
+    );
+
+    // the project's store, which the suite's offline GitHub client denies,
+    // never the local change of that number
+    let envelope =
+        fail(&provider, &["emery", "show", "change", &id, "--config", &sources], 3, "server_error")
+            .await;
+    assert_eq!(
+        envelope["message"], "the `github` change store cannot be opened: access is denied",
+        "{envelope}"
     );
 
     let envelope = fail(

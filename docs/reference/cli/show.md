@@ -91,7 +91,7 @@ commit: 9f8e7d6c…
 | --- | --- | --- |
 | `<spec\|design\|change>` | — | Artifact to render, as a subcommand. |
 | `<number>` | — | `change` only: the change's number in the change store. |
-| `--config [<path>]` | `-c` | Configuration file containing the `[target]` (defaults to `emery.toml` when `<path>` is omitted; discovered automatically for bare `show`). For `change`, its `[change]` table names the store. |
+| `--config [<path>]` | `-c` | Configuration file containing the `[target]` (defaults to `emery.toml` when `<path>` is omitted; discovered automatically for bare `show`). For `change`, its `[change]` table names the store; a file with no `[target]` or no `[change]` table takes the project-root `emery.toml`'s. |
 | `--format <text\|json>` | — | Output format (`text` outputs raw Markdown; `json` wraps the Markdown and typed document in a JSON object). |
 
 ---

@@ -18,14 +18,16 @@ pub const CONFIG_FILE: &str = "emery.toml";
 
 /// Returns the configured change store and its destination, defaulting to `local`.
 ///
-/// The result carries no confirmation: only the operator's command line
-/// confirms a remote destination.
+/// The store is the `[change]` table of the file `config` names, else of the
+/// project-root `emery.toml`, as the target is resolved. The result carries
+/// no confirmation: only the operator's command line confirms a remote
+/// destination.
 ///
 /// # Errors
 ///
 /// Returns an [`Error`] if the selected configuration cannot be read or decoded.
 pub fn change_store(config: Option<&Path>) -> Result<StoreRef, Error> {
-    Ok(ConfigFile::load(config)?.and_then(|file| file.change).map_or_else(
+    Ok(ConfigFile::for_change(config)?.and_then(|file| file.change).map_or_else(
         StoreRef::local,
         |change| StoreRef {
             name: change.store,
@@ -268,16 +270,18 @@ struct ChangeEntry {
 }
 
 impl ConfigFile {
-    // Authoring, review and build select the same target. A change file
-    // inherits only the project's target, and only when it does not name
-    // its own.
+    // Authoring, review and build select the same target and change store.
+    // A change file inherits the project's `[target]` and `[change]` tables,
+    // each whole and only when it does not name its own; never its sources.
     fn for_change(config: Option<&Path>) -> Result<Option<Self>, Error> {
         let mut file = Self::load(config)?;
         if let Some(change) = &mut file
-            && change.target.is_none()
+            && (change.target.is_none() || change.change.is_none())
             && change.path != Path::new(CONFIG_FILE)
+            && let Some(project) = Self::load(None)?
         {
-            change.target = Self::load(None)?.and_then(|project| project.target);
+            change.target = change.target.take().or(project.target);
+            change.change = change.change.take().or(project.change);
         }
         Ok(file)
     }
