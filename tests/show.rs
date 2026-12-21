@@ -8,7 +8,10 @@ use emery_engine::vcs::REVISION;
 use serde_json::{Value, json};
 use support::layout::laid_out;
 use support::provider::Provider;
-use support::store::{EMPTY_CONTRACTS, proposal_contracts, request_between, save_change};
+use support::store::{
+    EMPTY_CONTRACTS, complete_change, proposal_contracts, request_between, save_change,
+    saved_change,
+};
 use support::vcs::{HEAD, entry};
 use support::{cli_ok, fail};
 
@@ -575,14 +578,22 @@ fn history(commits: &[(&str, &Value)]) -> Provider {
     let provider = Provider::idle();
     let mut parent: Option<&str> = None;
     for (commit, documents) in commits {
-        for (name, document) in documents.as_object().expect("documents") {
-            provider.files.holds_bytes(REVISION, &format!("spec/{name}"), &laid_out(document));
-        }
-        provider.files.commit(REVISION, commit);
-        provider.vcs.commit_with_parents(".", &entry(commit, "documents"), parent.as_slice());
+        commit_to(&provider, commit, parent, "documents", documents);
         parent = Some(commit);
     }
     provider
+}
+
+// Adds `commit` to the target's history over `parent` under `message`,
+// holding `documents`.
+fn commit_to(
+    provider: &Provider, commit: &str, parent: Option<&str>, message: &str, documents: &Value,
+) {
+    for (name, document) in documents.as_object().expect("documents") {
+        provider.files.holds_bytes(REVISION, &format!("spec/{name}"), &laid_out(document));
+    }
+    provider.files.commit(REVISION, commit);
+    provider.vcs.commit_with_parents(".", &entry(commit, message), parent.as_slice());
 }
 
 // The proposal ID of `documents` resolved over `commit`.
@@ -941,6 +952,169 @@ async fn stale_change() {
     assert_eq!(envelope["message"], "the `local` change store holds no change 99", "{envelope}");
     assert!(provider.model.seen().is_empty(), "no model turn");
     assert!(provider.source.calls().is_empty(), "no extraction");
+}
+
+// The commit a build delivered change 142 in, over `HEAD`, and one a later
+// delivery made over it.
+const DELIVERED: &str = "d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0";
+const LATER: &str = "a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0";
+
+// The message of the commit delivering change `id` as `proposal`, built
+// from the version whose digest is `digest`: the delivery's receipt.
+fn receipt(proposal: &str, id: u64, digest: &Value) -> String {
+    let digest = digest.as_str().expect("a digest");
+    format!(
+        "Build proposal {proposal}\n\nEmery-Proposal: {proposal}\nEmery-Store: local\n\
+         Emery-Change: {id}\nEmery-Request: {digest}"
+    )
+}
+
+// The change adds a requirement, so a review resolved against what is
+// current would number it again, and the later delivery edits a record the
+// change delivered, so that review would conflict.
+#[tokio::test]
+async fn review_completed_change() {
+    let provider = history(&[(HEAD, &orders(&[csv_export(), json_export(), permission(REFUSED)]))]);
+    let id = save_change(&provider.storage, &scheduled(HEAD)).await;
+    let (approved, _) = reviewed(&provider, id).await;
+    let proposal = approved["proposal"].as_str().expect("a proposal").to_owned();
+    assert_eq!(approved["numbered"], json!({"REQ-NEW-1": "REQ-004"}));
+
+    // the build's delivery, and the change's completion
+    let delivered = json!({"spec.json": approved["spec"], "design.json": approved["design"],
+        "contracts.json": approved["contracts"]});
+    let digest = saved_change(&provider.storage, id).await["digest"].clone();
+    commit_to(&provider, DELIVERED, Some(HEAD), &receipt(&proposal, id, &digest), &delivered);
+    provider.vcs.labelleds.script(".", Ok(DELIVERED.to_owned()));
+    complete_change(&provider.storage, id, &proposal, DELIVERED).await;
+    let before = provider.storage.snapshot().await;
+
+    let (document, text) = reviewed(&provider, id).await;
+    assert_eq!(provider.storage.snapshot().await, before, "the review writes nothing");
+    let mut expected = approved.clone();
+    expected["state"] = json!("completed");
+    expected["commit"] = json!(DELIVERED);
+    assert_eq!(document, expected, "the delivery is the review that approved it");
+    assert!(
+        text.starts_with(&format!(
+            "---\nchange: {id}\nstate: completed\nproposal: {proposal}\ntarget: {TARGET}\n\
+             authored-at: {HEAD}\nbase: {HEAD}\ncommit: {DELIVERED}\n---\n\n"
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "\n## Delivered\n\nCommit `{DELIVERED}` delivered this proposal, built over \
+             `{HEAD}`. The change is completed, so it is never built again.\n\n# Changes\n\n\
+             4 changes: retire REQ-001, change REQ-002, add REQ-004, change CON-003\n"
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("emery build"), "{text}");
+
+    // a later delivery edits one of its records
+    let mut later = delivered.clone();
+    later["spec.json"]["requirements"][0]["statement"] =
+        json!("An authorized operator can download their visible orders as JSON, counted.");
+    commit_to(&provider, LATER, Some(DELIVERED), "a later delivery", &later);
+    provider.vcs.labelleds.script(".", Ok(LATER.to_owned()));
+    let (after, _) = reviewed(&provider, id).await;
+    assert_eq!(after, expected, "the delivery stands as delivered");
+
+    // a recorded commit the repository does not hold, one whose receipt names
+    // another change, and the branch's root, which carries no receipt
+    let lost = "e".repeat(40);
+    for (commit, exit, code, said) in [
+        (
+            lost.as_str(),
+            2,
+            "revision-not-found",
+            format!(
+                "by commit `{lost}`, which result branch `emery/{TARGET}` of `.` no longer \
+                 holds, so its delivery cannot be shown"
+            ),
+        ),
+        (
+            DELIVERED,
+            1,
+            "bad_request",
+            format!(
+                "is completed by commit `{DELIVERED}`, but its message carries no receipt of \
+                 that delivery, so that delivery cannot be confirmed"
+            ),
+        ),
+        (
+            HEAD,
+            1,
+            "bad_request",
+            format!(
+                "is completed by commit `{HEAD}`, but it has no parent, so that delivery cannot \
+                 be confirmed"
+            ),
+        ),
+    ] {
+        let other = save_change(
+            &provider.storage,
+            &one_edit(HEAD, &permission(REFUSED), &permission(LOGGED)),
+        )
+        .await;
+        complete_change(&provider.storage, other, &proposal, commit).await;
+        let number = other.to_string();
+        let argv = ["emery", "show", "change", &number, "--config", PROJECT_CONFIG];
+        let envelope = fail(&provider, &argv, exit, code).await;
+        let message = envelope["message"].as_str().expect("a message");
+        assert!(message.starts_with(&format!("change {other} ")), "{message}");
+        assert!(message.contains(&said), "{message}");
+        if code == "revision-not-found" {
+            assert!(message.contains(&format!("as proposal `{proposal}`")), "{message}");
+            let hint = envelope["hint"].as_str().expect("a hint");
+            assert!(hint.contains("`emery change <number>`"), "{hint}");
+        }
+    }
+    assert!(provider.model.seen().is_empty(), "no model turn");
+    assert!(provider.source.calls().is_empty(), "no extraction");
+}
+
+// The receipt proves its own documents, which are not what the change
+// resolves to over their parent.
+#[tokio::test]
+async fn review_forged_delivery() {
+    let current = orders(&[csv_export(), json_export(), permission(REFUSED)]);
+    let provider = history(&[(HEAD, &current)]);
+    let id =
+        save_change(&provider.storage, &one_edit(HEAD, &permission(REFUSED), &permission(LOGGED)))
+            .await;
+    let (forged, digest) = (proposal_of(HEAD, &current), saved_change(&provider.storage, id).await);
+    commit_to(&provider, DELIVERED, Some(HEAD), &receipt(&forged, id, &digest["digest"]), &current);
+    provider.vcs.labelleds.script(".", Ok(DELIVERED.to_owned()));
+    complete_change(&provider.storage, id, &forged, DELIVERED).await;
+    let number = id.to_string();
+    let argv = ["emery", "show", "change", &number, "--config", PROJECT_CONFIG];
+    let envelope = fail(&provider, &argv, 1, "bad_request").await;
+    let message = envelope["message"].as_str().expect("a message");
+    assert!(
+        message.starts_with(&format!(
+            "change {id} is completed by commit `{DELIVERED}`, but the change resolves over its \
+             parent `{HEAD}` to proposal `"
+        )) && message.ends_with(&format!("not `{forged}`, so that delivery cannot be confirmed")),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn review_abandoned_change() {
+    let provider = history(&[(HEAD, &orders(&[csv_export(), json_export(), permission(REFUSED)]))]);
+    let id = save_change(&provider.storage, &change_142(HEAD)).await;
+    let (open, _) = reviewed(&provider, id).await;
+    let number = id.to_string();
+    cli_ok(&provider, &["emery", "change", &number, "--abandon", "--config", PROJECT_CONFIG]).await;
+
+    let (document, text) = reviewed(&provider, id).await;
+    let mut expected = open.clone();
+    expected["state"] = json!("abandoned");
+    assert_eq!(document, expected);
+    assert!(text.starts_with(&format!("---\nchange: {id}\nstate: abandoned\n")), "{text}");
+    assert!(!text.contains("emery build") && !text.contains("## Delivered"), "{text}");
 }
 
 // `[change] store` selects the store with no fallback, a change file naming

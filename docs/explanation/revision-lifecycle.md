@@ -27,7 +27,7 @@ Emery keeps proposed changes apart from current documents:
 1. **Changes (the change store):** numbered [change requests](../glossary.md#change-request) [`emery change`](../reference/cli/change.md) saved for a target, each holding only the records it edits.
 2. **What is current (`spec/` on the result branch `emery/<target>`):** The target's [system specification](../glossary.md#system-specification), as three JSON documents under `spec/` in its repository.
 
-`emery change` reads what is current and saves a change. [`emery show change`](../reference/cli/show.md) resolves a change against what is current into one complete proposal, and [`emery build`](../reference/cli/build.md) builds exactly the proposal that review approved, in a working copy of its own. Bare `emery show spec` and `emery show design` read what is current alone. Deleting [local storage](../reference/deployment-profiles.md#the-storage-boundary) loses every saved local change, but does not change what is current in Git.
+`emery change` reads what is current and saves a change. [`emery show change`](../reference/cli/show.md) resolves an open change against what is current into one complete proposal, and [`emery build`](../reference/cli/build.md) builds exactly the proposal that review approved, in a working copy of its own. Bare `emery show spec` and `emery show design` read what is current alone. Deleting [local storage](../reference/deployment-profiles.md#the-storage-boundary) loses every saved local change, but does not change what is current in Git.
 
 ---
 

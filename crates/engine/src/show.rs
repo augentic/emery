@@ -2,20 +2,22 @@
 //!
 //! [`show`] returns the selected document as Markdown and structured JSON,
 //! together with the commit it was read at. [`review`] resolves a saved
-//! change request against what is current.
+//! change request against what is current, or shows a completed one's
+//! delivery.
 
 mod review;
 
 use std::fmt::Display;
 
 use anyhow::Context as _;
-use omnia_sdk::Error;
+use omnia_sdk::{Error, bad_request};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use strum::{AsRefStr, EnumString, VariantArray};
 
 use crate::blueprint::Blueprint;
-use crate::change::{Access, Id, Named, StoreRef};
+use crate::build::Proof;
+use crate::change::{Access, Delivery, Entry, Id, Named, Resolved, State, StoreRef};
 use crate::current::{Base, Current};
 use crate::target_required;
 use crate::vcs::TargetRef;
@@ -46,14 +48,21 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
     }
 }
 
-/// Reviews a saved change request, resolved against what is current for its target.
+/// Reviews a saved change request, resolved against what is current for its target, or a completed one as delivered.
 ///
-/// The request is read whole from [`ChangeInput::store`] and resolved as
-/// [`Request::resolve`](crate::change::Request::resolve) does. The review
-/// shows, as Markdown and structured JSON:
+/// The request is read whole from [`ChangeInput::store`]. An open or
+/// abandoned request is resolved as
+/// [`Request::resolve`](crate::change::Request::resolve) does. A completed
+/// request shows its delivery once Git proves it: the result branch reaches
+/// the commit the store records, its message carries the receipt of that
+/// delivery, and its first parent and `spec/` resolve to the proposal the
+/// store records. The request is then resolved against that first parent,
+/// as its build was, and must yield the same proposal. The review shows, as
+/// Markdown and structured JSON:
 ///
 /// - the change's number and state, its target, the commit it was authored
 ///   at, the commit it was resolved against, and the proposal ID;
+/// - for a completed change, the commit that delivered it;
 /// - each record the proposal adds, changes or retires, whole on each side,
 ///   with a changed requirement's scenarios named by ID and a line diff of a
 ///   changed contract's content;
@@ -71,7 +80,12 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code
 ///   `build-target-required` when no target names the repository.
 /// - Returns [`omnia_sdk::ErrorKind::NotFound`] when the store holds no change
-///   of that number.
+///   of that number, and with code `revision-not-found` when the result
+///   branch does not reach a completed change's delivery, the description
+///   closing with [`DELIVERY_LOST`].
+/// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when a completed change's
+///   delivery cannot be confirmed: the commit carries no receipt of it, or
+///   does not resolve to its proposal.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when the store cannot be
 ///   opened or the change cannot be read whole, or serialisation fails.
 /// - Returns each error [`Request::resolve`](crate::change::Request::resolve)
@@ -80,9 +94,60 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
 pub async fn review(input: ChangeInput) -> Result<ShowOutput, Error> {
     let target = input.target.as_ref().ok_or_else(|| target_required("`emery show`"))?;
     let entry = Named::open(&input.store, Access::Read).await?.read(input.change).await?;
-    let resolved = entry.request.resolved(target).await?;
+    let resolved = match &entry.state {
+        State::Completed(delivery) => {
+            delivered(target, &input.store.name, &entry, delivery).await?
+        }
+        State::Open | State::Abandoned => entry.request.resolved(target).await?,
+    };
     tracing::debug!(change = input.change, proposal = %resolved.proposal, "change resolved");
     ShowOutput::review(&entry, &resolved)
+}
+
+/// Closes the description of the refusal to review a completed change whose delivery the result branch no longer reaches.
+///
+/// [`review`] raises it with code `revision-not-found`, so a caller can key
+/// a recovery hint on it.
+pub const DELIVERY_LOST: &str = "no longer holds, so its delivery cannot be shown";
+
+// Completed change `entry`, kept in the store named `store`, resolved
+// against the base its `delivery` was built on, once Git proves it.
+async fn delivered(
+    target: &TargetRef, store: &str, entry: &Entry, delivery: &Delivery,
+) -> Result<Resolved, Error> {
+    let (id, commit, proposal) = (entry.id, &delivery.commit, &delivery.proposal);
+    entry.request.matches(&target.name)?;
+    let repo = target.repo()?;
+    let current = Current::resolve(&repo, &target.name).await?;
+    let unconfirmed = |why: &str| {
+        bad_request!(
+            "change {id} is completed by commit `{commit}`, but {why}, so that delivery cannot be \
+             confirmed"
+        )
+    };
+    let base = match Proof::recorded(&repo, &current, store, id, delivery).await? {
+        Some(Proof::Proven(base)) => base,
+        Some(Proof::Unproven(why)) => return Err(unconfirmed(&why)),
+        None => {
+            return Err(Error::not_found(
+                "revision-not-found",
+                format!(
+                    "change {id} was completed as proposal `{proposal}` by commit `{commit}`, \
+                     which result branch `{}` of `{}` {DELIVERY_LOST}",
+                    current.branch,
+                    repo.path()
+                ),
+            ));
+        }
+    };
+    let resolved = entry.request.at(&repo, &base).await?;
+    if resolved.proposal != *proposal {
+        return Err(unconfirmed(&format!(
+            "the change resolves over its parent `{base}` to proposal `{}`, not `{proposal}`",
+            resolved.proposal
+        )));
+    }
+    Ok(resolved)
 }
 
 /// Selects the saved change request [`review`] resolves.

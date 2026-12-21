@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::ShowOutput;
 use crate::blueprint::Blueprint;
-use crate::change::{Entry, Resolved};
+use crate::change::{Entry, Resolved, State};
 
 impl ShowOutput {
     // The review of change `entry` as `resolved` resolves it, under the
@@ -34,13 +34,21 @@ impl Review<'_> {
         self.entry.request.authored_at != self.resolved.base
     }
 
-    // The review as typed JSON: the request, the resolution, and the three
-    // proposed documents.
+    // The commit that delivered a completed change.
+    fn delivered(&self) -> Option<&str> {
+        match &self.entry.state {
+            State::Completed(delivery) => Some(&delivery.commit),
+            State::Open | State::Abandoned => None,
+        }
+    }
+
+    // The review as typed JSON: the request, the resolution, a completed
+    // change's delivery commit, and the three proposed documents.
     fn document(&self) -> Result<Value, Error> {
         let (request, resolved) = (&self.entry.request, self.resolved);
         let proposed = &resolved.proposed;
         let changes = resolved.changes.detailed();
-        Ok(json!({
+        let mut document = json!({
             "change": self.entry.id,
             "state": self.entry.state.to_string(),
             "target": request.target,
@@ -61,7 +69,11 @@ impl Review<'_> {
             "spec": serde_json::to_value(proposed.spec()).context("the proposed spec does not serialise")?,
             "design": serde_json::to_value(proposed.design()).context("the proposed design does not serialise")?,
             "contracts": serde_json::to_value(proposed.contract_document()).context("the proposed contracts do not serialise")?,
-        }))
+        });
+        if let Some(commit) = self.delivered() {
+            document["commit"] = json!(commit);
+        }
+        Ok(document)
     }
 
     // `# Change <n>: <title>`, the intent and notes, and each work item.
@@ -78,6 +90,16 @@ impl Review<'_> {
             writeln!(f, "- `{}` {}: {}", item.id, item.title, joined(records))?;
         }
         Ok(())
+    }
+
+    // For a completed change, the commit that delivered it.
+    fn write_delivery(&self, f: &mut Formatter<'_>, commit: &str) -> fmt::Result {
+        write!(
+            f,
+            "\n## Delivered\n\nCommit `{commit}` delivered this proposal, built over `{}`. The \
+             change is completed, so it is never built again.\n",
+            self.resolved.base
+        )
     }
 
     // Once the target has moved, that the proposal needs a fresh review, and
@@ -162,7 +184,7 @@ impl Display for Review<'_> {
         let proposed = &resolved.proposed;
         write!(
             f,
-            "---\nchange: {}\nstate: {}\nproposal: {}\ntarget: {}\nauthored-at: {}\nbase: {}\n---\n\n",
+            "---\nchange: {}\nstate: {}\nproposal: {}\ntarget: {}\nauthored-at: {}\nbase: {}\n",
             self.entry.id,
             self.entry.state,
             resolved.proposal,
@@ -170,9 +192,19 @@ impl Display for Review<'_> {
             request.authored_at,
             resolved.base
         )?;
+        if let Some(commit) = self.delivered() {
+            writeln!(f, "commit: {commit}")?;
+        }
+        f.write_str("---\n\n")?;
         self.write_request(f)?;
-        self.write_base(f)?;
-        self.write_additions(f)?;
+
+        // a completed change shows its delivery; the rest guide an approval
+        if let Some(commit) = self.delivered() {
+            self.write_delivery(f, commit)?;
+        } else {
+            self.write_base(f)?;
+            self.write_additions(f)?;
+        }
         write!(f, "\n{}\n", resolved.changes.detailed())?;
         self.write_affected(f)?;
         write!(f, "{}\n{}\n{}", proposed.spec(), proposed.design(), proposed.contract_document())

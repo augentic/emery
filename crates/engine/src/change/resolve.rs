@@ -135,7 +135,7 @@ impl Request {
         // the request on its own
         self.matches(&current.target)?;
 
-        // what is current, and what the request was authored over
+        // what is current
         let held = match &current.base {
             Base::Blueprint { blueprint, .. } => blueprint.clone(),
             Base::Unmanaged => return Err(current.unmanaged()),
@@ -144,6 +144,26 @@ impl Request {
         let Some(commit) = current.commit.as_deref() else {
             return Err(current.not_generated());
         };
+        self.against(repo, commit, held).await
+    }
+
+    // As `over`, against `commit`, a past commit of `repo` that holds a
+    // specification, such as the base a delivery of the request was built
+    // on. The caller holds the request to its target.
+    pub(crate) async fn at(&self, repo: &BuildRepo, commit: &str) -> Result<Resolved, Error> {
+        match Base::at(repo, commit).await? {
+            Base::Blueprint { blueprint, .. } => self.against(repo, commit, blueprint).await,
+            Base::New | Base::Unmanaged => {
+                Err(server_error!("commit `{commit}` holds no system specification"))
+            }
+        }
+    }
+
+    // The request resolved against `commit` of `repo`, which holds `held`.
+    async fn against(
+        &self, repo: &BuildRepo, commit: &str, held: Blueprint,
+    ) -> Result<Resolved, Error> {
+        // what the request was authored over
         let base = &held;
         let authored = self.authored(repo, commit).await?;
         let used = repo.used(commit).await?;
@@ -205,7 +225,7 @@ impl Request {
     }
 
     // Refuses a request that fails its check or changes another target.
-    fn matches(&self, target: &str) -> Result<(), Error> {
+    pub(crate) fn matches(&self, target: &str) -> Result<(), Error> {
         self.check()
             .map_err(|refusal| bad_request!("{CHANGE_REQUEST} `{}`: {refusal}", self.target))?;
         if target != self.target {
