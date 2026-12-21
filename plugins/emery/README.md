@@ -24,7 +24,7 @@ To test `/emery:change` end to end in a project whose `emery.toml` names a `[tar
 
 1. Edit a source file or documentation file in the project.
 2. Run `/emery:change emery:documentation@<version> --config` in the agent session.
-3. Verify that the skill confirms the CLI is installed, runs `emery change`, relays the change number, the target, and the commit it was authored at, and offers `emery show change <number>` without committing anything.
+3. Verify that the skill confirms the CLI is installed and has the command it runs (`emery change --help`), runs `emery change`, relays the change number, the target, and the commit it was authored at, and offers `emery show change <number>` without committing anything.
 
 ---
 

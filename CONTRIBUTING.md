@@ -39,7 +39,7 @@ When you modify files under `plugins/emery/`, bump the version in `plugins/emery
 ### Documentation and agent skills
 
 - Verify that the documentation book builds cleanly with no broken links: `mdbook build docs`
-- Keep `/emery:*` skills thin: check `emery --version`, elicit missing arguments, invoke one `emery` command, and relay the output without adding orchestration logic in the skill prompt.
+- Keep `/emery:*` skills thin: check that `emery` starts (`emery --version`) and has the command the skill runs (its `--help`, not a version number), elicit missing arguments, invoke one `emery` command, and relay the output without adding orchestration logic in the skill prompt.
 - Use `kebab-case` for file names and adapter identifiers.
 
 ## Developer's Certificate of Origin

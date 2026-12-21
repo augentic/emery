@@ -27,7 +27,7 @@ brew install emery
 # or: cargo install --git https://github.com/augentic/emery --locked
 ```
 
-Then run `emery --version` and stop on failure.
+Then run `emery --version` and stop on failure. Then check that this Emery has the command this skill runs: `emery change --help` must succeed. When it fails, the installed Emery predates numbered changes. Say so, and offer to install from source with `cargo install --git https://github.com/augentic/emery --locked`, since Homebrew may have no release with the command. Then run the check again, and never invoke a command the installed Emery lacks.
 
 2. **Elicit every required input and pass it as a flag** — the CLI has no interactive prompt mode. Gather conversationally:
    - the sources: each positional `<source>` is a workspace-backed source, and each `--description <source>=<text>` an inline one such as an operator directive. A source is either the `name` of a `[[source]]` the config file sets — `-d intent="Retire CSV export."` sends the text to the configured `intent` source, keeping its adapter, `digest`, and `rank`, and runs no other — or an adapter reference. Prefer the configured name for a one-line change; a name no `[[source]]` sets is refused (`adapter-reference`). An adapter is an exact package reference with a version — `emery:typescript@0.13.0`, never `emery:typescript`, `typescript`, or a path (`adapter-reference`, exit 1) — so ask for the version when the operator names none. The binary reads an adapter from its store, `~/.emery/adapters`, and fetches a release the store lacks on the first run that names it;

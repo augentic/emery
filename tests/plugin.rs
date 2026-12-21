@@ -98,6 +98,36 @@ fn approval_handoff() {
     }
 }
 
+// Each skill's first step checks, after the binary starts, that the installed
+// Emery has the command it wraps, and offers a source install when it does
+// not: a release may predate the command, and a version number names no
+// command.
+#[test]
+fn command_check() {
+    let common = [
+        "the installed Emery predates numbered changes",
+        "offer to install from source with `cargo install --git https://github.com/augentic/emery --locked`",
+        "run the check again",
+    ];
+    for (name, probe) in [
+        ("change", &["`emery change --help`"][..]),
+        ("build", &["`emery build --help`", "both `--change` and `--proposal`"][..]),
+    ] {
+        let path = plugin_dir().join("skills").join(name).join("SKILL.md");
+        let doc = fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("reading {}: {err}", path.display()));
+        let started = doc.find("`emery --version`").expect("the skill checks the binary starts");
+        let second = doc.find("2. **Elicit").expect("the skill has an Elicit step");
+        for said in probe.iter().chain(&common) {
+            let at = doc.find(said).unwrap_or_else(|| panic!("the {name} skill says {said}"));
+            assert!(
+                started < at && at < second,
+                "the {name} skill says {said} in its first step, after `emery --version`"
+            );
+        }
+    }
+}
+
 #[test]
 fn manifest() {
     let path = plugin_dir().join("plugin.json");
