@@ -93,6 +93,8 @@ The issue holds a readable summary: the intent, notes, work items and each recor
 
 Abandoning a change closes its issue. Emery lists only changes whose issues are open, so reopen an issue someone closed by hand to see its change listed again.
 
+An issue's edit history keeps every body it held, so a credential written there cannot be taken back. Before `emery change` opens or refines a change, it holds the whole request it would write to the [secret gate](../explanation/security-and-sandbox.md#before-a-change-request-is-saved). A request that carries a credential is refused (`secret-detected`) and no issue is written: remove the credential from the sources and run again.
+
 ## Build and complete a change
 
 Review the change with `emery show change <number>`, then run the build command it prints with the same `--confirm` value:

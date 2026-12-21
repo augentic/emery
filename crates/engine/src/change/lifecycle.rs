@@ -1,5 +1,6 @@
 //! Opens, refines, reads, lists and abandons one target's change requests in a change store.
 
+use anyhow::Context as _;
 use omnia_sdk::Error;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
@@ -10,7 +11,7 @@ use super::{
 };
 use crate::sources::{RepositorySource, SourceConfig};
 use crate::vcs::TargetRef;
-use crate::{blueprint, target_required};
+use crate::{blueprint, secrets, target_required};
 
 /// What `emery change` asks of one target's changes in a change store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,8 +137,10 @@ pub struct Saved {
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code
 ///   `build-target-required` when no target names the repository; with code
 ///   `change-closed` when a refinement or abandonment names a completed or
-///   abandoned change; when the change is for another target, or the store
-///   refuses the request; and each refusal [`author`] makes.
+///   abandoned change; with code `secret-detected` when the request an
+///   authoring run would save carries a credential, so nothing is saved;
+///   when the change is for another target, or the store refuses the
+///   request; and each refusal [`author`] makes.
 /// - Returns [`omnia_sdk::ErrorKind::NotFound`] when the store holds no change
 ///   of that number, and each error of that class [`author`] returns.
 /// - Returns [`omnia_sdk::ErrorKind::Conflict`] with code `change-moved` when
@@ -196,7 +199,8 @@ async fn abandoned(store: &StoreRef, target: TargetRef, id: Id) -> Result<Change
 // store is opened for editing before authoring, so a destination the
 // operator has not confirmed is refused before any source runs; opening
 // writes nothing. A new change's sources are checked before its target, as
-// `author` checks them.
+// `author` checks them. The request is held to the secret gate whole before
+// any store keeps it: a remote store's history cannot forget a write.
 async fn saved(
     store: &StoreRef, target: Option<TargetRef>, change: Option<Id>, sources: Vec<SourceConfig>,
 ) -> Result<ChangeOutput, Error> {
@@ -242,6 +246,7 @@ async fn saved(
         });
     };
 
+    leak_free(&request)?;
     let authored_at = request.authored_at.clone();
     let (entry, opened) = match refined {
         Some(entry) => (store.update(&entry, request).await?, false),
@@ -258,6 +263,62 @@ async fn saved(
         repositories,
     };
     Ok(if opened { ChangeOutput::Opened(saved) } else { ChangeOutput::Refined(saved) })
+}
+
+// Refuses a request that carries a credential in any part a store keeps,
+// naming each part without the credential: records by ID, work items and
+// citations by position.
+fn leak_free(request: &Request) -> Result<(), Error> {
+    let mut leaks = Vec::new();
+    let mut scan = |part: String, bytes: &[u8]| {
+        if let Some(credential) = secrets::carried(bytes) {
+            leaks.push(format!("- {part}: {credential}"));
+        }
+    };
+
+    // the author's words
+    scan("title".to_owned(), request.title.as_bytes());
+    scan("intent".to_owned(), request.intent.as_bytes());
+    for (n, note) in (1..).zip(&request.notes) {
+        scan(format!("note {n}"), note.as_bytes());
+    }
+
+    // the records, each whole, on both sides
+    for (side, records) in [("base", &request.base), ("proposed", &request.proposed)] {
+        for requirement in &records.requirements {
+            scan(format!("{side} {}", requirement.id), &encoded(requirement)?);
+        }
+        for decision in &records.decisions {
+            scan(format!("{side} {}", decision.id), &encoded(decision)?);
+        }
+        for contract in &records.contracts {
+            scan(format!("{side} {}", contract.id), &encoded(contract)?);
+        }
+    }
+
+    // the work items and citations
+    for (n, item) in (1..).zip(&request.work_items) {
+        scan(format!("work item {n}"), &encoded(item)?);
+    }
+    for (n, citation) in (1..).zip(&request.citations) {
+        scan(format!("citation {n}"), &encoded(citation)?);
+    }
+
+    if leaks.is_empty() {
+        return Ok(());
+    }
+    Err(Error::bad_request(
+        "secret-detected",
+        format!(
+            "the change request carries a credential, so nothing was saved:\n{}",
+            leaks.join("\n")
+        ),
+    ))
+}
+
+// One part of a request as the compact JSON a store keeps it in.
+fn encoded(part: &impl Serialize) -> Result<Vec<u8>, Error> {
+    Ok(serde_json::to_vec(part).context("serialising the change request")?)
 }
 
 // Edit access, with the confirmation of a remote destination the run carries.

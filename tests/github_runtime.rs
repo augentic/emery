@@ -11,6 +11,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use emery_adapter::source::{Claim, ClaimKind, Evidence};
 use omnia::{Connect as _, ExitStatus, HostCtx, ManifestSource, Provides, SourceSpec};
 use omnia_filesystem::Client;
 use omnia_test::host::{Backends, Deployment, Run, Scratch, scratch};
@@ -20,7 +21,8 @@ use omnia_wasi_model::WasiModel;
 use omnia_wasi_otel::WasiOtel;
 use omnia_wasi_vcs::WasiVcs;
 use serde_json::{Value, json};
-use test_programs::RUNTIME_STORE;
+use test_programs::script::{CombinedScript, EvidenceScript, MOUNT, STATE};
+use test_programs::{ADAPTER_SCRIPT_SOURCE, RUNTIME_STORE};
 
 #[path = "support/envelope.rs"]
 mod envelope;
@@ -602,6 +604,42 @@ async fn sized(harness: &Harness, github: &Scripted) -> (Value, Value) {
     // the delivery for `Open` in the payload, and its commit and proposal in
     // the summary
     (padded(65_122), padded(65_123))
+}
+
+// A credential in the author's words is refused once the request is
+// drafted, before the confirmed store is asked to write: GitHub resolves the
+// repository when the store opens, and nothing else.
+#[tokio::test]
+async fn secret_never_written() {
+    const AWS_KEY: &str = "AKIAABCDEFGHIJKLMNOP";
+    let github = Scripted::new(&[]);
+    let harness = Harness::new(&github).await;
+    let contracts = layout::laid_out(&json!({"contracts": []}));
+    seeded(&harness, "orders", [ORDERS_SPEC, ORDERS_DESIGN, &contracts]);
+
+    // a scripted source withdrawing the CSV export, which no model turn drafts
+    let retire = Claim::new(ClaimKind::Retire)
+        .with_id("orders.export-csv")
+        .with_extra("statement", "Retire CSV order export.");
+    let mut script = CombinedScript::default();
+    script
+        .source
+        .evidence
+        .insert("intent".to_owned(), EvidenceScript::Ok(Evidence { claims: vec![retire] }));
+    let state = format!("{MOUNT}/{STATE}");
+    harness.project.write(&state, serde_json::to_vec(&script).unwrap());
+    fs::copy(ADAPTER_SCRIPT_SOURCE, harness.store.path().join("acme_intent@1.0.0.wasm")).unwrap();
+
+    github.expect_served(&["Resolve"]);
+    let words = format!("acme:intent@1.0.0=Retire CSV export; deploy with {AWS_KEY}.");
+    let run = harness
+        .cli(&["emery", "--format", "json", "change", "-d", &words, "--confirm", CONFIRMATION])
+        .await;
+
+    let envelope = refused(&run, 1, "secret-detected");
+    github.assert_exhausted();
+    assert!(!envelope.to_string().contains(AWS_KEY), "{envelope}");
+    github.model(|model| assert!(model.issues.is_empty(), "no issue is created"));
 }
 
 // Another edit or event lands between the store's last read and its write:
