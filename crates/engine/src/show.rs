@@ -92,7 +92,7 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
 ///   returns otherwise, `proposal-unresolved` and `revision-not-found` among
 ///   them.
 pub async fn review(input: ChangeInput) -> Result<ShowOutput, Error> {
-    let target = input.target.as_ref().ok_or_else(|| target_required("`emery show`"))?;
+    let target = input.target.as_ref().ok_or_else(target_required)?;
     let entry = Named::open(&input.store, Access::Read).await?.read(input.change).await?;
     let resolved = match &entry.state {
         State::Completed(delivery) => {
@@ -182,7 +182,7 @@ impl ShowInput {
     }
 
     fn required_target(&self) -> Result<&TargetRef, Error> {
-        self.target.as_ref().ok_or_else(|| target_required("`emery show`"))
+        self.target.as_ref().ok_or_else(target_required)
     }
 
     // What is current for `self.target`, and the commit it was read at.

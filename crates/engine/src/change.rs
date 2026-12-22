@@ -60,7 +60,7 @@ use emery_adapter::spec::{Contract, Decision, Requirement, Specification};
 use omnia_sdk::Error;
 use sha2::{Digest as _, Sha256};
 
-pub use self::author::{AuthorInput, AuthorOutput, author};
+pub use self::author::{AuthorInput, AuthorOutput, NO_LONGER_APPLIES, author};
 pub use self::generated::emery::change::types::{
     Citation, RecordId, Request, WorkItem, WorkItemId,
 };
@@ -291,10 +291,16 @@ impl Request {
             .iter()
             .flat_map(|item| item.records.iter().map(String::as_str))
             .collect();
-        let operations = blueprint::Summary::between(&self.base, &self.proposed).0;
+        let operations = self.changes().0;
         Ok(blueprint::Summary(
             operations.into_iter().filter(|change| !named.contains(change.id.as_str())).collect(),
         ))
+    }
+
+    /// Returns the change list the request makes: each record it adds, changes or retires, by ID.
+    #[must_use]
+    pub fn changes(&self) -> blueprint::Summary {
+        blueprint::Summary::between(&self.base, &self.proposed)
     }
 
     /// Returns the request's digest, which identifies the typed request whatever store held it.

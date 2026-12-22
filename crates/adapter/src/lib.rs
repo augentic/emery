@@ -54,6 +54,14 @@ pub mod spec;
 pub mod target;
 mod trigger;
 
+/// Opens the description of each failure that names the adapter it came from, before that adapter's reference.
+///
+/// The [`source`] and [`target`] calls raise it for a failure the adapter
+/// reports, and a loader names an adapter it failed to load the same way, so
+/// a caller can tell an adapter's failure from another capability's that
+/// shares its code.
+pub const ADAPTER_FAILURE: &str = "adapter `";
+
 pub use path::{
     BadPath, NoFollow, SKIP_DIRS, SKIP_FILES, SPECIFICATION, Standing, beneath, make_dirs,
     standing, write_whole,

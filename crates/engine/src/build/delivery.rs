@@ -8,7 +8,7 @@
 
 use omnia_sdk::{Error, bad_request};
 
-use super::{BuildInput, BuildOutput, DELIVERED_AS, Publication, complete, naming};
+use super::{BuildInput, BuildOutput, DELIVERED_AS, Publication, complete, naming, published};
 use crate::change::{Delivery, Entry, Id, Named, State, identify};
 use crate::current::{Base, Current};
 use crate::vcs::{BuildRepo, SPECIFICATION};
@@ -225,8 +225,9 @@ impl Resumed<'_> {
             let moved = Error::conflict(
                 "change-moved",
                 format!(
-                    "published `{commit}` to `{branch}`, but change {id} was edited after that \
-                     version was built, so it was not completed; the newer version stands"
+                    "{}, but change {id} was edited after that version was built, so it was not \
+                     completed; the newer version stands",
+                    published(commit, branch)
                 ),
             );
             return Err(naming(moved, &at, Some(commit), None));

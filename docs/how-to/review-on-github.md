@@ -65,7 +65,7 @@ Reading and listing need no confirmation. The first run that writes stops before
 
 ```console
 $ emery change -d intent="Count the orders a JSON export returns."
-error[destination-unconfirmed]: the `github` change store writes to `acme/orders-changes`, a private repository, which this run has not confirmed. Once you have checked who can see it, re-run with `--confirm acme/orders-changes:private:R_kgDOexample`
+error[destination-unconfirmed]: the `github` change store writes to `acme/orders-changes`, a private repository, which this run has not confirmed. Once you have checked who can see it, confirm it as `acme/orders-changes:private:R_kgDOexample`
   hint: check who can see the repository the message names, then re-run with the `--confirm` value it gives; a renamed or replaced repository, or one whose visibility changed, asks again
 ```
 

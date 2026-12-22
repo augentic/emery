@@ -7,25 +7,31 @@
 //! declares (`-v`, `-q`) and never reads.
 
 mod config;
+mod text;
 
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 pub use config::change_store;
-use emery_engine::build::{BuildInput, BuildOutput, DELIVERED_AS, PROPOSAL_LEAK, build};
-use emery_engine::change::{
-    self, Action, CHANGE_REQUEST, ChangeOutput, Id, SPECIFICATION_LEAK, StoreRef,
+use emery_engine::build::{
+    BuildInput, COMPLETED, COMPLETION_UNKNOWN, DELIVERED_AS, PROPOSAL_LEAK, PUBLISHED, build,
 };
-use emery_engine::is_retryable;
-use emery_engine::show::{Artifact, DELIVERY_LOST, ShowOutput, review, show};
+use emery_engine::change::{
+    self, Action, CHANGE_REQUEST, Id, NO_LONGER_APPLIES, SPECIFICATION_LEAK, StoreRef,
+};
+use emery_engine::show::{Artifact, DELIVERY_LOST, review, show};
+use emery_engine::vcs::{NO_DEFAULT_BRANCH, NO_PROJECT_COMMIT};
+use emery_engine::{ADAPTER_FAILURE, is_retryable};
 use omnia_sdk::command::{Format, Render, Response, Shell, Verbosity, completions};
 use omnia_sdk::{Error, Handlers, Router, bad_request};
 use serde::Serialize;
+
+use self::text::{BuildReport, ChangeReport, ShowReport};
 
 const NAME: &str = "emery";
 const ABOUT: &str = "Deterministic primitives for spec-driven development";
@@ -95,9 +101,9 @@ async fn change_command(args: ChangeArgs) -> Result<ChangeReport, Error> {
     Ok(ChangeReport { output, config })
 }
 
-async fn build_command(args: BuildArgs) -> Result<BuildOutput, Error> {
+async fn build_command(args: BuildArgs) -> Result<BuildReport, Error> {
     INVOKED.set(Some(Invoked::Build));
-    build(BuildInput::try_from(args)?).await
+    build(BuildInput::try_from(args)?).await.map(BuildReport)
 }
 
 async fn show_command(args: ShowArgs) -> Result<ShowReport, Error> {
@@ -131,60 +137,6 @@ struct CompletionScript(String);
 impl Render for CompletionScript {
     fn render(&self, out: &mut dyn fmt::Write) -> fmt::Result {
         out.write_str(&self.0)
-    }
-}
-
-// The ` --config <path>` argument a printed command carries to select the
-// same target and store, shell-quoted; empty for the project-root file,
-// which a command discovers on its own.
-fn config_argument(config: Option<&Path>) -> Result<String, fmt::Error> {
-    let Some(path) = config.filter(|path| path.as_os_str() != config::CONFIG_FILE) else {
-        return Ok(String::new());
-    };
-    let path = path.to_string_lossy();
-    let separator = if path.starts_with('-') { "=" } else { " " };
-    let quoted = shlex::try_quote(&path).map_err(|_nul| fmt::Error)?;
-    Ok(format!(" --config{separator}{quoted}"))
-}
-
-#[derive(Serialize)]
-#[serde(transparent)]
-struct ChangeReport {
-    output: ChangeOutput,
-    #[serde(skip)]
-    config: Option<PathBuf>,
-}
-
-impl Render for ChangeReport {
-    fn render(&self, out: &mut dyn fmt::Write) -> fmt::Result {
-        self.output.render_with_config(out, &config_argument(self.config.as_deref())?)
-    }
-}
-
-// The review of an open change ends with the one command that builds exactly
-// the proposal it shows.
-#[derive(Serialize)]
-#[serde(transparent)]
-struct ShowReport {
-    output: ShowOutput,
-    #[serde(skip)]
-    change: Option<Id>,
-    #[serde(skip)]
-    config: Option<PathBuf>,
-}
-
-impl Render for ShowReport {
-    fn render(&self, out: &mut dyn fmt::Write) -> fmt::Result {
-        self.output.render(out)?;
-        let Some(change) = self.change.filter(|_| self.output.document["state"] == "open") else {
-            return Ok(());
-        };
-        writeln!(
-            out,
-            "\nBuild exactly this proposal with `emery build --change {change} --proposal {}{}`.",
-            self.output.revision,
-            config_argument(self.config.as_deref())?
-        )
     }
 }
 
@@ -576,7 +528,7 @@ impl Invoked {
             }
             "proposal-unresolved"
                 if error.description().starts_with(CHANGE_REQUEST)
-                    || error.description().contains("no longer applies") =>
+                    || error.description().starts_with(NO_LONGER_APPLIES) =>
             {
                 "the saved change no longer applies to what is current; compare each named requirement or decision with `emery show spec` and `emery show design`, and each named contract with `spec/contracts.json` at the current commit, then author the change again over the current specification"
             }
@@ -591,7 +543,7 @@ impl Invoked {
                 "run `git init` and commit, set `[target] repository` to a URL, or drop the key"
             }
             "base-not-sealed" => Self::unsealed_hint(error.description()),
-            "revision-not-found" if error.description().ends_with("has no `origin/HEAD`") => {
+            "revision-not-found" if error.description().ends_with(NO_DEFAULT_BRANCH) => {
                 "check that the remote has a default branch with a commit; for a new specification omit `repository` from `[target]`"
             }
             "revision-not-found" if error.description().ends_with(DELIVERY_LOST) => {
@@ -651,7 +603,7 @@ impl Invoked {
     }
 
     fn unsealed_hint(description: &str) -> &'static str {
-        if description.starts_with("the project repository has no commit") {
+        if description.starts_with(NO_PROJECT_COMMIT) {
             Self::NEW_TARGET_HINT
         } else {
             "commit or stash pending changes, and add `.emery/` to `.gitignore`"
@@ -683,7 +635,7 @@ impl Invoked {
     // A build's refusals once its result branch moved, whose descriptions
     // open by naming the published commit.
     fn published_hint(error: &Error) -> Option<&'static str> {
-        if !error.description().starts_with("published `") {
+        if !error.description().starts_with(PUBLISHED) {
             return None;
         }
         let hint = match error.code() {
@@ -693,10 +645,10 @@ impl Invoked {
             "change-uncertain" => {
                 "the result branch moved, but the store cannot show whether the completion landed; read the change with `emery change <number>`, then re-run the same `emery build`, which completes it only if it is still open"
             }
-            "change-overwritten" if error.description().contains(" and completed change ") => {
+            "change-overwritten" if error.description().contains(COMPLETED) => {
                 "the result branch moved and the change was completed, over another hand's edit or event; compare the two versions in the issue's edit history, and open a new change with `emery change` for anything the replaced version held"
             }
-            "change-overwritten" if error.description().contains(" was completed is unknown") => {
+            "change-overwritten" if error.description().contains(COMPLETION_UNKNOWN) => {
                 "the result branch moved, and the store found a write saved over another hand's edit or event, but could not read the change back to show whether it was completed; read it with `emery change <number>`, compare the two versions in that issue's edit history, then re-run the same `emery build`, which completes the change only if it is still open"
             }
             "change-overwritten" => {
@@ -750,8 +702,8 @@ impl Invoked {
     }
 }
 
-// Distinguishes plugin loader errors (`adapter `<ref>`: ...`) from model or
-// storage capability errors sharing the same `omnia_sdk::Error` code.
+// Distinguishes an adapter's or its loader's errors from model or storage
+// capability errors sharing the same `omnia_sdk::Error` code.
 fn is_adapter_error(error: &Error) -> bool {
-    error.description().starts_with("adapter `")
+    error.description().starts_with(ADAPTER_FAILURE)
 }

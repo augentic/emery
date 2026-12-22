@@ -35,6 +35,7 @@ mod generated {
 use omnia_sdk::{Error, bad_gateway, bad_request};
 
 use self::generated::emery::adapter::target as wit;
+use crate::ADAPTER_FAILURE;
 use crate::source::types;
 use crate::target::{
     Assignment, Check, Failure, Item, Operation, Outcome, Report, Status, TargetMetadata, Task,
@@ -62,8 +63,10 @@ pub async fn run(id: &str, workspace: &str, task: &Task) -> Result<Outcome, Erro
     let outcome = wit::run(id.to_owned(), workspace.to_owned(), task.clone().into())
         .await
         .map_err(|err| match err {
-            types::Error::InvalidRequest(detail) => bad_request!("adapter `{id}`: {detail}"),
-            types::Error::Internal(detail) => bad_gateway!("adapter `{id}`: {detail}"),
+            types::Error::InvalidRequest(detail) => {
+                bad_request!("{ADAPTER_FAILURE}{id}`: {detail}")
+            }
+            types::Error::Internal(detail) => bad_gateway!("{ADAPTER_FAILURE}{id}`: {detail}"),
         })?;
     Ok(outcome.into())
 }

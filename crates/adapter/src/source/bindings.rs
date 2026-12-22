@@ -32,6 +32,7 @@ use self::generated::emery::adapter::source as wit;
 // The shared `types` interface, which the target axis binds through this
 // generation rather than its own.
 pub use self::generated::emery::adapter::types;
+use crate::ADAPTER_FAILURE;
 use crate::source::{
     Claim, ClaimKind, Evidence, SourceContent, SourceInput, SourceKind, SourceMetadata,
 };
@@ -57,15 +58,15 @@ pub async fn extract(id: &str, input: &SourceInput) -> Result<Evidence, Error> {
     let answer =
         wit::extract(id.to_owned(), input.clone().into()).await.map_err(|err| match err {
             types::Error::InvalidRequest(detail) => {
-                bad_request!("adapter `{id}` for source `{name}`: {detail}")
+                bad_request!("{ADAPTER_FAILURE}{id}` for source `{name}`: {detail}")
             }
             types::Error::Internal(detail) => {
-                bad_gateway!("adapter `{id}` for source `{name}`: {detail}")
+                bad_gateway!("{ADAPTER_FAILURE}{id}` for source `{name}`: {detail}")
             }
         })?;
 
     Evidence::try_from(answer)
-        .map_err(|detail| bad_gateway!("adapter `{id}` for source `{name}`: {detail}"))
+        .map_err(|detail| bad_gateway!("{ADAPTER_FAILURE}{id}` for source `{name}`: {detail}"))
 }
 
 impl From<SourceMetadata> for wit::AdapterMetadata {

@@ -155,8 +155,7 @@ pub async fn run(command: Command) -> Result<ChangeOutput, Error> {
         store,
         target,
     } = command;
-    let required =
-        |target: Option<TargetRef>| target.ok_or_else(|| target_required("`emery change`"));
+    let required = |target: Option<TargetRef>| target.ok_or_else(target_required);
     match action {
         Action::Author { change, sources } => saved(&store, target, change, sources).await,
         Action::Read(id) => read(&store, required(target)?, id).await,
@@ -206,7 +205,7 @@ async fn saved(
     store: &StoreRef, target: Option<TargetRef>, change: Option<Id>, sources: Vec<SourceConfig>,
 ) -> Result<ChangeOutput, Error> {
     let opened = match (change, &target) {
-        (Some(_), None) => return Err(target_required("`emery change`")),
+        (Some(_), None) => return Err(target_required()),
         (None, None) => None,
         (change, Some(target)) => {
             let store = Named::open(store, editing(store)).await?;
@@ -237,7 +236,7 @@ async fn saved(
     })
     .await?;
     let (Some(target), Some((store, refined))) = (target, opened) else {
-        return Err(target_required("`emery change`"));
+        return Err(target_required());
     };
     let Some(request) = request else {
         return Ok(ChangeOutput::Unchanged {
