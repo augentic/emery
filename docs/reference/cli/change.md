@@ -81,7 +81,7 @@ Emery reads `spec/` at the tip of the target's result branch `emery/<target>` wh
 
 | What the commit holds | Outcome |
 | --- | --- |
-| Nothing: a target with no `repository` key whose managed repository is absent or has no commit | Emery creates the repository and makes a first commit, `Start target <name>`, holding the three documents with empty lists, before any source is read. It then reads that specification, a **new target**. |
+| Nothing: a target with no `repository` key whose managed repository is absent or has no commit | Emery creates the repository and makes a first commit, `Start target <name>`, holding the three documents with empty lists, before any source is read. It then reads that specification, a **new target**. When another run starts the same target at the same moment and this run's first commit fails, Emery takes the other run's first commit instead, if it has no parent and holds exactly the three empty documents; otherwise it reports its own failure. |
 | The empty specification of a new target's first commit, with no result branch | A **new target**. Every requirement and decision is new, and the sources must state at least one requirement. |
 | A [system specification](../../glossary.md#system-specification) | The specification is the base the proposal changes. |
 | Code and no `spec/` | Refused `target-unmanaged`. |

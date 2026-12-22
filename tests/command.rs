@@ -8,10 +8,10 @@ mod verbs;
 
 use std::collections::BTreeSet;
 
-use emery_engine::vcs::REVISION;
 use omnia_sdk::bad_gateway;
 use omnia_sdk::command::USAGE_EXIT;
 use serde_json::{Value, json};
+use support::files::REVISION;
 use support::provider::{Provider, claim, cli, evidence};
 use support::store::{EMPTY_CONTRACTS, last_change, request_between, save_change, saved_change};
 use support::vcs::{HEAD, entry};

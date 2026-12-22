@@ -7,10 +7,10 @@ mod support;
 use std::collections::BTreeMap;
 
 use emery_adapter::target::{Action, Assignment, Check, Failure, Item, Status, Verdict};
-use emery_engine::vcs::REVISION;
 use omnia_sdk::{bad_gateway, bad_request};
 use omnia_wasi_vcs::{Change, ChangeKind};
 use serde_json::{Value, json};
+use support::files::REVISION;
 use support::layout::laid_out;
 use support::provider::Provider;
 use support::store::{
