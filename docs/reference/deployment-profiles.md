@@ -88,8 +88,13 @@ All local state created by Emery inside your project directory sits under `.emer
 | `.emery/storage/` | Persistent state | Deleting it loses all locally saved changes, including completed and abandoned ones. What is current in Git is unchanged. |
 | `.emery/vcs/repos/<key>` | Persistent cache | Bare/cached Git clones for remote `[[source]] repository` URLs (keyed by normalized URL hash). |
 | `.emery/vcs/repos/<name>` | Persistent repo | Target Git repository when `[target] repository` is a URL clone or omitted (engine-managed repo). When omitted, this directory holds the target's specification and its result branch—do not delete it unless you want to discard them. |
-| `.emery/vcs/reads/<stem>.<n>` | Ephemeral worktree | The Git worktree one read claims for itself, `n` the lowest free: `revision` to read `spec/` at the current commit, `history` for each earlier commit resolving a change (`show change`, `build`) reads for the highest IDs the target's history held, and `source-<name>` for a `[[source]]` checked out at its `revision` during `change`. Removed by its own run once read, whatever the outcome, and never removed or reused by another run. |
+| `.emery/vcs/reads/<stem>.<n>` | Per-read worktree | Each read claims the lowest free `n`. `revision` reads the current specification, `history` reads earlier commits for the highest IDs when resolving a change, and `source-<name>` reads a repository source at its configured `revision`. Only the run that claimed the worktree attempts to remove it, on success or error. |
 | `.emery/vcs/worktrees/<target>.<n>` | Ephemeral worktree | The tree one build claims for itself, `n` the lowest free: a Git worktree of the target's repository cut at the proposal's base. Removed by its own run when the verification passes; kept on disk for inspection when anything fails, and never removed or reused by another run. |
+
+An interrupted run can leave a read worktree and its Git registration behind.
+Later runs skip it because they cannot tell whether another reader is still using it.
+Once all Emery runs in the project have stopped, `git worktree list` in the owning target or source repository shows its registered worktrees.
+For a confirmed abandoned copy under `.emery/vcs/reads/`, `git worktree remove <absolute-path>` in that repository removes both the copy and its registration.
 
 ### What each guest may reach
 
