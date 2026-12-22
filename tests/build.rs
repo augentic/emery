@@ -1687,6 +1687,23 @@ async fn tariff_unsupported() {
         ]
     );
     delivered(&provider, &id, CANDIDATE).await;
+
+    // the consumers prove the tariff, but the decision fails
+    let (provider, id) = tariff_raised(&spec).await;
+    provider.vcs.commits.script(TREE, Ok(Some(REPAIRED.to_owned())));
+    let mut checks = conforming();
+    checks[0] = cited("CON-001", None, &[], Status::Unsupported, "tariff tables are not parsed");
+    checks[5] = cited("ADR-001", None, &[], Status::Failed, "a price is fractional");
+    let verdict = Verdict { checks };
+    provider.target.verdict(Ok(verdict.clone()));
+    provider.target.verdict(Ok(verdict));
+
+    let refusal = fail(&provider, &building(&id, PROJECT_CONFIG), 1, "verify-failed").await;
+    assert_eq!(refusal["detail"]["checks"][0]["status"], "unsupported");
+    assert_eq!(refusal["detail"]["failed"], json!([5]));
+    assert_text(&refusal, "message", "`ADR-001` (kept): `price` failed: a price is fractional");
+    assert!(!refusal["message"].as_str().expect("message").contains("unsupported"));
+    assert_eq!(calls_with(&provider, "label "), [] as [String; 0]);
 }
 
 // An `unsupported` tariff check that names nothing it cannot check fails,
@@ -1852,6 +1869,7 @@ async fn verify_failed() {
                 {"name": "count", "obligation": "REQ-003", "command": "npm test",
                     "status": "skipped", "output": ""},
             ],
+            "failed": [0, 1],
             "unjudged": [
                 {"obligation": "REQ-001"},
                 against("SCN-001"),

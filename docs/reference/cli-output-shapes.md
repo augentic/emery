@@ -136,6 +136,7 @@ A `verify-failed` detail:
 | `tree` | `string` | When a tree is left | The verification copy left for inspection. |
 | `repaired` | `string` | After a repair | The failed candidate the judged one repaired. |
 | `checks` | `array` | When the verdict did not pass | Every check of the last verdict, each shaped as in [`emery build`](#emery-build)'s `checks`, whatever its `status`. |
+| `failed` | `array` | When the verdict did not pass | Zero-based indices into `checks` of the checks that prevented the verdict from passing, in order. Use these rather than filtering by `status`: a contract check can be `unsupported` yet [proven by its consumers](../explanation/builds.md#evidence-of-conformance). |
 | `unjudged` | `array` | When the verdict did not pass | Each record, or scenario of one, no check judged: `obligation`, and `scenario` and `contract` where the check had to name them. |
 | `rewritten` | `array` | When the verification changed the tree | Each tracked path the verification changed. |
 | `document` | `string` | When the copy lacks a document | The `spec/` document the candidate copy does not hold byte for byte as approved. |
@@ -154,6 +155,7 @@ A `verify-failed` detail:
     "checks": [
       {"name": "count", "obligation": "REQ-002", "scenario": "SCN-002", "command": "npm test", "status": "failed", "output": "expected count 2, got undefined"}
     ],
+    "failed": [0],
     "unjudged": [
       {"obligation": "REQ-002", "scenario": "SCN-001", "contract": "CON-001"},
       {"obligation": "ADR-001"}

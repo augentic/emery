@@ -694,31 +694,13 @@ impl Run<'_> {
                 .map(|failure| format!("- {}", failure.describe(self.assignment)))
                 .collect();
             if repair.is_some() {
-                let unjudged = failures
-                    .iter()
-                    .filter_map(|failure| match failure {
-                        Failure::Unjudged {
-                            obligation,
-                            scenario,
-                            contract,
-                        } => Some(Unjudged {
-                            obligation,
-                            scenario: scenario.as_deref(),
-                            contract: contract.as_deref(),
-                        }),
-                        Failure::Check(_) => None,
-                    })
-                    .collect();
                 let refusal = self.unverified(
                     format!(
                         "the verification of proposal `{}` did not pass:\n{}",
                         self.assignment.proposal,
                         unmet.join("\n")
                     ),
-                    Unmet::Verdict {
-                        checks: &verdict.checks,
-                        unjudged,
-                    },
+                    Unmet::verdict(&verdict.checks, &failures),
                 );
                 return Err(naming(left(&copy, refusal), &at, Some(commit.as_str()), repaired));
             }
@@ -1046,12 +1028,44 @@ struct Unverified<'a> {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Unmet<'a> {
-    // the last verdict's every check, and each record no check judged
-    Verdict { checks: &'a [Check], unjudged: Vec<Unjudged<'a>> },
+    Verdict { checks: &'a [Check], failed: Vec<usize>, unjudged: Vec<Unjudged<'a>> },
     // each tracked path the verification changed
     Rewritten { rewritten: &'a [String] },
     // the document the candidate copy does not hold as approved
     Document { document: &'a str },
+}
+
+impl<'a> Unmet<'a> {
+    // `Verdict::failures` returns checks in verdict order. Match each once:
+    // status alone cannot say whether an unsupported contract check failed.
+    fn verdict(checks: &'a [Check], failures: &'a [Failure]) -> Self {
+        let mut remaining = checks.iter().enumerate();
+        let mut failed = Vec::new();
+        let mut unjudged = Vec::new();
+        for failure in failures {
+            match failure {
+                Failure::Check(check) => {
+                    if let Some((index, _)) = remaining.find(|(_, item)| *item == check) {
+                        failed.push(index);
+                    }
+                }
+                Failure::Unjudged {
+                    obligation,
+                    scenario,
+                    contract,
+                } => unjudged.push(Unjudged {
+                    obligation,
+                    scenario: scenario.as_deref(),
+                    contract: contract.as_deref(),
+                }),
+            }
+        }
+        Self::Verdict {
+            checks,
+            failed,
+            unjudged,
+        }
+    }
 }
 
 // A record, or one scenario of it, that no check judged, with the contract
