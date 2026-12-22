@@ -814,10 +814,19 @@ async fn tariff_change() {
     read_only(&provider);
 }
 
+// The commit before `AUTHORED`, which held a print layout that `AUTHORED`
+// retired, so its ID stands in history alone.
+const PRINTED: &str = "5e6f708192a3b4c5d6e7f8091a2b3c4d1a2b3c4d";
+
 // The order export before and after a delivery that lands a daily export
 // and logs denied exports: a target whose history holds both, the later
-// current, and the delivered documents.
+// current, over an earlier commit that held a print layout, and the
+// delivered documents.
 fn delivered_target() -> (Provider, Value) {
+    let layout = json!({"id": "CON-004", "name": "Print layout", "description": "The page layout.",
+        "requirements": ["REQ-002"], "content": "A4, portrait.\n"});
+    let mut printed = orders(&[csv_export(), json_export(), permission(REFUSED)]);
+    printed["contracts.json"]["contracts"].as_array_mut().expect("contracts").push(layout);
     let daily = requirement(
         "REQ-005",
         "orders.export-daily",
@@ -832,18 +841,35 @@ fn delivered_target() -> (Provider, Value) {
     );
     let authored = orders(&[csv_export(), json_export(), permission(REFUSED)]);
     let delivered = orders(&[csv_export(), json_export(), permission(LOGGED), daily]);
-    (history(&[(AUTHORED, &authored), (HEAD, &delivered)]), delivered)
+    (history(&[(PRINTED, &printed), (AUTHORED, &authored), (HEAD, &delivered)]), delivered)
+}
+
+// `scheduled` with its schedule's scenario numbered as a draft left it, and
+// a contract added for the schedule under a placeholder, in a work item of
+// its own.
+fn timed(authored_at: &str) -> Value {
+    let mut request = scheduled(authored_at);
+    request["proposed"]["requirements"][1]["scenarios"][0]["id"] = json!("SCN-004");
+    request["proposed"]["contracts"].as_array_mut().expect("contracts").push(json!(
+        {"id": "CON-NEW-1", "name": "Export schedule", "description": "When exports run.",
+         "requirements": ["REQ-NEW-1"], "content": "Daily at 02:00 UTC.\n"}));
+    request["work-items"].as_array_mut().expect("work items").push(json!(
+        {"id": "timing", "title": "Time exports", "description": "Fix when exports run.",
+         "records": ["CON-NEW-1"], "depends-on": []}));
+    request
 }
 
 // A delivery lands after change 142 was authored. The change reapplies
 // whole under a new proposal ID, its additions listed beside the
-// delivery's, and an edit the delivery made already changes nothing.
+// delivery's and numbered above every ID history held, and an edit the
+// delivery made already changes nothing. Regrouping the work keeps the
+// proposal ID, and new contract content does not.
 #[tokio::test]
 async fn moved_change() {
     let unmoved = history(&[(HEAD, &orders(&[csv_export(), json_export(), permission(REFUSED)]))]);
     let (provider, delivered) = delivered_target();
-    let first = save_change(&unmoved.storage, &scheduled(HEAD)).await;
-    let id = save_change(&provider.storage, &scheduled(AUTHORED)).await;
+    let first = save_change(&unmoved.storage, &timed(HEAD)).await;
+    let id = save_change(&provider.storage, &timed(AUTHORED)).await;
     let landed = save_change(
         &provider.storage,
         &one_edit(AUTHORED, &permission(REFUSED), &permission(LOGGED)),
@@ -871,8 +897,18 @@ async fn moved_change() {
     assert_ne!(moved["proposal"], before["proposal"]);
     assert_eq!(
         (&before["numbered"], &moved["numbered"]),
-        (&json!({"REQ-NEW-1": "REQ-004"}), &json!({"REQ-NEW-1": "REQ-006"}))
+        (
+            &json!({"CON-NEW-1": "CON-004", "REQ-NEW-1": "REQ-004"}),
+            &json!({"CON-NEW-1": "CON-005", "REQ-NEW-1": "REQ-006"})
+        )
     );
+    let schedule = &moved["spec"]["requirements"][3];
+    assert_eq!(
+        (&schedule["id"], &schedule["scenarios"][0]["id"]),
+        (&json!("REQ-006"), &json!("SCN-001"))
+    );
+    let timing = &moved["contracts"]["contracts"][1];
+    assert_eq!((&timing["id"], &timing["requirements"]), (&json!("CON-005"), &json!(["REQ-006"])));
     assert_eq!((&moved["authored-at"], &moved["base"]), (&json!(AUTHORED), &json!(HEAD)));
     assert_eq!(moved["moved"], true);
     assert_eq!(moved["already-applied"], json!([]));
@@ -886,12 +922,25 @@ async fn moved_change() {
         ),
         "## Additions to compare\n\n",
         "Added in Git:\n\n- REQ-005: orders.export-daily\n\n\
-         Added by this change:\n\n- REQ-006 (REQ-NEW-1): orders.export-schedule\n",
+         Added by this change:\n\n- CON-005 (CON-NEW-1): Export schedule\n\
+         - REQ-006 (REQ-NEW-1): orders.export-schedule\n",
         "author the change again over the current specification",
         "- `schedule` Schedule exports: REQ-006 (REQ-NEW-1)\n",
     ] {
         assert!(text.contains(shown), "{shown}\n---\n{text}");
     }
+
+    // regrouped, the proposal stands; with another response, it moves
+    let mut regrouped = timed(AUTHORED);
+    regrouped["work-items"].as_array_mut().expect("work items").swap(0, 1);
+    let mut repriced = timed(AUTHORED);
+    repriced["proposed"]["contracts"][0]["content"] = json!("A JSON object with a `count`.\n");
+    let regrouped = save_change(&provider.storage, &regrouped).await;
+    let repriced = save_change(&provider.storage, &repriced).await;
+    assert_eq!(reviewed(&provider, regrouped).await.0["proposal"], moved["proposal"]);
+    let (repriced, _) = reviewed(&provider, repriced).await;
+    assert_eq!(logical(&repriced), logical(&moved));
+    assert_ne!(repriced["proposal"], moved["proposal"]);
 
     // an edit the delivery made already
     let (landed, text) = reviewed(&provider, landed).await;
@@ -907,27 +956,32 @@ async fn moved_change() {
     assert!(provider.model.seen().is_empty(), "no model turn");
 }
 
-// After the delivery, a competing edit to the permission, history the
-// repository no longer holds, and a number the store lacks are each refused,
-// with storage as it was.
+// After the delivery, a competing edit to the permission, a retirement of
+// a requirement an untouched contract names, history the repository no
+// longer holds, and a number the store lacks are each refused, with storage
+// as it was. The competing edit touches another scenario than the delivery
+// did, and still conflicts: an original is compared whole.
 #[tokio::test]
 async fn stale_change() {
     let (provider, _) = delivered_target();
-    let competing = save_change(
-        &provider.storage,
-        &one_edit(AUTHORED, &permission(REFUSED), &permission("the request is denied and audited")),
-    )
-    .await;
+    let mut audited = permission(REFUSED);
+    audited["scenarios"][1]["then"] = json!(["the export proceeds and is audited"]);
+    let competing =
+        save_change(&provider.storage, &one_edit(AUTHORED, &permission(REFUSED), &audited)).await;
     let contract = save_change(
         &provider.storage,
         &one_edit(AUTHORED, &response("A JSON array of orders.\n"), &response(COUNTED)),
     )
     .await;
+    let mut orphaning = one_edit(AUTHORED, &json_export(), &json_export());
+    orphaning["proposed"]["requirements"] = json!([]);
+    let orphaning = save_change(&provider.storage, &orphaning).await;
     let lost = save_change(&provider.storage, &scheduled(&"f".repeat(40))).await;
 
     for (change, exit, code, said) in [
         (competing, 1, "proposal-unresolved", "`REQ-003` at commit"),
         (contract, 1, "proposal-unresolved", "`spec/contracts.json` at the current commit"),
+        (orphaning, 1, "proposal-unresolved", "`CON-003` names unknown requirement `REQ-002`"),
         (lost, 2, "revision-not-found", "does not descend from it"),
     ] {
         let change = change.to_string();
@@ -952,6 +1006,34 @@ async fn stale_change() {
     assert_eq!(envelope["message"], "the `local` change store holds no change 99", "{envelope}");
     assert!(provider.model.seen().is_empty(), "no model turn");
     assert!(provider.source.calls().is_empty(), "no extraction");
+}
+
+// A change authored at a commit whose documents are compact JSON is refused
+// while that commit is current, and resolves once a later commit lays them
+// out as Emery writes them: only what is current is held to the layout.
+#[tokio::test]
+async fn compact_base() {
+    let documents = orders(&[csv_export(), json_export(), permission(REFUSED)]);
+    let compacted = |commit: &str| {
+        let provider = compact_target(&documents);
+        provider.files.commit(REVISION, commit);
+        provider.vcs.commit_with_parents(".", &entry(commit, "compact"), &[]);
+        provider
+    };
+
+    let current = compacted(HEAD);
+    let id = save_change(&current.storage, &change_142(HEAD)).await.to_string();
+    let argv = ["emery", "show", "change", &id, "--config", PROJECT_CONFIG];
+    let envelope = fail(&current, &argv, 1, "spec-malformed").await;
+    let message = envelope["message"].as_str().expect("a message");
+    assert!(message.contains(&format!("`spec/` at commit `{HEAD}`")), "{message}");
+    assert!(message.contains("not laid out as Emery writes it"), "{message}");
+
+    let restored = compacted(AUTHORED);
+    commit_to(&restored, HEAD, Some(AUTHORED), "restore the layout", &documents);
+    let id = save_change(&restored.storage, &change_142(AUTHORED)).await;
+    let (document, _) = reviewed(&restored, id).await;
+    assert_eq!((&document["authored-at"], &document["base"]), (&json!(AUTHORED), &json!(HEAD)));
 }
 
 // The commit a build delivered change 142 in, over `HEAD`, and one a later

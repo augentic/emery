@@ -4,10 +4,8 @@ use omnia_sdk::Error;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 
-use super::{
-    Access, AuthorInput, AuthorOutput, Entry, Id, Named, Request, State, StoreRef, Summary, author,
-    still_open,
-};
+use super::author::{AuthorInput, AuthorOutput, author};
+use super::{Access, Entry, Id, Named, Request, State, StoreRef, Summary, still_open};
 use crate::sources::{RepositorySource, SourceConfig};
 use crate::vcs::TargetRef;
 use crate::{blueprint, document, secrets, target_required};
@@ -120,16 +118,54 @@ pub struct Saved {
 /// Takes one [`Action`] on the changes a change store holds for the target `command` names.
 ///
 /// - Authoring reads the change it refines, refusing one that is not open,
-///   then authors as [`author`] does and saves the result: a new change under
-///   its own number, or the refined change over the version the run read.
-///   Sources that change nothing save nothing. Another change is never read
-///   or written.
+///   then drafts the request as below and saves the result: a new change
+///   under its own number, or the refined change over the version the run
+///   read. Sources that change nothing save nothing. Another change is never
+///   read or written.
 /// - Reading returns one change whole, its state, version and digest
 ///   included, whatever its state, and resolves nothing against Git.
 /// - Listing returns every open change for the target, across the store's
 ///   pages.
 /// - Abandoning reads the change, refuses one that is not open, and
 ///   abandons the version read. It builds nothing and writes no Git.
+///
+/// # Authoring
+///
+/// The source list is checked first, then the target, before any adapter
+/// loads. What is current for the target is the tip of its result branch,
+/// `emery/<target>`, where it exists, else the commit the repository stands
+/// at: a system specification. A new target, one whose engine-managed
+/// repository is absent or has no commit, is first given its repository and
+/// a first commit holding an empty specification, which a run that then
+/// fails leaves standing. The refined request's edits are applied to what is
+/// current, and claims are matched to the result as
+/// [`sources`](crate::sources) describes.
+///
+/// A source read from a repository is checked out at its revision after the
+/// adapters load, each repository fetched or cloned once however many
+/// sources name it, and its working copy is removed once every source has
+/// answered. Sources are extracted concurrently, and the first failure
+/// among them ends the run.
+///
+/// - A record the run leaves alone keeps the request's edit, or is
+///   untouched.
+/// - A requirement, decision or contract the run adds takes a placeholder
+///   above the request's highest of its kind (`REQ-NEW-1`), and keeps it on
+///   a later refinement.
+/// - `base` holds each changed or retired record as the current
+///   specification holds it, and `proposed` each replacement and addition.
+///   A record the result holds as the current specification does is in
+///   neither.
+/// - The run's words are each source's inline text, or `name: path` for a
+///   path. They become a new request's title (their first line) and intent,
+///   and a work item naming the records the run changed.
+/// - A work item's reference to a record that leaves the request is
+///   dropped, and an item left naming none goes.
+/// - Citations explain the records the request holds, each run adding its
+///   own.
+///
+/// A refined request keeps its `authored-at`, title, intent and notes.
+/// Reordering records alone is no change.
 ///
 /// # Errors
 ///
@@ -141,14 +177,67 @@ pub struct Saved {
 ///   the description holding [`SPECIFICATION_LEAK`] when only the
 ///   originals Git holds carry it;
 ///   when the change is for another target, or the store refuses the
-///   request; and each refusal [`author`] makes.
+///   request. An authoring run is also refused:
+///   - an empty source list, with code `change-source-required`;
+///   - a project checkout with no commit, with code `base-not-sealed`;
+///   - the repository's head holding commits the result branch lacks, with
+///     code `checkout-ahead`, or neither holding the other, with code
+///     `checkout-diverged`;
+///   - a result branch Git made at a new target's first commit, its
+///     repository's initial branch spelled `emery/<target>`;
+///   - code with no `spec/`, with code `target-unmanaged`;
+///   - a missing document, with code `spec-incomplete`;
+///   - an invalid document, record or link, an unknown field among them,
+///     with code `spec-malformed`;
+///   - unexpected entries under `spec/`, with code `spec-ambiguous`;
+///   - an original the refined request holds differs from the current record
+///     of its ID, or a contract names a requirement the result lacks, each
+///     named, with code `proposal-unresolved`, the description opening with
+///     [`NO_LONGER_APPLIES`](crate::change::NO_LONGER_APPLIES);
+///   - a `retire` matching no standing requirement, decision or contract,
+///     with code `retire-unmatched`;
+///   - sources tied at the top rank that disagree, a top-ranked
+///     definition's covered requirement claim that names no requirement of
+///     the result or several, a claim that could revise or withdraw two
+///     standing records, a scenario no claim evidences an outcome for, a
+///     retirement of a requirement a proposed contract names, or a
+///     withdrawal naming a contract beside another record or a decision or
+///     contract beside a behaviour it names by no record id, each named,
+///     with code `proposal-unresolved`;
+///   - a target whose name is not kebab-case;
+///   - a malformed or repeated source name, or one named `baseline`;
+///   - a workspace path outside the project, or outside the repository a
+///     source names;
+///   - a repository source with inline text in place of a path;
+///   - two digests on one adapter, or two adapters naming one guest — two
+///     versions of one package;
+///   - an adapter that is not a source adapter ([`Axis::Source`](crate::Axis));
+///   - a release the store lacks whose namespace the deployment routes
+///     nowhere, a pre-compiled artifact, or an adapter that resolves to other
+///     bytes than its digest pin, with code `refused`;
+///   - an incompatible adapter, with code `unsupported-version`;
+///   - a source that refuses its input;
+///   - a new target whose sources contribute no requirement claim;
+///   - a synthesis answer that cannot be accepted;
+///   - the run leaves the request no record to change, or no work item.
 /// - Returns [`omnia_sdk::ErrorKind::NotFound`] when the store holds no change
-///   of that number, and each error of that class [`author`] returns.
+///   of that number, and with code `revision-not-found` when a repository,
+///   or the revision a source reads it at, does not exist, or when the
+///   repository no longer holds the refined request's `authored-at` commit,
+///   or the current commit does not descend from it.
 /// - Returns [`omnia_sdk::ErrorKind::Conflict`] with code `change-moved` when
 ///   the change moved after the run read it; the newer version stands.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when the store cannot be
-///   opened, read or written, and each error of that class or
-///   [`omnia_sdk::ErrorKind::BadGateway`] [`author`] returns.
+///   opened, read or written; when evidence has
+///   [`Evidence::findings`](emery_adapter::source::Evidence::findings); or
+///   when serialisation or version control fails. A new target's first
+///   commit that Git refuses, that holds nothing, or that would hold
+///   anything but the three documents is one, naming the repository and
+///   each path before any adapter loads.
+/// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when an adapter, its
+///   acquisition, the model, or a repository's remote fails upstream.
+///
+/// A loader's or a source's error keeps its own class and code.
 pub async fn run(command: Command) -> Result<ChangeOutput, Error> {
     let Command {
         action,

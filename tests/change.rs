@@ -8,6 +8,8 @@ mod support;
 mod drafting;
 #[path = "change/reconciliation.rs"]
 mod reconciliation;
+#[path = "change/refinement.rs"]
+mod refinement;
 
 use emery_adapter::Trigger;
 use emery_adapter::source::{Claim, ClaimKind, Evidence, SourceContent};

@@ -1,4 +1,15 @@
-//! Command guest for exercising one configured change store through the engine.
+//! Test-only command guest that drives one configured change store through the engine.
+//!
+//! It holds only what no command produces on demand:
+//!
+//! - store failures: an invalid or oversized request, an unknown store or
+//!   setting, bytes missing or damaged behind a published pointer, a failed
+//!   read, an interrupted write and its retry, and two writers racing;
+//! - a write over a version another writer moved, and a completion repeated,
+//!   contested or naming the wrong digest;
+//! - a page of one change and its cursor;
+//! - GitHub writes, confirmation and history checks, which the shipped
+//!   runtime refuses while its GitHub store reads alone.
 
 #![cfg(target_arch = "wasm32")]
 

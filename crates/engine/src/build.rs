@@ -47,13 +47,12 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 /// What is current for the target is the tip of its result branch
 /// `emery/<target>` where the branch exists, else the commit the repository
 /// stands at. The change is read whole from [`BuildInput::store`] and
-/// resolved against that commit as
-/// [`Request::resolve`](crate::change::Request::resolve) does. The resolved
-/// proposal's ID must be [`BuildInput::proposal`], the ID its review showed:
-/// it binds the target, the base commit and the three documents, so an edit
-/// to the change, a moved base or a changed contract each need a fresh
-/// review. Regrouping the change's work items alone does not. Each check is
-/// made before any adapter loads or any tree is claimed.
+/// resolved against that commit as [`review`](crate::show::review) does.
+/// The resolved proposal's ID must be [`BuildInput::proposal`], the ID its
+/// review showed: it binds the target, the base commit and the three
+/// documents, so an edit to the change, a moved base or a changed contract
+/// each need a fresh review. Regrouping the change's work items alone does
+/// not. Each check is made before any adapter loads or any tree is claimed.
 ///
 /// The assignment is the change list between the specification that commit
 /// holds and the proposed one, the proposed specification whole beside it as
@@ -70,7 +69,7 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 /// The build runs in a tree claimed for this run alone beneath
 /// [`WORKTREES`](vcs::WORKTREES), so no other run's tree is ever removed: a
 /// working copy cut at that commit. A new target's is cut at the first
-/// commit [`author`](crate::change::author) gave its repository, and the
+/// commit [`run`](crate::change::run) gave its repository, and the
 /// adapter first initialises it: a repository the engine keeps, with no
 /// result branch, whose base specification holds no record.
 /// After each task the tree must still stand on the commit it was cut at.
@@ -144,7 +143,7 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///   - when Git made the result branch at a new target's first commit, its
 ///     repository's initial branch spelled `emery/<target>`;
 ///   - with code `target-unmanaged`, `spec-malformed`, and the other
-///     refusals of what the target holds that [`author`](crate::change::author)
+///     refusals of what the target holds that [`run`](crate::change::run)
 ///     names;
 ///   - with code `destination-unconfirmed`, when a remote change store's
 ///     destination is not the one [`StoreRef::confirmation`] names, before
@@ -166,7 +165,7 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///     another proposal than the one approved, its description holding
 ///     [`DELIVERED_AS`];
 ///   - when the change no longer changes anything at what is current;
-///   - an adapter [`author`](crate::change::author) would refuse: one that
+///   - an adapter [`run`](crate::change::run) would refuse: one that
 ///     is not a target adapter ([`Axis::Target`](crate::Axis)), an
 ///     incompatible one (code `unsupported-version`), a release the store
 ///     lacks whose namespace the deployment routes nowhere, a pre-compiled

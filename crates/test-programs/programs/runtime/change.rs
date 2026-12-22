@@ -1,5 +1,13 @@
 //! Test-only command guest that decodes, checks and digests change requests through the engine.
 //!
+//! It holds only what no command produces, since every command authors a
+//! valid request and stores it under the store's own digest:
+//!
+//! - a request that does not decode, in any of several spellings;
+//! - a request that fails `Request::check`, each rule broken alone;
+//! - the digest vector, recomputed outside the engine, and what a digest
+//!   covers.
+//!
 //! Its JSON argument is a list of requests, each as JSON text, so one request
 //! can arrive in several spellings. For each it prints one answer, in order:
 //!

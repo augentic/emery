@@ -51,14 +51,29 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
 /// Reviews a saved change request, resolved against what is current for its target, or a completed one as delivered.
 ///
 /// The request is read whole from [`ChangeInput::store`]. An open or
-/// abandoned request is resolved as
-/// [`Request::resolve`](crate::change::Request::resolve) does. A completed
-/// request shows its delivery once Git proves it: the result branch reaches
-/// the commit the store records, its message carries the receipt of that
-/// delivery, and its first parent and `spec/` resolve to the proposal the
-/// store records. The request is then resolved against that first parent,
-/// as its build was, and must yield the same proposal. The review shows, as
-/// Markdown and structured JSON:
+/// abandoned request is resolved against what is current for its target.
+/// The request is held to [`check`](crate::change::Request::check) first.
+/// Then each record in its `base` is compared byte for byte with the record
+/// of its ID that is current:
+///
+/// - equal to the original, its replacement stands, or it retires;
+/// - equal to the replacement already, or already absent for a
+///   retirement, the edit is no change;
+/// - anything else conflicts.
+///
+/// A record the request does not hold stands as it is current. Additions
+/// are numbered in the order `proposed` holds them, per kind, above the
+/// highest ID of that kind any commit reachable from the current one held.
+/// An added requirement's scenarios are numbered from `SCN-001`, and a
+/// contract naming a placeholder names its number. The result is held to
+/// every rule a specification keeps.
+///
+/// A completed request shows its delivery once Git proves it: the result
+/// branch reaches the commit the store records, its message carries the
+/// receipt of that delivery, and its first parent and `spec/` resolve to the
+/// proposal the store records. The request is then resolved against that
+/// first parent, as its build was, and must yield the same proposal. The
+/// review shows, as Markdown and structured JSON:
 ///
 /// - the change's number and state, its target, the commit it was authored
 ///   at, the commit it was resolved against, and the proposal ID;
@@ -78,19 +93,25 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
 /// # Errors
 ///
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code
-///   `build-target-required` when no target names the repository.
+///   `build-target-required` when no target names the repository; when the
+///   request names another target; and with code
+///   `proposal-unresolved` naming each conflict, including a link the
+///   result breaks, the description opening with
+///   [`CHANGE_REQUEST`](crate::change::CHANGE_REQUEST). The
+///   refusals of what a target holds that [`show`] names apply as well.
 /// - Returns [`omnia_sdk::ErrorKind::NotFound`] when the store holds no change
-///   of that number, and with code `revision-not-found` when the result
-///   branch does not reach a completed change's delivery, the description
-///   closing with [`DELIVERY_LOST`].
+///   of that number; with code `revision-not-found` when the repository no
+///   longer holds the request's `authored-at` commit, or the current commit
+///   does not descend from it, so the request must be authored again; with
+///   code `spec-not-generated` when the target has no commit; and with code
+///   `revision-not-found` when the result branch does not reach a completed
+///   change's delivery, the description closing with [`DELIVERY_LOST`].
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when a completed change's
 ///   delivery cannot be confirmed: the commit carries no receipt of it, or
 ///   does not resolve to its proposal.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when the store cannot be
-///   opened or the change cannot be read whole, or serialisation fails.
-/// - Returns each error [`Request::resolve`](crate::change::Request::resolve)
-///   returns otherwise, `proposal-unresolved` and `revision-not-found` among
-///   them.
+///   opened or the change cannot be read whole, a stored request that fails
+///   its check among them, or version control or serialisation fails.
 pub async fn review(input: ChangeInput) -> Result<ShowOutput, Error> {
     let target = input.target.as_ref().ok_or_else(target_required)?;
     let entry = Named::open(&input.store, Access::Read).await?.read(input.change).await?;
@@ -98,7 +119,7 @@ pub async fn review(input: ChangeInput) -> Result<ShowOutput, Error> {
         State::Completed(delivery) => {
             delivered(target, &input.store.name, &entry, delivery).await?
         }
-        State::Open | State::Abandoned => entry.request.resolved(target).await?,
+        State::Open | State::Abandoned => entry.request.resolve(target).await?,
     };
     tracing::debug!(change = input.change, proposal = %resolved.proposal, "change resolved");
     ShowOutput::review(&entry, &resolved)
