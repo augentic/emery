@@ -6,7 +6,9 @@
 
 An engineer already signed in to a coding agent should be able to author a change without configuring another model provider for Emery. A colleague should be able to review that change from a terminal and build it without the agent, the conversation or the original model.
 
-Standalone execution remains the default. Today the [agent plugin](../plugins/emery/README.md) runs the same executable and relays its output. In hosted execution the plugin also connects the running executable to the agent host for [model turns](../docs/glossary.md#turn-and-brief). Choosing where a turn runs changes neither what counts as evidence nor what the operator approves.
+Standalone execution remains the default and the reference for evaluating hosted execution. We can test [Emery's delivery model](0004-directed-delivery.md#what-a-working-delivery-model-looks-like) without an agent host.
+
+Today the [agent plugin](../plugins/emery/README.md) runs the same executable and relays its output. In hosted execution the plugin also connects the running executable to the agent host for [model turns](../docs/glossary.md#turn-and-brief). Choosing where a turn runs changes neither what counts as evidence nor what the operator approves.
 
 ![The engine and adapters ask questions through omnia:model. Standalone execution uses Emery's model connection. Hosted execution uses the agent host's connection. Git and the stores stay with Emery in both modes.](0007-hosted-execution.svg)
 

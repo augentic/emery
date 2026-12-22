@@ -2,13 +2,24 @@
 
 **An idea on the whiteboard, not a delivery plan.** Decisions, evidence and the roadmap belong in issues.
 
+## What a working delivery model looks like
+
+We'll know Emery's delivery model works when we can take an existing service, extract its behaviour, deliver an equivalent Omnia service, request a meaningful change to it, and independently demonstrate that the change works and nothing else has broken. We can repeat this, measure the results, and explain where the model succeeded or failed.
+
+Once we've nailed that, we have something worth optimising, packaging, integrating into agent hosts, and taking to clients.
+
 ## Why Emery exists: the ARTEX analog
 
 A general-purpose coding agent can already do everything Emery does: read a legacy repository, draft requirements, write an Omnia service or a web screen, and run tests. An agent with a shell can likewise run `nmap` and `curl` to scan for vulnerabilities.
 
 [ARTEX](https://github.com/BaaRai/ARTEX) exists because an undirected agent scans poorly: it floods its context with raw scanner output, samples targets unevenly, drifts across runs, and reports findings nothing backs. ARTEX puts a deterministic layer around the model (structured tool ingestion, persistent asset and task graphs, scoped worker turns, and findings bound to captured traffic) and gets far better results from the same model, a self-hosted one included.
 
-Emery applies that principle to client delivery, in analysis and in builds. The hypothesis: **code before, around and after each model turn lets a small, local model do work an undirected agent needs a frontier model for, more completely and with fewer resources.** Three of the four layers below are built on both axes. The fourth, a receipt the model did not write, is built for analysis and not yet for builds.
+Emery applies that principle to analysis and builds. Test two hypotheses separately:
+
+1. **Direction improves delivery.** With the same capable model, code before, around and after each turn helps an engineer deliver correct behaviour more completely and repeatably than an undirected agent. Establish what Emery can deliver with that model pinned, then compare the two workflows on the same tasks.
+2. **Direction lets a smaller model do the work.** Keep Emery, the tasks and the independent checks fixed. Substitute a small, local model for the reference model. Measure how much work it can deliver unaided and at what cost.
+
+Three of the four layers below are built on both axes. The fourth, a receipt the model did not write, is built for analysis and not yet for builds.
 
 | Harness layer | ARTEX (offensive security) | Emery analysis adapters (`change`) | Emery build adapters (`build`) |
 | --- | --- | --- | --- |
@@ -24,17 +35,17 @@ Emery applies that principle to client delivery, in analysis and in builds. The 
 Each line is from an eval card in [`augentic/emery-adapters`](https://github.com/augentic/emery-adapters/tree/3162c0321a6813015adfa448d261196b68d05144/evals/cards):
 
 - **Moving work into the adapter moves the result.** A build of the express-orders service passed 102 of 102 of its own checks and 10 of 57 requests recorded from the service it replaced. Four rounds each moved one class of failure from the model into Rust: the number rule, the body extractor and error codes, the gate, the data table. The best run reached 51 of 57; the same arm also gave 10 and 27 ([scenario oracle](https://github.com/augentic/emery-adapters/blob/3162c0321a6813015adfa448d261196b68d05144/evals/cards/scenarios.md)).
-- **A build's own tests are not a receipt.** In the one live order-export round, three of four deliberately wrong builds had passing tests that asserted the wrong outcome. They were refused only because that adapter's verification has a model read each assertion ([order-export](https://github.com/augentic/emery-adapters/blob/3162c0321a6813015adfa448d261196b68d05144/evals/cards/order-export.md)).
+- **A build's own tests are not a receipt.** In the first live order-export round on Node.js, three of four deliberately wrong builds had passing tests that asserted the wrong outcome. They were refused only because that adapter's verification has a model read each assertion ([order-export](https://github.com/augentic/emery-adapters/blob/3162c0321a6813015adfa448d261196b68d05144/evals/cards/order-export.md)).
 - **A small model has built one small part.** An untrained small model built a five-scenario part twice and nothing larger: every larger turn failed on an imagined API or a test the compiler refused. Feeding the toolchain's output back stopped every bad merge and repaired only the small part ([Round M](https://github.com/augentic/emery-adapters/blob/e8069e47047bddfcfa7bb2c8e4d1a975f5774fe3/evals/cards/omnia.md#round-m--the-gate-sees-the-compiler)).
 - **Analysis is exact for surfaces and a band for requirements.** Surfaces, stems and triggers held or moved exactly on every arm. Requirement recall on one component varied from 29 to 35 of 36 over six runs ([card protocol](https://github.com/augentic/emery-adapters/blob/3162c0321a6813015adfa448d261196b68d05144/evals/cards/README.md#protocol)).
 
-Those rounds built a first build in slices. A build is now one whole assignment, and no card since grades a mid-sized service.
+The earlier Omnia rounds divided a first build into slices. Emery now builds one whole [assignment](../docs/glossary.md#assignment). Those scores cannot tell us how well it handles a mid-sized service today.
 
 ## Two adapter axes, one rule
 
 The engine stays stack-neutral. It owns the system specification (its requirements kept free of technology names by `Lexicon`), reconciliation by authority, the change request and its proposal, the candidate commit, and publication. An adapter belongs in Emery only when its code shrinks the model's job:
 
-- **Analysis adapters (`change`).** Code reads the source first and the model names what code located. A turn inlines up to 64 KiB of its seam's files and reads the rest through a read-only lend. A [trigger](../docs/glossary.md#trigger) is read at the registration, never asked of the model.
+- **Analysis adapters (`change`).** Code reads the source first and the model names what code located. A turn inlines up to 64 KiB of its seam's files and reads the rest through a read-only lend. The adapter reads the route or inbound message from its registration rather than asking the model to infer it.
 - **House-stack target adapters (`build`).** A stack qualifies when its adapter has three properties:
 
 | Property | `emery:omnia` (backend services) | `emery:mui` (operator and B2B web; proposed, held) |
@@ -49,34 +60,47 @@ Bespoke visual UI and general-purpose stacks fail the test and stay outside Emer
 
 1. **Extract and reconcile behaviour.** [`emery change`](../docs/reference/cli/change.md) extracts claims from legacy code, documentation and operator intent, matching records by ID under authority rank, and saves a numbered change request. A conflict at the top rank, or a scenario no source evidences, stops with `proposal-unresolved` for the client or engineer to settle.
 2. **Approve one proposal.** [`emery show change <number>`](../docs/reference/cli/show.md) resolves the change against what is current and prints the complete proposal with its ID ([one review, one delivery](archive/0005-change-driven-delivery.md#one-review-one-delivery)). Pass both the change number and the approved proposal ID to the build. A different proposal or base stops the build before the target adapter loads.
-3. **Build inside the rail.** The adapter lays the skeleton and the model fills the marked blocks, through a local backend the standard binary carries ([#542](https://github.com/augentic/emery/issues/542)). The adapter running the toolchain between rounds is a guard before it is a repair ([emery-adapters#265](https://github.com/augentic/emery-adapters/issues/265)); one repair build follows a failed verification ([#480](https://github.com/augentic/emery/issues/480)).
-4. **Verify against what the builder did not write.** Emery commits the build with the specification as a candidate and judges a clean copy that cannot be changed. Proposed: a requirement carries recorded examples, a request or a delivered message with what must come back ([#544](https://github.com/augentic/emery/issues/544)); the adapter replays them with no model turn ([#541](https://github.com/augentic/emery/issues/541)), for the requirements a change leaves untouched too ([#526](https://github.com/augentic/emery/issues/526)). Until then a pilot grades its result with a probe outside the build.
-5. **Publish locally or finish by hand.** A passing [verdict](../docs/glossary.md#verdict) advances `emery/<target>` and nothing else. A commit an engineer finishes is judged the same way before it becomes current ([#513](https://github.com/augentic/emery/issues/513), held).
+3. **Build the approved change.** The adapter lays the skeleton and the model fills the marked blocks. Emery gives the builder one repair attempt after a failed verdict ([#480](https://github.com/augentic/emery/issues/480)). Letting the adapter run the toolchain between rounds could catch mistakes earlier ([emery-adapters#265](https://github.com/augentic/emery-adapters/issues/265)).
+4. **Verify the candidate.** Emery commits the build with the proposed specification and verifies a clean copy of that commit. A tracked change invalidates the [verdict](../docs/glossary.md#verdict). Today the pilot needs an independent caller outside the build to check what the service actually does.
+5. **Publish locally.** Only a passing verdict advances `emery/<target>`. Judging a commit an engineer finishes by hand before it becomes current is proposed ([#513](https://github.com/augentic/emery/issues/513)).
 
-In a full-stack engagement the backend's verified contract and its recorded examples become a ranked source, and the fixtures, of the web target.
+## What independent verification must demonstrate
+
+Git can prove which commit delivered an approved proposal. A passing test written by the builder cannot independently prove that the builder understood it. For [order export](order-export/README.md), a test can agree with a wrong count. An independent caller knows how many orders it supplied and which ones it should see.
+
+The proposed verification has three obligations:
+
+1. **Independent expectations** ([#544](https://github.com/augentic/emery/issues/544)). Record examples from the existing service or agree them with the client before the build. Include the request or message and the expected reply, stored records or outbound messages. For the new JSON count, expect both visible orders and `orderCount: 2` in one example, an empty list and `orderCount: 0` in another. The builder cannot write or alter those expectations. Emery must know which examples to expect independently of the results the adapter returns. A missing replay fails verification.
+2. **Independent execution** ([#541](https://github.com/augentic/emery/issues/541)). Have the adapter run the toolchain and replay the examples against the exact candidate under confinement. Where examples or rules in code cover every obligation, verification needs no model turn. Report any remaining model judgements separately from observed results.
+3. **Continuing conformance** ([#526](https://github.com/augentic/emery/issues/526)). Recheck requirements the change leaves untouched. Adding a count to JSON export leaves the permission rule unchanged. Replay the request from a caller without permission and check that the service still denies it without disclosing any orders. A regression stops publication.
+
+How to represent and identify examples remains open. A later web target could use the backend's verified contract as a ranked source and its recorded examples as fixtures.
 
 ## Host-agent independent without building a host agent
 
-The CLI and its `--format json` contract are sufficient on their own: an engineer on an air-gapped client machine can author a change, review it and build it from a terminal with no coding-agent session or cloud credential.
+The CLI and its `--format json` contract let an engineer author, review and build a change from a terminal without a coding-agent session. The standard binary uses Cursor. A local model currently needs a [separate build](../README.md#developing-emery) with the `genai` feature ([#542](https://github.com/augentic/emery/issues/542)). Running every stage without external network access remains to be demonstrated ([#533](https://github.com/augentic/emery/issues/533)).
 
 Inside Delta, Claude Code, Cursor or Codex, the thin skills in [`plugins/emery`](../plugins/emery/README.md) run those same commands and relay their results verbatim. Emery builds no `acp` editor server, no chat loop and no host-agent-as-builder mode. One risk has been seen: macOS refuses the sandboxes Emery starts inside a host agent's sandbox, so Emery does not start in a Delta agent's terminal ([#645](https://github.com/augentic/emery/issues/645)). The rest of that check waits for the fix ([#521](https://github.com/augentic/emery/issues/521)).
 
-Teams keep change requests locally. [GitHub Issues as a change store](archive/0005-change-driven-delivery.md#how-the-backends-keep-a-change) is built, and the released binary only reads it until its writes are enabled ([#564](https://github.com/augentic/emery/issues/564)). Neither path publishes a board of tasks from an approved proposal.
+Teams keep change requests locally. The [GitHub change store](../docs/how-to/review-on-github.md) is built, but the runtime only reads it until writes are enabled ([#564](https://github.com/augentic/emery/issues/564)). Neither path publishes a board of tasks from an approved proposal.
 
-## Next steps
+## How to test the delivery model
 
-Each step is steered by the one before it:
+| Stage | What would convince us? |
+| --- | --- |
+| 1. Authoring | Review shows exactly the requested change. Untouched records stand byte for byte, and no scenario lacks evidence. |
+| 2. Delivery | An independent caller can export CSV and JSON on the first Omnia commit, gets only JSON with the right count after the amendment, and catches a deliberately wrong build that still serves CSV. |
+| 3. Scale | Three fresh whole-service builds of express-orders show how many of the 57 recorded requests each answers correctly. Count runs that exhaust their budget. |
+| 4. Independent verification | Repeat both experiments. Compare Emery's verdict with the independent caller's observations, including wrong builds and regressions in unchanged behaviour. |
+| 5. Small-model capability | Increase the size of amendments to one verified service. Find the largest a pinned local model lands unaided in two of three runs and what stops the next. A local first build is a separate question. |
+| 6. Field viability | Another engineer can repeat a permitted client handoff within the agreed review budget, with external network access blocked throughout. |
 
-1. **Run the adapters on numbered changes** ([emery-adapters#280](https://github.com/augentic/emery-adapters/issues/280)): they are built against an Emery from before `emery change`, and nothing below can run until they follow.
-2. **Finish the Omnia HTTP pilot** ([emery-adapters#262](https://github.com/augentic/emery-adapters/issues/262)): the first live round through the Omnia adapter since builds became one assignment.
-3. **Grade a mid-sized service** ([emery-adapters#269](https://github.com/augentic/emery-adapters/issues/269)): express-orders against its 57 recorded requests. That number steers the rest.
-4. **Build the receipt**: recorded examples in the product ([#544](https://github.com/augentic/emery/issues/544)), then verification with no model turn ([#541](https://github.com/augentic/emery/issues/541)), then untouched requirements re-checked ([#526](https://github.com/augentic/emery/issues/526)).
-5. **Find the largest change a local model lands** ([#432](https://github.com/augentic/emery/issues/432)): a ladder of changes to express-orders, each rung graded on the recorded requests, and each failure read for what can move into Rust before the model is blamed. A local first build for a client who needs sovereignty is open, not promised.
+**Let observed failures determine which parts of the model's work should move into code.**
 
-Alongside: closing out [named change authoring](https://github.com/augentic/emery/issues/562), whose [approved builds](https://github.com/augentic/emery/issues/563) are done, the local backend ([#542](https://github.com/augentic/emery/issues/542)), and starting inside a host agent's sandbox ([#645](https://github.com/augentic/emery/issues/645)) so the sandbox check can run ([#521](https://github.com/augentic/emery/issues/521)).
+1. Freeze the task, independent expectations and pass rule. Pin the model, engine and adapters.
+2. Compare the service's behaviour with the expected results and Emery's verdict. Trace the first discrepancy to extraction, reconciliation, adapter scaffolding, model reasoning or verification. Record what the engineer had to repair.
+3. Change one thing and repeat the same evaluation. For example, if the adapter can generate missing route registrations, keep the model fixed and measure the effect of that change alone. Compare all runs, not just the best.
 
-Held until those report: `emery:mui` ([#433](https://github.com/augentic/emery/issues/433)), adoption of an engineer's commit ([#513](https://github.com/augentic/emery/issues/513)), a client handoff on premises ([#536](https://github.com/augentic/emery/issues/536), [#537](https://github.com/augentic/emery/issues/537)) and the offline kit ([#543](https://github.com/augentic/emery/issues/543)).
-
-Judge a build first by recorded examples its builder did not write. Then read: every stage passing with network egress blocked, routes found, the largest change the local model lands, regression escapes, hands-on engineer minutes, and metered watt-hours per accepted change, with unmetered remote inference recorded as `[unknown]`.
+Report routes found, behaviour observed, regressions missed, hands-on engineer minutes and metered watt-hours per accepted change. Include failed attempts in the cost. Record unmetered remote inference as `[unknown]`.
 
 The roadmap is in Goals [#520](https://github.com/augentic/emery/issues/520), [#432](https://github.com/augentic/emery/issues/432), [#433](https://github.com/augentic/emery/issues/433) and [#538](https://github.com/augentic/emery/issues/538).
