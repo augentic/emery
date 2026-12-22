@@ -41,6 +41,19 @@ pub const ORIGIN: &str = "origin";
 /// The commit a build into a cloned repository starts from: the origin's default branch, as the last fetch left it.
 pub const DEFAULT_BRANCH: &str = "origin/HEAD";
 
+/// Closes the description of the refusal to read a clone whose origin has no [`DEFAULT_BRANCH`].
+///
+/// [`BuildRepo::head`] raises it with code `revision-not-found`, so a
+/// caller can key a recovery hint on it.
+pub const NO_DEFAULT_BRANCH: &str = "has no `origin/HEAD`";
+
+/// Describes the refusal to start a specification in the project repository, which has no commit.
+///
+/// [`BuildRepo::init`] and [`build`](crate::build::build) raise it with code
+/// `base-not-sealed`, so a caller can key a recovery hint on it.
+pub const NO_PROJECT_COMMIT: &str =
+    "the project repository has no commit to hold the specification";
+
 // The first-parent commits beneath a commit the history read takes at once.
 const STRIDE: usize = 64;
 
@@ -185,19 +198,20 @@ impl SourceClone {
 
 async fn resolve_at(at: &str, subject: Subject<'_>, revision: &str) -> Result<String, Error> {
     let workspace = subject.open(at).await?;
-    resolve_in(&workspace, subject, revision).await
+    resolve_in(&workspace, subject, revision)
+        .await?
+        .ok_or_else(|| revision_not_found(subject, format_args!("has no `{revision}`")))
 }
 
 async fn resolve_in(
     workspace: &Workspace, subject: Subject<'_>, revision: &str,
-) -> Result<String, Error> {
-    workspace
-        .resolve(revision.to_owned())
-        .await
-        .map_err(|error| subject.refusal(error))?
-        .ok_or_else(|| {
-            Error::not_found("revision-not-found", format!("{subject} has no `{revision}`"))
-        })
+) -> Result<Option<String>, Error> {
+    workspace.resolve(revision.to_owned()).await.map_err(|error| subject.refusal(error))
+}
+
+// The refusal of `subject`, which holds no commit where `missing` says.
+fn revision_not_found(subject: Subject<'_>, missing: impl fmt::Display) -> Error {
+    Error::not_found("revision-not-found", format!("{subject} {missing}"))
 }
 
 // One spelling for every URL that names one repository: trimmed, the
@@ -400,10 +414,7 @@ impl BuildRepo {
     pub(crate) fn kept(&self) -> Result<&str, Error> {
         match self {
             Self::Target { name, url: None } => Ok(name),
-            Self::Project => Err(Error::bad_request(
-                "base-not-sealed",
-                "the project repository has no commit to hold the specification",
-            )),
+            Self::Project => Err(Error::bad_request("base-not-sealed", NO_PROJECT_COMMIT)),
             Self::Target { url: Some(_), .. } => {
                 Err(server_error!("{} answered no commit to seal over", self.path()))
             }
@@ -469,7 +480,10 @@ impl BuildRepo {
                 let at = target_path(name);
                 ensure(url, &at).await?;
                 let workspace = Subject::Repository(url).open(&at).await?;
-                let head = resolve_in(&workspace, Subject::Repository(url), DEFAULT_BRANCH).await?;
+                let subject = Subject::Repository(url);
+                let head = resolve_in(&workspace, subject, DEFAULT_BRANCH)
+                    .await?
+                    .ok_or_else(|| revision_not_found(subject, NO_DEFAULT_BRANCH))?;
                 return Ok(Some((workspace, Some(head))));
             }
             Self::Target { name, url: None } => match vcs::open(&target_path(name)).await {

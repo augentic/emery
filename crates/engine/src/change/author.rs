@@ -52,6 +52,12 @@ pub struct AuthorOutput {
     pub repositories: Vec<RepositorySource>,
 }
 
+/// Opens the description of the refusal to refine a change request whose edits no longer apply to the current specification.
+///
+/// [`author`] raises it with code `proposal-unresolved`, so a caller can
+/// key a recovery hint on it.
+pub const NO_LONGER_APPLIES: &str = "the request no longer applies to the current specification";
+
 /// Drafts a change request for the target `input` names, or refines the request it carries.
 ///
 /// The source list is checked first, then the target, before any adapter
@@ -156,7 +162,7 @@ pub struct AuthorOutput {
 pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
     let words = words(&input.sources);
     let bound = Bound::all(input.sources)?;
-    let target = input.target.ok_or_else(|| target_required("`emery change`"))?;
+    let target = input.target.ok_or_else(target_required)?;
     if let Some(request) = &input.request {
         request
             .check()
@@ -323,11 +329,7 @@ fn applied(request: &Request, git: &Specification) -> Result<Specification, Erro
         let listed: Vec<String> = stale.iter().map(|item| format!("- {item}")).collect();
         return Err(Error::bad_request(
             "proposal-unresolved",
-            format!(
-                "the request no longer applies to the current specification, so nothing was \
-                 saved:\n{}",
-                listed.join("\n")
-            ),
+            format!("{NO_LONGER_APPLIES}, so nothing was saved:\n{}", listed.join("\n")),
         ));
     }
     Ok(applied)

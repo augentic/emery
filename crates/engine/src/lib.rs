@@ -23,13 +23,13 @@ mod id;
 mod secrets;
 pub mod show;
 pub mod sources;
-mod text;
 pub mod vcs;
 
 use std::path::{Component, Path, PathBuf};
 
 pub use adapter::{AdapterRef, Axis};
 pub use authority::Rank;
+pub use emery_adapter::ADAPTER_FAILURE;
 pub use files::{Entry, EntryKind};
 pub use omnia_sdk::ErrorKind;
 use omnia_sdk::{Error, bad_request};
@@ -64,15 +64,13 @@ pub fn is_retryable(error: &Error) -> bool {
     }
 }
 
-// The `build-target-required` refusal of `verb`, run with no `[target]`
-// naming a repository.
-pub(crate) fn target_required(verb: &str) -> Error {
+// The `build-target-required` refusal of a run with no `[target]` naming a
+// repository.
+pub(crate) fn target_required() -> Error {
     Error::bad_request(
         "build-target-required",
-        format!(
-            "the specification has no repository to live in: {verb} needs a `[target]` table \
-             naming one"
-        ),
+        "the specification has no repository to live in: the run needs a `[target]` table \
+         naming one",
     )
 }
 

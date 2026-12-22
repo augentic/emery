@@ -479,7 +479,7 @@ async fn no_target() {
 
     let envelope = fail(&provider, &["emery", "change", SOURCE], 1, "build-target-required").await;
 
-    assert_message(&envelope, "`emery change` needs a `[target]` table");
+    assert_message(&envelope, "the run needs a `[target]` table");
     assert!(
         envelope["hint"].as_str().is_some_and(|hint| hint.contains("add a `[target]` table")),
         "{envelope}"

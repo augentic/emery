@@ -784,8 +784,8 @@ async fn change_target_required() {
     let envelope = refused(&run, 1, "build-target-required");
     assert_message(
         &envelope,
-        "the specification has no repository to live in: `emery change` needs a `[target]` \
-         table naming one",
+        "the specification has no repository to live in: the run needs a `[target]` table \
+         naming one",
     );
     assert_hint(&envelope, "add a `[target]` table");
 }

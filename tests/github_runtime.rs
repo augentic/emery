@@ -536,7 +536,7 @@ async fn emery_change(harness: &Harness, github: &Scripted) {
     let envelope = refused(&run, 1, "destination-unconfirmed");
     let message = envelope["message"].as_str().unwrap();
     assert!(message.contains("a private repository"), "{envelope}");
-    assert!(message.contains(&format!("`--confirm {CONFIRMATION}`")), "{envelope}");
+    assert!(message.contains(&format!("confirm it as `{CONFIRMATION}`")), "{envelope}");
     assert!(envelope["hint"].as_str().unwrap().contains("who can see"), "{envelope}");
 
     github.expect_served(&["Resolve"]);
@@ -544,7 +544,9 @@ async fn emery_change(harness: &Harness, github: &Scripted) {
         .cli(&["emery", "--format", "json", "change", "3", "--abandon", "--confirm", "x"])
         .await;
     let envelope = refused(&wrong, 1, "destination-unconfirmed");
-    assert!(envelope["message"].as_str().unwrap().contains("`--confirm x` does not name it"));
+    assert!(
+        envelope["message"].as_str().unwrap().contains("The confirmation `x` does not name it")
+    );
 
     github.expect_served(&["Resolve", "Issue", "Issue", "Update", "Issue"]);
     let abandon =

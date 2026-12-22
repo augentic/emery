@@ -344,6 +344,19 @@ pub const DELIVERED_AS: &str = "was delivered as proposal";
 /// operator back to the sources and the change.
 pub const PROPOSAL_LEAK: &str = "as proposed carries a credential";
 
+/// Opens the description of each refusal [`build`] raises after its result branch moved, before the published commit.
+///
+/// The change may not have been completed. [`COMPLETED`] and
+/// [`COMPLETION_UNKNOWN`] say when it was, or when the store cannot show it,
+/// so a caller can key a recovery hint on each.
+pub const PUBLISHED: &str = "published `";
+
+/// The words a `change-overwritten` refusal after publication holds when the change was completed over another hand's event.
+pub const COMPLETED: &str = "and completed change";
+
+/// The words a refusal after publication holds when the store cannot show whether the change was completed.
+pub const COMPLETION_UNKNOWN: &str = "was completed is unknown";
+
 /// The change a build delivers, the proposal approved for it, the target it runs through, and the repository it builds in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -483,7 +496,7 @@ async fn deliver(
     match (completed, removed) {
         (Ok(()), Ok(())) => Ok(()),
         (Ok(()), Err(cleanup)) => Err(crate::describe(&cleanup, |description| {
-            format!("published `{commit}` to `{branch}`, but cleanup failed: {description}")
+            format!("{}, but cleanup failed: {description}", published(&commit, branch))
         })),
         (Err(error), Ok(())) => Err(error),
         (Err(error), Err(cleanup)) => Err(crate::describe(&error, |description| {
@@ -507,17 +520,22 @@ async fn complete(
     let outcome = match error.code() {
         OVERWRITTEN => match store.read(id).await.map(|now| now.state) {
             Ok(State::Completed(recorded)) if recorded == delivered => {
-                format!(" and completed change {id}, but")
+                format!(" {COMPLETED} {id}, but")
             }
             Ok(_) => format!(", but change {id} was not completed:"),
-            Err(_) => format!(", but whether change {id} was completed is unknown:"),
+            Err(_) => format!(", but whether change {id} {COMPLETION_UNKNOWN}:"),
         },
-        UNCERTAIN => format!(", but whether change {id} was completed is unknown:"),
+        UNCERTAIN => format!(", but whether change {id} {COMPLETION_UNKNOWN}:"),
         _ => format!(", but change {id} was not completed:"),
     };
     Err(crate::describe(&error, |description| {
-        format!("published `{commit}` to `{branch}`{outcome} {description}")
+        format!("{}{outcome} {description}", published(&commit, branch))
     }))
+}
+
+// Where a refusal after publication opens: `commit`, published to `branch`.
+fn published(commit: &str, branch: &str) -> String {
+    format!("{PUBLISHED}{commit}` to `{branch}`")
 }
 
 // The change list of change `id` as resolved, when it resolves to the

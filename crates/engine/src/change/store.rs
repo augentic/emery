@@ -355,14 +355,14 @@ fn unconfirmed(name: &str, destination: &Destination, given: Option<&str>) -> Er
         Visibility::Private => "private",
     };
     let asked = given.map_or_else(String::new, |given| {
-        format!(" `--confirm {given}` does not name it as it stands now.")
+        format!(" The confirmation `{given}` does not name it as it stands now.")
     });
     Error::bad_request(
         "destination-unconfirmed",
         format!(
             "the `{name}` change store writes to `{}`, a {visibility} repository, which this run \
-             has not confirmed.{asked} Once you have checked who can see it, re-run with \
-             `--confirm {}`",
+             has not confirmed.{asked} Once you have checked who can see it, confirm it as \
+             `{}`",
             destination.name, destination.confirmation
         ),
     )
@@ -375,13 +375,13 @@ fn uncertain(name: &str, id: Option<Id>) -> Error {
         || {
             format!(
                 "the `{name}` change store cannot tell whether a new change was saved; list the \
-                 target's changes with `emery change --list` before trying again"
+                 target's changes before trying again"
             )
         },
         |id| {
             format!(
                 "the `{name}` change store cannot tell whether a write of change {id} landed; \
-                 read it with `emery change {id}` before writing again"
+                 read it before writing again"
             )
         },
     );

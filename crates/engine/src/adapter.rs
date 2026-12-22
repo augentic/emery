@@ -9,9 +9,9 @@ use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
 
 use anyhow::Context;
-use emery_adapter::is_kebab;
 use emery_adapter::source::{self as source_adapter, SourceMetadata};
 use emery_adapter::target::{self as target_adapter, TargetMetadata};
+use emery_adapter::{ADAPTER_FAILURE, is_kebab};
 use futures::future;
 use omnia_sdk::plugins::{self, Release, Source};
 use omnia_sdk::{Error, bad_request, server_error};
@@ -317,7 +317,7 @@ fn distinct<'a>(
 // The loader's refusal, as the entry that failed: class and code kept, the
 // adapter named.
 fn at_adapter(error: &Error, adapter: &AdapterRef) -> Error {
-    crate::describe(error, |description| format!("adapter `{adapter}`: {description}"))
+    crate::describe(error, |description| format!("{ADAPTER_FAILURE}{adapter}`: {description}"))
 }
 
 fn require_version(id: &str, declared: &str, running: &semver::Version) -> Result<(), Error> {
