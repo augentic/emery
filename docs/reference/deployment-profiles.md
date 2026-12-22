@@ -106,7 +106,7 @@ The shipped profile compiles in one grant table for the engine guest and one, `[
 
 Three consequences follow:
 
-- Every adapter can write anywhere in the project directory, `.git/` and `.emery/` included, even a source adapter that only reads. omnia 0.39 grants a mount whole, with the deployment's write access, and refuses a read-only mount that overlaps a writable one, so the profile cannot narrow it. An adapter is trusted as the package and digest the project names. Narrowing it is [#483](https://github.com/augentic/emery/issues/483), blocked on [omnia#639](https://github.com/augentic/omnia/issues/639).
+- Every adapter can write anywhere in the project directory, `.git/` and `.emery/` included, even a source adapter that only reads. A mount grant is read-only unless it asks for write, and both tables ask for it, since a target adapter builds in a working copy beneath the project. An adapter is trusted as the package and digest the project names. Narrowing it is [#483](https://github.com/augentic/emery/issues/483).
 - A host pattern matches host names alone. A `repository` URL whose host is an IP address is refused before anything connects.
 - `omnia-git` holds every local address a clone or fetch dials to the guest's mounts. A local `repository` (a path or a `file://` URL) must lie beneath the project directory. One outside it is refused, and the error carries the backend's reason.
 

@@ -77,7 +77,8 @@ cfg_select! {
                 command: true,
                 grants: {
                     env: ["EMERY_*", "CURSOR_*", "GENAI_*", "OPENAI_API_KEY", "GIT_BINARY"],
-                    mounts: ["."],
+                    // the engine keeps `.emery/` and claims each build's working copy
+                    mounts: [{ name: ".", writable: true }],
                     // a source or target repository may be cloned from any host
                     hosts: ["*"],
                     // an adapter is any package the project names
@@ -94,8 +95,9 @@ cfg_select! {
                 store: "~/.emery/adapters",
                 registries: include_str!("wasm-pkg.toml"),
                 grants: {
-                    // the tree an adapter reads or builds lies beneath the project
-                    mounts: ["."],
+                    // the tree an adapter reads or builds lies beneath the project, and a
+                    // build writes it until #483 lends each call its own working copy
+                    mounts: [{ name: ".", writable: true }],
                     // a target adapter's worker grant names the hosts its toolchain reaches
                     hosts: ["*"],
                     interfaces: [
