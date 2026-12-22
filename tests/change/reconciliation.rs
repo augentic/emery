@@ -121,8 +121,7 @@ async fn standing_scenario_outside_the_change() {
     let repeated = json!({"id":"SCN-002","name":"Download again","given":["the visible orders have not changed"],
         "when":"the operator downloads the export again","then":["the same orders arrive in the same order"]});
     base["requirements"][1]["scenarios"].as_array_mut().unwrap().push(repeated.clone());
-    let mut provider =
-        holding(&[ORDER_SCENARIOS, ORDER_DECISION], base.to_string().as_bytes(), CURRENT_DESIGN);
+    let mut provider = holding(&ORDER_ANSWERS, base.to_string().as_bytes(), CURRENT_DESIGN);
     order_sources(&mut provider);
     run(&provider, &["intent", "design-note"]).await;
     let spec = parsed(&proposal(&provider).await.1);
@@ -134,7 +133,7 @@ async fn standing_scenario_outside_the_change() {
         assert!(examples.contains(&example(scenario)), "{scenarios:?}");
     }
     assert!(
-        provider.model.seen()[0].messages[0].contains("the same orders arrive in the same order")
+        provider.model.seen()[1].messages[0].contains("the same orders arrive in the same order")
     );
 }
 

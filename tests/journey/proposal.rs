@@ -17,6 +17,7 @@ pub const FIRST_SPEC: &[u8] = include_bytes!("../../design/order-export/proposed
 pub const FIRST_DESIGN: &str = include_str!("../../design/order-export/proposed/design.json");
 
 pub const DESIGN_DRAFT: &str = include_str!("changes/design-turn.json");
+const GROUPING: &str = include_str!("changes/grouping-turn.json");
 
 pub struct Journey {
     pub repo: Repo,
@@ -163,8 +164,11 @@ impl Journey {
                 .expect("two-source evidence"),
             ..CombinedScript::default()
         });
-        let model =
-            ScriptedModel::answering([include_str!("changes/spec-turn.json"), DESIGN_DRAFT]);
+        let model = ScriptedModel::answering([
+            GROUPING,
+            include_str!("changes/spec-turn.json"),
+            DESIGN_DRAFT,
+        ]);
         let sources = [
             (
                 "acme:design-note".into(),

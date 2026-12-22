@@ -155,21 +155,25 @@ impl<'a> GroupingBrief<'a> {
         }
     }
 
-    // Whether the baseline grouping decides every claim, so no call is
-    // spent. With no standing requirements, it does for one source whose
-    // requirement ids share one stem. Against standing requirements, it does
-    // when every claim's id is a standing subject: the claim lands on that
-    // requirement by id, and a claim under any other id may revise one
-    // under another name, which is the model's to judge.
+    // Without standing requirements, one source under one stem settles
+    // identity. Otherwise each claim needs a target or a standing subject.
+    // Only the model can tell whether differently worded top-ranked
+    // statements agree with each other and with the standing requirement.
+    // A group with multiple standing requirements is ambiguous either way.
     fn settled(&self) -> bool {
-        // Distinct wording is not evidence that tied sources disagree.
         if self.baseline.groups.iter().any(|group| {
-            let changes = || {
-                group.claims.iter().map(|&i| &self.contributors[i]).filter(|c| c.record.is_none())
-            };
-            let top = changes().map(|c| c.rank).min();
-            let mut peers = changes().filter(|c| Some(c.rank) == top && !c.withdraws);
-            peers.next().is_some_and(|first| peers.any(|c| c.statement != first.statement))
+            let members = || group.claims.iter().map(|&i| &self.contributors[i]);
+            let mut records = members().filter(|c| c.record.is_some());
+            let record = records.next();
+            if records.next().is_some() {
+                return false;
+            }
+            let top = members().filter(|c| c.record.is_none()).map(|c| c.rank).min();
+            let mut stated = members()
+                .filter(|c| c.record.is_none() && Some(c.rank) == top && !c.withdraws)
+                .chain(record)
+                .map(|c| &c.statement);
+            stated.next().is_some_and(|first| stated.any(|statement| statement != first))
         }) {
             return false;
         }

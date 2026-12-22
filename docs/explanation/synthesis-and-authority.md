@@ -60,7 +60,7 @@ Every source adapter returns an `Evidence` document containing a list of typed c
 
 Once all sources finish extracting, Emery groups `requirement` claims that describe the same behaviour:
 
-- **Exact ID match:** Claims from different sources with byte-identical subject IDs (for example, `orders.cancel`) are pre-merged automatically by code.
+- **Exact ID match:** Claims from different sources with byte-identical subject IDs (for example, `orders.cancel`) are pre-merged automatically by code. A shared ID establishes identity, not agreement: a claim at a standing requirement's subject that words it differently, from any kind of source, is still judged by the grouping turn.
 - **Semantic grouping:** When identity or agreement needs judgment, a grouping turn can match claims describing the same behaviour under different subjects, even across stems within one source. Source ranks do not decide whether two claims mean the same thing.
 - **Within-source separation:** Distinct IDs under the same stem from one source stay distinct, even if the grouping turn would merge them.
 

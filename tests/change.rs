@@ -52,8 +52,12 @@ const PROPOSED_SPEC: &[u8] = include_bytes!("../design/order-export/proposed/spe
 const PROPOSED_DESIGN: &[u8] = include_bytes!("../design/order-export/proposed/design.json");
 // The journey's scripted evidence and turns, which draft the proposed specification.
 const ORDER_EVIDENCE: &str = include_str!("journey/changes/evidence.json");
-const ORDER_SCENARIOS: &str = include_str!("journey/changes/spec-turn.json");
 const ORDER_DECISION: &str = include_str!("journey/changes/design-turn.json");
+const ORDER_ANSWERS: [&str; 3] = [
+    include_str!("journey/changes/grouping-turn.json"),
+    include_str!("journey/changes/spec-turn.json"),
+    ORDER_DECISION,
+];
 
 // The scenario draft of the scripted source's one default requirement.
 const GREETING_DRAFT: &str = r#"{"requirements": [{"subject": "greeting.behaviour", "scenarios": [
@@ -157,6 +161,22 @@ fn describing(name: &str, text: &str) -> String {
 fn baseline_grouping(count: usize) -> String {
     let indices = (0..count).collect::<Vec<_>>();
     json!({ "groups": [{"claims": &indices, "classes": [&indices]}] }).to_string()
+}
+
+// The grouping a run of one claim expects when the claim revises the
+// order-export specification's standing requirement at `at`: the claim
+// grouped with it in a class of its own, every other requirement alone.
+fn revising(at: usize) -> String {
+    let groups: Vec<Value> = (1..=3)
+        .map(|record| {
+            if record == at + 1 {
+                json!({"claims": [0, record], "classes": [[0], [record]]})
+            } else {
+                json!({"claims": [record], "classes": [[record]]})
+            }
+        })
+        .collect();
+    json!({ "groups": groups }).to_string()
 }
 
 // A scenario draft of one scenario per subject.
@@ -563,11 +583,11 @@ async fn store_inherited() {
 // The order-export amendment: CSV retired, JSON and its decision changed,
 // the permission rule carried through byte for byte. Both proposed
 // documents equal the fixture's, drafted by one scenario turn and one
-// decision turn with no grouping spent, since every claim names a standing
-// requirement.
+// decision turn after a grouping turn, since the JSON claim words its
+// standing requirement differently.
 #[tokio::test]
 async fn order_export() {
-    let mut provider = holding(&[ORDER_SCENARIOS, ORDER_DECISION], CURRENT_SPEC, CURRENT_DESIGN);
+    let mut provider = holding(&ORDER_ANSWERS, CURRENT_SPEC, CURRENT_DESIGN);
     order_sources(&mut provider);
 
     let resp = cli_ok(&provider, &argv(&over_current(&["intent", "design-note"]))).await;
@@ -589,8 +609,8 @@ async fn order_export() {
     assert_eq!(citations(&provider, "REQ-002").await, ["intent:orders.export-json"]);
     assert_eq!(citations(&provider, "ADR-001").await, ["design-note:-"]);
     let seen = provider.model.seen();
-    assert_eq!(seen.len(), 2, "a scenario turn and a decision turn");
-    let scenario_turn = &seen[0].messages[0];
+    assert_eq!(seen.len(), 3, "a grouping turn, a scenario turn and a decision turn");
+    let scenario_turn = &seen[1].messages[0];
     assert!(scenario_turn.contains("orders.export-json"), "{scenario_turn}");
     assert!(
         !scenario_turn.contains("REQ-003"),
@@ -1004,7 +1024,7 @@ async fn observed_and_required() {
          "when": "the operator requests an order export",
          "then": ["the request is denied without disclosing any orders"]}]}]}"#;
     let reworded = "Only an operator holding export permission may download an order export.";
-    let mut provider = holding_contracts(&[answer], documents);
+    let mut provider = holding_contracts(&[&revising(2), answer], documents);
     let route = Trigger::http("GET /orders/export").expect("a route");
     let message = Trigger::message("orders.export-requested").expect("a message");
     provider.source.evidence.insert(
@@ -1024,7 +1044,7 @@ async fn observed_and_required() {
     assert_eq!(design, CURRENT_DESIGN, "no decision is added");
     let contracts = resolved_contracts(&provider).await;
     assert_eq!(contracts, PERMISSION_CONTRACT.as_bytes(), "carried byte for byte");
-    let brief = &provider.model.seen()[0].messages[0];
+    let brief = &provider.model.seen()[1].messages[0];
     for observed in [
         r#""route":"GET /orders/export""#,
         r#""message":"orders.export-requested""#,
@@ -1280,7 +1300,9 @@ async fn contract_scope_withdrawal() {
     let response = r#"{"contracts": [{"claims": [{"claim": 0, "name": "CSV export layout",
         "description": "The columns a CSV export holds."}]}]}"#;
     let documents = [CURRENT_SPEC, CURRENT_DESIGN, EXPORT_CONTRACTS.as_bytes()];
-    let mut provider = holding_contracts(&[&json_export, response], documents);
+    let grouping = r#"{"groups": [{"claims": [0, 2, 4], "classes": [[0], [2], [4]]},
+        {"claims": [1, 3], "classes": [[1, 3]]}, {"claims": [5], "classes": [[5]]}]}"#;
+    let mut provider = holding_contracts(&[grouping, &json_export, response], documents);
     let csv = "orders.export-csv";
     provider.source.evidence.insert(
         "docs".to_owned(),
@@ -1792,7 +1814,8 @@ async fn scenario_ids_kept() {
     second["name"] = json!("Download the visible orders");
     second["then"] = json!(["they receive the visible orders"]);
     base["requirements"][1]["scenarios"] = json!([standing, second]);
-    let mut provider = holding(&[answer], base.to_string().as_bytes(), CURRENT_DESIGN);
+    let mut provider =
+        holding(&[&revising(1), answer], base.to_string().as_bytes(), CURRENT_DESIGN);
     provider.source.evidence.insert(
         "docs".to_owned(),
         Ok(evidence(vec![requirement(
@@ -1824,24 +1847,40 @@ async fn scenario_ids_kept() {
     provider.model.assert_exhausted();
 }
 
-// A reworded statement whose scenarios stand as they were is still a
-// change, listed with the record whole on both sides.
+// A reworded statement the grouping finds says what its requirement states
+// keeps the reviewed wording, so nothing is saved. One it classes apart is
+// a change whose scenarios stand as they were, listed with the record
+// whole on both sides.
 #[tokio::test]
 async fn editorial_statement() {
+    let paraphrase = r#"{"groups": [{"claims": [0, 3], "classes": [[0, 3]]},
+        {"claims": [1], "classes": [[1]]}, {"claims": [2], "classes": [[2]]}]}"#;
     let answer = r#"{"requirements": [{"subject": "orders.export-permission", "scenarios": [
         {"name": "Deny an operator without permission",
          "given": ["an operator does not have export permission"],
          "when": "the operator requests an order export",
          "then": ["the request is denied without disclosing any orders"]}]}]}"#;
     let reworded = "Only an operator holding export permission may download an order export.";
-    let mut provider = holding(&[answer], CURRENT_SPEC, CURRENT_DESIGN);
-    provider.source.evidence.insert(
-        "docs".to_owned(),
-        Ok(evidence(vec![requirement("orders.export-permission", reworded)])),
-    );
+    let scripted = |answers: &[&str]| {
+        let mut provider = holding(answers, CURRENT_SPEC, CURRENT_DESIGN);
+        provider.source.evidence.insert(
+            "docs".to_owned(),
+            Ok(evidence(vec![requirement("orders.export-permission", reworded)])),
+        );
+        provider
+    };
 
+    let provider = scripted(&[paraphrase]);
     let resp = cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
+    assert_eq!(
+        String::from_utf8_lossy(&resp.stdout),
+        format!("nothing saved for target {TARGET}: the sources change nothing\n")
+    );
+    assert_eq!(last_change(&provider.storage).await, 0, "no change is opened");
+    provider.model.assert_exhausted();
 
+    let provider = scripted(&[&revising(2), answer]);
+    let resp = cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
     assert_changes(&resp.stdout, "1 change: change REQ-003");
     let base = parsed(CURRENT_SPEC)["requirements"][2].clone();
     let mut new = base.clone();
@@ -1925,6 +1964,7 @@ async fn whole_scope() {
     assert_eq!(spec["requirements"][0], parsed(CURRENT_SPEC)["requirements"][1]);
     assert_eq!(design, CURRENT_DESIGN, "ADR-001 stands");
     assert_eq!(citations(&provider, "REQ-001").await, ["code:orders.export-csv"]);
+    provider.model.assert_exhausted();
 
     let grouping = r#"{"groups": [{"claims": [2], "classes": [[2]]},
         {"claims": [0, 3], "classes": [[0, 3]]}, {"claims": [1, 4], "classes": [[1, 4]]}]}"#;
@@ -2030,27 +2070,83 @@ async fn keep_claim() {
     provider.model.assert_exhausted();
 }
 
-// A claim at a subject two standing requirements share cannot be told for
-// either: nothing is staged, and both are named.
+// A keep stated under its requirement's own subject is worded apart from
+// it, from a prose source or a code source alike. The grouping places it in
+// the requirement's class, so the reviewed wording stands.
+#[tokio::test]
+async fn keep_standing_subject() {
+    const KEPT: &str = r#"{"groups": [{"claims": [0, 2], "classes": [[0], [2]]},
+        {"claims": [1, 3], "classes": [[1, 3]]}, {"claims": [4], "classes": [[4]]}]}"#;
+    let base = parsed(CURRENT_SPEC);
+    let keeps = [
+        ("intent", "The JSON order export is kept."),
+        ("code", "An authorized operator downloads the orders they can see as JSON."),
+    ];
+
+    for (source, statement) in keeps {
+        let mut provider = holding(&[KEPT], CURRENT_SPEC, CURRENT_DESIGN);
+        provider.source.evidence.insert(
+            source.to_owned(),
+            Ok(evidence(vec![
+                retire("orders.export-csv", "Retire CSV order export."),
+                requirement("orders.export-json", statement),
+            ])),
+        );
+
+        let resp = cli_ok(&provider, &argv(&over_current(&[source]))).await;
+
+        assert_changes(&resp.stdout, "1 change: retire REQ-001");
+        let (_, spec, _) = proposal(&provider).await;
+        assert_eq!(parsed(&spec)["requirements"][0], base["requirements"][1], "{source}");
+        provider.model.assert_exhausted();
+    }
+}
+
+// Agreement between tied sources cannot resolve which of two standing
+// requirements they mean, so even different wording needs no grouping turn.
 #[tokio::test]
 async fn ambiguous_subject() {
     let shared =
         String::from_utf8_lossy(CURRENT_SPEC).replace("orders.export-json", "orders.export-csv");
     let design = String::from_utf8_lossy(CURRENT_DESIGN).to_string();
-    let mut provider = holding(&[], shared.as_bytes(), design.as_bytes());
-    provider.source.evidence.insert(
-        "intent".to_owned(),
-        Ok(evidence(vec![retire("orders.export-csv", "Retire CSV order export.")])),
-    );
+    let claims = [
+        retire("orders.export-csv", "Retire CSV order export."),
+        requirement("orders.export-csv", "An operator can download the orders they can see."),
+    ];
 
+    for claim in claims {
+        let mut provider = holding(&[], shared.as_bytes(), design.as_bytes());
+        provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![claim])));
+
+        let envelope =
+            fail(&provider, &argv(&over_current(&["intent"])), 1, "proposal-unresolved").await;
+
+        assert_message(
+            &envelope,
+            "`orders.export-csv` from `intent` could revise or withdraw REQ-001, REQ-002, which \
+             share the subject `orders.export-csv`",
+        );
+        provider.model.assert_exhausted();
+    }
+
+    let mut provider = holding(&[], shared.as_bytes(), CURRENT_DESIGN);
+    for (source, statement) in [
+        ("docs", "An operator can download visible orders."),
+        ("wiki", "An operator can download all orders."),
+    ] {
+        provider.source.evidence.insert(
+            source.to_owned(),
+            Ok(evidence(vec![requirement("orders.export-csv", statement)])),
+        );
+    }
     let envelope =
-        fail(&provider, &argv(&over_current(&["intent"])), 1, "proposal-unresolved").await;
-
+        fail(&provider, &argv(&over_current(&["docs", "wiki"])), 1, "proposal-unresolved").await;
     assert_message(
         &envelope,
-        "`orders.export-csv` from `intent` could revise or withdraw REQ-001, REQ-002, which share \
-         the subject `orders.export-csv`",
+        "`orders.export-csv` from `docs`, `orders.export-csv` from `wiki` could revise or \
+         withdraw REQ-001, REQ-002, which share the subject `orders.export-csv`",
     );
+    provider.model.assert_exhausted();
 }
 
 // Everything the sources leave unresolved is named at once — each conflict
@@ -2117,7 +2213,7 @@ async fn unresolved_together() {
 #[tokio::test]
 async fn lowest_rank_wins() {
     let answer = scenarios(&["orders.export-json"]);
-    let mut provider = holding(&[&answer], CURRENT_SPEC, CURRENT_DESIGN);
+    let mut provider = holding(&[&revising(1), &answer], CURRENT_SPEC, CURRENT_DESIGN);
     provider.source.evidence.insert(
         "docs".to_owned(),
         Ok(evidence(vec![requirement("orders.export-json", "JSON export lists visible orders.")])),

@@ -16,6 +16,10 @@ const BRANCH: &str = "emery/orders";
 const RETIRE: &str = "Retire CSV order export.";
 const COUNT: &str = "Show how many orders the JSON export returned, including zero.";
 const COUNT_NOTE: &str = "Return an integer orderCount equal to the length of orders.";
+// The count classed apart from the JSON export it extends, beside the
+// permission rule change 1 leaves standing.
+const COUNTED_GROUPING: &str = r#"{"groups": [{"claims": [0, 1], "classes": [[0], [1]]},
+    {"claims": [2], "classes": [[2]]}]}"#;
 const SORT_NOTE: &str = "Sort exported orders by id.";
 const RESORT_NOTE: &str = "Sort exported orders by id, keeping the orderCount.";
 
@@ -150,6 +154,7 @@ impl Orders {
                 "S4 refine change 1",
                 &["change", "1", "-d", &intent_arg, "-d", &note_arg],
                 &ScriptedModel::answering([
+                    COUNTED_GROUPING.to_owned(),
                     include_str!("changes/spec-turn.json").to_owned(),
                     placing("CON-003"),
                 ]),
