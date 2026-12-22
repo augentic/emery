@@ -8,11 +8,11 @@
 //!   with no Git commit or store to consult.
 //! - [`Request::digest`] identifies the typed request, whatever store held
 //!   it.
-//! - [`Request::resolve`] applies a request to what is current for its
-//!   target, as a complete proposal, a [`Resolution`].
-//! - [`author`] drafts a request from configured sources, or refines one.
-//! - [`run`] opens, refines, reads, lists and abandons a target's changes in
-//!   a change store, as `emery change` does.
+//! - [`run`] drafts a request from configured sources or refines one, and
+//!   opens, refines, reads, lists and abandons a target's changes in a
+//!   change store, as `emery change` does.
+//! - [`review`](crate::show::review) resolves a saved request against what
+//!   is current for its target, as a complete proposal.
 //!
 //! In JSON, each field is named as in the WIT, and a record with an unknown
 //! field is refused.
@@ -60,12 +60,11 @@ use emery_adapter::spec::{Contract, Decision, Requirement, Specification};
 use omnia_sdk::Error;
 use sha2::{Digest as _, Sha256};
 
-pub use self::author::{AuthorInput, AuthorOutput, NO_LONGER_APPLIES, author};
 pub use self::generated::emery::change::types::{
     Citation, RecordId, Request, WorkItem, WorkItemId,
 };
 pub use self::lifecycle::{Action, ChangeOutput, Command, SPECIFICATION_LEAK, Saved, run};
-pub use self::resolve::{CHANGE_REQUEST, Resolution};
+pub use self::resolve::CHANGE_REQUEST;
 pub(crate) use self::resolve::{Resolved, identify};
 pub use self::store::{
     Access, Delivery, Destination, Entry, Event, Failure, Id, Intervening, Page, Size, State,
@@ -74,6 +73,12 @@ pub use self::store::{
 pub(crate) use self::store::{Named, OVERWRITTEN, UNCERTAIN, still_open};
 use crate::blueprint::{self, Record};
 use crate::id::{is_placeholder, numbered_id};
+
+/// Opens the description of the refusal to refine a change request whose edits no longer apply to the current specification.
+///
+/// [`run`] raises it with code `proposal-unresolved`, so a caller can key a
+/// recovery hint on it.
+pub const NO_LONGER_APPLIES: &str = "the request no longer applies to the current specification";
 
 /// One side of a change request: the records before the change, or after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

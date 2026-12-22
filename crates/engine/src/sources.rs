@@ -1,9 +1,10 @@
 //! Reads configured sources and reconciles their claims against a specification, record by record.
 //!
-//! [`change::author`](crate::change::author) binds each [`SourceConfig`],
-//! extracts its claims through its source adapter, and drafts the records
-//! the claims propose. Claims are matched to the requirements, decisions and
-//! contracts of the specification by record, every source ranked above it:
+//! Authoring a change ([`change::run`](crate::change::run)) binds each
+//! [`SourceConfig`], extracts its claims through its source adapter, and
+//! drafts the records the claims propose. Claims are matched to the
+//! requirements, decisions and contracts of the specification by record,
+//! every source ranked above it:
 //!
 //! - a requirement, decision, or contract no claim touches is carried
 //!   through byte for byte;

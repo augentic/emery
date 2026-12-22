@@ -4,9 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::str::FromStr;
 
-use emery_adapter::spec::{Requirement, Specification};
+use emery_adapter::spec::Requirement;
 use omnia_sdk::{Error, bad_request, server_error};
-use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
 use super::Request;
@@ -15,38 +14,11 @@ use crate::current::{Base, Current};
 use crate::id::{self, AdrId, BadId, ConId, ReqId, ScnId, is_placeholder};
 use crate::vcs::{BuildRepo, TargetRef};
 
-/// A change request resolved against what is current for its target: a complete proposal.
-///
-/// It serialises with each field named in kebab-case.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct Resolution {
-    /// The proposal's ID, over the target, `base` and the three documents.
-    ///
-    /// A build of the request names it as the proposal a reviewer approved.
-    pub proposal: String,
-    /// The commit the request was resolved against: what is current for the target.
-    pub base: String,
-    /// The complete proposed specification.
-    pub specification: Specification,
-    /// Every record the proposal adds, changes or retires against `base`.
-    pub changes: Summary,
-    /// The requirements a contract edit reaches, in ID order, edited or not.
-    pub affected: Vec<String>,
-    /// The permanent ID each placeholder took, by placeholder.
-    pub numbered: BTreeMap<String, String>,
-    /// The records `base` holds that the request's `authored-at` commit lacked.
-    ///
-    /// Requirements come first, then decisions, then contracts, each in the
-    /// order `base` holds them. Each is listed for review beside the
-    /// request's additions and is never matched to one.
-    pub intervening: Vec<String>,
-}
-
 /// Opens the description of each refusal to resolve a change request, so a caller can key a hint on it.
 ///
-/// [`Request::resolve`] raises it with codes `proposal-unresolved` and
-/// `revision-not-found`.
+/// [`review`](crate::show::review) and [`build`](crate::build::build) raise
+/// it with codes `proposal-unresolved` and `revision-not-found`, and
+/// [`run`](super::run) with code `revision-not-found`.
 pub const CHANGE_REQUEST: &str = "the change request for target";
 
 // A request resolved, with what its review shows beside the resolution.
@@ -66,68 +38,17 @@ pub struct Resolved {
     pub applied: Summary,
 }
 
-impl From<Resolved> for Resolution {
-    fn from(resolved: Resolved) -> Self {
-        Self {
-            proposal: resolved.proposal,
-            base: resolved.base,
-            changes: resolved.changes.summary(),
-            affected: resolved.changes.affected().to_vec(),
-            numbered: resolved.numbered,
-            intervening: resolved.intervening,
-            specification: resolved.proposed.into_specification(),
-        }
-    }
-}
-
 impl Request {
-    /// Resolves the request against what is current for `target` into a complete proposal.
-    ///
-    /// The request is held to [`check`](Self::check) first. Then each record
-    /// in `base` is compared byte for byte with the record of its ID that is
-    /// current:
-    ///
-    /// - equal to the original, its replacement stands, or it retires;
-    /// - equal to the replacement already, or already absent for a
-    ///   retirement, the edit is no change;
-    /// - anything else conflicts.
-    ///
-    /// A record the request does not hold stands as it is current. Additions
-    /// are numbered in the order `proposed` holds them, per kind, above the
-    /// highest ID of that kind any commit reachable from the current one held.
-    /// An added requirement's scenarios are numbered from `SCN-001`, and a
-    /// contract naming a placeholder names its number. The result is held to
-    /// every rule a specification keeps.
-    ///
-    /// Nothing is written, and no model or source is consulted.
-    ///
-    /// # Errors
-    ///
-    /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when the request fails
-    ///   its check or names another target, and with code
-    ///   `proposal-unresolved` naming each conflict, including a link the
-    ///   result breaks. The refusals of what a target holds that
-    ///   [`show`](crate::show::show) names apply as well.
-    /// - Returns [`omnia_sdk::ErrorKind::NotFound`] with code
-    ///   `revision-not-found` when the repository no longer holds the
-    ///   `authored-at` commit, or the current commit does not descend from
-    ///   it. The request must be authored again. With code
-    ///   `spec-not-generated` when the target has no commit.
-    /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when version control or
-    ///   serialisation fails.
-    pub async fn resolve(&self, target: &TargetRef) -> Result<Resolution, Error> {
-        Ok(self.resolved(target).await?.into())
-    }
-
-    // As `resolve`, keeping what a review of the request shows.
-    pub(crate) async fn resolved(&self, target: &TargetRef) -> Result<Resolved, Error> {
+    // Resolves the request against what is current for `target`, by the rule
+    // `show::review` documents.
+    pub(crate) async fn resolve(&self, target: &TargetRef) -> Result<Resolved, Error> {
         let repo = target.repo()?;
         self.matches(&target.name)?;
         let current = Current::resolve(&repo, &target.name).await?;
         self.over(&repo, &current).await
     }
 
-    // As `resolved`, against `current`, what is current for the request's
+    // As `resolve`, against `current`, what is current for the request's
     // target in `repo`, which the caller read already.
     pub(crate) async fn over(
         &self, repo: &BuildRepo, current: &Current,

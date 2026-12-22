@@ -12,153 +12,38 @@ use std::collections::BTreeSet;
 use emery_adapter::source::SourceContent;
 use emery_adapter::spec::Specification;
 use omnia_sdk::{Error, bad_request, server_error};
-use serde::{Deserialize, Serialize};
 
-use super::{Citation, Request, WorkItem};
+use super::{Citation, NO_LONGER_APPLIES, Request, WorkItem};
 use crate::blueprint::{self, Summary};
 use crate::current::Current;
 use crate::sources::{Bound, Citations, Drafted, Extracted, RepositorySource, SourceConfig, draft};
 use crate::target_required;
 use crate::vcs::{BuildRepo, TargetRef};
 
-/// The sources one authoring run reads, the target, and the request it refines.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+// The sources one authoring run reads, the target, and the request it refines.
 pub struct AuthorInput {
-    /// Sources in declaration order, which reconciliation preserves for stable placeholders.
+    // In declaration order, which reconciliation preserves for stable placeholders.
     pub sources: Vec<SourceConfig>,
-    /// The target the request changes; a run naming none is refused.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<TargetRef>,
-    /// The open request the run refines; `None` drafts a new one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // `None` drafts a new request.
     pub request: Option<Request>,
 }
 
-/// What one authoring run proposes.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "kebab-case")]
+// What one authoring run proposes.
 pub struct AuthorOutput {
-    /// The request as the run leaves it; absent when the run changes nothing, so nothing is saved.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    // Absent when the run changes nothing, so nothing is saved.
     pub request: Option<Request>,
-    /// Each record the run adds, changes, or retires against the request it refined.
+    // Against the request it refined.
     pub changes: Summary,
-    /// Each operation of the request no work item names.
+    // Each operation of the request no work item names.
     pub uncovered: Summary,
-    /// The sources read from a repository, in declaration order, each at the
-    /// commit its revision resolved to.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    // In declaration order, each at the commit its revision resolved to.
     pub repositories: Vec<RepositorySource>,
 }
 
-/// Opens the description of the refusal to refine a change request whose edits no longer apply to the current specification.
-///
-/// [`author`] raises it with code `proposal-unresolved`, so a caller can
-/// key a recovery hint on it.
-pub const NO_LONGER_APPLIES: &str = "the request no longer applies to the current specification";
-
-/// Drafts a change request for the target `input` names, or refines the request it carries.
-///
-/// The source list is checked first, then the target, before any adapter
-/// loads. What is current for the target is the tip of its result branch,
-/// `emery/<target>`, where it exists, else the commit the repository stands
-/// at: a system specification. A new target, one whose engine-managed
-/// repository is absent or has no commit, is first given its repository and
-/// a first commit holding an empty specification, which a run that then
-/// fails leaves standing. The refined request's edits are applied to what is
-/// current, and claims are matched to the result as
-/// [`sources`](crate::sources) describes. The run writes no store: saving the
-/// request is the caller's.
-///
-/// A source read from a repository is checked out at its revision after the
-/// adapters load, each repository fetched or cloned once however many
-/// sources name it, and its working copy is removed once every source has
-/// answered. Sources are extracted concurrently, and the first failure
-/// among them ends the run.
-///
-/// - A record the run leaves alone keeps the request's edit, or is
-///   untouched.
-/// - A requirement, decision or contract the run adds takes a placeholder
-///   above the request's highest of its kind (`REQ-NEW-1`), and keeps it on
-///   a later refinement.
-/// - `base` holds each changed or retired record as the current
-///   specification holds it, and `proposed` each replacement and addition.
-///   A record the result holds as the current specification does is in
-///   neither.
-/// - The run's words are each source's inline text, or `name: path` for a
-///   path. They become a new request's title (their first line) and intent,
-///   and a work item naming the records the run changed.
-/// - A work item's reference to a record that leaves the request is
-///   dropped, and an item left naming none goes.
-/// - Citations explain the records the request holds, each run adding its
-///   own.
-///
-/// A refined request keeps its `authored-at`, title, intent and notes.
-/// Reordering records alone is no change.
-///
-/// # Errors
-///
-/// - Returns [`omnia_sdk::ErrorKind::BadRequest`] when the run is refused:
-///   - an empty source list, with code `change-source-required`;
-///   - no target, with code `build-target-required`;
-///   - a project checkout with no commit, with code `base-not-sealed`;
-///   - the repository's head holding commits the result branch lacks, with
-///     code `checkout-ahead`, or neither holding the other, with code
-///     `checkout-diverged`;
-///   - a result branch Git made at a new target's first commit, its
-///     repository's initial branch spelled `emery/<target>`;
-///   - code with no `spec/`, with code `target-unmanaged`;
-///   - a missing document, with code `spec-incomplete`;
-///   - an invalid document, record or link, an unknown field among them,
-///     with code `spec-malformed`;
-///   - unexpected entries under `spec/`, with code `spec-ambiguous`;
-///   - the request to refine fails its [check](Request::check), or changes
-///     another target;
-///   - an original the request holds differs from the current record of its
-///     ID, or a contract names a requirement the result lacks, each named,
-///     with code `proposal-unresolved`;
-///   - a `retire` matching no standing requirement, decision or contract,
-///     with code `retire-unmatched`;
-///   - sources tied at the top rank that disagree, a top-ranked
-///     definition's covered requirement claim that names no requirement of
-///     the result or several, a claim that could revise or withdraw two
-///     standing records, a scenario no claim evidences an outcome for, a
-///     retirement of a requirement a proposed contract names, or a
-///     withdrawal naming a contract beside another record or a decision or
-///     contract beside a behaviour it names by no record id, each named,
-///     with code `proposal-unresolved`;
-///   - a target whose name is not kebab-case;
-///   - a malformed or repeated source name, or one named `baseline`;
-///   - a workspace path outside the project, or outside the repository a
-///     source names;
-///   - a repository source with inline text in place of a path;
-///   - two digests on one adapter, or two adapters naming one guest — two
-///     versions of one package;
-///   - an adapter that is not a source adapter ([`Axis::Source`](crate::Axis));
-///   - a release the store lacks whose namespace the deployment routes
-///     nowhere, a pre-compiled artifact, or an adapter that resolves to other
-///     bytes than its digest pin, with code `refused`;
-///   - an incompatible adapter, with code `unsupported-version`;
-///   - a source that refuses its input;
-///   - a new target whose sources contribute no requirement claim;
-///   - a synthesis answer that cannot be accepted;
-///   - the run leaves the request no record to change, or no work item.
-/// - Returns [`omnia_sdk::ErrorKind::NotFound`] with code
-///   `revision-not-found` when a repository, or the revision a source reads
-///   it at, does not exist, or when the repository no longer holds the
-///   refined request's `authored-at` commit, or the current commit does not
-///   descend from it.
-/// - Returns [`omnia_sdk::ErrorKind::ServerError`] when evidence has
-///   [`Evidence::findings`](emery_adapter::source::Evidence::findings), or
-///   serialisation or version control fails. A new target's first commit that
-///   Git refuses, that holds nothing, or that would hold anything but the
-///   three documents is one, naming the repository and each path before any
-///   adapter loads.
-/// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when an adapter, its
-///   acquisition, the model, or a repository's remote fails upstream.
-///
-/// A loader's or a source's error keeps its own class and code.
+// Drafts a change request for the target `input` names, or refines the
+// request it carries, by the rule `change::run` documents. It writes no
+// store: saving the request is the caller's.
 pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
     let words = words(&input.sources);
     let bound = Bound::all(input.sources)?;

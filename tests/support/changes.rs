@@ -1,4 +1,4 @@
-//! Runs the change store and authoring probes with the shipped host grants and local storage.
+//! Runs the change store probe with the shipped host grants and local storage.
 
 use emery_change_github::{Github, HeaderValue, Transport};
 use emery_change_host::Handle;
@@ -10,7 +10,7 @@ use omnia_test::host::{Backends, Deployment, ScriptedModel};
 use omnia_wasi_blobstore::BlobStoreClient;
 use omnia_wasi_keyvalue::KeyValueClient;
 use serde_json::{Value, json};
-use test_programs::{RUNTIME_AUTHOR, RUNTIME_STORE};
+use test_programs::RUNTIME_STORE;
 
 use super::production::change::{self, ChangeClient, WasiChange};
 use super::{Roots, assert_ok, production};
@@ -80,9 +80,9 @@ impl Changes {
         }
     }
 
-    fn deployment(&self, guest: &str, operations: &Value, adapter: bool) -> Deployment {
+    fn deployment(&self, operations: &Value, adapter: bool) -> Deployment {
         let mut manifest = production::manifest().into_manifest().unwrap();
-        manifest.guests[0].source = omnia_test::host::precompiled(guest).unwrap();
+        manifest.guests[0].source = omnia_test::host::precompiled(RUNTIME_STORE).unwrap();
         if adapter {
             manifest.guests[0].grants = manifest.plugins.as_ref().unwrap().grants.clone();
         }
@@ -94,7 +94,7 @@ impl Changes {
 
     pub async fn adapter(&self) {
         let error = self
-            .deployment(RUNTIME_STORE, &json!([]), true)
+            .deployment(&json!([]), true)
             .captured()
             .run(self.roots.backends().await, <production::Hooks as omnia::Wiring<_>>::link)
             .await
@@ -120,15 +120,6 @@ impl Changes {
     }
 
     pub async fn run(&self, operations: Value) -> Value {
-        self.probe(RUNTIME_STORE, operations, &ScriptedModel::default()).await
-    }
-
-    // Authoring runs over this storage, the model answering each turn in order.
-    pub async fn author(&self, operations: Value, model: &ScriptedModel) -> Value {
-        self.probe(RUNTIME_AUTHOR, operations, model).await
-    }
-
-    async fn probe(&self, guest: &str, operations: Value, model: &ScriptedModel) -> Value {
         let keys = FaultyKeyValue::new(self.faults.clone(), self.storage.clone());
         let backends = self
             .roots
@@ -136,9 +127,9 @@ impl Changes {
             .await
             .keyvalue(keys)
             .blobstore(self.storage.clone())
-            .model(model.clone());
+            .model(ScriptedModel::default());
         let run = self
-            .deployment(guest, &operations, false)
+            .deployment(&operations, false)
             .captured()
             .run(backends, <production::Hooks as omnia::Wiring<_>>::link)
             .await
