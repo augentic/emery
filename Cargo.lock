@@ -1082,6 +1082,7 @@ dependencies = [
  "omnia-wasi-blobstore",
  "omnia-wasi-keyvalue",
  "omnia-wasi-model",
+ "omnia-wasi-mounts",
  "omnia-wasi-otel",
  "omnia-wasi-vcs",
  "serde_json",
@@ -3022,6 +3023,19 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "wasmtime",
+ "wasmtime-wasi",
+]
+
+[[package]]
+name = "omnia-wasi-mounts"
+version = "0.40.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8cc0728b5c4503ad246ec6c368957d78049e85b40d30b51df66e41d39f4834d4"
+dependencies = [
+ "anyhow",
+ "omnia-core",
+ "omnia-wasi-types",
  "wasmtime",
  "wasmtime-wasi",
 ]

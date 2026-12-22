@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use test_programs::RUNTIME_STORE;
 
 use super::production::change::{self, ChangeClient, WasiChange};
+use super::shipped::Shipped;
 use super::{Roots, assert_ok, production};
 
 #[path = "faults.rs"]
@@ -96,7 +97,10 @@ impl Changes {
         let error = self
             .deployment(&json!([]), true)
             .captured()
-            .run(self.roots.backends().await, <production::Hooks as omnia::Wiring<_>>::link)
+            .run(
+                Shipped(self.roots.backends().await),
+                <production::Hooks as omnia::Wiring<_>>::link,
+            )
             .await
             .expect_err("adapter grants refuse the import");
         assert!(format!("{error:#}").contains("emery:change"), "{error:#}");
@@ -131,7 +135,7 @@ impl Changes {
         let run = self
             .deployment(&operations, false)
             .captured()
-            .run(backends, <production::Hooks as omnia::Wiring<_>>::link)
+            .run(Shipped(backends), <production::Hooks as omnia::Wiring<_>>::link)
             .await
             .unwrap();
         assert_ok(&run);

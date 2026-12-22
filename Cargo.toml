@@ -35,6 +35,7 @@ omnia-git.workspace = true
 omnia-wasi-blobstore.workspace = true
 omnia-wasi-keyvalue.workspace = true
 omnia-wasi-model.workspace = true
+omnia-wasi-mounts.workspace = true
 omnia-wasi-otel.workspace = true
 omnia-wasi-vcs.workspace = true
 toml.workspace = true
@@ -153,6 +154,7 @@ omnia-test = { version = "0.40.0", default-features = false }
 omnia-wasi-blobstore = "0.40.0"
 omnia-wasi-keyvalue = "0.40.0"
 omnia-wasi-model = "0.40.0"
+omnia-wasi-mounts = "0.40.0"
 omnia-wasi-otel = "0.40.0"
 omnia-wasi-vcs = "0.40.0"
 

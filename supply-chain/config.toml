@@ -737,6 +737,10 @@ criteria = "safe-to-deploy"
 version = "0.40.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.omnia-wasi-mounts]]
+version = "0.40.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.omnia-wasi-otel]]
 version = "0.40.0"
 criteria = "safe-to-deploy"

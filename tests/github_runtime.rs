@@ -18,6 +18,7 @@ use omnia_test::host::{Backends, Deployment, Run, Scratch, scratch};
 use omnia_wasi_blobstore::WasiBlobStore;
 use omnia_wasi_keyvalue::WasiKeyValue;
 use omnia_wasi_model::WasiModel;
+use omnia_wasi_mounts::WasiMounts;
 use omnia_wasi_otel::WasiOtel;
 use omnia_wasi_vcs::WasiVcs;
 use serde_json::{Value, json};
@@ -98,6 +99,12 @@ impl ChangeClient for Bundle {
 impl Provides<WasiChange> for Bundle {
     fn borrow(&mut self) -> <WasiChange as HostCtx>::Borrow<'_> {
         self
+    }
+}
+
+impl Provides<WasiMounts> for Bundle {
+    fn borrow(&mut self) -> <WasiMounts as HostCtx>::Borrow<'_> {
+        &WasiMounts
     }
 }
 

@@ -25,7 +25,7 @@ use emery_adapter::target::{
 };
 use emery_adapter::{BadPath, SPECIFICATION, beneath};
 use omnia_sdk::vcs::{Change, ChangeKind};
-use omnia_sdk::{Error, server_error};
+use omnia_sdk::{Error, mounts, server_error};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -72,7 +72,10 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 /// commit [`run`](crate::change::run) gave its repository, and the
 /// adapter first initialises it: a repository the engine keeps, with no
 /// result branch, whose base specification holds no record.
-/// After each task the tree must still stand on the commit it was cut at.
+/// Each task is lent its tree, writable, under the one name `workspace`, to
+/// that adapter alone and for that call alone; the adapter reaches the rest
+/// of the project read-only. After each task the tree must still stand on
+/// the commit it was cut at.
 /// What the build changed is held to the seal gates. The engine then writes
 /// the proposed specification under `spec/`, holds it to the secret gate, and
 /// commits everything pending as the candidate, a commit whose parent is
@@ -203,10 +206,10 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///   an outcome of another kind, a task moved the tree's head, a report
 ///   breaks the report gate, a verdict breaks
 ///   [`Verdict::findings`](emery_adapter::target::Verdict::findings), no tree
-///   can be claimed, the candidate commits nothing, or the change store or
-///   version control fails; with code `change-uncertain` when the change
-///   store cannot show whether the completion landed, naming the published
-///   commit.
+///   can be claimed or lent to the adapter, the candidate commits nothing,
+///   or the change store or version control fails; with code
+///   `change-uncertain` when the change store cannot show whether the
+///   completion landed, naming the published commit.
 /// - Returns [`omnia_sdk::ErrorKind::BadGateway`] when the adapter, its acquisition, the
 ///   model, or the repository's remote fails upstream; a build or a
 ///   verification is put twice before it does.
@@ -738,7 +741,7 @@ impl Run<'_> {
         loop {
             attempt += 1;
             let (tree, scaffolded) = self.cut(repair.map(|repair| &repair.carried)).await?;
-            match target_adapter::run(self.adapter, tree.path(), &task).await {
+            match self.dispatch(tree.path(), &task).await {
                 Ok(outcome) => {
                     return match self.built(&tree, &task, outcome).await {
                         Ok(report) => Ok(Built {
@@ -881,8 +884,7 @@ impl Run<'_> {
             let at = copy.path();
             let left = |error| left_if_present(error, at);
             self.check_documents(at).map_err(left)?;
-            let outcome = target_adapter::run(self.adapter, at, &task).await;
-            match outcome {
+            match self.dispatch(at, &task).await {
                 Ok(outcome) => {
                     self.unmoved(at, commit, "the verification").await.map_err(left)?;
                     let verdict = self.verified(at, &task, outcome).await.map_err(left)?;
@@ -947,7 +949,7 @@ impl Run<'_> {
     async fn initialised(&self, tree: &WorkingCopy) -> Result<Snapshot, Error> {
         let at = tree.path();
         tracing::info!(tree = at, "initialising");
-        let outcome = target_adapter::run(self.adapter, at, &Task::Init).await?;
+        let outcome = self.dispatch(at, &Task::Init).await?;
         if outcome != Outcome::Initialised {
             return Err(server_error!("`{}` answered {outcome} to {}", self.adapter, Task::Init));
         }
@@ -964,6 +966,20 @@ impl Run<'_> {
         }
         tracing::info!(scaffolded = pending.len(), "initialised");
         Snapshot::take(at, &pending)
+    }
+
+    // Puts `task` to the adapter in the tree at `at`, lent writable to that
+    // adapter alone for this one call under the one name `LEND`. The
+    // adapter reaches no other tree it may write, and the lend ends before
+    // the call returns, so a lend left live makes the next one refused.
+    async fn dispatch(&self, at: &str, task: &Task) -> Result<Outcome, Error> {
+        let _lend =
+            mounts::lend_directory(at, self.adapter, LEND, true).await.map_err(|error| {
+                crate::describe(&error, |description| {
+                    format!("lending the tree at `{at}` to `{}`: {description}", self.adapter)
+                })
+            })?;
+        target_adapter::run(self.adapter, LEND, task).await
     }
 
     // Refuses the tree at `at` when its head is no longer `cut`, the commit
@@ -1220,3 +1236,8 @@ fn left_if_present(error: Error, at: &str) -> Error {
 // scaffolded, in a repository the engine keeps whose layout holds no ignore
 // file of its own.
 const IGNORE: (&str, &[u8]) = (".gitignore", b".emery/\n");
+
+// The preopen name a target adapter reaches the tree of its call by: its
+// `workspace`. Every call's lend shares it, so one never released is refused
+// by the next rather than passing beside it.
+const LEND: &str = "workspace";
