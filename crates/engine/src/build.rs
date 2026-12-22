@@ -20,6 +20,7 @@ mod delivery;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use anyhow::Context as _;
 use emery_adapter::target::{
     self as target_adapter, Assignment, Check, Failure, Outcome, Report, Task, Verdict,
 };
@@ -27,6 +28,7 @@ use emery_adapter::{BadPath, SPECIFICATION, beneath};
 use omnia_sdk::vcs::{Change, ChangeKind};
 use omnia_sdk::{Error, server_error};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
 pub(crate) use self::delivery::Proof;
@@ -35,7 +37,7 @@ use crate::adapter::{self, AdapterRef, Loaded};
 use crate::blueprint::{Blueprint, Documents, Summary};
 use crate::change::{
     Access, Delivery, Entry, Id, Named, OVERWRITTEN, Resolved, State, StoreRef, UNCERTAIN,
-    still_open,
+    identify, still_open,
 };
 use crate::current::Current;
 use crate::files::{self, Blob, EntryKind};
@@ -233,7 +235,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
     // the change, resolved over what is current and held to its approval
     still_open(&entry, "built")?;
     let resolved = entry.request.over(&repo, &current).await?;
-    let summary = approved(entry.id, &resolved, &input.proposal)?;
+    let summary = approved(&entry, &resolved, &input.proposal)?;
     repo.base(&resolved.base).await?;
     leak_free(&resolved)?;
 
@@ -537,10 +539,22 @@ fn published(commit: &str, branch: &str) -> String {
     format!("{PUBLISHED}{commit}` to `{branch}`")
 }
 
-// The change list of change `id` as resolved, when it resolves to the
-// `approved` proposal and still changes something there.
-fn approved(id: Id, resolved: &Resolved, approved: &str) -> Result<Summary, Error> {
+// The change list of change `entry` as resolved, when it resolves to the
+// `approved` proposal and still changes something there. A refusal names
+// the commit the approval was resolved over only where the change's own
+// commit and the resolved documents give that ID; nothing else proves it.
+fn approved(entry: &Entry, resolved: &Resolved, approved: &str) -> Result<Summary, Error> {
+    let id = entry.id;
     if resolved.proposal != approved {
+        let mut detail = json!({
+            "proposal": approved,
+            "resolved": resolved.proposal,
+            "base": resolved.base,
+        });
+        let request = &entry.request;
+        if identify(&request.target, &request.authored_at, &resolved.documents) == approved {
+            detail["approved-base"] = json!(request.authored_at);
+        }
         return Err(Error::bad_request(
             "proposal-stale",
             format!(
@@ -548,7 +562,8 @@ fn approved(id: Id, resolved: &Resolved, approved: &str) -> Result<Summary, Erro
                  `{approved}`; nothing was built",
                 resolved.proposal, resolved.base
             ),
-        ));
+        )
+        .with_detail(detail));
     }
     let summary = resolved.changes.summary();
     if summary.is_empty() {
@@ -679,13 +694,31 @@ impl Run<'_> {
                 .map(|failure| format!("- {}", failure.describe(self.assignment)))
                 .collect();
             if repair.is_some() {
-                let refusal = Error::bad_request(
-                    "verify-failed",
+                let unjudged = failures
+                    .iter()
+                    .filter_map(|failure| match failure {
+                        Failure::Unjudged {
+                            obligation,
+                            scenario,
+                            contract,
+                        } => Some(Unjudged {
+                            obligation,
+                            scenario: scenario.as_deref(),
+                            contract: contract.as_deref(),
+                        }),
+                        Failure::Check(_) => None,
+                    })
+                    .collect();
+                let refusal = self.unverified(
                     format!(
                         "the verification of proposal `{}` did not pass:\n{}",
                         self.assignment.proposal,
                         unmet.join("\n")
                     ),
+                    Unmet::Verdict {
+                        checks: &verdict.checks,
+                        unjudged,
+                    },
                 );
                 return Err(naming(left(&copy, refusal), &at, Some(commit.as_str()), repaired));
             }
@@ -705,6 +738,21 @@ impl Run<'_> {
                 carried,
                 failures,
             });
+        }
+    }
+
+    // A `verify-failed` refusal of the assignment's proposal, its detail
+    // naming the proposal, the base and why; `naming` and `left_if_present`
+    // add the candidate, its repository and the tree left.
+    fn unverified(&self, description: String, unmet: Unmet<'_>) -> Error {
+        let detail = Unverified {
+            proposal: &self.assignment.proposal,
+            base: &self.assignment.base,
+            unmet,
+        };
+        match serde_json::to_value(detail).context("a `verify-failed` detail does not serialise") {
+            Ok(detail) => Error::bad_request("verify-failed", description).with_detail(detail),
+            Err(error) => error.into(),
         }
     }
 
@@ -855,16 +903,18 @@ impl Run<'_> {
             .await?
             .into_iter()
             .filter(|change| change.kind != ChangeKind::Added)
-            .map(|change| format!("- {}", change.path))
+            .map(|change| change.path)
             .collect();
         if !rewritten.is_empty() {
-            return Err(Error::bad_request(
-                "verify-failed",
+            return Err(self.unverified(
                 format!(
                     "the verification of proposal `{proposal}` changed the tree it judged, so its \
-                     verdict is refused:\n{}",
-                    rewritten.join("\n")
+                     verdict is refused:\n- {}",
+                    rewritten.join("\n- ")
                 ),
+                Unmet::Rewritten {
+                    rewritten: &rewritten,
+                },
             ));
         }
         Ok(verdict)
@@ -909,12 +959,12 @@ impl Run<'_> {
         for (name, body) in self.documents.named() {
             let path = format!("{SPECIFICATION}/{name}");
             if kind_at(at, &path)? != Some(EntryKind::File) || files::read(at, &path)? != *body {
-                return Err(Error::bad_request(
-                    "verify-failed",
+                return Err(self.unverified(
                     format!(
                         "the candidate copy does not hold `{path}` byte for byte as approved; check \
                          the repository's ignore and checkout rules. Verification was not run"
                     ),
+                    Unmet::Document { document: &path },
                 ));
             }
         }
@@ -981,6 +1031,38 @@ impl Run<'_> {
             self.adapter
         ))
     }
+}
+
+// The detail of a `verify-failed` refusal before the candidate is named.
+#[derive(Serialize)]
+struct Unverified<'a> {
+    proposal: &'a str,
+    base: &'a str,
+    #[serde(flatten)]
+    unmet: Unmet<'a>,
+}
+
+// Why a verification did not pass, as fields beside the proposal.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Unmet<'a> {
+    // the last verdict's every check, and each record no check judged
+    Verdict { checks: &'a [Check], unjudged: Vec<Unjudged<'a>> },
+    // each tracked path the verification changed
+    Rewritten { rewritten: &'a [String] },
+    // the document the candidate copy does not hold as approved
+    Document { document: &'a str },
+}
+
+// A record, or one scenario of it, that no check judged, with the contract
+// the check had to name.
+#[derive(Serialize)]
+struct Unjudged<'a> {
+    obligation: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scenario: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contract: Option<&'a str>,
 }
 
 // What a failed candidate carried over its base, which its repair starts
@@ -1194,7 +1276,11 @@ fn naming(error: Error, repo: &str, candidate: Option<&str>, repaired: Option<&s
         }
         (None, None) => return error,
     };
-    crate::describe(&error, |description| format!("{description}\n\n{named}"))
+    crate::describe_with_fields(
+        &error,
+        |description| format!("{description}\n\n{named}"),
+        &[("candidate", candidate), ("repaired", repaired), ("repository", Some(repo))],
+    )
 }
 
 // `error`, naming the tree it leaves for inspection.
@@ -1211,9 +1297,11 @@ fn left_if_present(error: Error, at: &str) -> Error {
     if !matches!(kind_at(".", at.trim_start_matches("./")), Ok(Some(EntryKind::Directory))) {
         return error;
     }
-    crate::describe(&error, |description| {
-        format!("{description}\n\nthe tree is left for inspection at `{at}`")
-    })
+    crate::describe_with_fields(
+        &error,
+        |description| format!("{description}\n\nthe tree is left for inspection at `{at}`"),
+        &[("tree", Some(at))],
+    )
 }
 
 // The file a new target's tree holds beside what the adapter's init

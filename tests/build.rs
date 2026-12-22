@@ -347,8 +347,33 @@ async fn publish_conflict() {
     for expected in [BRANCH, ELSEWHERE, CANDIDATE, "unpublished"] {
         assert_text(&refusal, "message", expected);
     }
+    assert_eq!(
+        refusal["detail"],
+        json!({"branch": BRANCH, "tip": ELSEWHERE, "candidate": CANDIDATE, "repository": ".",
+            "tree": TREE})
+    );
     assert_eq!(calls_with(&provider, "label ").len(), 1);
     assert_eq!(provider.vcs.branch(".", BRANCH).as_deref(), Some(ELSEWHERE));
+
+    // the result branch disappears before the repair is published
+    let (provider, id) = order_export().await;
+    provider.vcs.labelleds.script(".", Ok(HEAD.to_owned()));
+    committing(&provider, TREE);
+    committing_as(&provider, TREE, REPAIRED);
+    provider.target.verdict(Ok(Verdict { checks: vec![] }));
+    provider.vcs.labels.script(TREE, Ok(None));
+    let refusal = fail(&provider, &building(&id, PROJECT_CONFIG), 1, "proposal-stale").await;
+    assert_text(&refusal, "message", "is now absent");
+    assert_eq!(
+        refusal["detail"],
+        json!({"branch": BRANCH, "tip": null, "candidate": REPAIRED, "repaired": CANDIDATE,
+            "repository": ".", "tree": TREE})
+    );
+    assert_eq!(
+        calls_with(&provider, "label "),
+        [format!("label {TREE} {BRANCH} {REPAIRED} matches({HEAD})")]
+    );
+    assert_eq!(provider.vcs.branch(".", BRANCH), None);
 }
 
 #[tokio::test]
@@ -553,6 +578,10 @@ async fn completion_retried() {
     for named in ["change 1 was delivered as proposal", &id, &other, CANDIDATE] {
         assert_text(&envelope, "message", named);
     }
+    assert_eq!(
+        envelope["detail"],
+        json!({"proposal": other, "delivered": id, "commit": CANDIDATE})
+    );
 
     // the delivery is found through a merge's second parent
     provider.vcs.commit_with_parents(".", &entry(OTHER_LINE, "another line"), &[HEAD]);
@@ -1086,6 +1115,10 @@ async fn first_build_kept_broken() {
              failed: a denied operator received orders"
         ),
     );
+    let detail = &envelope["detail"];
+    assert_eq!(detail["checks"][5]["status"], "failed", "{detail}");
+    assert_eq!(detail["checks"].as_array().map(Vec::len), Some(6), "every check: {detail}");
+    assert_eq!(detail["unjudged"], json!([]), "{detail}");
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no result branch is created");
 }
 
@@ -1125,6 +1158,11 @@ async fn verify_wrote() {
         ),
     );
     assert_text(&envelope, "hint", ".emery/vcs/worktrees/");
+    assert_eq!(
+        envelope["detail"],
+        json!({"proposal": id, "base": HEAD, "candidate": CANDIDATE, "repository": ".",
+            "tree": TREE, "rewritten": ["README.md", "src/exports.mjs"]})
+    );
     // the build's tree, once committed, and never the candidate's copy
     assert_eq!(calls_with(&provider, &format!("remove {TREE}")).len(), 1);
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
@@ -1447,6 +1485,7 @@ fn conforming() -> Vec<Check> {
 async fn unconforming(spec: &[u8], checks: Vec<Check>, lines: &[&str]) -> Vec<Failure> {
     let (provider, id) = tariff_raised(spec).await;
     provider.vcs.commits.script(TREE, Ok(Some(REPAIRED.to_owned())));
+    let reported = serde_json::to_value(&checks).expect("the checks serialise");
     let verdict = Verdict { checks };
     provider.target.verdict(Ok(verdict.clone()));
     provider.target.verdict(Ok(verdict));
@@ -1461,6 +1500,16 @@ async fn unconforming(spec: &[u8], checks: Vec<Check>, lines: &[&str]) -> Vec<Fa
         assert_text(&envelope, "message", line);
         assert!(described.iter().any(|handed| handed == line), "{line}: {described:#?}");
     }
+    // the detail reports every check and each record handed as unjudged
+    let unjudged: Vec<Value> = handed
+        .iter()
+        .filter(|failure| matches!(failure, Failure::Unjudged { .. }))
+        .map(|failure| {
+            serde_json::to_value(failure).expect("a failure serialises")["unjudged"].take()
+        })
+        .collect();
+    assert_eq!(envelope["detail"]["checks"], reported);
+    assert_eq!(envelope["detail"]["unjudged"], json!(unjudged));
     assert_eq!(provider.files.read_at(TREE, "spec/spec.json"), spec, "the scenarios stand");
     assert_eq!(provider.files.read_at(TREE, "spec/design.json"), delivery_design());
     let all = ["REQ-001", "REQ-002", "REQ-003"];
@@ -1760,29 +1809,9 @@ async fn contract_scope() {
 // is left, and no branch moves. The first verdict's failures are not named.
 #[tokio::test]
 async fn verify_failed() {
-    let provider = holding(CURRENT_SPEC, CURRENT_DESIGN);
     let spec = PROPOSED_SPEC;
     let contracts = TARIFF.as_bytes();
-    let id = approved(
-        &provider,
-        ".",
-        HEAD,
-        [CURRENT_SPEC, CURRENT_DESIGN, EMPTY_CONTRACTS],
-        [spec, PROPOSED_DESIGN, contracts],
-    )
-    .await;
-    committing(&provider, TREE);
-    provider.vcs.commits.script(TREE, Ok(Some(REPAIRED.to_owned())));
-    let first = check("REQ-001", None, Status::Failed, "the first candidate's own failure");
-    provider.target.verdict(Ok(Verdict {
-        checks: vec![first.clone()],
-    }));
-    provider.target.verdict(Ok(Verdict {
-        checks: vec![
-            check("REQ-002", Some("SCN-002"), Status::Failed, "expected count 2, got undefined"),
-            check("REQ-003", None, Status::Skipped, ""),
-        ],
-    }));
+    let (provider, id, first) = failing_twice().await;
 
     let envelope = fail(&provider, &building(&id, PROJECT_CONFIG), 1, "verify-failed").await;
 
@@ -1806,6 +1835,34 @@ async fn verify_failed() {
     }
     let message = envelope["message"].as_str().expect("the message");
     assert!(!message.contains("the first candidate's own failure"), "{message}");
+    let against = |scenario: &str| json!({"obligation": "REQ-002", "scenario": scenario, "contract": "CON-001"});
+    assert_eq!(
+        envelope["detail"],
+        json!({
+            "proposal": id,
+            "base": HEAD,
+            "candidate": REPAIRED,
+            "repaired": CANDIDATE,
+            "repository": ".",
+            "tree": TREE,
+            "checks": [
+                {"name": "count", "obligation": "REQ-002", "scenario": "SCN-002",
+                    "command": "npm test", "status": "failed",
+                    "output": "expected count 2, got undefined"},
+                {"name": "count", "obligation": "REQ-003", "command": "npm test",
+                    "status": "skipped", "output": ""},
+            ],
+            "unjudged": [
+                {"obligation": "REQ-001"},
+                against("SCN-001"),
+                against("SCN-002"),
+                against("SCN-003"),
+                {"obligation": "ADR-001"},
+                {"obligation": "CON-001"},
+                {"obligation": "REQ-003", "scenario": "SCN-001"},
+            ],
+        })
+    );
     let handed = provider.target.handed();
     assert!(handed[1].0.contains(&Failure::Check(first)), "the repair is handed the first verdict");
     assert_eq!(provider.target.calls().len(), 2, "a build and its repair");
@@ -1835,6 +1892,44 @@ async fn verify_failed() {
     );
     assert_eq!(calls_with(&provider, &format!("remove {TREE}")).len(), 3);
     assert!(provider.vcs.calls().ends_with(&[format!("pending {TREE}")]), "the copy stays");
+
+    // the same failure in text is the JSON message and hint, byte for byte
+    let (provider, id, _) = failing_twice().await;
+    let text = cli(&provider, &building(&id, PROJECT_CONFIG)).await;
+    assert_eq!(text.exit, 1);
+    let hint = envelope["hint"].as_str().expect("the hint");
+    let rendered = format!("error[verify-failed]: {message}\nhint: {hint}\n");
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    assert!(stderr.ends_with(&rendered), "{stderr}");
+}
+
+// The order-export change with a tariff, approved over the project's head,
+// whose build and repair both fail verification: the first verdict on its
+// own failed check, returned, and the repair's on a failed check, a skipped
+// one and the records no check judges.
+async fn failing_twice() -> (Provider, String, Check) {
+    let provider = holding(CURRENT_SPEC, CURRENT_DESIGN);
+    let id = approved(
+        &provider,
+        ".",
+        HEAD,
+        [CURRENT_SPEC, CURRENT_DESIGN, EMPTY_CONTRACTS],
+        [PROPOSED_SPEC, PROPOSED_DESIGN, TARIFF.as_bytes()],
+    )
+    .await;
+    committing(&provider, TREE);
+    provider.vcs.commits.script(TREE, Ok(Some(REPAIRED.to_owned())));
+    let first = check("REQ-001", None, Status::Failed, "the first candidate's own failure");
+    provider.target.verdict(Ok(Verdict {
+        checks: vec![first.clone()],
+    }));
+    provider.target.verdict(Ok(Verdict {
+        checks: vec![
+            check("REQ-002", Some("SCN-002"), Status::Failed, "expected count 2, got undefined"),
+            check("REQ-003", None, Status::Skipped, ""),
+        ],
+    }));
+    (provider, id, first)
 }
 
 // The order-export change approved over a published result holding a
@@ -2040,7 +2135,12 @@ async fn change_missing() {
 
     let envelope = fail(&provider, &argv, 2, "not_found").await;
 
-    assert_eq!(envelope["message"], "the `local` change store holds no change 2");
+    assert_eq!(
+        envelope,
+        json!({"error": "not_found", "message": "the `local` change store holds no change 2",
+            "exit-code": 2}),
+        "a failure with no detail carries none"
+    );
     assert!(provider.target.calls().is_empty(), "nothing is built");
 }
 
@@ -2121,6 +2221,12 @@ async fn stored_approval() {
     for named in [approved_id.as_str(), resolved.as_str(), HEAD] {
         assert_text(&envelope, "message", named);
     }
+    // the approval's base is unproven: the change's own commit and these
+    // documents do not give the approved ID
+    assert_eq!(
+        envelope["detail"],
+        json!({"proposal": approved_id, "resolved": resolved, "base": HEAD})
+    );
     assert_text(&envelope, "hint", "`emery show change <number>`");
     assert!(!envelope["hint"].as_str().unwrap_or_default().contains("specify"), "{envelope}");
     let text = cli(&provider, &building(&approved_id, &absent)).await;
@@ -2147,6 +2253,10 @@ async fn stored_approval() {
     for named in ["change 1 was delivered as proposal", &resolved, CANDIDATE, &approved_id] {
         assert_text(&envelope, "message", named);
     }
+    assert_eq!(
+        envelope["detail"],
+        json!({"proposal": approved_id, "delivered": resolved, "commit": CANDIDATE})
+    );
     assert_text(&envelope, "hint", "only that proposal ID can check");
     assert_eq!(traces(&provider), before, "the completed change builds nothing");
 
@@ -2202,6 +2312,11 @@ async fn moved_base() {
     for named in [authored.as_str(), resolved.as_str(), HEAD] {
         assert_text(&envelope, "message", named);
     }
+    assert_eq!(
+        envelope["detail"],
+        json!({"proposal": authored, "resolved": resolved, "base": HEAD,
+            "approved-base": ELSEWHERE})
+    );
     assert!(provider.target.calls().is_empty(), "no adapter is loaded");
     assert_eq!(calls_with(&provider, &format!("add . {TREE}")), [] as [String; 0]);
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "nothing is published");

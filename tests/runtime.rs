@@ -1724,7 +1724,7 @@ async fn build_verify_retry_clean() {
 
 #[tokio::test]
 async fn build_candidate_checkout_changes_design() {
-    let (roots, backends, _, proposal) = welcomed().await;
+    let (roots, backends, base, proposal) = welcomed().await;
     let model = ScriptedModel::answering([REPORT_BARE]).writing(
         0,
         ".gitattributes",
@@ -1734,6 +1734,19 @@ async fn build_candidate_checkout_changes_design() {
 
     let envelope = refused(&run, 1, "verify-failed");
     assert_message(&envelope, "`spec/design.json` byte for byte as approved");
+    let detail = &envelope["detail"];
+    let candidate = detail["candidate"].as_str().expect("the candidate");
+    assert_eq!(
+        roots.git.run(&roots.repo(), &["rev-parse", &format!("{candidate}^")]),
+        base,
+        "the candidate is a child of the base: {detail}"
+    );
+    assert_eq!(
+        *detail,
+        serde_json::json!({"proposal": proposal, "base": base, "candidate": candidate,
+            "repository": format!("./{TARGET_REPO}"), "tree": format!("./{TREE}"),
+            "document": "spec/design.json"})
+    );
     model.assert_exhausted();
     assert_eq!(model.seen().len(), 1, "no verifier judges the transformed document");
 }

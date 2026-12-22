@@ -122,7 +122,8 @@ pub struct VcsScript {
     pub clones: Queue<()>,
     pub adds: Queue<()>,
     pub removes: Queue<()>,
-    // A competing tip that arrives just before the label precondition is tested.
+    // A competing move just before the label precondition is tested:
+    // `Some` sets the tip, `None` deletes the branch. No script leaves it alone.
     pub labels: Queue<Option<String>>,
     history: Arc<Mutex<BTreeMap<String, History>>>,
     pub calls: Arc<Mutex<Vec<String>>>,
@@ -431,12 +432,15 @@ impl VcsClient for VcsScript {
             None => "unconditional".to_owned(),
         };
         self.record(format!("label {key} {name} {revision} {precondition}"));
-        let answer = self.labels.take(&key).unwrap_or(Ok(None));
+        let answer = self.labels.take(&key).transpose();
         let mut branches = self.branches.lock().expect("branches");
         let branch = branches.key(&key, name);
         let answer = answer.map(|competing| {
             if let Some(tip) = competing {
-                branches.tips.insert(branch.clone(), tip);
+                match tip {
+                    Some(tip) => branches.tips.insert(branch.clone(), tip),
+                    None => branches.tips.remove(&branch),
+                };
             }
             let current = branches.tips.get(&branch).cloned();
             if when.is_some_and(|when| !when.holds(current.as_deref())) {
