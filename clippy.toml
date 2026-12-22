@@ -2,6 +2,10 @@
 
 doc-valid-idents = ["GitHub", "MiB", "OAuth", "OpenTelemetry", "SemVer", "WebAssembly", "YAML"]
 
+# `omnia_sdk::Error` is 128 bytes once `genai` unifies `serde_json/preserve_order`
+# into `--all-features`; drop this when omnia boxes the error's JSON detail.
+large-error-threshold = 129
+
 # Transitive duplicates we do not control. Clippy's cargo group stays on;
 # this list is the ratchet — drop a name when `cargo tree --duplicates` is clean.
 allowed-duplicate-crates = [
@@ -45,6 +49,8 @@ allowed-duplicate-crates = [
   "wasmparser",
   "wast",
   "windows-link",
+  "windows-result",
+  "windows-strings",
   "windows-sys",
   "windows-targets",
   "windows_aarch64_gnullvm",

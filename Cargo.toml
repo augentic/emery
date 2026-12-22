@@ -123,17 +123,17 @@ futures = "0.3.34"
 hex = "0.4.3"
 schemars = "1.2.3"
 semver = { version = "1.0.28", features = ["serde"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11"
 shlex = "2.0.1"
 strum = { version = "0.28", features = ["derive"] }
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["fs", "io-util", "rt"] }
+tokio = { version = "1.55.0", features = ["fs", "io-util", "rt"] }
 toml = "1.2.3"
-tracing = "0.1.44"
-wasip3 = "0.11.0"
-wit-bindgen = { version = "0.64.0", features = ["async-spawn"] }
+tracing = "0.1.45"
+wasip3 = "0.12.0"
+wit-bindgen = { version = "0.64.1", features = ["async-spawn"] }
 
 emery-adapter = { path = "crates/adapter" }
 emery-change-github = { path = "crates/change-github" }
@@ -146,20 +146,20 @@ emery-prose = { path = "crates/prose" }
 emery-sdk = { path = "crates/sdk" }
 test-programs = { path = "crates/test-programs" }
 
-omnia = { version = "0.39.0", default-features = false, features = ["jit", "link", "loader"] }
-omnia-compile = "0.39.0"
-omnia-sdk = { version = "0.39.0", default-features = false, features = ["command"] }
-omnia-test = { version = "0.39.0", default-features = false }
-omnia-wasi-blobstore = "0.39.0"
-omnia-wasi-keyvalue = "0.39.0"
-omnia-wasi-model = "0.39.0"
-omnia-wasi-otel = "0.39.0"
-omnia-wasi-vcs = "0.39.0"
+omnia = { version = "0.40.0", default-features = false, features = ["jit", "link", "loader"] }
+omnia-compile = "0.40.0"
+omnia-sdk = { version = "0.40.0", default-features = false, features = ["command"] }
+omnia-test = { version = "0.40.0", default-features = false }
+omnia-wasi-blobstore = "0.40.0"
+omnia-wasi-keyvalue = "0.40.0"
+omnia-wasi-model = "0.40.0"
+omnia-wasi-otel = "0.40.0"
+omnia-wasi-vcs = "0.40.0"
 
-omnia-cursor = "0.33.0"
-omnia-filesystem = "0.33.0"
-omnia-genai = "0.33.0"
-omnia-git = "0.33.0"
+omnia-cursor = "0.34.0"
+omnia-filesystem = "0.34.0"
+omnia-genai = "0.34.0"
+omnia-git = "0.34.0"
 
 [profile.release]
 lto = true

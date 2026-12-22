@@ -84,7 +84,7 @@ impl Changes {
         let mut manifest = production::manifest().into_manifest().unwrap();
         manifest.guests[0].source = omnia_test::host::precompiled(RUNTIME_STORE).unwrap();
         if adapter {
-            manifest.guests[0].grants = manifest.plugins.as_ref().unwrap().grants.clone();
+            manifest.guests[0].grants = Some(manifest.plugins.as_ref().unwrap().grants.clone());
         }
         Deployment::from(ManifestSource::Inline(manifest))
             .mount(self.roots.project.mount(true))
