@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::Rank;
 use crate::brief::{Brief, Review};
-use crate::id::{self, Key, ReqId};
+use crate::id::{self, Key, ReqId, ScnId};
 use crate::sources::{Cited, Extract, reconcile};
 
 // The reserved source name the current specification's requirements
@@ -406,14 +406,19 @@ impl Display for GroupingBrief<'_> {
 }
 
 // What a `retire` withdraws. A decision or a contract it names is matched by
-// that id beside the claims of its kind, never read as the behaviour its
-// claim id would name.
-enum Withdrawal {
+// that id beside the claims of its kind, and a scenario it addresses beside
+// the restatements of that scenario, never read as the behaviour its claim
+// id would name.
+pub enum Withdrawal {
     Record,
     Requirement(Option<Key<ReqId>>),
+    Scenario(Key<ReqId>, ScnId),
 }
 
-fn withdrawal(
+// Two records, or a scenario address outside the id grammar, are
+// unresolved whatever the base holds; a well-formed address no standing
+// requirement holds is `retire-unmatched`.
+pub fn withdrawal(
     extract: &Extract, claim: &Claim, base: Option<&[Requirement]>,
 ) -> Result<Withdrawal, Error> {
     let source = &extract.source;
@@ -436,21 +441,46 @@ fn withdrawal(
             ),
         )
     };
-    let requirements = base.ok_or_else(unmatched)?;
-    match records.as_slice() {
-        [] => Ok(Withdrawal::Requirement(None)),
-        [name] => {
-            let target = name
-                .parse::<Key<ReqId>>()
-                .ok()
-                .filter(|_| requirements.iter().any(|r| r.id == *name));
-            Ok(Withdrawal::Requirement(Some(target.ok_or_else(unmatched)?)))
-        }
-        _ => Err(super::unresolved_refusal(&[format!(
-            "`{id}` from `{source}` withdraws {}; name one requirement",
+    if records.len() > 1 {
+        return Err(super::unresolved_refusal(&[format!(
+            "`{id}` from `{source}` withdraws {}; one withdrawal names one record",
             records.join(", ")
-        )])),
+        )]));
     }
+    if let [name] = records.as_slice()
+        && let Some((requirement, scenario)) = name.split_once('/')
+    {
+        let (Ok(requirement), Ok(scenario)) =
+            (requirement.parse::<Key<ReqId>>(), scenario.parse::<ScnId>())
+        else {
+            return Err(super::unresolved_refusal(&[format!(
+                "`{id}` from `{source}` names `{name}`, which is not a scenario address \
+                 (`REQ-NNN/SCN-NNN`): {}",
+                claim.statement()
+            )]));
+        };
+        let held = base
+            .and_then(|base| base.iter().find(|r| r.id == requirement.to_string()))
+            .is_some_and(|r| r.scenarios.iter().any(|s| s.id == scenario.to_string()));
+        if !held {
+            return Err(Error::bad_request(
+                "retire-unmatched",
+                format!(
+                    "`{id}` from `{source}` withdraws {name}, a scenario no standing requirement \
+                     holds: {}",
+                    claim.statement()
+                ),
+            ));
+        }
+        return Ok(Withdrawal::Scenario(requirement, scenario));
+    }
+    let requirements = base.ok_or_else(unmatched)?;
+    let Some(name) = records.first() else {
+        return Ok(Withdrawal::Requirement(None));
+    };
+    let target =
+        name.parse::<Key<ReqId>>().ok().filter(|_| requirements.iter().any(|r| r.id == *name));
+    Ok(Withdrawal::Requirement(Some(target.ok_or_else(unmatched)?)))
 }
 
 // A criterion claim of the run: the subject id it covers, and its citation.

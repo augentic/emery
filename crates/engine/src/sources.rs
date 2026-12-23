@@ -14,8 +14,10 @@
 //!   taken from the claims and its scenarios drafted anew, a revised
 //!   scenario keeping its id;
 //! - a claim matching none is added;
-//! - a `retire` withdraws the requirement it matches, or the decision
-//!   (`ADR-NNN`) or contract (`CON-NNN`) its statement names. Decisions name
+//! - a `retire` withdraws the requirement it matches, the scenario
+//!   (`REQ-NNN/SCN-NNN`) its statement addresses, or the decision
+//!   (`ADR-NNN`) or contract (`CON-NNN`) its statement names. A scenario
+//!   goes alone unless a higher-ranked claim restates it. Decisions name
 //!   no requirement, so none retires with one, and a contract retires only
 //!   when withdrawn, never with the requirements it names;
 //! - a `decision` claim clarifies a standing decision under its id, keeping
@@ -38,6 +40,7 @@ mod basis;
 mod contracts;
 mod decisions;
 mod reconcile;
+mod scenarios;
 mod sections;
 mod shape;
 mod spec;
@@ -51,7 +54,7 @@ pub use emery_adapter::source::SourceContent;
 use emery_adapter::source::{
     self as source_adapter, Evidence, SourceInput, SourceKind, SourceMetadata,
 };
-use emery_adapter::spec::{Contract, Requirement, Scenario, Specification};
+use emery_adapter::spec::{Contract, Requirement, Specification};
 use futures::future;
 use omnia_sdk::{Error, bad_request, server_error};
 use serde::{Deserialize, Serialize};
@@ -65,6 +68,8 @@ use self::contracts::{Coverage, Definitions};
 pub(crate) use self::decisions::DecisionBrief;
 use self::decisions::Intents;
 use self::reconcile::{ChangeSet, Class};
+use self::scenarios::Withdrawn;
+use self::spec::Redraft;
 pub use self::spec::SPEC_CHUNK;
 pub(crate) use self::spec::SpecBrief;
 use crate::adapter::{AdapterRef, Loaded, SourceAdapters};
@@ -115,9 +120,12 @@ pub(crate) async fn draft(
     let mut definitions = Definitions::of(extracts, &base.contracts)?;
 
     // the requirements, each claim matched to what it lands on
-    let grouping = GroupingBrief::new(extracts, (!bootstrap).then_some(&base.requirements))?;
+    let standing = (!bootstrap).then_some(base.requirements.as_slice());
+    let grouping = GroupingBrief::new(extracts, standing)?;
+    let withdrawn = Withdrawn::of(extracts, standing)?;
     let bases = grouping.derive().await?;
     let mut change_set = ChangeSet::derive(&base.requirements, bases)?;
+    change_set.touch(withdrawn.parents());
     change_set.retire_by_scope(extracts);
     let ChangeSet {
         changes,
@@ -130,7 +138,7 @@ pub(crate) async fn draft(
     // the scenarios, the decisions and the contracts, drafted together
     let drafted_by_id: BTreeMap<Key<ReqId>, &basis::Basis<'_>> =
         drafted.iter().map(|basis| (basis.id, basis)).collect();
-    let chunks = SpecBrief::chunked(extracts, &drafted, bootstrap);
+    let chunks = SpecBrief::chunked(extracts, &drafted, bootstrap, &withdrawn);
     let decision_brief = intents.brief(&base.decisions);
     let contract_brief = definitions.brief(&base.contracts);
     let (drafts, edits, statements) = future::try_join3(
@@ -147,6 +155,7 @@ pub(crate) async fn draft(
         &changes,
         &drafted_by_id,
         drafts.into_iter().flatten().collect(),
+        &withdrawn,
         &mut unresolved,
     )?;
 
@@ -223,11 +232,15 @@ struct Proposed {
 
 impl Proposed {
     // Every kept requirement is the base's, byte for byte; every drafted one
-    // takes the scenarios `drafts` hold under its id. A scenario stating no
-    // evidenced outcome is a gap, added to `unresolved`.
+    // takes the scenarios `drafts` hold under its id; one only a scenario
+    // withdrawal changes is the base's but for its scenarios. Each
+    // withdrawal that wins then removes its scenario. A scenario stating no
+    // evidenced outcome, and a requirement left with none, are gaps, added to
+    // `unresolved`.
     fn of(
         changes: &[reconcile::Change<'_>], drafted: &BTreeMap<Key<ReqId>, &basis::Basis<'_>>,
-        mut drafts: BTreeMap<Key<ReqId>, Vec<Scenario>>, unresolved: &mut Vec<String>,
+        mut drafts: BTreeMap<Key<ReqId>, Redraft>, withdrawn: &Withdrawn<'_>,
+        unresolved: &mut Vec<String>,
     ) -> Result<Self, Error> {
         let mut proposed = Self {
             requirements: Vec::with_capacity(changes.len()),
@@ -246,13 +259,31 @@ impl Proposed {
                     proposed.retired.insert(change.id, change.sources.clone());
                     proposed.citations.insert(change.id.to_string(), change.sources.clone());
                 }
+                Class::Changed if !drafted.contains_key(&change.id) => {
+                    let mut requirement = change.base.cloned().ok_or_else(|| {
+                        server_error!("changed requirement {} has no base", change.id)
+                    })?;
+                    let no = BTreeMap::new();
+                    let cited =
+                        withdrawn.apply(change.id, &mut requirement.scenarios, &no, unresolved)?;
+                    proposed.push(
+                        requirement,
+                        change.sources.iter().cloned().chain(cited),
+                        unresolved,
+                    );
+                }
                 Class::Added | Class::Changed => {
                     let basis = drafted.get(&change.id).ok_or_else(|| {
                         server_error!("requirement {} was not drafted", change.id)
                     })?;
-                    let scenarios = drafts.remove(&change.id).ok_or_else(|| {
+                    let Redraft {
+                        mut scenarios,
+                        restated,
+                    } = drafts.remove(&change.id).ok_or_else(|| {
                         server_error!("requirement {} has no scenarios", change.id)
                     })?;
+                    let cited =
+                        withdrawn.apply(change.id, &mut scenarios, &restated, unresolved)?;
                     for scenario in &scenarios {
                         if scenario.then.iter().any(|outcome| spec::unknown(outcome)) {
                             unresolved.push(format!(
@@ -265,17 +296,44 @@ impl Proposed {
                     let statement = basis.statement().ok_or_else(|| {
                         server_error!("requirement {} was drafted with no statement", change.id)
                     })?;
-                    proposed.requirements.push(Requirement {
+                    let requirement = Requirement {
                         id: change.id.to_string(),
                         subject: basis.subject.to_owned(),
                         statement: statement.to_owned(),
                         scenarios,
-                    });
-                    proposed.citations.insert(change.id.to_string(), change.sources.clone());
+                    };
+                    proposed.push(
+                        requirement,
+                        change.sources.iter().cloned().chain(cited),
+                        unresolved,
+                    );
                 }
             }
         }
         Ok(proposed)
+    }
+
+    // Adds `requirement`, cited by `sources` each once; a requirement left
+    // with no scenario is a gap, since a requirement keeps at least one.
+    fn push(
+        &mut self, requirement: Requirement, sources: impl Iterator<Item = Cited>,
+        unresolved: &mut Vec<String>,
+    ) {
+        if requirement.scenarios.is_empty() {
+            unresolved.push(format!(
+                "`{}` ({}): the withdrawals leave it no scenario, and a requirement keeps at least \
+                 one; withdraw the requirement, or state a scenario it keeps",
+                requirement.subject, requirement.id
+            ));
+        }
+        let mut cited: Vec<Cited> = Vec::new();
+        for source in sources {
+            if !cited.contains(&source) {
+                cited.push(source);
+            }
+        }
+        self.citations.insert(requirement.id.clone(), cited);
+        self.requirements.push(requirement);
     }
 }
 

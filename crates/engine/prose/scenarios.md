@@ -13,6 +13,8 @@ One entry per listed requirement, keyed by its `subject` exactly as listed, with
 
 For a standing requirement the standing scenarios are obligations, not examples to rewrite. Draft the change alone. If a source supersedes a scenario, give `replaces` with its standing `scenario` id (`SCN-002`) and the `source` and `claim` stating the replacement; the scenario keeps its id. Do not replace a scenario merely because the source doesn't repeat it. The engine keeps all remaining standing scenarios.
 
+A **Withdrawn scenarios** section, where present, lists standing scenarios a source withdraws by `REQ-NNN/SCN-NNN`. Leave each out of the draft; the engine removes it. Give `replaces` for one only where a claim restates that example itself, and cite that claim: the engine ranks it against the withdrawal.
+
 A requirement's status says whether its sources agree; its `Criteria:` say which criteria back examples of it. They are separate facts, and an agreed requirement with `Criteria: none` still states what it states. Take each outcome from the first of these that gives one:
 
 1. The `criterion` claims listed under `Criteria:`.

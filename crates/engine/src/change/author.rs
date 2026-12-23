@@ -10,15 +10,16 @@
 use std::collections::BTreeSet;
 
 use emery_adapter::source::SourceContent;
-use emery_adapter::spec::Specification;
+use emery_adapter::spec::{Requirement, Specification};
 use omnia_sdk::{Error, bad_request, server_error};
 
 use super::{Citation, NO_LONGER_APPLIES, Request, WorkItem};
 use crate::blueprint::{self, Summary};
 use crate::current::Current;
+use crate::id::{self, ScnId};
 use crate::sources::{Bound, Citations, Drafted, Extracted, RepositorySource, SourceConfig, draft};
 use crate::target_required;
-use crate::vcs::{BuildRepo, TargetRef};
+use crate::vcs::{BuildRepo, TargetRef, Used};
 
 // The sources one authoring run reads, the target, and the request it refines.
 pub struct AuthorInput {
@@ -72,7 +73,10 @@ pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
     let before = match &input.request {
         Some(request) => {
             reachable(&repo, request, &commit).await?;
-            applied(request, &git)?
+            let used =
+                if request.adds_scenarios() { repo.used(&commit).await? } else { Used::default() };
+            let proposed = request.numbered_scenarios(&used, &git.requirements)?;
+            applied(request, &proposed, &git)?
         }
         None => git.clone(),
     };
@@ -84,9 +88,10 @@ pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
     } = Bound::extract_all(&bound).await?;
     let bootstrap = current.is_new(&repo) && before.requirements.is_empty();
     let Drafted {
-        proposed: after,
+        proposed: mut after,
         mut citations,
     } = draft(&before, bootstrap, &extracts).await?;
+    reserve(&mut after.requirements, &before.requirements, &git.requirements)?;
     let changes = Summary::between(&before, &after);
     if changes.is_empty() {
         tracing::info!(target = %target.name, "the sources change nothing; nothing is saved");
@@ -162,6 +167,41 @@ async fn reachable(repo: &BuildRepo, request: &Request, commit: &str) -> Result<
     ))
 }
 
+// Gives each scenario the run adds under an id the request withdrew from
+// the original the next id above every one the original, the request and
+// the run hold: resolution reads an id the original holds as that
+// scenario, so a withdrawn id is never given to another example.
+fn reserve(
+    after: &mut [Requirement], before: &[Requirement], git: &[Requirement],
+) -> Result<(), Error> {
+    let ids = |requirement: Option<&Requirement>| -> Vec<String> {
+        requirement.into_iter().flat_map(|r| &r.scenarios).map(|s| s.id.clone()).collect()
+    };
+    for requirement in after {
+        let original = ids(git.iter().find(|r| r.id == requirement.id));
+        let prior = ids(before.iter().find(|r| r.id == requirement.id));
+        let reused: Vec<usize> = (0..requirement.scenarios.len())
+            .filter(|&at| {
+                let id = &requirement.scenarios[at].id;
+                original.contains(id) && !prior.contains(id)
+            })
+            .collect();
+        if reused.is_empty() {
+            continue;
+        }
+        let held = original.iter().chain(&prior).chain(requirement.scenarios.iter().map(|s| &s.id));
+        let held: Vec<ScnId> = held.map(|id| id::held(id)).collect::<Result<_, _>>()?;
+        let mut free = ScnId::free_after(held);
+        for at in reused {
+            let id = free.next().ok_or_else(|| {
+                server_error!("the scenario ids of {} are exhausted", requirement.id)
+            })?;
+            requirement.scenarios[at].id = id.to_string();
+        }
+    }
+    Ok(())
+}
+
 // What the author asked for in this run: each source's inline text, or
 // `name: path` for a path, in declaration order.
 fn words(sources: &[SourceConfig]) -> String {
@@ -176,16 +216,19 @@ fn words(sources: &[SourceConfig]) -> String {
 }
 
 // The specification as `request` leaves `git`: each original replaced or
-// withdrawn in place, then each addition. Each original must stand in `git`
-// byte for byte; one that does not is stale, and so is a contract naming a
-// requirement the result lacks. Either refuses the run, each named.
-fn applied(request: &Request, git: &Specification) -> Result<Specification, Error> {
+// withdrawn in place, then each addition, its requirements as `proposed`
+// numbers their scenarios. Each original must stand in `git` byte for byte;
+// one that does not is stale, and so is a contract naming a requirement the
+// result lacks. Either refuses the run, each named.
+fn applied(
+    request: &Request, proposed: &[Requirement], git: &Specification,
+) -> Result<Specification, Error> {
     let mut stale = Vec::new();
     let applied = Specification {
         requirements: overlay(
             &git.requirements,
             &request.base.requirements,
-            &request.proposed.requirements,
+            proposed,
             |r| &r.id,
             &mut stale,
         ),

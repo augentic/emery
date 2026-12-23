@@ -10,6 +10,8 @@ mod drafting;
 mod reconciliation;
 #[path = "change/refinement.rs"]
 mod refinement;
+#[path = "change/scenarios.rs"]
+mod scenarios;
 
 use emery_adapter::Trigger;
 use emery_adapter::source::{Claim, ClaimKind, Evidence, SourceContent};
@@ -2025,6 +2027,112 @@ async fn placeholder_withdrawal() {
         let envelope = fail(&provider, &argv(&over_current(&["intent"])), 1, code).await;
         assert_message(&envelope, fragment);
         assert_eq!(last_change(&provider.storage).await, 0, "nothing is staged");
+        provider.model.assert_exhausted();
+    }
+}
+
+// The order-export specification with a second scenario under the JSON
+// export, `REQ-002/SCN-002`.
+fn repeated_download() -> Value {
+    let mut spec = parsed(CURRENT_SPEC);
+    spec["requirements"][1]["scenarios"].as_array_mut().expect("scenarios").push(json!({
+        "id": "SCN-002", "name": "Download again",
+        "given": ["the visible orders have not changed"],
+        "when": "the operator downloads the JSON export again",
+        "then": ["the same orders arrive in the same order"],
+    }));
+    spec
+}
+
+// The scenario draft replacing `REQ-002/SCN-002`, citing the criterion
+// `orders.export-json.repeat` of `source`.
+fn restating(source: &str) -> String {
+    json!({"requirements": [{"subject": "orders.export-json", "scenarios": [{
+        "replaces": {"scenario": "SCN-002", "source": source, "claim": "orders.export-json.repeat"},
+        "name": "Download again unchanged",
+        "given": ["the visible orders have not changed"],
+        "when": "the operator downloads the JSON export again",
+        "then": ["the same orders arrive in the same order, with nothing added"],
+    }]}]})
+    .to_string()
+}
+
+// The restatement is a criterion, so the requirement is redrafted and the
+// draft can cite a claim that votes on that scenario alone.
+#[tokio::test]
+async fn scenario_withdrawn() {
+    let base = repeated_download();
+    let held = base.to_string();
+    let withdrawal = |statement: &str| retire("orders.export-json-repeat", statement);
+    let mut provider = holding(&[], held.as_bytes(), CURRENT_DESIGN);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![withdrawal("Withdraw REQ-002/SCN-002, the repeated download.")])),
+    );
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
+    assert_changes(&resp.stdout, "1 change: change REQ-002");
+    let (_, spec, design) = proposal(&provider).await;
+    let mut expected = base.clone();
+    expected["requirements"][1]["scenarios"].as_array_mut().expect("scenarios").pop();
+    assert_eq!(parsed(&spec), expected, "only SCN-002 goes");
+    assert_eq!(design, CURRENT_DESIGN);
+    assert_eq!(
+        reviewed(&provider).await,
+        json!([{"operation": "change", "id": "REQ-002",
+                "old": base["requirements"][1], "new": expected["requirements"][1],
+                "scenarios": {"added": [], "revised": [], "withdrawn": ["SCN-002"]}}])
+    );
+    assert_eq!(citations(&provider, "REQ-002").await, ["intent:orders.export-json-repeat"]);
+    let shown =
+        cli_ok(&provider, &["emery", "show", "change", "1", "--config", PROJECT_CONFIG]).await;
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    assert!(shown.contains("Scenarios: withdraw SCN-002"), "{shown}");
+    provider.model.assert_exhausted();
+
+    // the last scenario, and an address nothing holds
+    for (statement, code, fragment) in [
+        ("Withdraw REQ-001/SCN-001.", "proposal-unresolved", "a requirement keeps at least one"),
+        ("Withdraw REQ-002/SCN-003.", "retire-unmatched", "withdraws REQ-002/SCN-003, a scenario"),
+        ("Withdraw REQ-009/SCN-001.", "retire-unmatched", "withdraws REQ-009/SCN-001, a scenario"),
+    ] {
+        let mut provider = holding(&[], held.as_bytes(), CURRENT_DESIGN);
+        provider
+            .source
+            .evidence
+            .insert("intent".to_owned(), Ok(evidence(vec![withdrawal(statement)])));
+        let envelope = fail(&provider, &argv(&over_current(&["intent"])), 1, code).await;
+        assert_message(&envelope, fragment);
+        assert_eq!(last_change(&provider.storage).await, 0, "nothing is saved");
+        provider.model.assert_exhausted();
+    }
+
+    // against a criterion a draft cites to restate it: the higher rank wins
+    let restate =
+        criterion("orders.export-json.repeat", "Downloading again returns the same orders.");
+    for (withdrawer, restater) in [("docs", "intent"), ("intent", "docs")] {
+        let answer = restating(restater);
+        let mut provider = holding(&[&answer], held.as_bytes(), CURRENT_DESIGN);
+        provider.source.evidence.insert(
+            withdrawer.to_owned(),
+            Ok(evidence(vec![withdrawal("Withdraw REQ-002/SCN-002.")])),
+        );
+        provider.source.evidence.insert(restater.to_owned(), Ok(evidence(vec![restate.clone()])));
+        cli_ok(&provider, &argv(&over_current(&[withdrawer, restater]))).await;
+        let brief = &provider.model.seen()[0].messages[0];
+        assert!(brief.contains("`REQ-002/SCN-002` — withdrawn by"), "{brief}");
+        let spec = parsed(&proposal(&provider).await.1);
+        let scenarios = &spec["requirements"][1]["scenarios"];
+        if restater == "intent" {
+            assert_eq!(scenarios[1]["id"], "SCN-002", "{scenarios}");
+            assert_eq!(scenarios[1]["name"], "Download again unchanged", "the restatement wins");
+            assert_eq!(citations(&provider, "REQ-002").await, ["intent:orders.export-json.repeat"]);
+        } else {
+            assert_eq!(scenarios, &json!([base["requirements"][1]["scenarios"][0]]));
+            assert_eq!(
+                citations(&provider, "REQ-002").await,
+                ["docs:orders.export-json.repeat", "intent:orders.export-json-repeat"]
+            );
+        }
         provider.model.assert_exhausted();
     }
 }

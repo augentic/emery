@@ -33,6 +33,42 @@ fn record_id(word: &str) -> bool {
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
+// A requirement's scenario, `REQ-002/SCN-003`, its requirement numbered or a
+// placeholder. The engine decides whether a record holds it.
+fn scenario_address(word: &str) -> bool {
+    word.split_once('/').is_some_and(|(requirement, scenario)| {
+        requirement.starts_with("REQ-")
+            && record_id(requirement)
+            && scenario.strip_prefix("SCN-").is_some_and(|digits| {
+                !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+            })
+    })
+}
+
+// Whether the two words after a record withdraw it (`is retired`).
+fn passive(pair: Option<&[&str]>) -> bool {
+    pair.is_some_and(|pair| {
+        matches!(pair[0].to_ascii_lowercase().as_str(), "is" | "was")
+            && matches!(
+                pair[1].to_ascii_lowercase().as_str(),
+                "retired" | "withdrawn" | "removed" | "deprecated" | "dropped"
+            )
+    })
+}
+
+fn addressed(word: &str) -> bool {
+    record_id(word) || scenario_address(word)
+}
+
+// A word that reads as a scenario reference or joins record ids with `/`
+// but is no scenario address: never read as the requirement it may name.
+fn malformed_reference(word: &str) -> bool {
+    let scenario = |part: &str| part.get(..4).is_some_and(|lead| lead.eq_ignore_ascii_case("scn-"));
+    let joined =
+        word.contains('/') && word.split('/').any(|part| record_id(part) || scenario(part));
+    (scenario(word) || joined) && !scenario_address(word)
+}
+
 // One withdrawal verb's directive within a clause: whether it has named a
 // record, and whether it leads the clause rather than joining a verb before
 // it with `and` or `or`.
@@ -180,8 +216,10 @@ impl Display for BadAnchor {
 pub enum UnclearWithdrawal {
     /// The statement mentions this record without making it the object of a withdrawal.
     Mention(String),
-    /// The statement withdraws these records, a decision or contract among them, and in a clause of its own something it names by no record ID.
+    /// The statement withdraws these records, a decision, contract or scenario among them, and in a clause of its own something it names by no record ID.
     Mixed(Vec<String>),
+    /// The statement names this scenario or record reference outside the `REQ-NNN/SCN-NNN` grammar.
+    Malformed(String),
 }
 
 impl Display for UnclearWithdrawal {
@@ -193,6 +231,11 @@ impl Display for UnclearWithdrawal {
                 "withdraws {} and, in another directive, something it names by no record ID; \
                  name one record per withdrawal",
                 ids.join(", ")
+            ),
+            Self::Malformed(reference) => write!(
+                f,
+                "names `{reference}`, which is neither a record ID nor a scenario address \
+                 (`REQ-NNN/SCN-NNN`)"
             ),
         }
     }
@@ -609,6 +652,7 @@ impl Claim {
     /// - a requirement: `REQ-NNN` or `REQ-NEW-1`.
     /// - a decision: `ADR-NNN` or `ADR-NEW-1`.
     /// - a contract: `CON-NNN` or `CON-NEW-1`.
+    /// - a scenario of a requirement: `REQ-NNN/SCN-NNN` or `REQ-NEW-1/SCN-NNN`.
     ///
     /// # Examples
     ///
@@ -626,14 +670,22 @@ impl Claim {
     /// let claim = retire("Retire CSV order export. Withdraw CON-001.");
     /// let mixed = UnclearWithdrawal::Mixed(vec!["CON-001".to_owned()]);
     /// assert_eq!(claim.withdrawn_records(), Err(mixed));
+    ///
+    /// let claim = retire("Withdraw REQ-002/SCN-003, the CSV download.");
+    /// assert_eq!(claim.withdrawn_records()?, ["REQ-002/SCN-003"]);
+    ///
+    /// let claim = retire("Withdraw SCN-003 of REQ-002.");
+    /// let malformed = UnclearWithdrawal::Malformed("SCN-003".to_owned());
+    /// assert_eq!(claim.withdrawn_records(), Err(malformed));
     /// # Ok::<(), UnclearWithdrawal>(())
     /// ```
     ///
     /// # Errors
     ///
     /// Returns [`UnclearWithdrawal`] when the statement mentions a record it
-    /// does not plainly withdraw, or withdraws a decision or contract beside a
-    /// clause whose own withdrawal names no record.
+    /// does not plainly withdraw, names a scenario outside the address grammar,
+    /// or withdraws a decision, contract or scenario beside a clause whose own
+    /// withdrawal names no record.
     pub fn withdrawn_records(&self) -> Result<Vec<String>, UnclearWithdrawal> {
         if self.kind != ClaimKind::Retire {
             return Ok(Vec::new());
@@ -642,12 +694,15 @@ impl Claim {
         let mut named = Vec::new();
         let mut directive = false;
         let mut incidental = None;
-        // whether a directive leading its clause names no record
-        let mut unnamed = false;
+        // whether a directive leading its clause names no record, and
+        // whether any directive, joined ones included, names none
+        let (mut unnamed, mut loose) = (false, false);
         for clause in statement.split([';', ',', '.', '!', '?']) {
             let mut open: Option<Directive> = None;
             let words = clause
-                .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '\'' | '’')))
+                .split(|c: char| {
+                    !(c.is_ascii_alphanumeric() || matches!(c, '-' | '/' | '\'' | '’'))
+                })
                 .filter(|word| !word.is_empty())
                 .collect::<Vec<_>>();
             let mut object = Object::Unknown;
@@ -667,6 +722,7 @@ impl Claim {
                             None | Some("and" | "or" | "also" | "please") => {
                                 directive = true;
                                 unnamed |= open.is_some_and(Directive::unnamed);
+                                loose |= open.is_some_and(|open| !open.named);
                                 open = Some(Directive {
                                     named: false,
                                     leads: !matches!(previous.as_deref(), Some("and" | "or")),
@@ -694,16 +750,16 @@ impl Claim {
                             open.named = true;
                         }
                     }
-                    _ if record_id(word) && object == Object::Reference => incidental = Some(word),
-                    _ if record_id(word) => {
-                        let passive = words.get(i + 1..i + 3).is_some_and(|pair| {
-                            matches!(pair[0].to_ascii_lowercase().as_str(), "is" | "was")
-                                && matches!(
-                                    pair[1].to_ascii_lowercase().as_str(),
-                                    "retired" | "withdrawn" | "removed" | "deprecated" | "dropped"
-                                )
-                        });
-                        if object != Object::Direct && !passive {
+                    _ if malformed_reference(word) => {
+                        return Err(UnclearWithdrawal::Malformed(word.to_owned()));
+                    }
+                    // a scenario is only ever named to be withdrawn
+                    _ if scenario_address(word) && object == Object::Reference => {
+                        return Err(UnclearWithdrawal::Mention(word.to_owned()));
+                    }
+                    _ if addressed(word) && object == Object::Reference => incidental = Some(word),
+                    _ if addressed(word) => {
+                        if object != Object::Direct && !passive(words.get(i + 1..i + 3)) {
                             return Err(UnclearWithdrawal::Mention(word.to_owned()));
                         }
                         if let Some(open) = &mut open {
@@ -718,6 +774,7 @@ impl Claim {
                 }
             }
             unnamed |= open.is_some_and(Directive::unnamed);
+            loose |= open.is_some_and(|open| !open.named);
         }
         if named.is_empty()
             && !directive
@@ -725,9 +782,11 @@ impl Claim {
         {
             return Err(UnclearWithdrawal::Mention(reference.to_owned()));
         }
-        // a requirement id names a behaviour itself, so only a decision or a
-        // contract beside a behaviour named by its words is unclear
-        if unnamed && named.iter().any(|id| id.starts_with("ADR-") || id.starts_with("CON-")) {
+        // a requirement id names a behaviour itself, so only a decision, a
+        // contract or a scenario beside a behaviour named by its words is
+        // unclear; beside a scenario, even a joined directive is
+        let scenario = named.iter().any(|id| id.contains('/'));
+        if (unnamed && named.iter().any(|id| !id.starts_with("REQ-"))) || (loose && scenario) {
             return Err(UnclearWithdrawal::Mixed(named));
         }
         Ok(named)

@@ -6,7 +6,7 @@
 //! claims its tree beneath [`WORKTREES`] for itself alone, and every read of
 //! a commit claims its copy the same way beneath a directory of its own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 pub use emery_adapter::SPECIFICATION;
@@ -19,7 +19,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::blueprint::Blueprint;
 use crate::files;
-use crate::id::{AdrId, ConId, ReqId};
+use crate::id::{AdrId, ConId, ReqId, ScnId};
 
 /// The directory beneath the project root that holds every clone and working copy.
 pub const ROOT: &str = ".emery/vcs";
@@ -73,8 +73,8 @@ fn is_not_found(error: &Error) -> bool {
 /// The highest requirement, decision and contract ids a target's `spec/` ever held, by kind.
 ///
 /// A new record takes an id above these, so an id a retired record held is
-/// never given to another.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// never given to another. The same holds for each requirement's scenarios.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Used {
     /// The highest requirement id; `None` when no commit held one.
     pub requirement: Option<ReqId>,
@@ -82,6 +82,8 @@ pub struct Used {
     pub decision: Option<AdrId>,
     /// The highest contract id; `None` when no commit held one.
     pub contract: Option<ConId>,
+    // The highest scenario id each requirement held.
+    pub(crate) scenarios: BTreeMap<ReqId, ScnId>,
 }
 
 impl Used {
@@ -106,15 +108,23 @@ impl Used {
                 );
                 continue;
             };
-            let ids = document
-                .get(records)
-                .and_then(serde_json::Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|record| record.get("id")?.as_str());
-            for id in ids {
+            let held = document.get(records).and_then(serde_json::Value::as_array);
+            for record in held.into_iter().flatten() {
+                let Some(id) = record.get("id").and_then(serde_json::Value::as_str) else {
+                    continue;
+                };
                 if let Ok(id) = id.parse::<ReqId>() {
                     self.requirement = self.requirement.max(Some(id));
+                    let scenarios = record.get("scenarios").and_then(serde_json::Value::as_array);
+                    let highest = scenarios
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|scenario| scenario.get("id")?.as_str()?.parse::<ScnId>().ok())
+                        .max();
+                    if let Some(highest) = highest {
+                        let held = self.scenarios.entry(id).or_insert(highest);
+                        *held = (*held).max(highest);
+                    }
                 } else if let Ok(id) = id.parse::<AdrId>() {
                     self.decision = self.decision.max(Some(id));
                 } else if let Ok(id) = id.parse::<ConId>() {

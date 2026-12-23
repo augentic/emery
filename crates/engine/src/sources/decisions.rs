@@ -53,7 +53,11 @@ impl Display for Support<'_> {
                     }
                 )
             ),
-            _ => self.claim.decision().map_or_else(|| self.claim.statement(), str::to_owned),
+            _ => self
+                .claim
+                .decision()
+                .or_else(|| self.claim.criterion())
+                .map_or_else(|| self.claim.statement(), str::to_owned),
         };
         write!(
             f,
