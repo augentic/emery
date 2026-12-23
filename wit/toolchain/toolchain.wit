@@ -1,0 +1,86 @@
+/// A target adapter's toolchain, run by the host in the working copy lent to
+/// a build or a verification call.
+package emery:toolchain@0.1.0;
+
+/// Runs one program of an adapter's toolchain, inside the kernel sandbox a
+/// model's worker runs in.
+///
+/// The host serves a call only while the target adapter's call holds its one
+/// lent preopen, `workspace`, at or beneath the project's
+/// `.emery/vcs/worktrees`: a build or a verification. An init is lent under
+/// another name, and a source adapter or a `metadata` call is lent nothing,
+/// so each is refused. The program works in the root of that lend.
+interface runner {
+  /// What the program may reach beyond the lend and the system, as a model
+  /// turn's worker grant states it: the adapter's metadata grants, united.
+  ///
+  /// The host holds each entry to the shape a worker grant keeps, refuses
+  /// egress the adapter's own grants do not cover, and applies the sandbox's
+  /// rules: a read root over a credential store, and a variable the sandbox
+  /// reserves, the dynamic loader reads, or that selects a repository, are
+  /// refused.
+  record grant {
+    /// Hosts the program may reach through the sandbox's egress proxy: a
+    /// name whole, or `*.suffix`.
+    egress: list<string>,
+    /// Directories the program may read, each `~/<path>` beneath the
+    /// operator's home. One the machine lacks grants nothing.
+    read: list<string>,
+    /// Variables set for the program, a value's leading `~/` the operator's
+    /// home.
+    env: list<tuple<string, string>>,
+  }
+
+  /// One program to run, and how long it may run.
+  record command {
+    /// The program: a bare name, found on the host's `PATH`, or a path.
+    program: string,
+    /// The arguments it is given.
+    args: list<string>,
+    /// What it may reach beyond the lend.
+    grant: grant,
+    /// How long it may run, in milliseconds: at least 1, at most an hour.
+    /// Past it, the program is killed with everything it forked.
+    timeout-ms: u32,
+  }
+
+  /// How the program ended, and the tail of each captured stream.
+  ///
+  /// The sandbox captures the first 16 MiB of each stream and discards
+  /// the rest. The host returns up to the last `64 KiB` of each capture
+  /// as UTF-8, replacing invalid sequences and bounding the text too.
+  record exit {
+    /// Its exit code, absent when a signal ended it.
+    code: option<s32>,
+    /// The tail of the captured standard output.
+    stdout: string,
+    /// The tail of the captured standard error.
+    stderr: string,
+    /// Whether either stream was cut.
+    truncated: bool,
+  }
+
+  /// Why the host ran no program, or stopped one.
+  variant error {
+    /// The call has no authority to run: no build or verification lend, or
+    /// a grant the sandbox refuses.
+    denied(string),
+    /// The command breaks its own shape: a grant entry, or a timeout out of
+    /// range.
+    invalid(string),
+    /// The program had not exited within its timeout.
+    timed-out(string),
+    /// The host cannot confine a program, so it runs none.
+    unavailable(string),
+    /// The host failed to run the program.
+    other(string),
+  }
+
+  /// Runs `command` in the call's lent working copy and answers how it ended.
+  run: async func(command: command) -> result<exit, error>;
+}
+
+/// What a target adapter imports to run its toolchain.
+world imports {
+  import runner;
+}

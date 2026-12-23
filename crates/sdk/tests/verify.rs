@@ -5,11 +5,12 @@
 mod support;
 
 use emery_sdk::spec::Contract;
-use emery_sdk::target::{Grant, Item, Operation, Status};
+use emery_sdk::target::{Command, Grant, Item, Operation, Status};
 use omnia_test::host::{Lent, Scratch, ScriptedModel, scratch};
 use omnia_test::{Seen, SeenFormat, SeenWorker};
 use support::build_fixtures::{assignment, order_export};
-use support::harness::{DriverRun, verify};
+use support::harness::{DriverRun, verify, verify_ran};
+use support::toolchain::ECHOED;
 use test_programs::protocol::{VERIFY_WORKSPACE, VerifyCheck, VerifyOutcome, VerifyScenario};
 
 // One passing check per scenario `assignment()` adds.
@@ -529,4 +530,39 @@ async fn check_error() {
     assert_eq!(exchanges.len(), 1, "one candidate, no correction: {exchanges:?}");
     assert_eq!(exchanges[0].outcome, Ok(String::new()), "the candidate ends the turn");
     model.assert_exhausted();
+}
+
+// A verification runs one program of its toolchain through the host in the
+// copy it judges, with no model turn, under the union of the adapter's
+// grants, and reads the exit code and output the host answered.
+#[tokio::test]
+async fn toolchain_run() {
+    let project = scratch();
+    let model = ScriptedModel::default();
+    let grants = [Grant::new().egress(["registry.npmjs.org"]).read(["~/.nvm/versions/node"])];
+    let scenario = VerifyScenario::new(assignment())
+        .with_grants(grants)
+        .with_commands([Command::new("npm").args(["test"])]);
+
+    let exits = verify_ran(&project, &scenario, model.clone()).await.exits();
+
+    model.assert_exhausted();
+    assert!(model.seen().is_empty(), "no turn is put");
+    let [exit] = exits.as_slice() else { panic!("one exit: {exits:?}") };
+    assert_eq!(exit.code, Some(1));
+    assert_eq!(exit.stderr, ECHOED);
+    let sent: serde_json::Value = serde_json::from_str(&exit.stdout).expect("the echoed command");
+    assert_eq!(
+        sent,
+        serde_json::json!({
+            "program": "npm",
+            "args": ["test"],
+            "timeout-ms": 600_000,
+            "grant": {
+                "egress": ["registry.npmjs.org"],
+                "read": ["~/.nvm/versions/node"],
+                "env": [],
+            },
+        })
+    );
 }

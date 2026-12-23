@@ -20,8 +20,8 @@ use omnia_wasi_otel::WasiOtel;
 use serde_json::{Value, json};
 use test_programs::boundary::{ADAPTER, ENGINE_VAR, HOST_VAR, MODEL_ANSWER};
 use test_programs::{
-    ADAPTER_CONFINED_SOURCE, ADAPTER_CONFINED_TARGET, ADAPTER_ENVIRONMENT, RUNTIME_BOUNDARY,
-    RUNTIME_CHANGE, RUNTIME_SPEC, confined,
+    ADAPTER_CONFINED_SOURCE, ADAPTER_CONFINED_TARGET, ADAPTER_ENVIRONMENT,
+    ADAPTER_TOOLCHAIN_TARGET, RUNTIME_BOUNDARY, RUNTIME_CHANGE, RUNTIME_SPEC, confined,
 };
 
 #[path = "support/changes.rs"]
@@ -3427,14 +3427,16 @@ impl Fence {
     }
 }
 
-// The report a probe writes for `task`: the preopens it sees, then, for a
-// lent call, which ignored files the tree already held; and every write
-// refused, a new file in each of `copies` among them.
+// The report a probe writes for `task`: the preopens it sees, an init's lend
+// named `init` and a build's or verification's `workspace`, then, for a lent
+// call, which ignored files the tree already held; and every write refused,
+// a new file in each of `copies` among them.
 fn reported(task: &str, stale: Option<&str>, copies: &[&str]) -> String {
     let mut lines = vec![format!("task {task}")];
+    let lend = if task == "init" { "init" } else { "workspace" };
     match stale {
         Some(stale) => lines.extend([
-            "preopens .,workspace".to_owned(),
+            format!("preopens .,{lend}"),
             "read: ok".to_owned(),
             format!("stale: {stale}"),
             "lend write: ok".to_owned(),
@@ -3487,8 +3489,8 @@ async fn confined() -> (Roots, Bundle, String) {
 // Under the shipped grants a source adapter, lent nothing, reads the project
 // and is refused every write: the project root, each `.git/hooks/`, every
 // file under `.emery/storage/` and a new one there, and another run's
-// working copy. It reports through its refusal, so a probe that never ran
-// fails the scenario.
+// working copy. The host runs no program for it. It reports through its
+// refusal, so a probe that never ran fails the scenario.
 #[tokio::test]
 async fn source_confined() {
     let (roots, backends, _) = confined().await;
@@ -3498,7 +3500,8 @@ async fn source_confined() {
         roots.run_idle_shipped(&["--format", "json", "change", PROBE, "--config"], &backends).await;
 
     let envelope = refused(&run, 1, "bad_request");
-    assert_message(&envelope, &reported("extract", None, &["target.1"]));
+    let report = format!("{}\ntoolchain: refused denied", reported("extract", None, &["target.1"]));
+    assert_message(&envelope, &report);
     fence.hold(&roots);
 }
 
@@ -3549,6 +3552,73 @@ async fn target_confined() {
     let tracked = roots.git.run(&repo, &["ls-tree", "-r", "--name-only", &candidate]);
     assert!(!tracked.contains(".emery/"), "{tracked}");
     fence.hold(&roots);
+}
+
+// Under the shipped runtime a target adapter runs programs of its toolchain
+// through the host in the tree lent to a build and to a verification, and
+// reads each program's real exit code and output, held to its time bound
+// and the output cap. The program sees the grant its metadata declares, and
+// writes the lent tree, which the candidate then carries. It is admitted no
+// wider than a model's worker: an init is refused, and so is a read of the
+// project outside the lend, a grant over a credential store, a variable the
+// sandbox reserves, the loader reads, that selects a repository, or that
+// names a model credential, and a time bound out of range. No withheld host
+// variable reaches it. Each call reports to the model.
+#[tokio::test]
+async fn toolchain_admission_parity() {
+    let roots = Roots::new();
+    roots.stored(SOURCE, MOCK_SOURCE);
+    roots.stored(TARGET, ADAPTER_TOOLCHAIN_TARGET);
+    let backends = roots.backends().await;
+    roots.targeted();
+    let model = greeting_turns();
+    let run = roots.shipped(&["change", SOURCE, "--config"], &backends, &model).await;
+    assert_ok(&run);
+    model.assert_exhausted();
+    let proposal = approve(&roots, &backends, "1").await;
+    let model = ScriptedModel::answering(["ok", "ok", "ok"]);
+
+    let run = roots.shipped(&building("1", &proposal), &backends, &model).await;
+
+    assert_ok(&run);
+    model.assert_exhausted();
+    let init = "task init\ninit: refused denied";
+    let build = [
+        "task build",
+        r#"exit: exit Some(3) stdout "out" stderr "err" truncated false"#,
+        r#"granted: exit Some(0) stdout "granted" stderr "" truncated false"#,
+        r#"write: exit Some(0) stdout "" stderr "" truncated false"#,
+        r#"read back: Ok("ran")"#,
+        "bounded: 65536 bytes, truncated true, ends at capture limit true",
+        "binary: 65536 bytes, truncated true, kept end true",
+        "slow: refused timed-out",
+        "project: unread",
+        "withheld seen: []",
+        "credential store: refused denied",
+        "sandbox variable: refused denied",
+        "loader variable: refused denied",
+        "repository variable: refused denied",
+        "model credential: refused denied",
+        "provider credential: refused denied",
+        "worker setting: refused denied",
+        "shared setting: refused denied",
+        "GitHub credential: refused denied",
+        "no time: refused invalid",
+    ]
+    .join("\n");
+    let verify = [
+        "task verify",
+        r#"verify: exit Some(0) stdout "verified" stderr "" truncated false"#,
+        "project: unread",
+    ]
+    .join("\n");
+    let seen: Vec<String> = model.seen().into_iter().map(|turn| turn.messages.concat()).collect();
+    assert_eq!(seen, [init, &build, &verify]);
+
+    // the candidate carries what the build's program wrote
+    let repo = roots.repo();
+    let candidate = roots.git.result(&repo);
+    assert_eq!(roots.git.run(&repo, &["show", &format!("{candidate}:probe/ran.txt")]), "ran");
 }
 
 // A target adapter's `metadata` call is lent nothing: under the shipped

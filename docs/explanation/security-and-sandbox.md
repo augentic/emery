@@ -11,6 +11,7 @@ This page explains Emery's security model, including Write XOR Execute (W^X) sep
 - [3. Kernel confinement for model workers](#3-kernel-confinement-for-model-workers)
   - [Filesystem and network confinement](#filesystem-and-network-confinement)
   - [Target adapter worker grants](#target-adapter-worker-grants)
+  - [A target adapter's own programs](#a-target-adapters-own-programs)
   - [Platform differences: macOS vs. Linux](#platform-differences-macos-vs-linux)
 - [4. Safe file operations and symlink protection](#4-safe-file-operations-and-symlink-protection)
 - [5. Build gates](#5-build-gates)
@@ -26,7 +27,7 @@ Because Emery executes third-party or language-specific adapters and invokes lan
 
 1. **W^X (Write XOR Execute) mount separation:** No directory that a run can write to is ever used to load executable adapter code.
 2. **WebAssembly (Wasm) component sandbox:** Both the engine and all adapters run as WASI (WebAssembly System Interface) guests with no ambient host filesystem, network, or process access.
-3. **Kernel worker confinement:** Every language-model worker process runs inside an OS kernel sandbox (Seatbelt on macOS, Landlock and seccomp on Linux) with a private `HOME` directory and a loopback network proxy.
+3. **Kernel worker confinement:** Every language-model worker process, and every program a target adapter runs through the host, runs inside an OS kernel sandbox (Seatbelt on macOS, Landlock and seccomp on Linux) with a private `HOME` directory and a loopback network proxy.
 4. **No-follow path validation (`beneath` and `standing`):** File tools reject path traversal, reserved directories (`.git`, `.emery`, `spec`), and symbolic links along any write path.
 5. **Build gates (`spec-rewritten` and `secret-detected`) and a read-only verification:** Before Emery verifies what an initialisation or a build wrote, it checks that `spec/` was not touched and scans all modified paths and symlink targets for credentials; a verification that changed the tree it judged is refused. The same credential patterns are checked in a change request before any change store saves it.
 
@@ -39,7 +40,7 @@ The shipped `emery` runtime enforces a strict Write XOR Execute rule between you
 | Location | Host path | Guest mount | Access policy |
 | --- | --- | --- | --- |
 | **Project root** | Invocation directory (`.`) | Mounted as `.` | Writable by the engine guest (for `.emery/storage/` and `.emery/vcs/` worktrees), read-only to every adapter. Never used to load WebAssembly components. |
-| **Working copy** | `.emery/vcs/worktrees/<target>.<n>` | Lent as `workspace` | Writable by the one target adapter the engine lends it to, for one init, build or verification call. A source adapter and a `metadata` call are lent nothing. |
+| **Working copy** | `.emery/vcs/worktrees/<target>.<n>` | Lent as `workspace`, or `init` to an init | Writable by the one target adapter the engine lends it to, for one init, build or verification call. A source adapter and a `metadata` call are lent nothing. |
 | **Adapter store** | `~/.emery/adapters` | Not mounted | Read-only to the host plugin loader. Unreachable by the engine guest, adapters, or model workers. |
 
 At startup, the Omnia runtime verifies that the plugin store does not sit inside any writable mount. If you invoke `emery` directly from `$HOME` (which would place `~/.emery/adapters` inside the writable `.` mount), the binary refuses to start before any command runs.
@@ -94,9 +95,21 @@ Before starting any turn, the SDK unites the grants (`Grant::union`) and validat
 - If a `~/` root does not exist on the host machine (for example, `~/.volta` on a machine using `nvm`), it is silently skipped.
 - If a grant requests a root outside `~/`, overlaps a sensitive credential directory (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.kube`, `~/.docker`, `~/.config/gh`, `~/.config/gcloud`, `~/.password-store`, `~/Library/Keychains`, or any parent directory above them), or attempts to set `CURSOR_API_KEY`, the backend rejects the turn with `invalid-request`.
 
+### A target adapter's own programs
+
+A target adapter can run a program of its toolchain itself, with no model turn, through the host's `emery:toolchain` runner (`BuildContext::run` and `VerifyContext::run` in `emery_sdk::target`). The host admits it no wider than a model's worker:
+
+- **Build and verification only:** The host runs a program only while the adapter's call holds one lent tree, named `workspace`, beneath the shell root `.emery/vcs/worktrees`. An init is lent its tree as `init`, and a source adapter, a `metadata` call and the engine are lent nothing, so each is refused (`denied`). A `metadata` call is synchronous and cannot ask at all.
+- **The worker's grant:** The call states the adapter's grants, united as a turn's worker grant is. The host holds each entry to the same shape (`invalid`), refuses egress the adapter's own plugin grants do not cover, and prepares the same sandbox session, which refuses a read root over a credential store and a variable the sandbox sets, the loader reads, or that selects a repository (`denied`). It also refuses the model and GitHub credential names.
+- **Nothing inherited:** The program inherits only `PATH`, `LANG`, `TZ`, `TERM` and `LC_*` from the host, beside the sandbox's private `HOME`, `TMPDIR` and proxy variables and the grant's own variables.
+- **Bounded:** The program works in the lent tree's root. At the timeout (at most an hour, `timed-out`), the sandbox kills the program and everything it forked. Otherwise the host returns the exit code and up to the last 64 KiB of each captured stream. The sandbox discards anything beyond the first 16 MiB per stream, so a final diagnostic can be lost. The host logs no output.
+- **No sandbox, no run:** Where the kernel sandbox is unavailable, the call is refused (`unavailable`). There is no other way to run a program.
+
+The host restates the few checks a model completion makes of its worker grant, since Omnia keeps them private. The kernel sandbox, its credential-store and variable rules, and the shell root are the same ones the model's worker gets.
+
 ### Platform differences: macOS vs. Linux
 
-Operators deploying on Linux should note three differences between macOS Seatbelt and Linux Landlock:
+Operators deploying on Linux should note three differences between macOS Seatbelt and Linux Landlock, which hold for a model's worker and an adapter's program alike:
 
 1. **Cooperative TCP egress:** Landlock filters TCP by port rather than destination hostname, so hostname filtering on Linux relies on standard proxy environment variables (`HTTPS_PROXY`), which `cargo`, `npm`, `pip`, `git`, and `curl` honour.
 2. **`/proc` visibility:** `/proc` remains readable inside the Linux sandbox, meaning environment variables of other processes running under the same OS user ID may be visible.

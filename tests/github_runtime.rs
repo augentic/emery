@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use emery_adapter::source::{Claim, ClaimKind, Evidence};
+use emery_toolchain_host::WasiToolchain;
 use omnia::{Connect as _, ExitStatus, HostCtx, ManifestSource, Provides, SourceSpec};
 use omnia_filesystem::Client;
 use omnia_test::host::{Backends, Deployment, Run, Scratch, scratch};
@@ -105,6 +106,12 @@ impl Provides<WasiChange> for Bundle {
 impl Provides<WasiMounts> for Bundle {
     fn borrow(&mut self) -> <WasiMounts as HostCtx>::Borrow<'_> {
         &WasiMounts
+    }
+}
+
+impl Provides<WasiToolchain> for Bundle {
+    fn borrow(&mut self) -> <WasiToolchain as HostCtx>::Borrow<'_> {
+        &WasiToolchain
     }
 }
 

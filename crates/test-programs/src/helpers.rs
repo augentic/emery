@@ -1,10 +1,11 @@
 //! Guest runtime helpers and prose tables shared by the SDK drivers.
 
 use emery_prose::Doc;
+use emery_sdk::target::{Command, Exit};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::protocol::Response;
+use crate::protocol::{Response, RunOutcome};
 use crate::script::ScriptError;
 
 /// Parses the JSON scenario from argv past the program name.
@@ -128,4 +129,18 @@ pub fn err<T>(error: &emery_sdk::Error) -> Response<T> {
 #[must_use]
 pub const fn ok<T>(value: T) -> Response<T> {
     Response::Ok { value }
+}
+
+/// Runs each of `commands` through `run` in order, answering every exit or the first refusal.
+pub async fn ran(
+    commands: &[Command], mut run: impl AsyncFnMut(&Command) -> Result<Exit, emery_sdk::Error>,
+) -> Response<RunOutcome> {
+    let mut exits = Vec::new();
+    for command in commands {
+        match run(command).await {
+            Ok(exit) => exits.push(exit),
+            Err(error) => return err(&error),
+        }
+    }
+    ok(RunOutcome { exits })
 }

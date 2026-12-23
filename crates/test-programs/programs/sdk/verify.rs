@@ -1,12 +1,15 @@
 //! Driver for [`emery_sdk::target::verify`]: reads [`VerifyScenario`] JSON from
-//! argv and prints a [`Response`] as JSON on stdout.
+//! argv and prints a [`Response`] as JSON on stdout. A scenario naming
+//! commands runs them through the context instead.
 
 #![cfg(target_arch = "wasm32")]
 
 use std::path::Path;
 
 use emery_sdk::target::VerifyContext;
-use test_programs::helpers::{VERIFY_PROSE, VERIFY_PROSE_OMIT_PROMPT, emit, err, ok, scenario};
+use test_programs::helpers::{
+    VERIFY_PROSE, VERIFY_PROSE_OMIT_PROMPT, emit, err, ok, ran, scenario,
+};
 use test_programs::protocol::{VERIFY_WORKSPACE, VerifyCheck, VerifyOutcome, VerifyScenario};
 
 omnia_sdk::command::export!(run);
@@ -15,6 +18,10 @@ async fn run() {
     let scenario: VerifyScenario = scenario();
     let ctx = VerifyContext::new(scenario.adapter_id, VERIFY_WORKSPACE, scenario.assignment)
         .with_grants(scenario.grants);
+    if !scenario.commands.is_empty() {
+        emit(ran(&scenario.commands, async |command| ctx.run(command).await).await).await;
+        return;
+    }
     let docs = if scenario.omit_verify_prompt { VERIFY_PROSE_OMIT_PROMPT } else { VERIFY_PROSE };
     let mut checks = 0_usize;
     let response = match emery_sdk::target::verify(&ctx, docs, |verdict| {

@@ -75,10 +75,10 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 /// commit [`run`](crate::change::run) gave its repository, and the
 /// adapter first initialises it: a repository the engine keeps, with no
 /// result branch, whose base specification holds no record.
-/// Each task is lent its tree, writable, under the one name `workspace`, to
-/// that adapter alone and for that call alone; the adapter reaches the rest
-/// of the project read-only. After each task the tree must still stand on
-/// the commit it was cut at.
+/// Each task is lent its tree, writable, to that adapter alone and for that
+/// call alone: a build or a verification under the name `workspace`, an
+/// init under `init`. The adapter reaches the rest of the project read-only.
+/// After each task the tree must still stand on the commit it was cut at.
 /// What the build changed is held to the seal gates. The engine then writes
 /// the proposed specification under `spec/`, holds it to the secret gate, and
 /// commits everything pending as the candidate, a commit whose parent is
@@ -1002,17 +1002,19 @@ impl Run<'_> {
     }
 
     // Puts `task` to the adapter in the tree at `at`, lent writable to that
-    // adapter alone for this one call under the one name `LEND`. The
-    // adapter reaches no other tree it may write, and the lend ends before
-    // the call returns, so a lend left live makes the next one refused.
+    // adapter alone for this one call: an init under `INIT_LEND`, a build or
+    // a verification under `LEND`. The adapter reaches no other tree it may
+    // write, and the lend ends before the call returns, so a lend left live
+    // makes the next one refused.
     async fn dispatch(&self, at: &str, task: &Task) -> Result<Outcome, Error> {
+        let name = if matches!(task, Task::Init) { INIT_LEND } else { LEND };
         let _lend =
-            mounts::lend_directory(at, self.adapter, LEND, true).await.map_err(|error| {
+            mounts::lend_directory(at, self.adapter, name, true).await.map_err(|error| {
                 crate::describe(&error, |description| {
                     format!("lending the tree at `{at}` to `{}`: {description}", self.adapter)
                 })
             })?;
-        target_adapter::run(self.adapter, LEND, task).await
+        target_adapter::run(self.adapter, name, task).await
     }
 
     // Refuses the tree at `at` when its head is no longer `cut`, the commit
@@ -1344,7 +1346,13 @@ fn left_if_present(error: Error, at: &str) -> Error {
 // file of its own.
 const IGNORE: (&str, &[u8]) = (".gitignore", b".emery/\n");
 
-// The preopen name a target adapter reaches the tree of its call by: its
-// `workspace`. Every call's lend shares it, so one never released is refused
-// by the next rather than passing beside it.
+// The preopen name a build or a verification reaches the tree of its call
+// by: its `workspace`. Every such lend shares it, so one never released is
+// refused by the next rather than passing beside it. The host runs a target
+// adapter's toolchain only under this name.
 const LEND: &str = "workspace";
+
+// The preopen name an init reaches its tree by, so the host runs no
+// toolchain for it. An init and the first build share one tree, so an init
+// lend never released is refused by that build's lend of the same directory.
+const INIT_LEND: &str = "init";

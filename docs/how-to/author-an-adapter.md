@@ -11,6 +11,7 @@ This guide shows how to write, compile, and install a custom WebAssembly (Wasm) 
 - [Author a target adapter (`TargetAdapter`)](#author-a-target-adapter-targetadapter)
   - [1. Write `prose/build.md` and `prose/verify.md`](#1-write-prosebuildmd-and-proseverifymd)
   - [2. Implement `TargetAdapter` in `src/lib.rs`](#2-implement-targetadapter-in-srclibrs)
+  - [3. Run a program of your toolchain](#3-run-a-program-of-your-toolchain)
 - [Model-turn tools](#model-turn-tools)
 - [Test your adapter corpus and logic](#test-your-adapter-corpus-and-logic)
 - [Build and install into `~/.emery/adapters`](#build-and-install-into-emeryadapters)
@@ -189,6 +190,29 @@ emery_sdk::export_target!(Adapter);
 ```
 
 See [`examples/target/lib.rs`](../../examples/target/lib.rs) for the complete mock target adapter.
+
+### 3. Run a program of your toolchain
+
+A build or a verification can run a program itself, with no model turn. `BuildContext::run` and `VerifyContext::run` hand a `Command` to the host, which runs it in the root of the tree lent to the call. The returned `Exit` holds the exit code and up to the last 64 KiB of each captured stream. Check `truncated` before relying on the output: the sandbox discards anything beyond the first 16 MiB of each stream. This build runs the tests once its turn has written the tree, and refuses a tree they fail:
+
+```rust
+use std::time::Duration;
+
+use emery_sdk::target::{BuildContext, Command, Report};
+use emery_sdk::{Doc, Error, bad_request};
+
+async fn build(ctx: &BuildContext, prose: &[Doc]) -> Result<Report, Error> {
+    let report = emery_sdk::target::build(ctx, prose, |_| Ok(Vec::new())).await?;
+    let tests = Command::new("cargo").args(["test", "--workspace"]).timeout(Duration::from_secs(900));
+    let exit = ctx.run(&tests).await?;
+    if !exit.success() {
+        return Err(bad_request!("`cargo test` failed after the build:\n{}", exit.stderr));
+    }
+    Ok(report)
+}
+```
+
+The program runs in the kernel sandbox a model's worker runs in, under the same grants: the union of your `metadata().grants`. It reaches nothing else of the machine or of the operator's environment. An init has no `run`, and the host refuses a program from any call but a build or a verification. A refusal, a time bound passed (ten minutes by default, at most an hour), or a host without the kernel sandbox comes back as a `server_error` whose code is `denied`, `invalid`, `timed-out`, `unavailable` or `other`. See [what an adapter's program may reach](../reference/deployment-profiles.md#what-an-adapters-program-may-reach).
 
 ---
 

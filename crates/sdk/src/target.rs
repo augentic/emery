@@ -87,6 +87,7 @@
 //! ```
 
 mod assignment;
+mod toolchain;
 mod write;
 
 use std::fmt::{self, Display, Formatter};
@@ -104,6 +105,7 @@ use omnia_sdk::model::{Question, WorkerGrant};
 use omnia_sdk::{Error, bad_request, server_error};
 use serde::{Deserialize, Serialize};
 
+pub use self::toolchain::{Command, Exit};
 use self::write::{Writer, Written};
 use crate::{BUILD, VERIFY, prompt, reference, unique};
 
@@ -195,6 +197,17 @@ impl Grant {
         } else {
             Some(union)
         }
+    }
+
+    fn checked_union(grants: &[Self]) -> Result<Option<WorkerGrant>, Error> {
+        let findings = Self::findings(grants);
+        if !findings.is_empty() {
+            return Err(server_error!(
+                "the adapter's grants break the grant's shape: {}",
+                findings.join("; ")
+            ));
+        }
+        Ok(Self::union(grants))
     }
 
     /// Returns the entries of `grants` that violate the grant grammar.
@@ -370,6 +383,27 @@ impl BuildContext {
         self.scaffold = Some(scaffold);
         self
     }
+
+    /// Runs `command` in the lent tree under the union of [`grants`](Self::grants).
+    ///
+    /// The host runs the program in the root of the tree lent to this
+    /// call, inside the kernel sandbox a model's worker runs in, and
+    /// reaches beyond the tree only what the grants open. It refuses a
+    /// call from any task but a build or a verification.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::ServerError`](crate::ErrorKind::ServerError) when
+    /// the grants have [`findings`](Grant::findings), or when the host runs
+    /// no program or stops it, with the code `denied`, `invalid`,
+    /// `timed-out`, `unavailable`, or `other`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called off `wasm32`, where the host import is not linked.
+    pub async fn run(&self, command: &Command) -> Result<Exit, Error> {
+        toolchain::run(&self.grants, command).await
+    }
 }
 
 /// Files and prompt context an adapter scaffolds into the workspace before a [`build`] turn.
@@ -514,6 +548,27 @@ impl VerifyContext {
     pub fn with_grants(mut self, grants: impl Into<Vec<Grant>>) -> Self {
         self.grants = grants.into();
         self
+    }
+
+    /// Runs `command` in the lent tree under the union of [`grants`](Self::grants).
+    ///
+    /// The host runs the program in the root of the tree lent to this
+    /// call, inside the kernel sandbox a model's worker runs in, and
+    /// reaches beyond the tree only what the grants open. It refuses a
+    /// call from any task but a build or a verification.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::ServerError`](crate::ErrorKind::ServerError) when
+    /// the grants have [`findings`](Grant::findings), or when the host runs
+    /// no program or stops it, with the code `denied`, `invalid`,
+    /// `timed-out`, `unavailable`, or `other`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called off `wasm32`, where the host import is not linked.
+    pub async fn run(&self, command: &Command) -> Result<Exit, Error> {
+        toolchain::run(&self.grants, command).await
     }
 }
 
@@ -834,14 +889,7 @@ fn granted<T>(question: Question<T>, grants: &[Grant]) -> Result<Question<T>, Er
 where
     T: schemars::JsonSchema + serde::de::DeserializeOwned + Send,
 {
-    let findings = Grant::findings(grants);
-    if !findings.is_empty() {
-        return Err(server_error!(
-            "the adapter's grants break the grant's shape: {}",
-            findings.join("; ")
-        ));
-    }
-    Ok(match Grant::union(grants) {
+    Ok(match Grant::checked_union(grants)? {
         Some(grant) => question.worker(grant),
         None => question,
     })

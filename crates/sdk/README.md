@@ -10,6 +10,7 @@
   - [Tasks and outcomes](#tasks-and-outcomes)
   - [Scaffolding and guarded markers (`Scaffold`)](#scaffolding-and-guarded-markers-scaffold)
   - [Worker grants (`Metadata` and `Grant`)](#worker-grants-metadata-and-grant)
+  - [Running the toolchain (`Command` and `Exit`)](#running-the-toolchain-command-and-exit)
 - [Prompt corpus verification (`prose!` and `check`)](#prompt-corpus-verification-prose-and-check)
 - [Links](#links)
 
@@ -147,6 +148,10 @@ Before calling `target::build`, an adapter can generate skeleton files from the 
   - `egress` (`Vec<String>`): Allowed outbound hostnames (`"index.crates.io"`, `"*.example.com"`).
   - `read` (`Vec<String>`): Read-only directories under the operator's home directory (`"~/.rustup"`, `"~/.nvm/versions/node"`).
   - `env` (`Vec<(String, String)>`): Environment variables (`("RUSTUP_HOME", "~/.rustup")`).
+
+### Running the toolchain (`Command` and `Exit`)
+
+`BuildContext::run` and `VerifyContext::run` run one `Command` (a program, its arguments, and a timeout, ten minutes by default and at most an hour) through the host's `emery:toolchain` runner, with no model turn. The host runs it in the root of the tree lent to the call, inside the kernel sandbox a model's worker runs in, under the union of the context's `grants`. The returned `Exit` holds the exit code and up to the last 64 KiB of the first 16 MiB captured from each stream. `truncated` indicates that either stream was cut. An init has no `run`, and the host refuses a program from any call but a build or a verification. A refusal is a `server_error` whose code names it: `denied`, `invalid`, `timed-out`, `unavailable` or `other`.
 
 ---
 
