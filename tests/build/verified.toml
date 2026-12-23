@@ -1,0 +1,6 @@
+# The target the SDK-backed scenarios build through, into the project
+# checkout: a target adapter verifying through the SDK, under the same
+# name, `builder`.
+[target]
+adapter = "acme:builder@3.0.0"
+repository = "."

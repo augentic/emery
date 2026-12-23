@@ -10,7 +10,8 @@
 //!   the verdict before it.
 //! - [`Task::Verify`] runs [`verify`] to check a clean copy of the candidate
 //!   commit the engine made of the build, without changing it, and return a
-//!   validated [`Verdict`].
+//!   validated [`Verdict`]. The adapter's code decides what it can and
+//!   observes each replay ([`Decided`]); a model reads only the rest.
 //!
 //! # Examples
 //!
@@ -23,7 +24,7 @@
 //! use std::io::{ErrorKind, Write as _};
 //! use std::path::Path;
 //!
-//! use emery_sdk::target::{Grant, Metadata, Outcome, TargetAdapter, Task};
+//! use emery_sdk::target::{Decided, Grant, Metadata, Outcome, TargetAdapter, Task};
 //! use emery_sdk::{Doc, Error, server_error};
 //!
 //! pub struct Adapter;
@@ -63,9 +64,15 @@
 //!             })
 //!             .await
 //!             .map(Outcome::Built),
-//!             Task::Verify(ctx) => emery_sdk::target::verify(&ctx, PROSE, |_| Ok(Vec::new()))
-//!                 .await
-//!                 .map(Outcome::Verified),
+//!             Task::Verify(ctx) => {
+//!                 // this layout serves no requests, so code replays no example
+//!                 let decided = ctx.replays().iter().fold(Decided::new(), |decided, replay| {
+//!                     decided.skipped(&replay.contract.id, "replay not run", "no server")
+//!                 });
+//!                 emery_sdk::target::verify(&ctx, PROSE, decided, |_| Ok(Vec::new()))
+//!                     .await
+//!                     .map(Outcome::Verified)
+//!             }
 //!         }
 //!     }
 //! }
@@ -88,6 +95,7 @@
 
 mod assignment;
 mod toolchain;
+mod verify;
 mod write;
 
 use std::fmt::{self, Display, Formatter};
@@ -97,17 +105,18 @@ use std::path::Path;
 #[doc(inline)]
 pub use emery_adapter::target::export;
 pub use emery_adapter::target::{
-    Action, Assignment, Check, Failure, Item, Operation, Outcome, Report, Status, TargetMetadata,
-    Verdict,
+    Action, Assignment, Check, Failure, Item, Operation, Outcome, Provenance, Report, Status,
+    TargetMetadata, Verdict,
 };
 use emery_prose::Doc;
 use omnia_sdk::model::{Question, WorkerGrant};
-use omnia_sdk::{Error, bad_request, server_error};
+use omnia_sdk::{Error, server_error};
 use serde::{Deserialize, Serialize};
 
 pub use self::toolchain::{Command, Exit};
+pub use self::verify::{Decided, Judgement, Replay, verify};
 use self::write::{Writer, Written};
-use crate::{BUILD, VERIFY, prompt, reference, unique};
+use crate::{BUILD, prompt, reference, unique};
 
 /// Host dispatch to a loaded target adapter through [`emery_adapter::target`].
 ///
@@ -520,9 +529,10 @@ pub struct VerifyContext {
     /// The [`Assignment`] the build was held to, which the checks judge.
     pub assignment: Assignment,
     /// The deployment-local path of a clean copy of the candidate commit the
-    /// engine made of the build, which the turn lends to the model for its
-    /// checks to run in. The turn carries no tool that writes it, and the
-    /// engine refuses a verdict over a tree the turn changed.
+    /// engine made of the build, where [`run`](Self::run) runs the adapter's
+    /// commands and which a model's turn is lent for its checks. The turn
+    /// carries no tool that writes it, and the engine refuses a verdict over
+    /// a tree the verification changed.
     pub workspace: String,
     /// What the model's worker reaches beyond the tree, the adapter's
     /// [`Metadata::grants`].
@@ -569,6 +579,17 @@ impl VerifyContext {
     /// Panics when called off `wasm32`, where the host import is not linked.
     pub async fn run(&self, command: &Command) -> Result<Exit, Error> {
         toolchain::run(&self.grants, command).await
+    }
+
+    /// Returns each recorded example the verification must replay, in the assignment's order.
+    ///
+    /// Each is one the assignment's [`judged`](Assignment::judged) lists,
+    /// read through [`Contract::example`](crate::spec::Contract::example). A
+    /// malformed example is left out; [`verify`](fn@verify) records its
+    /// replay as skipped.
+    #[must_use]
+    pub fn replays(&self) -> Vec<Replay<'_>> {
+        verify::replays(&self.assignment).collect()
     }
 }
 
@@ -760,84 +781,6 @@ pub async fn build(
 const BUILD_TURN: &str = "build";
 const VERIFY_TURN: &str = "verify";
 
-/// Verifies the tree of `ctx` against its assignment through one gated model turn, without changing it.
-///
-/// `docs` must contain `verify.md`, which becomes the system prompt. The turn
-/// lends `ctx.workspace` with the [`Grant::union`] of `ctx`'s
-/// [`grants`](VerifyContext::grants) so the model can run the prompt's checks
-/// in its shell, and serves `docs` through `list_docs` and `read_doc`. It
-/// carries no tool that writes the tree. The brief names every record the
-/// assignment needs judged, and asks for one [`Check`] per check, a check
-/// that did not run reported as [`Status::Skipped`].
-///
-/// Each candidate [`Verdict`] is held to [`Verdict::findings`], whose findings
-/// are returned to the model for correction until a candidate passes or the
-/// round limit is reached. That gate holds only the shape of each result: a
-/// missing, failed, or skipped check is no finding, and is the caller's to
-/// judge with [`Verdict::unmet`], since a model asked for a result it did not
-/// report would be pushed to invent one.
-///
-/// `check` then reads the accepted verdict once, beside the tree, for the
-/// adapter's own rules (use `|_| Ok(Vec::new())` when it has none). What it
-/// finds is never put to the model, which could not change the tree to
-/// answer it: any finding ends the call refused, one line each.
-///
-/// # Errors
-///
-/// - Returns [`ErrorKind::BadRequest`](crate::ErrorKind::BadRequest) when the model rejects the request or
-///   produces no valid verdict within the round limit or time budget, or
-///   when `check` answers any finding.
-/// - Returns [`ErrorKind::ServerError`](crate::ErrorKind::ServerError) before any turn when `docs` lacks
-///   `verify.md` or `ctx`'s [`grants`](VerifyContext::grants) have
-///   [`findings`](Grant::findings).
-/// - Returns [`ErrorKind::BadGateway`](crate::ErrorKind::BadGateway) when a model tool or transport fails.
-/// - Returns the [`Error`] returned by `check`.
-pub async fn verify(
-    ctx: &VerifyContext, docs: &[Doc], check: impl FnOnce(&Verdict) -> Result<Vec<String>, Error>,
-) -> Result<Verdict, Error> {
-    let assignment = &ctx.assignment;
-    let question = granted(
-        Question::<Verdict>::new(VERIFY_TURN)
-            .system(prompt(docs, VERIFY)?)
-            .tools(reference::tools())
-            .workspace(&ctx.workspace),
-        &ctx.grants,
-    )?;
-    let brief = VerifyBrief {
-        adapter_id: &ctx.adapter_id,
-        assignment,
-    };
-
-    tracing::info!(proposal = %assignment.proposal, "verifying");
-    let tools = reference::serve(docs, &[], VERIFY_TURN, None);
-    let verdict = question
-        .ask(brief.to_string(), Some(tools), |answer| {
-            let findings = answer.findings(assignment);
-            if findings.is_empty() {
-                return Ok(());
-            }
-            tracing::debug!(?findings, "candidate rejected");
-            Err(findings)
-        })
-        .await?
-        .map_err(Error::from)?;
-
-    // the adapter's own rules, over the accepted verdict and the tree
-    let refusals = check(&verdict)?;
-    if !refusals.is_empty() {
-        return Err(bad_request!(
-            "the adapter's checks refuse the tree the verdict judged:\n{}",
-            refusals.join("\n")
-        ));
-    }
-
-    let unmet = verdict.unmet(assignment);
-    tracing::info!(checks = verdict.checks.len(), unmet = unmet.len(), "verified");
-    tracing::debug!(?unmet, "what the verdict leaves unmet");
-
-    Ok(verdict)
-}
-
 /// The `run` arm of [`export_target!`](crate::export_target), reached through the macro alone.
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
@@ -1007,82 +950,6 @@ impl Display for Brief<'_> {
              the tree.",
             kept = if assignment.keep.is_empty() { "" } else { " and keep every kept record" },
             ids = quoted_or_none(assignment.obligations()),
-        )
-    }
-}
-
-// The user turn of a verification. The lend carries the root, so the brief
-// never names it.
-struct VerifyBrief<'a> {
-    adapter_id: &'a str,
-    assignment: &'a Assignment,
-}
-
-impl Display for VerifyBrief<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let assignment = self.assignment;
-        let judged = assignment.judged();
-        write!(
-            f,
-            "Verify proposal `{proposal}`, bound to adapter `{adapter}`.\n\n\
-             `$WORKSPACE` is a clean copy of the candidate commit, lent with the shell for the \
-             checks to run in. {base} You cannot change it: this call has no tool that writes \
-             it, and the engine refuses the verdict when any file the commit tracks differs \
-             after this turn. What the checks write beyond those, such as build output, is \
-             discarded with the tree. A needed repair is not yours to make: report the check as \
-             failed.\n\n\
-             Run the checks the prompt names, and probe each record below as its scenarios \
-             state it. {}\n\n",
-            assignment::judged(&judged),
-            proposal = assignment.proposal,
-            adapter = self.adapter_id,
-            base = assignment::candidate(assignment),
-        )?;
-        if judged.iter().any(|item| item.contract.is_some()) {
-            f.write_str(
-                "A scenario listed against a contract needs a check that names that contract in \
-                 `contracts`, showing the scenario's behaviour honours the contract's definition. \
-                 Take every expected value from the definition and the scenario, never from the \
-                 code under test: a check of the definition alone, or one whose expectation is \
-                 read back from the implementation, proves nothing. Where a scenario contradicts \
-                 a contract, report its check `failed`, naming both in its `output`, and change \
-                 neither. Where you cannot test a contract's definition itself, report that \
-                 contract's check `unsupported`, naming in its `output` what you cannot check; it \
-                 fails with a blank `output`, and stands only when every scenario listed against \
-                 that contract has a passing check naming it.\n\n",
-            )?;
-        }
-        let replays: Vec<String> =
-            judged.iter().filter(|item| item.example.is_some()).map(ToString::to_string).collect();
-        if !replays.is_empty() {
-            write!(
-                f,
-                "Each of these replays a recorded example: {}. A replay is one check naming the \
-                 requirement as `obligation` and the example's id as `example`, with no \
-                 `scenario` and no `contracts`. Start the candidate from the example's `given` \
-                 state, send its `when`, and compare what follows with its `then`. Take every \
-                 expected value from the example, never from the code or the build's tests. A \
-                 replay you cannot run is `skipped`, or `failed` naming why in its `output`; it \
-                 is never `unsupported`. A replay never stands for a scenario check, and a \
-                 scenario check never stands for a replay, so a requirement listed both ways \
-                 needs both.\n\n",
-                replays.join(", ")
-            )?;
-        }
-        write!(f, "{}\n\n", assignment::work(assignment))?;
-        f.write_str(
-            "The prompt's references are available through this call's `read_doc` tool \
-             (`list_docs` enumerates them); load referenced bodies on demand.\n\n\
-             Answer with one JSON object matching the verdict schema: `checks` lists every check \
-             you ran or meant to run. Each names the record it judges as `obligation`, the id \
-             (`SCN-NNN`) of the `scenario` of that requirement it exercises where it exercises \
-             one, never its position, the ids of the `contracts` it shows that requirement \
-             honours, the recorded `example` it replays where it replays one, the `command` \
-             run, its `status`, and the tail of its `output`. `status` is \
-             `passed` or `failed` as the command's own outcome showed, `unsupported` for a \
-             contract's definition you cannot check, and `skipped` for a check you did not run; \
-             a check you did not run is never `passed`. Report what ran rather than what the \
-             tree should hold.",
         )
     }
 }

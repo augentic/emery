@@ -22,6 +22,7 @@ use omnia_wasi_model::{
 use omnia_wasi_mounts::WasiMounts;
 use omnia_wasi_otel::WasiOtel;
 use omnia_wasi_vcs::WasiVcs;
+use test_programs::protocol::DecidedSpec;
 use test_programs::script::{
     ARRIVED, CALLS_DIR, CombinedScript, EvidenceScript, FAILURES_DIR, MOUNT, ReportScript, STATE,
     ScriptCall, ScriptError, SourceScriptState, TargetScriptState, VERIFIES_DIR, VerdictScript,
@@ -145,6 +146,8 @@ pub struct TargetScript {
     pub writes: BTreeMap<String, String>,
     // Files a verification writes whole beneath the tree it judges, by path.
     pub verify_writes: BTreeMap<String, String>,
+    // What the SDK-backed target's code decides, one per verification.
+    pub decided: Vec<DecidedSpec>,
     pub failures: Arc<Mutex<VecDeque<Option<Error>>>>,
     pub verdicts: Arc<Mutex<VecDeque<Result<Verdict, Error>>>>,
     pub inits: Arc<Mutex<Vec<String>>>,
@@ -337,12 +340,7 @@ impl Provider {
         let vcs = VcsScript::default();
         vcs.bind_project(project.path());
         vcs.bind_files(files.clone());
-        publish_adapters(
-            &store,
-            &registry,
-            Path::new(test_programs::ADAPTER_SCRIPT_SOURCE),
-            Path::new(test_programs::ADAPTER_SCRIPT_TARGET),
-        );
+        publish_adapters(&store, &registry);
         Self {
             model,
             model_override: None,
@@ -417,6 +415,7 @@ impl Provider {
         TargetScriptState {
             writes: self.target.writes.clone(),
             verify_writes: self.target.verify_writes.clone(),
+            decided: self.target.decided.clone(),
             report: self.target.report.as_ref().map(|value| {
                 value.as_ref().map_or_else(
                     |err| ReportScript::Err(ScriptError::from(err)),
@@ -566,7 +565,13 @@ pub fn builder_digest() -> String {
     Digest::of(&bytes).to_string()
 }
 
-fn publish_adapters(store: &Scratch, registry: &Scratch, source: &Path, target: &Path) {
+// Every scripted adapter under each reference the suites name:
+// `acme:builder@3.0.0` the SDK-backed target, any other `acme:builder` and
+// `acme:target` the scripted one, and the rest the scripted source.
+fn publish_adapters(store: &Scratch, registry: &Scratch) {
+    let source = Path::new(test_programs::ADAPTER_SCRIPT_SOURCE);
+    let target = Path::new(test_programs::ADAPTER_SCRIPT_TARGET);
+    let verified = Path::new(test_programs::ADAPTER_SDK_TARGET);
     let root = store.path();
     for reference in [
         "acme:source@1.0.0",
@@ -588,6 +593,7 @@ fn publish_adapters(store: &Scratch, registry: &Scratch, source: &Path, target: 
         "acme:builderv100@2.1.0",
         "acme:builderb4@2.1.0",
         "acme:builderb10@2.1.0",
+        "acme:builder@3.0.0",
         "acme:target@0.1.0",
         "emery:documentation@1.2.0",
         "emery:intent@1.0.0",
@@ -595,7 +601,9 @@ fn publish_adapters(store: &Scratch, registry: &Scratch, source: &Path, target: 
         "emery:docs@1.2.0",
         "acme:ledger@2.1.0",
     ] {
-        let wasm = if reference.starts_with("acme:builder") || reference == "acme:target@0.1.0" {
+        let wasm = if reference == "acme:builder@3.0.0" {
+            verified
+        } else if reference.starts_with("acme:builder") || reference == "acme:target@0.1.0" {
             target
         } else {
             source

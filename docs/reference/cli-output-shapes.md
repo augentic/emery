@@ -153,7 +153,7 @@ A `verify-failed` detail:
     "repository": ".",
     "tree": "./.emery/vcs/worktrees/builder.1",
     "checks": [
-      {"name": "count", "obligation": "REQ-002", "scenario": "SCN-002", "command": "npm test", "status": "failed", "output": "expected count 2, got undefined"}
+      {"name": "count", "obligation": "REQ-002", "scenario": "SCN-002", "command": "npm test", "status": "failed", "provenance": "code", "output": "expected count 2, got undefined"}
     ],
     "failed": [0],
     "unjudged": [
@@ -254,6 +254,7 @@ Every result is tagged by `outcome`. Opening or refining a change:
       "obligation": "REQ-001",
       "command": "node --test exports.test.mjs",
       "status": "passed",
+      "provenance": "code",
       "output": "ok 1 - csv export answers 404"
     },
     {
@@ -262,6 +263,7 @@ Every result is tagged by `outcome`. Opening or refining a change:
       "scenario": "SCN-002",
       "command": "node --test exports.test.mjs",
       "status": "passed",
+      "provenance": "model",
       "output": "ok 3 - reports a count of 2"
     }
   ]
@@ -284,7 +286,7 @@ Every result is tagged by `outcome`. Opening or refining a change:
 | `covered` | `string[]` | `published` | The record IDs the build reported satisfied. A report is never a verdict. |
 | `uncovered` | `string[]` | Optional | The assignment's record IDs the build did not report satisfied. |
 | `written` | `string[]` | `published` | The paths the build changed, read from the tree rather than the report, sorted. The proposed documents are not among them. |
-| `checks` | `Check[]` | `published` | Every check the verification reported, each passed, or `unsupported`, naming what it cannot check, for a contract its consumers' checks proved: `{ name, obligation, scenario, contracts, example, command, status, output }`, `scenario` (the `SCN-NNN` of the requirement's scenario) omitted for a check of a record as a whole, `contracts` (the `CON-NNN` IDs the check shows its requirement honours) omitted when empty, and `example` (the `CON-NNN` of the [recorded example](../explanation/builds.md#recorded-examples) the check replays) omitted for any check but a replay. |
+| `checks` | `Check[]` | `published` | Every check the verification reported, each passed, or `unsupported`, naming what it cannot check, for a contract its consumers' checks proved: `{ name, obligation, scenario, contracts, example, command, status, provenance, output }`, `provenance` (who decided the check: `code` where the adapter's code decided it, from a rule or a command it ran, or `model` where a model read the tree; a replay marked `model` fails the verdict), `scenario` (the `SCN-NNN` of the requirement's scenario) omitted for a check of a record as a whole, `contracts` (the `CON-NNN` IDs the check shows its requirement honours) omitted when empty, and `example` (the `CON-NNN` of the [recorded example](../explanation/builds.md#recorded-examples) the check replays) omitted for any check but a replay. |
 
 A retry that finds the change already published reports the delivery alone:
 

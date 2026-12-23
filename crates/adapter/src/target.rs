@@ -21,7 +21,7 @@ pub use bindings::export;
 pub use capability::{Action, Assignment, Item, Judged, Operation, Outcome, TargetMetadata, Task};
 use omnia_sdk::Error;
 pub use report::Report;
-pub use verdict::{Check, Failure, Status, Verdict};
+pub use verdict::{Check, Failure, Provenance, Status, Verdict};
 
 #[cfg(target_arch = "wasm32")]
 use self::bindings as host;

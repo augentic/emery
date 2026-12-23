@@ -30,7 +30,7 @@ mod stored;
 mod tariff;
 
 use emery_adapter::source::SourceInput;
-use emery_adapter::target::{Check, Failure, Status};
+use emery_adapter::target::{Check, Failure, Provenance, Status};
 use omnia_test::host::{Run, ScriptedModel};
 use serde_json::json;
 use test_programs::script::ScriptCall::{TargetBuild, TargetInit, TargetVerify};
@@ -110,6 +110,9 @@ impl Journey {
 
     // A3b: a candidate whose own tests pass but whose count is wrong is
     // refused by the recorded example's replay alone, and publishes nothing.
+    // The scripted builder's ordinary checks stand for a model's reading and
+    // say so. Its failed replay is scripted as the adapter code's: nothing
+    // here runs it, and the probe below observes the count only afterwards.
     async fn wrong_count(&self, change: (&str, &str), baseline: &Refs) {
         let wrong = self
             .build(
@@ -119,6 +122,7 @@ impl Journey {
                 TESTS.to_owned(),
                 Some(Check {
                     example: Some("CON-001".to_owned()),
+                    provenance: Provenance::Code,
                     ..failed("count two", "REQ-002", WRONG_COUNT)
                 }),
             )
@@ -189,7 +193,8 @@ impl Journey {
     }
 }
 
-// The one failed check a broken build's verification reports.
+// The one failed check a broken build's verification reports, as a model's
+// reading of the tree.
 fn failed(name: &str, obligation: &str, output: &str) -> Check {
     Check {
         name: name.to_owned(),
@@ -199,6 +204,7 @@ fn failed(name: &str, obligation: &str, output: &str) -> Check {
         example: None,
         command: "node --test".to_owned(),
         status: Status::Failed,
+        provenance: Provenance::Model,
         output: output.to_owned(),
     }
 }

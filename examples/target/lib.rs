@@ -1,13 +1,15 @@
 //! Minimal example target adapter.
 //!
 //! Initialises the workspace with `build/README.md`, then builds each
-//! assignment and verifies it through [`emery_sdk::target`].
+//! assignment and verifies it through [`emery_sdk::target`]. Its Markdown
+//! layout serves no requests, so its code skips each replay, naming why, and
+//! leaves every other check to the model's reading.
 
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::path::Path;
 
-use emery_sdk::target::{InitContext, Outcome, TargetAdapter, Task};
+use emery_sdk::target::{Decided, InitContext, Outcome, TargetAdapter, Task, VerifyContext};
 use emery_sdk::{Doc, Error, server_error};
 
 /// The adapter implementation.
@@ -20,11 +22,25 @@ impl TargetAdapter for Adapter {
             Task::Build(ctx) => {
                 emery_sdk::target::build(&ctx, PROSE, |_| Ok(Vec::new())).await.map(Outcome::Built)
             }
-            Task::Verify(ctx) => emery_sdk::target::verify(&ctx, PROSE, |_| Ok(Vec::new()))
-                .await
-                .map(Outcome::Verified),
+            Task::Verify(ctx) => {
+                emery_sdk::target::verify(&ctx, PROSE, unreplayed(&ctx), |_| Ok(Vec::new()))
+                    .await
+                    .map(Outcome::Verified)
+            }
         }
     }
+}
+
+// Each replay the assignment needs, skipped: Markdown cannot answer a
+// request or take a message.
+fn unreplayed(ctx: &VerifyContext) -> Decided {
+    ctx.replays().iter().fold(Decided::new(), |decided, replay| {
+        decided.skipped(
+            &replay.contract.id,
+            "replay not run",
+            "the Markdown layout serves no requests and takes no messages",
+        )
+    })
 }
 
 /// The build prompt and the verify prompt embedded in the adapter.

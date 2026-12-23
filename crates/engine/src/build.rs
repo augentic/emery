@@ -109,7 +109,8 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 /// ignored file is no part of what a commit carries. The verdict passes
 /// only when [`Verdict::unmet`](emery_adapter::target::Verdict::unmet)
 /// answers nothing: every check passed, bar an unsupported check of a
-/// contract its consumers' checks prove, and every record the assignment
+/// contract its consumers' checks prove, no replay is a model's reading,
+/// and every record the assignment
 /// needs judged has a check, naming the contract it must honour where it
 /// must honour one.
 ///

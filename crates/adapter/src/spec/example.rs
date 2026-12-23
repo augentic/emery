@@ -134,7 +134,7 @@ pub struct Then {
     pub messages: Option<Vec<Message>>,
 }
 
-/// The response a request must be answered with.
+/// A response: the one a request must be answered with, or one observed.
 ///
 /// Header names compare case-insensitively, and a header the response
 /// carries that the example does not name is no mismatch.
@@ -149,6 +149,28 @@ pub struct Response {
     /// The JSON body it must carry, absent when the body is not part of the example.
     #[serde(default, deserialize_with = "body", skip_serializing_if = "Option::is_none")]
     pub body: Option<Value>,
+}
+
+/// What followed one replay of an example, as the adapter's code observed it.
+///
+/// The adapter starts the service from the example's `given` state, sends
+/// its `when`, and records what followed. [`Example::mismatches`] compares
+/// it with the example's `then`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Observed {
+    /// The response the request was answered with; absent for a message,
+    /// or where none came.
+    #[serde(default, deserialize_with = "response", skip_serializing_if = "Option::is_none")]
+    pub response: Option<Response>,
+    /// The records read back afterwards: at least each one the example
+    /// names.
+    #[serde(default, deserialize_with = "objects", skip_serializing_if = "Vec::is_empty")]
+    pub records: Vec<Record>,
+    /// Every message sent, in order; absent where the adapter did not
+    /// capture them.
+    #[serde(default, deserialize_with = "messages", skip_serializing_if = "Option::is_none")]
+    pub messages: Option<Vec<Message>>,
 }
 
 /// Why a contract reserved for a recorded example is not one.
@@ -204,6 +226,133 @@ impl Contract {
 }
 
 impl Example {
+    /// Returns each way `observed` departs from what must follow, one line each; empty when it matches.
+    ///
+    /// - A request needs an observed response with the same status, each
+    ///   header the example names, its name matched case-insensitively and
+    ///   its value exactly, and the same JSON body where the example names
+    ///   one, an explicit `null` included.
+    /// - Each record the example names must be read back under its store
+    ///   and key with the same JSON value.
+    /// - Where the example lists messages, exactly those must be sent, in
+    ///   order.
+    ///
+    /// What the example does not name is not compared.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use emery_adapter::spec::{Contract, Observed, Response};
+    /// use serde_json::json;
+    ///
+    /// let contract = Contract {
+    ///     id: "CON-001".into(),
+    ///     name: "Count two".into(),
+    ///     description: "Two visible orders are counted.".into(),
+    ///     requirements: vec!["REQ-002".into()],
+    ///     content: "```emery-example/1\n{\"when\": {\"request\": {\"method\": \"GET\", \"path\": \"/orders\"}}, \"then\": {\"response\": {\"status\": 200, \"body\": {\"orderCount\": 2}}}}\n```".into(),
+    /// };
+    /// let example = contract.example()?.expect("an example");
+    /// let observed = Observed {
+    ///     response: Some(Response {
+    ///         status: 200,
+    ///         headers: Default::default(),
+    ///         body: Some(json!({"orderCount": 1})),
+    ///     }),
+    ///     ..Observed::default()
+    /// };
+    /// assert_eq!(
+    ///     example.mismatches(&observed),
+    ///     [r#"response body: expected {"orderCount":2}, observed {"orderCount":1}"#]
+    /// );
+    /// # Ok::<(), emery_adapter::spec::MalformedExample>(())
+    /// ```
+    #[must_use]
+    pub fn mismatches(&self, observed: &Observed) -> Vec<String> {
+        let mut mismatches = Vec::new();
+
+        // the response a request is answered with
+        if let (When::Request(_), Some(expected)) = (&self.when, &self.then.response) {
+            match &observed.response {
+                None => mismatches.push("no response was observed".to_owned()),
+                Some(response) => {
+                    if response.status != expected.status {
+                        mismatches.push(format!(
+                            "response status: expected {}, observed {}",
+                            expected.status, response.status
+                        ));
+                    }
+                    for (name, value) in &expected.headers {
+                        let held = response
+                            .headers
+                            .iter()
+                            .find(|(held, _)| held.eq_ignore_ascii_case(name))
+                            .map(|(_, held)| held);
+                        match held {
+                            None => mismatches.push(format!(
+                                "response header `{name}`: expected {value:?}, observed none"
+                            )),
+                            Some(held) if held != value => mismatches.push(format!(
+                                "response header `{name}`: expected {value:?}, observed {held:?}"
+                            )),
+                            Some(_) => {}
+                        }
+                    }
+                    if let Some(body) = &expected.body
+                        && response.body.as_ref() != Some(body)
+                    {
+                        mismatches.push(format!(
+                            "response body: expected {body}, observed {}",
+                            response
+                                .body
+                                .as_ref()
+                                .map_or_else(|| "none".to_owned(), ToString::to_string)
+                        ));
+                    }
+                }
+            }
+        }
+
+        // the records that must be stored afterwards
+        for record in &self.then.records {
+            let held = observed
+                .records
+                .iter()
+                .find(|held| held.store == record.store && held.key == record.key);
+            match held {
+                None => mismatches.push(format!(
+                    "record `{}` in `{}`: expected {}, observed none",
+                    record.key, record.store, record.value
+                )),
+                Some(held) if held.value != record.value => mismatches.push(format!(
+                    "record `{}` in `{}`: expected {}, observed {}",
+                    record.key, record.store, record.value, held.value
+                )),
+                Some(_) => {}
+            }
+        }
+
+        // the exact ordered messages sent
+        if let Some(expected) = &self.then.messages {
+            let listed = |messages: &[Message]| {
+                serde_json::to_string(messages).unwrap_or_else(|err| format!("<{err}>"))
+            };
+            match &observed.messages {
+                None => mismatches.push(format!(
+                    "messages: expected {}, observed none: the messages sent were not captured",
+                    listed(expected)
+                )),
+                Some(sent) if sent != expected => mismatches.push(format!(
+                    "messages: expected {}, observed {}",
+                    listed(expected),
+                    listed(sent)
+                )),
+                Some(_) => {}
+            }
+        }
+        mismatches
+    }
+
     // The rules serde cannot express.
     fn validate(&self) -> Result<(), String> {
         for record in self.given.records.iter().chain(&self.then.records) {
