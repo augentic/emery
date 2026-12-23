@@ -1,3 +1,31 @@
 {
-  "contracts": []
+  "contracts": [
+    {
+      "id": "CON-001",
+      "name": "Count two visible orders",
+      "description": "An owner with two visible orders exports both and their count.",
+      "requirements": [
+        "REQ-002"
+      ],
+      "content": "```emery-example/1\n{\"given\": {\"records\": [{\"store\": \"orders\", \"key\": \"owner\", \"value\": [{\"id\": \"a\"}, {\"id\": \"b\"}]}]}, \"when\": {\"request\": {\"method\": \"GET\", \"path\": \"/orders/export/json\", \"headers\": {\"x-test-operator\": \"owner\"}}}, \"then\": {\"response\": {\"status\": 200, \"headers\": {\"content-type\": \"application/json\"}, \"body\": {\"orders\": [{\"id\": \"a\"}, {\"id\": \"b\"}], \"orderCount\": 2}}}}\n```\n"
+    },
+    {
+      "id": "CON-002",
+      "name": "Count no visible orders",
+      "description": "An operator with no visible orders exports none and a count of zero.",
+      "requirements": [
+        "REQ-002"
+      ],
+      "content": "```emery-example/1\n{\"given\": {\"records\": [{\"store\": \"orders\", \"key\": \"other\", \"value\": []}]}, \"when\": {\"request\": {\"method\": \"GET\", \"path\": \"/orders/export/json\", \"headers\": {\"x-test-operator\": \"other\"}}}, \"then\": {\"response\": {\"status\": 200, \"headers\": {\"content-type\": \"application/json\"}, \"body\": {\"orders\": [], \"orderCount\": 0}}}}\n```\n"
+    },
+    {
+      "id": "CON-003",
+      "name": "Deny the export",
+      "description": "A caller without export permission is refused and sees no orders.",
+      "requirements": [
+        "REQ-003"
+      ],
+      "content": "```emery-example/1\n{\"given\": {\"records\": [{\"store\": \"orders\", \"key\": \"owner\", \"value\": [{\"id\": \"a\"}, {\"id\": \"b\"}]}]}, \"when\": {\"request\": {\"method\": \"GET\", \"path\": \"/orders/export/json\"}}, \"then\": {\"response\": {\"status\": 403}}}\n```\n"
+    }
+  ]
 }

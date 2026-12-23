@@ -152,8 +152,8 @@ async fn request_shape() {
              REQ-002: orders.list\n\nOrders are listed.\n\nScenario `SCN-001`: orders.list\n- **WHEN** the orders are asked for\n- **THEN** each is \
              listed\n\n## Proposed design\n\nThe whole design the proposal makes current, for \
              reference: decisions the build respects. It holds no decision.\n\n## Proposed \
-             contracts\n\nThe exact definitions the implementation honours, each with the \
-             requirements it applies to, for reference. It holds no contract.\n\nImplement \
+             contracts\n\nThe definitions the implementation honours and the recorded examples \
+             verification replays, each with its requirements, for reference. It holds no contract.\n\nImplement \
              every operation above"
         ),
         "nothing scaffolded puts no section between the specification and the rules: {user}"
@@ -230,8 +230,8 @@ async fn contract_definition() {
              that defines only a response leaves its route free within the decisions. Never \
              record such a choice in the specification. Where you cannot tell what an \
              obligation requires, or the layout cannot satisfy it, leave its id out of `covered` \
-             rather than guess. A test of behaviour a contract applies to expects the values its \
-             definition states, never a value read back from the code."
+             rather than guess. A test of behaviour a definition governs expects the values it \
+             states, never a value read back from the code. A recorded example is not a definition."
         ),
         "{user}"
     );
@@ -252,6 +252,7 @@ async fn repair_brief() {
             obligation: "REQ-002".to_owned(),
             scenario: Some("SCN-001".to_owned()),
             contracts: Vec::new(),
+            example: None,
             command: "cargo test".to_owned(),
             status: Status::Failed,
             output: "expected 2 orders, got 0".to_owned(),
@@ -260,6 +261,7 @@ async fn repair_brief() {
             obligation: "REQ-001".to_owned(),
             scenario: Some("SCN-001".to_owned()),
             contract: None,
+            example: None,
         },
     ];
     let scenario = BuildScenario::new(assignment()).with_failures(failures);
@@ -338,7 +340,7 @@ async fn order_export_brief() {
         user.contains(
             "## Kept records\n\nThe proposal leaves these as the base held them, and they must \
              stand in the tree, and the verification judges each kept requirement too, and each \
-             kept decision where the proposal edits a contract: `REQ-003`."
+             kept decision where the proposal edits a definition: `REQ-003`."
         ),
         "{user}"
     );

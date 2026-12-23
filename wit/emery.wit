@@ -211,11 +211,14 @@ interface target {
     /// build keeps standing: on a target's first build over an existing
     /// specification, every one; on any build, each requirement a
     /// contract the proposal edits applies to; and on a build whose
-    /// proposal adds, changes, or retires a contract, every decision. Each
-    /// kept requirement is judged too: scenario by scenario, and with each
-    /// kept decision, on a build that edits a contract. A scenario of a
-    /// requirement that an added or changed contract applies to is judged
-    /// against that contract, by a check naming it.
+    /// proposal adds, changes, or retires a definition contract, every
+    /// decision. Each kept requirement is judged too: scenario by
+    /// scenario, and with each kept decision, on a build that edits a
+    /// definition. A scenario of a requirement that an added or changed
+    /// definition applies to is judged against that contract, by a check
+    /// naming it. A recorded example, a contract whose content is one
+    /// `emery-example/1` fence, is no definition: each one of an added,
+    /// changed, or kept requirement is judged by one replay naming it.
     keep: list<string>,
     /// The proposed specification whole, for reference.
     specification: specification,
@@ -259,8 +262,15 @@ interface target {
     /// requirement's scenarios are its old record's.
     scenario: option<scenario-id>,
     /// The ids of the contracts the check shows the requirement it judges
-    /// honours, each one that applies to it; empty when it shows none.
+    /// honours, each one that applies to it; empty when it shows none. A
+    /// recorded example is never one.
     contracts: list<contract-id>,
+    /// The id of the recorded example, `CON-NNN`, the check replays
+    /// against the requirement it judges, the one requirement that example
+    /// names; absent for any other check. A replay names no scenario and
+    /// no contracts, judges only that example's replay, and no other check
+    /// judges it.
+    example: option<contract-id>,
     /// The command run.
     command: string,
     status: status,
@@ -285,6 +295,9 @@ interface target {
     /// The id of the contract, `CON-NNN`, the check had to name, absent
     /// where none.
     contract: option<contract-id>,
+    /// The id of the recorded example, `CON-NNN`, the check had to replay,
+    /// absent where none.
+    example: option<contract-id>,
   }
 
   /// One reason a verdict did not pass its assignment.

@@ -7,7 +7,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::git::{Refs, Repo};
-use crate::proposal::{FIRST_DESIGN, FIRST_SPEC, json};
+use crate::proposal::{FIRST_CONTRACTS, FIRST_DESIGN, FIRST_SPEC, json};
 
 pub fn node(at: &Path, args: &[&str]) -> Vec<u8> {
     let output =
@@ -129,6 +129,23 @@ impl Repo {
         assert_eq!(seen["denied"]["lookups"], json!([]), "{seen}");
     }
 
+    // The wrong-count control's candidate: its own committed tests pass, yet
+    // over HTTP JSON reports one order for the owner's two, while the zero
+    // count and denial hold.
+    pub fn wrong_count(&self, commit: &str, field: &str) {
+        let snapshot = scratch();
+        for file in ["exports.mjs", "exports.test.mjs"] {
+            snapshot.write(file, self.file(commit, file));
+        }
+        node(snapshot.path(), &["--test", "exports.test.mjs"]);
+        let seen = self.probe(commit);
+        assert_eq!(seen["json"]["body"]["orders"], json!([{"id": "a"}, {"id": "b"}]), "{seen}");
+        assert_eq!(seen["json"]["body"][field], 1, "the count is wrong: {seen}");
+        assert_eq!(seen["zero"]["body"][field], 0, "{seen}");
+        assert_eq!(seen["denied"]["status"], 403, "{seen}");
+        assert_eq!(seen["csv"]["status"], 404, "{seen}");
+    }
+
     pub fn service(&self, commit: &str, field: Option<&str>) {
         // Serve the committed handler without ever checking it out over the operator's files.
         let snapshot = scratch();
@@ -191,6 +208,11 @@ impl Repo {
             json(FIRST_DESIGN.replace("orderCount", field).as_bytes()),
             "the complete decision under the original ADR ID"
         );
+        assert_eq!(
+            json(&self.file(tip, "spec/contracts.json")),
+            json(FIRST_CONTRACTS.replace("orderCount", field).as_bytes()),
+            "the recorded examples, the counts under the decision's field"
+        );
         let diff = self.run(&["diff", "--name-only", base, tip]);
         if rename {
             assert_eq!(
@@ -198,11 +220,17 @@ impl Repo {
                 self.file(base, "spec/spec.json"),
                 "wire rename leaves behaviour verbatim"
             );
-            assert_eq!(diff, "exports.mjs\nexports.test.mjs\nspec/design.json");
+            assert_eq!(
+                diff,
+                "exports.mjs\nexports.test.mjs\nspec/contracts.json\nspec/design.json"
+            );
         } else {
             let seed = self.file(base, "spec/spec.json");
             assert_eq!(permission(&spec), permission(&seed), "REQ-003 is carried verbatim");
-            assert_eq!(diff, "exports.mjs\nexports.test.mjs\nspec/design.json\nspec/spec.json");
+            assert_eq!(
+                diff,
+                "exports.mjs\nexports.test.mjs\nspec/contracts.json\nspec/design.json\nspec/spec.json"
+            );
         }
         assert_eq!(
             self.run(&["ls-tree", "-r", "--name-only", tip, "spec"]),

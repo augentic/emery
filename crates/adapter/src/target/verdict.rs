@@ -6,7 +6,8 @@
 //!
 //! - [`Verdict::findings`] is the verdict gate: each check names one of the
 //!   assignment's records, a scenario that record holds, and contracts that
-//!   apply to it, by their ids.
+//!   apply to it, by their ids, or replays one recorded example of the
+//!   requirement it names and nothing else.
 //! - [`Verdict::unmet`] decides it: a check that did not pass, and a record
 //!   the assignment needs judged that no check judges, each keep it from
 //!   passing, except an [`Unsupported`](Status::Unsupported) check of a
@@ -20,7 +21,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::spec::{ContractId, ScenarioId};
-use crate::target::{Assignment, Judged};
+use crate::target::{Assignment, Item, Judged, Operation};
 
 /// What a verification of the tree found: one result per check.
 ///
@@ -47,9 +48,17 @@ pub struct Check {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scenario: Option<ScenarioId>,
     /// The ids of the contracts, `CON-NNN`, the check shows the requirement
-    /// it judges honours; empty when it shows none.
+    /// it judges honours; empty when it shows none. A recorded example is
+    /// never one: its replay names it as [`example`](Self::example).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contracts: Vec<ContractId>,
+    /// The id of the recorded example, `CON-NNN`, the check replays against
+    /// the requirement it judges; absent for any other check.
+    ///
+    /// A replay names no scenario and no contracts. It judges only that
+    /// example's replay, and no other check judges it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub example: Option<ContractId>,
     /// The command run.
     pub command: String,
     /// How the check ended, as its run showed: `skipped` where it did not
@@ -67,13 +76,16 @@ impl Check {
             id: &self.obligation,
             scenario: self.scenario.as_deref(),
             contract: None,
+            example: self.example.as_deref(),
         }
     }
 
     // Whatever its status: the record, and the scenario and the contract
-    // where `required` names them.
+    // where `required` names them. A replay judges its example's replay
+    // alone, and only a replay of that example judges one.
     fn judges(&self, required: &Judged<'_>) -> bool {
         self.obligation == required.id
+            && self.example.as_deref() == required.example
             && required.scenario.is_none_or(|scenario| self.scenario.as_deref() == Some(scenario))
             && required
                 .contract
@@ -100,6 +112,9 @@ pub enum Failure {
         /// The id of the contract, `CON-NNN`, the check had to name, absent where none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         contract: Option<ContractId>,
+        /// The id of the recorded example, `CON-NNN`, the check had to replay, absent where none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        example: Option<ContractId>,
     },
 }
 
@@ -113,10 +128,12 @@ impl Failure {
                 obligation,
                 scenario,
                 contract,
+                example,
             } => Judged {
                 id: obligation,
                 scenario: scenario.as_deref(),
                 contract: contract.as_deref(),
+                example: example.as_deref(),
             },
         }
     }
@@ -125,9 +142,11 @@ impl Failure {
     ///
     /// It reads as `` `REQ-002` scenario `SCN-002`: `count` failed: expected 2 ``,
     /// `` `REQ-001` scenario `SCN-001` against `CON-001`: `price` failed: expected 525 ``,
+    /// `` `REQ-002` example `CON-003`: `count two` failed: expected 2 ``,
     /// `` `CON-001`: `tariff` is unsupported: tables are not parsed ``,
     /// `` `CON-001`: `tariff` is unsupported and names nothing it cannot check ``,
-    /// `` `REQ-001` scenario `SCN-001` against `CON-001` has no check ``, or
+    /// `` `REQ-001` scenario `SCN-001` against `CON-001` has no check ``,
+    /// `` `REQ-002` example `CON-003` has no check ``, or
     /// `` `ADR-001` has no check ``.
     #[must_use]
     pub fn describe<'a>(&'a self, assignment: &'a Assignment) -> impl Display + 'a {
@@ -195,6 +214,12 @@ impl Verdict {
     /// [`obligations`](Assignment::obligations), a check naming a scenario
     /// names one that requirement holds by its id, and each contract a check
     /// names applies to the requirement it judges.
+    ///
+    /// A recorded [`example`](Assignment::example) is never a check's
+    /// `obligation` and never among its `contracts`. A check naming one as
+    /// [`example`](Check::example) judges the requirement that example
+    /// names, and names no scenario and no contracts.
+    ///
     /// The gate says nothing of whether the verdict passes;
     /// [`unmet`](Self::unmet) does.
     ///
@@ -245,8 +270,30 @@ impl Verdict {
                 ));
                 continue;
             }
+            if assignment.example(&check.obligation).is_some()
+                || matches!(
+                    assignment.operation(&check.obligation),
+                    Some(Operation::Retire { old: Item::Contract(old) }) if old.is_example()
+                )
+            {
+                findings.push(format!(
+                    "- {label} judges recorded example `{}` as a record; a replay names the \
+                     requirement as `obligation` and the example as `example`",
+                    check.obligation
+                ));
+                continue;
+            }
+            if let Some(example) = &check.example {
+                findings.extend(replay_findings(assignment, check, &label, example));
+                continue;
+            }
             for contract in &check.contracts {
-                if assignment.contract(contract).is_none() {
+                if assignment.example(contract).is_some() {
+                    findings.push(format!(
+                        "- {label} names recorded example `{contract}` in `contracts`; only its \
+                         replay names it, as `example`"
+                    ));
+                } else if assignment.contract(contract).is_none() {
                     findings.push(format!(
                         "- {label} names contract `{contract}`, which the proposal does not hold"
                     ));
@@ -371,9 +418,43 @@ impl Verdict {
                     obligation: required.id.to_owned(),
                     scenario: required.scenario.map(ToOwned::to_owned),
                     contract: required.contract.map(ToOwned::to_owned),
+                    example: required.example.map(ToOwned::to_owned),
                 });
             }
         }
         failures
     }
+}
+
+// Why a check naming `example` is no replay of it: the example is one the
+// proposal holds, of the requirement the check judges, and the check names
+// nothing else.
+fn replay_findings(
+    assignment: &Assignment, check: &Check, label: &str, example: &str,
+) -> Vec<String> {
+    let mut findings = Vec::new();
+    match assignment.example(example) {
+        None => findings.push(format!(
+            "- {label} replays `{example}`, which is not one of the proposal's recorded examples"
+        )),
+        Some(held) if !held.requirements.iter().any(|id| id == &check.obligation) => {
+            findings.push(format!(
+                "- {label} replays `{example}` against `{}`, but that example is of {}",
+                check.obligation,
+                held.requirements.iter().map(|id| format!("`{id}`")).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        Some(_) => {}
+    }
+    if let Some(scenario) = &check.scenario {
+        findings.push(format!(
+            "- {label} replays `{example}` and names scenario `{scenario}`; a replay names none"
+        ));
+    }
+    if !check.contracts.is_empty() {
+        findings.push(format!(
+            "- {label} replays `{example}` and names `contracts`; a replay names none"
+        ));
+    }
+    findings
 }

@@ -23,7 +23,9 @@ use std::collections::BTreeSet;
 use std::error::Error as StdError;
 use std::fmt::{self, Display, Formatter};
 
-use emery_adapter::spec::{Contract, Decision, Requirement, Scenario, Specification};
+use emery_adapter::spec::{
+    Contract, Decision, MalformedExample, Requirement, Scenario, Specification,
+};
 use omnia_sdk::Error;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -145,6 +147,7 @@ pub enum Refusal {
     NoOutcome(String),
     UnknownRequirement { contract: String, requirement: String },
     RepeatedRequirement { contract: String, requirement: String },
+    Example(MalformedExample),
 }
 
 impl Blueprint {
@@ -316,7 +319,8 @@ impl Refusal {
             | Self::NoScenario(_)
             | Self::NoOutcome(_)
             | Self::UnknownRequirement { .. }
-            | Self::RepeatedRequirement { .. } => "spec-malformed",
+            | Self::RepeatedRequirement { .. }
+            | Self::Example(_) => "spec-malformed",
         }
     }
 }
@@ -349,6 +353,7 @@ impl Display for Refusal {
             } => {
                 write!(f, "`{contract}` names requirement `{requirement}` more than once")
             }
+            Self::Example(malformed) => write!(f, "{malformed}"),
         }
     }
 }
@@ -478,6 +483,7 @@ pub fn validate_contract(contract: &Contract, known: impl Fn(&str) -> bool) -> R
             });
         }
     }
+    contract.example().map_err(Refusal::Example)?;
     Ok(())
 }
 

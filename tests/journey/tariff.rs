@@ -153,6 +153,7 @@ async fn unchecked(journey: &Journey, approved: &str) {
             obligation: "REQ-003".to_owned(),
             scenario: Some("SCN-001".to_owned()),
             contract: Some("CON-001".to_owned()),
+            example: None,
         }]],
         "T3: the repair is handed the missing evidence"
     );

@@ -210,6 +210,7 @@ impl<'a> Definitions<'a> {
                 continue;
             };
             let record = definition.contract(id, naming, standing)?;
+            unresolved.extend(misrecorded(&record, &support));
             if Some(&record) != standing {
                 citations.insert(id.to_string(), support.into_iter().map(Support::cited).collect());
             }
@@ -217,6 +218,20 @@ impl<'a> Definitions<'a> {
         }
         Ok(contracts)
     }
+}
+
+// Why `record`, reserved for a recorded example, is none, naming the claims
+// in `support` that state it; `None` for an example or a definition.
+fn misrecorded(record: &Contract, support: &[Support<'_>]) -> Option<String> {
+    let malformed = record.example().err()?;
+    let stated: Vec<String> = support
+        .iter()
+        .map(|support| {
+            let cited = support.cited();
+            format!("`{}` from `{}`", cited.claim, cited.source)
+        })
+        .collect();
+    Some(format!("{malformed}, as {} states it", stated.join(", ")))
 }
 
 // The choices stated for one contract, `None` withdrawing it and agreeing

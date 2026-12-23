@@ -38,6 +38,15 @@
 //! assert!(from_value::<Requirement>(record).is_err());
 //! # Ok::<(), serde_json::Error>(())
 //! ```
+//!
+//! A contract whose content is one `emery-example/1` fence is a recorded
+//! [`Example`] of the one requirement it names, read by [`Contract::example`].
+
+mod example;
+
+pub use self::example::{
+    Example, Given, MalformedExample, Message, Record, Request, Response, Then, When,
+};
 
 mod generated {
     #![allow(
