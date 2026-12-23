@@ -140,6 +140,18 @@ impl<'a> ChangeSet<'a> {
         Ok(set)
     }
 
+    // Changes each standing requirement in `parents` the change set keeps,
+    // so a scenario withdrawal touches it: its scenarios are edited, and a
+    // source read whole cannot retire it by silence. One the change set
+    // retires has no scenario left to edit.
+    pub fn touch(&mut self, parents: impl IntoIterator<Item = Key<ReqId>>) {
+        for id in parents {
+            for change in self.changes.iter_mut().filter(|c| c.id == id && c.class == Class::Kept) {
+                change.class = Class::Changed;
+            }
+        }
+    }
+
     // Retires every requirement a behaviour source read whole falls silent
     // on: under a stem the source's requirement claims cover, a
     // requirement no claim of the change touched is withdrawn by the

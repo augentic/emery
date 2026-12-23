@@ -6,7 +6,9 @@
 //! [`Lexicon`]. The engine numbers the scenarios: a replaced scenario keeps
 //! its id, and a new one takes the next above the highest its requirement
 //! holds. A requirement the run leaves alone is never listed, so its
-//! scenarios stand as the base states them.
+//! scenarios stand as the base states them. A scenario a withdrawal
+//! addresses is listed as withdrawn, and the claim a replacement of it
+//! cites is kept for the rank contest [`Withdrawn`] decides.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
@@ -22,8 +24,9 @@ use serde_json::{Value, json};
 use crate::brief::{Brief, Review};
 use crate::id::{self, Key, ReqId, ScnId};
 use crate::sources::basis::{Basis, Contributor};
+use crate::sources::scenarios::Withdrawn;
 use crate::sources::sections::{self, BasesSection};
-use crate::sources::{Extract, shape};
+use crate::sources::{Cited, Extract, shape};
 
 /// How many requirements one `spec-draft` turn drafts at most.
 ///
@@ -44,6 +47,14 @@ pub struct SpecBrief<'a> {
     // Whether the run bootstraps a target, so every requirement is new.
     bootstrap: bool,
     lexicon: Lexicon,
+    withdrawn: &'a Withdrawn<'a>,
+}
+
+// One requirement's drafted scenarios, and the claim each replacement of a
+// standing scenario cites, by that scenario's id.
+pub struct Redraft {
+    pub scenarios: Vec<Scenario>,
+    pub restated: BTreeMap<String, Cited>,
 }
 
 impl<'a> SpecBrief<'a> {
@@ -54,7 +65,10 @@ impl<'a> SpecBrief<'a> {
     // the run's `call` claims spell. An empty slice yields no brief and
     // spends no turn.
     #[must_use]
-    pub fn chunked(extracts: &'a [Extract], bases: &'a [Basis<'a>], bootstrap: bool) -> Vec<Self> {
+    pub fn chunked(
+        extracts: &'a [Extract], bases: &'a [Basis<'a>], bootstrap: bool,
+        withdrawn: &'a Withdrawn<'a>,
+    ) -> Vec<Self> {
         let lexicon = Lexicon::from_packages(sections::packages(extracts).into_keys());
         let mut stems: Vec<(&str, Vec<&'a Basis<'a>>)> = Vec::new();
         for basis in bases {
@@ -91,6 +105,7 @@ impl<'a> SpecBrief<'a> {
                 bases,
                 bootstrap,
                 lexicon: lexicon.clone(),
+                withdrawn,
             })
             .collect()
     }
@@ -98,7 +113,7 @@ impl<'a> SpecBrief<'a> {
 
 impl Brief for SpecBrief<'_> {
     type Answer = SpecAnswer;
-    type Output = Vec<(Key<ReqId>, Vec<Scenario>)>;
+    type Output = Vec<(Key<ReqId>, Redraft)>;
 
     const NAME: &'static str = "spec-draft";
     const PROSE: &'static [&'static str] = &["scenarios.md", "authority.md"];
@@ -164,12 +179,21 @@ impl Brief for SpecBrief<'_> {
 
                 // the standing scenarios a source supersedes
                 let mut additions = Vec::new();
+                let mut restated = BTreeMap::new();
                 for update in updates {
-                    let Some(replaced) = update.replaces.as_ref().map(|r| r.scenario.clone())
-                    else {
+                    let Some(replacement) = update.replaces.as_ref() else {
                         additions.push(update);
                         continue;
                     };
+                    let replaced = replacement.scenario.clone();
+                    restated.insert(
+                        replaced.clone(),
+                        Cited {
+                            source: replacement.source.clone(),
+                            claim: replacement.claim.clone(),
+                            path: None,
+                        },
+                    );
                     let old =
                         scenarios.iter_mut().find(|scenario| scenario.id == replaced).ok_or_else(
                             || server_error!("{} has no standing scenario `{replaced}`", basis.id),
@@ -189,7 +213,7 @@ impl Brief for SpecBrief<'_> {
                     scenario.id = id.to_string();
                     scenarios.push(scenario);
                 }
-                Ok((basis.id, scenarios))
+                Ok((basis.id, Redraft { scenarios, restated }))
             })
             .collect()
     }
@@ -233,7 +257,29 @@ impl Display for SpecBrief<'_> {
             f,
             "\n## Requirements (draft one entry per subject)\n\n{bases}",
             bases = BasesSection(&self.bases)
-        )
+        )?;
+
+        // the standing scenarios a source withdraws by address
+        let withdrawn: Vec<_> = self
+            .bases
+            .iter()
+            .flat_map(|basis| {
+                self.withdrawn.of_requirement(basis.id).map(|(s, by)| (basis.id, s, by))
+            })
+            .collect();
+        if withdrawn.is_empty() {
+            return Ok(());
+        }
+        f.write_str(
+            "\n## Withdrawn scenarios\n\nA source withdraws each standing scenario below. Replace \
+             one only where a claim restates that example itself; otherwise leave it out of \
+             the draft.\n\n",
+        )?;
+        for (requirement, scenario, by) in withdrawn {
+            let named: Vec<String> = by.iter().map(ToString::to_string).collect();
+            writeln!(f, "- `{requirement}/{scenario}` — withdrawn by {}", named.join("; "))?;
+        }
+        Ok(())
     }
 }
 

@@ -23,6 +23,14 @@ use crate::{BadMessage, BadPath, BadRoute, BadTrigger, Trigger, beneath, is_keba
 /// claim gate enforces it again in code.
 pub const CLAIM_ID_REGEX: &str = "^[a-z0-9]+(-[a-z0-9]+)*(\\.[a-z0-9]+(-[a-z0-9]+)*)*$";
 
+// Keep a slash inside the word so a malformed address cannot name its parent.
+fn withdrawal_words(clause: &str) -> Vec<&str> {
+    clause
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '/' | '\'' | '’')))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
 // A numbered id (`REQ-001`) or a change request's placeholder (`REQ-NEW-1`).
 // The engine decides whether a record holds it.
 fn record_id(word: &str) -> bool {
@@ -31,6 +39,91 @@ fn record_id(word: &str) -> bool {
         .find_map(|prefix| word.strip_prefix(prefix))
         .map(|rest| rest.strip_prefix("NEW-").unwrap_or(rest))
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+// A requirement's scenario, `REQ-002/SCN-003`, its requirement numbered or a
+// placeholder. The engine decides whether a record holds it.
+fn scenario_address(word: &str) -> bool {
+    word.split_once('/').is_some_and(|(requirement, scenario)| {
+        requirement.starts_with("REQ-") && record_id(requirement) && scenario_id(scenario)
+    })
+}
+
+fn scenario_id(word: &str) -> bool {
+    word.strip_prefix("SCN-")
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+// Whether the two words after a record withdraw it (`is retired`).
+fn passive(pair: Option<&[&str]>) -> bool {
+    pair.is_some_and(|pair| {
+        matches!(pair[0].to_ascii_lowercase().as_str(), "is" | "was")
+            && matches!(
+                pair[1].to_ascii_lowercase().as_str(),
+                "retired" | "withdrawn" | "removed" | "deprecated" | "dropped"
+            )
+    })
+}
+
+// A record or scenario an explanation cites, read whole: a scenario with the
+// requirement its address, a following `of` or `in REQ-NNN`, or a split
+// `REQ-NNN / SCN-NNN` names.
+struct Cited<'w> {
+    end: usize,
+    scenario: bool,
+    parent: Option<&'w str>,
+}
+
+impl<'w> Cited<'w> {
+    fn at(words: &[&'w str], at: usize) -> Option<Self> {
+        let word = words[at];
+        let requirement = |offset: usize| {
+            words.get(at + offset).copied().filter(|w| w.starts_with("REQ-") && record_id(w))
+        };
+        let scenario = |end, parent| Self {
+            end,
+            scenario: true,
+            parent,
+        };
+        if scenario_address(word) {
+            return Some(scenario(at, word.split_once('/').map(|(parent, _)| parent)));
+        }
+        if scenario_id(word) {
+            let qualified = words
+                .get(at + 1)
+                .is_some_and(|w| matches!(w.to_ascii_lowercase().as_str(), "of" | "in"));
+            let parent = requirement(2).filter(|_| qualified);
+            return Some(scenario(if parent.is_some() { at + 2 } else { at }, parent));
+        }
+        if !record_id(word) {
+            return None;
+        }
+        let split =
+            words.get(at + 1) == Some(&"/") && words.get(at + 2).is_some_and(|w| scenario_id(w));
+        let parent = requirement(0).filter(|_| split);
+        Some(Self {
+            end: if parent.is_some() { at + 2 } else { at },
+            scenario: parent.is_some(),
+            parent,
+        })
+    }
+}
+
+fn conjunction(word: &str) -> bool {
+    matches!(word, "and" | "or" | "and/or")
+}
+
+fn addressed(word: &str) -> bool {
+    record_id(word) || scenario_address(word)
+}
+
+// A word that reads as a scenario reference or joins record ids with `/`
+// but is no scenario address: never read as the requirement it may name.
+fn malformed_reference(word: &str) -> bool {
+    let scenario = |part: &str| part.get(..4).is_some_and(|lead| lead.eq_ignore_ascii_case("scn-"));
+    let joined =
+        word.contains('/') && word.split('/').any(|part| record_id(part) || scenario(part));
+    (scenario(word) || joined) && !scenario_address(word)
 }
 
 // One withdrawal verb's directive within a clause: whether it has named a
@@ -56,6 +149,57 @@ enum Object {
     Direct,
     Described,
     Reference,
+    // Explaining an explicit withdrawal, and whether it has cited a scenario.
+    Explanation { listed: bool },
+    // After a conjunction joins more to an explanation (see `Object::cite`).
+    Joined { listed: bool },
+}
+
+impl Object {
+    // Only a clause explaining an explicit withdrawal can cite a scenario
+    // without targeting it. A keep or exception can contradict the withdrawal.
+    // A reference word inside an explanation keeps the scenarios it listed.
+    const fn reference(self, explicit: bool) -> Self {
+        match self {
+            Self::Explanation { listed } | Self::Joined { listed } => Self::Explanation { listed },
+            Self::Reference => Self::Reference,
+            _ if explicit => Self::Explanation { listed: false },
+            _ => Self::Reference,
+        }
+    }
+
+    const fn explains(self) -> bool {
+        matches!(self, Self::Explanation { .. })
+    }
+
+    // The state once an explanation cites `cited`, or `None` where it may be
+    // a second withdrawal. After a conjunction it is one when `next` withdraws
+    // it, when the claim withdraws a scenario, when it is a scenario of a
+    // requirement the claim withdraws, or when it is a scenario that continues
+    // no list of cited scenarios.
+    fn cite(self, cited: &Cited<'_>, named: &[String], next: Option<&[&str]>) -> Option<Self> {
+        match self {
+            Self::Explanation { listed } => Some(Self::Explanation {
+                listed: listed || cited.scenario,
+            }),
+            Self::Joined { listed } => {
+                let target = passive(next)
+                    || (cited.scenario && !listed)
+                    || named.iter().any(|id| id.contains('/') || cited.parent == Some(id.as_str()));
+                (!target).then_some(Self::Joined {
+                    listed: listed || cited.scenario,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    const fn join(self) -> Self {
+        match self {
+            Self::Explanation { listed } => Self::Joined { listed },
+            other => other,
+        }
+    }
 }
 
 /// A parsed `path` anchor: the file a claim cites and the lines within it.
@@ -180,8 +324,10 @@ impl Display for BadAnchor {
 pub enum UnclearWithdrawal {
     /// The statement mentions this record without making it the object of a withdrawal.
     Mention(String),
-    /// The statement withdraws these records, a decision or contract among them, and in a clause of its own something it names by no record ID.
+    /// The statement withdraws these records, a decision, contract or scenario among them, and in a clause of its own something it names by no record ID.
     Mixed(Vec<String>),
+    /// The statement names this scenario or record reference outside the `REQ-NNN/SCN-NNN` grammar.
+    Malformed(String),
 }
 
 impl Display for UnclearWithdrawal {
@@ -193,6 +339,11 @@ impl Display for UnclearWithdrawal {
                 "withdraws {} and, in another directive, something it names by no record ID; \
                  name one record per withdrawal",
                 ids.join(", ")
+            ),
+            Self::Malformed(reference) => write!(
+                f,
+                "names `{reference}`, which is neither a record ID nor a scenario address \
+                 (`REQ-NNN/SCN-NNN`)"
             ),
         }
     }
@@ -609,6 +760,8 @@ impl Claim {
     /// - a requirement: `REQ-NNN` or `REQ-NEW-1`.
     /// - a decision: `ADR-NNN` or `ADR-NEW-1`.
     /// - a contract: `CON-NNN` or `CON-NEW-1`.
+    /// - a scenario of a requirement: `REQ-NNN/SCN-NNN`, or `REQ-NEW-1/SCN-NNN`, which
+    ///   the engine refuses.
     ///
     /// # Examples
     ///
@@ -626,14 +779,26 @@ impl Claim {
     /// let claim = retire("Retire CSV order export. Withdraw CON-001.");
     /// let mixed = UnclearWithdrawal::Mixed(vec!["CON-001".to_owned()]);
     /// assert_eq!(claim.withdrawn_records(), Err(mixed));
+    ///
+    /// let claim = retire("Withdraw REQ-002/SCN-003, the CSV download.");
+    /// assert_eq!(claim.withdrawn_records()?, ["REQ-002/SCN-003"]);
+    ///
+    /// let claim = retire("Withdraw SCN-003 of REQ-002.");
+    /// let malformed = UnclearWithdrawal::Malformed("SCN-003".to_owned());
+    /// assert_eq!(claim.withdrawn_records(), Err(malformed));
     /// # Ok::<(), UnclearWithdrawal>(())
     /// ```
     ///
     /// # Errors
     ///
     /// Returns [`UnclearWithdrawal`] when the statement mentions a record it
-    /// does not plainly withdraw, or withdraws a decision or contract beside a
-    /// clause whose own withdrawal names no record.
+    /// does not plainly withdraw, names a scenario outside the address grammar,
+    /// or withdraws a decision, contract or scenario beside a clause whose own
+    /// withdrawal names no record.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass over each clause keeps the directive, object and citation state together"
+    )]
     pub fn withdrawn_records(&self) -> Result<Vec<String>, UnclearWithdrawal> {
         if self.kind != ClaimKind::Retire {
             return Ok(Vec::new());
@@ -642,16 +807,25 @@ impl Claim {
         let mut named = Vec::new();
         let mut directive = false;
         let mut incidental = None;
-        // whether a directive leading its clause names no record
-        let mut unnamed = false;
+        // whether a directive leading its clause names no record, and
+        // whether any directive, joined ones included, names none
+        let (mut unnamed, mut loose) = (false, false);
         for clause in statement.split([';', ',', '.', '!', '?']) {
             let mut open: Option<Directive> = None;
-            let words = clause
-                .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '\'' | '’')))
-                .filter(|word| !word.is_empty())
-                .collect::<Vec<_>>();
+            let words = withdrawal_words(clause);
             let mut object = Object::Unknown;
+            let mut consumed = None;
             for (i, &word) in words.iter().enumerate() {
+                if consumed.is_some_and(|end| i <= end) {
+                    continue;
+                }
+                if let Some(cited) = Cited::at(&words, i)
+                    && let Some(cites) =
+                        object.cite(&cited, &named, words.get(cited.end + 1..cited.end + 3))
+                {
+                    (object, consumed) = (cites, Some(cited.end));
+                    continue;
+                }
                 match word.to_ascii_lowercase().as_str() {
                     "retire" | "withdraw" | "remove" | "deprecate" | "drop" => {
                         let previous = i.checked_sub(1).map(|j| words[j].to_ascii_lowercase());
@@ -667,6 +841,7 @@ impl Claim {
                             None | Some("and" | "or" | "also" | "please") => {
                                 directive = true;
                                 unnamed |= open.is_some_and(Directive::unnamed);
+                                loose |= open.is_some_and(|open| !open.named);
                                 open = Some(Directive {
                                     named: false,
                                     leads: !matches!(previous.as_deref(), Some("and" | "or")),
@@ -677,33 +852,37 @@ impl Claim {
                             _ => Object::Unknown,
                         };
                     }
-                    "retain" | "keep" | "preserve" | "except" | "per" | "under" | "see" | "by"
-                    | "not" | "without" | "in" | "to" => {
+                    "per" | "under" | "see" | "by" | "in" | "to" => {
+                        let explicit = open.map_or(!named.is_empty(), |d| d.named);
+                        object = object.reference(explicit);
+                    }
+                    "retain" | "keep" | "preserve" | "except" | "not" | "without" => {
                         object = Object::Reference;
                     }
+                    "scenario" | "scenarios"
+                        if words.get(i + 1).is_some_and(|w| scenario_address(w)) => {}
                     "decision" | "decisions" | "requirement" | "requirements" | "contract"
-                    | "contracts"
-                        if object == Object::Described =>
-                    {
-                        object = Object::Direct;
+                    | "contracts" => {
+                        if object == Object::Described {
+                            object = Object::Direct;
+                        }
                     }
-                    "the" | "decision" | "decisions" | "requirement" | "requirements"
-                    | "contract" | "contracts" | "and" | "or" => {}
+                    w if conjunction(w) && object.explains() => object = object.join(),
+                    "the" | "and" | "or" | "and/or" => {}
                     "it" | "them" if object == Object::Direct && !named.is_empty() => {
                         if let Some(open) = &mut open {
                             open.named = true;
                         }
                     }
-                    _ if record_id(word) && object == Object::Reference => incidental = Some(word),
-                    _ if record_id(word) => {
-                        let passive = words.get(i + 1..i + 3).is_some_and(|pair| {
-                            matches!(pair[0].to_ascii_lowercase().as_str(), "is" | "was")
-                                && matches!(
-                                    pair[1].to_ascii_lowercase().as_str(),
-                                    "retired" | "withdrawn" | "removed" | "deprecated" | "dropped"
-                                )
-                        });
-                        if object != Object::Direct && !passive {
+                    _ if malformed_reference(word) => {
+                        return Err(UnclearWithdrawal::Malformed(word.to_owned()));
+                    }
+                    _ if scenario_address(word) && object == Object::Reference => {
+                        return Err(UnclearWithdrawal::Mention(word.to_owned()));
+                    }
+                    _ if addressed(word) && object == Object::Reference => incidental = Some(word),
+                    _ if addressed(word) => {
+                        if object != Object::Direct && !passive(words.get(i + 1..i + 3)) {
                             return Err(UnclearWithdrawal::Mention(word.to_owned()));
                         }
                         if let Some(open) = &mut open {
@@ -718,6 +897,7 @@ impl Claim {
                 }
             }
             unnamed |= open.is_some_and(Directive::unnamed);
+            loose |= open.is_some_and(|open| !open.named);
         }
         if named.is_empty()
             && !directive
@@ -725,9 +905,11 @@ impl Claim {
         {
             return Err(UnclearWithdrawal::Mention(reference.to_owned()));
         }
-        // a requirement id names a behaviour itself, so only a decision or a
-        // contract beside a behaviour named by its words is unclear
-        if unnamed && named.iter().any(|id| id.starts_with("ADR-") || id.starts_with("CON-")) {
+        // a requirement id names a behaviour itself, so only a decision, a
+        // contract or a scenario beside a behaviour named by its words is
+        // unclear; beside a scenario, even a joined directive is
+        let scenario = named.iter().any(|id| id.contains('/'));
+        if (unnamed && named.iter().any(|id| !id.starts_with("REQ-"))) || (loose && scenario) {
             return Err(UnclearWithdrawal::Mixed(named));
         }
         Ok(named)

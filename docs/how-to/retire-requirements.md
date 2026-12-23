@@ -7,6 +7,7 @@ This guide shows how to remove an obsolete requirement or design decision from a
 - [Choose the right retirement method](#choose-the-right-retirement-method)
 - [Method 1: Retire a requirement explicitly](#method-1-retire-a-requirement-explicitly)
   - [Fix `retire-unmatched` errors](#fix-retire-unmatched-errors)
+  - [Withdraw one scenario of a requirement](#withdraw-one-scenario-of-a-requirement)
 - [Method 2: Withdraw a design decision](#method-2-withdraw-a-design-decision)
 - [Method 3: Retire automatically with `scope = "whole"` on code sources](#method-3-retire-automatically-with-scope--whole-on-code-sources)
   - [Important rule: stem coverage in `scope = "whole"`](#important-rule-stem-coverage-in-scope--whole)
@@ -22,6 +23,7 @@ Against an existing specification, a requirement a source does not mention stays
 | Method | Best when | Adapter types |
 | --- | --- | --- |
 | **Explicit withdrawal (`retire` claim)** | An `--description`, an `emery:intent` prompt, or an RFC or changelog states that a behaviour is removed. | Prose adapters (`emery:intent`, `emery:documentation`) |
+| **Scenario withdrawal** | One acceptance example of a requirement is wrong or obsolete, and the rest of the requirement stands. | Prose adapters |
 | **Decision withdrawal** | A source withdraws a design decision, naming it by ID, while the behaviour it governed stands. | Prose adapters |
 | **Whole-source silence (`scope = "whole"`)** | You removed a handler or behaviour from your codebase and want the specification to follow what the code still implements under that stem. | Behaviour adapters (`emery:typescript`, `emery:python`) |
 
@@ -59,6 +61,29 @@ error retire-unmatched: retire `orders.csv` from `intent` withdraws a behaviour 
 ```
 
 Run `emery show spec` to check the requirement you meant, and name that behaviour in your prompt or document. If two standing requirements share the subject the withdrawal names, the run is refused with `proposal-unresolved`, listing both IDs, rather than choosing one.
+
+### Withdraw one scenario of a requirement
+
+A `retire` claim whose statement addresses one scenario by requirement and scenario ID removes that scenario and nothing else. Find the IDs with `emery show spec`:
+
+```toml
+# changes/withdraw-scenario.toml
+[[source]]
+name = "intent"
+adapter = "emery:intent@0.39.0"
+description = "Withdraw REQ-001/SCN-001, the CSV download."
+```
+
+The review lists `withdraw SCN-001` under `REQ-001`. The requirement keeps its ID, subject, statement and other scenarios byte for byte, so restate the statement in the same change if it still describes the withdrawn example. A withdrawal changes no decision or contract: withdraw or supersede those separately.
+
+- A source of higher rank whose claim a scenario draft cites to restate that scenario keeps it; a tie at the top rank is `proposal-unresolved`.
+- An address the specification does not hold is `retire-unmatched`, and so is one the change already withdraws.
+- An address outside `REQ-NNN/SCN-NNN` (`SCN-001` alone, `REQ-001/SCN-1`), an address beside another record, or beside a withdrawal named only in words, is `proposal-unresolved`. Emery never reads it as the whole requirement.
+- A reason may cite records and scenarios (`Withdraw ADR-001; see REQ-001 and REQ-002.`), but a scenario joined after it (`Withdraw REQ-001/SCN-001 per review and REQ-001/SCN-002.`), or a record joined after a scenario withdrawal's reason, is `proposal-unresolved`: write one withdrawal per claim.
+- A scenario of a requirement the change itself adds (`REQ-NEW-1/SCN-002`) cannot be withdrawn on its own, since review numbers those scenarios afresh: restate the addition, or withdraw it whole. This is `proposal-unresolved` however often it is retried.
+- A withdrawal that leaves the requirement no scenario is `proposal-unresolved`: withdraw the requirement instead.
+
+A scenario the change adds later never takes a withdrawn scenario's ID: it numbers above every scenario ID the requirement held in the target's history.
 
 ---
 

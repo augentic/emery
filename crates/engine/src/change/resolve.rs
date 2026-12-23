@@ -12,7 +12,7 @@ use super::Request;
 use crate::blueprint::{Blueprint, Change, Changes, Documents, Record, Summary};
 use crate::current::{Base, Current};
 use crate::id::{self, AdrId, BadId, ConId, ReqId, ScnId, is_placeholder};
-use crate::vcs::{BuildRepo, TargetRef};
+use crate::vcs::{BuildRepo, TargetRef, Used};
 
 /// Opens the description of each refusal to resolve a change request, so a caller can key a hint on it.
 ///
@@ -89,10 +89,11 @@ impl Request {
         let authored = self.authored(repo, commit).await?;
         let used = repo.used(commit).await?;
 
-        // the edits, record by record
+        // the edits, record by record, each added scenario numbered above
+        // every one its requirement held
+        let proposed = self.numbered_scenarios(&used, base.requirements())?;
         let mut edits = Edits::at(commit);
-        let mut requirements =
-            edits.apply(base.requirements(), &self.base.requirements, &self.proposed.requirements);
+        let mut requirements = edits.apply(base.requirements(), &self.base.requirements, &proposed);
         let mut decisions =
             edits.apply(base.decisions(), &self.base.decisions, &self.proposed.decisions);
         let mut contracts =
@@ -102,13 +103,6 @@ impl Request {
         }
 
         // the additions, numbered above every id the history held
-        for requirement in &mut requirements {
-            if is_placeholder(&requirement.id, Requirement::PREFIX) {
-                for (scenario, id) in requirement.scenarios.iter_mut().zip(ScnId::sequence()) {
-                    scenario.id = id.to_string();
-                }
-            }
-        }
         let mut numbered = BTreeMap::new();
         let free =
             ReqId::free_after(used.requirement.into_iter().chain(held_ids(base.requirements())?));
@@ -143,6 +137,76 @@ impl Request {
             numbered,
             applied,
         })
+    }
+
+    // Whether the request adds a scenario to a requirement it edits, which
+    // only the history can number.
+    pub(crate) fn adds_scenarios(&self) -> bool {
+        self.proposed.requirements.iter().any(|requirement| {
+            self.original(requirement).is_some_and(|original| {
+                requirement
+                    .scenarios
+                    .iter()
+                    .any(|s| original.scenarios.iter().all(|held| held.id != s.id))
+            })
+        })
+    }
+
+    // The request's proposed requirements with their scenarios numbered as
+    // review shows them, which a refinement addresses them by:
+    //
+    // - an added requirement's from `SCN-001`, in order;
+    // - each scenario added to a requirement the request edits above every
+    //   scenario id that requirement held in `used` or holds in the
+    //   request's original, one already above them keeping its number;
+    // - a requirement `current` already holds as proposed as it stands, so
+    //   an edit applied elsewhere is never renumbered into a conflict.
+    pub(crate) fn numbered_scenarios(
+        &self, used: &Used, current: &[Requirement],
+    ) -> Result<Vec<Requirement>, Error> {
+        let mut proposed = self.proposed.requirements.clone();
+        for requirement in &mut proposed {
+            if is_placeholder(&requirement.id, Requirement::PREFIX) {
+                for (scenario, id) in requirement.scenarios.iter_mut().zip(ScnId::sequence()) {
+                    scenario.id = id.to_string();
+                }
+                continue;
+            }
+            if current.contains(requirement) {
+                continue;
+            }
+            let Some(original) = self.original(requirement) else { continue };
+            let held: Vec<ScnId> =
+                original.scenarios.iter().map(|s| id::held(&s.id)).collect::<Result<_, _>>()?;
+            let history = requirement.id.parse::<ReqId>().ok().and_then(|r| used.scenarios.get(&r));
+            let floor = held.iter().chain(history).max().copied();
+            let mut additions = Vec::new();
+            let mut above = Vec::new();
+            for (position, scenario) in requirement.scenarios.iter().enumerate() {
+                let scenario: ScnId = id::held(&scenario.id)?;
+                if held.contains(&scenario) {
+                    continue;
+                }
+                if floor.is_none_or(|floor| scenario > floor) {
+                    above.push(scenario);
+                } else {
+                    additions.push(position);
+                }
+            }
+            let mut free = ScnId::free_after(floor.into_iter().chain(above));
+            for position in additions {
+                let id = free.next().ok_or_else(|| {
+                    server_error!("the scenario ids of {} are exhausted", requirement.id)
+                })?;
+                requirement.scenarios[position].id = id.to_string();
+            }
+        }
+        Ok(proposed)
+    }
+
+    // The record a proposed requirement replaces, `None` for an addition.
+    fn original(&self, requirement: &Requirement) -> Option<&Requirement> {
+        self.base.requirements.iter().find(|original| original.id == requirement.id)
     }
 
     // Refuses a request that fails its check or changes another target.

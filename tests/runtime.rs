@@ -901,6 +901,116 @@ async fn propose_over_current() {
     assert!(reads.is_empty(), "every read's copy is removed: {reads:?}");
 }
 
+// A `spec.json` holding the greeting with one scenario per id of `scenarios`.
+fn greeting_with(scenarios: &[&str]) -> String {
+    let scenarios: Vec<Value> = scenarios
+        .iter()
+        .map(|id| {
+            json!({"id": id, "name": format!("Answer {id}"), "given": [],
+            "when": format!("it is requested as {id}"), "then": ["it answers"]})
+        })
+        .collect();
+    let document = json!({"requirements": [{"id": "REQ-001", "subject": "greeting.behaviour",
+        "statement": "GET /greeting.behaviour returns a static string.", "scenarios": scenarios}]});
+    String::from_utf8(laid_out(&document)).expect("UTF-8")
+}
+
+// The ids of the greeting's scenarios in `spec`.
+fn scenario_ids(spec: &Value) -> Vec<String> {
+    spec["requirements"][0]["scenarios"]
+        .as_array()
+        .expect("scenarios")
+        .iter()
+        .map(|scenario| scenario["id"].as_str().unwrap_or("").to_owned())
+        .collect()
+}
+
+// A criterion adding one scenario to the greeting, and its draft.
+const EXTRACT_AGAIN: &str = r#"{"claims": [{"kind": "criterion", "id": "greeting.behaviour.again",
+    "criterion": "A repeated request answers the same."}]}"#;
+const SCENARIOS_AGAIN: &str = r#"{"requirements": [{"subject": "greeting.behaviour", "scenarios": [
+    {"name": "Answer again", "given": [], "when": "it is requested again", "then": ["it answers the same"]}]}]}"#;
+
+// A delivered withdrawal of the greeting's highest scenario leaves its id
+// held in history, so a later change adding a scenario takes the next id
+// above it, as reviewed and as published. A higher id a merged side line
+// alone held is held too.
+#[tokio::test]
+async fn scenario_id_not_reused() {
+    let roots = Roots::new();
+    roots.stored(SOURCE, MOCK_SOURCE);
+    roots.stored(TARGET, MOCK_TARGET);
+    let backends = roots.backends().await;
+    roots.targeted();
+    let repo = roots.repo();
+    fs::create_dir_all(repo.join("spec")).expect("creating `spec/`");
+    fs::write(repo.join("spec/spec.json"), greeting_with(&["SCN-001", "SCN-002"])).expect("spec");
+    fs::write(repo.join("spec/design.json"), EMPTY_DESIGN).expect("design");
+    fs::write(repo.join("spec/contracts.json"), EMPTY_CONTRACTS).expect("contracts");
+    roots.git.seal(&repo, "the specification");
+
+    // the withdrawal, delivered
+    let withdraw = r#"{"claims": [{"kind": "retire", "id": "greeting.behaviour-repeat",
+        "statement": "Withdraw REQ-001/SCN-002."}]}"#;
+    let model = ScriptedModel::answering([withdraw]);
+    let run = roots.run(&["change", SOURCE, "--config"], &backends, &model).await;
+    assert_ok(&run);
+    model.assert_exhausted();
+    let proposal = approve(&roots, &backends, "1").await;
+    let model = ScriptedModel::answering([REPORT_REWORD, VERDICT_REWORD]);
+    let run = roots.run(&building("1", &proposal), &backends, &model).await;
+    assert_ok(&run);
+    model.assert_exhausted();
+    let delivered = roots.git.run(&repo, &["show", &format!("{BRANCH}:spec/spec.json")]);
+    assert_eq!(scenario_ids(&serde_json::from_str(&delivered).expect("spec")), ["SCN-001"]);
+
+    // a later addition, reviewed and built
+    let model = ScriptedModel::answering([EXTRACT_AGAIN, SCENARIOS_AGAIN]);
+    let run = roots.run(&["change", SOURCE, "--config"], &backends, &model).await;
+    assert_ok(&run);
+    model.assert_exhausted();
+    let review = reviewed(&roots, &backends, "2").await;
+    assert_eq!(scenario_ids(&review["document"]["spec"]), ["SCN-001", "SCN-003"], "{review}");
+    let proposal = review["revision"].as_str().expect("a proposal").to_owned();
+    let verdict = r#"{"checks": [
+        {"name": "greeting answers", "obligation": "REQ-001", "scenario": "SCN-001",
+         "command": "test -f spec/spec.json", "status": "passed", "output": ""},
+        {"name": "greeting answers again", "obligation": "REQ-001", "scenario": "SCN-003",
+         "command": "test -f spec/spec.json", "status": "passed", "output": ""}]}"#;
+    let model = ScriptedModel::answering([REPORT_REWORD, verdict]);
+    let run = roots.run(&building("2", &proposal), &backends, &model).await;
+    assert_ok(&run);
+    model.assert_exhausted();
+    let published = roots.git.run(&repo, &["show", &format!("{BRANCH}:spec/spec.json")]);
+    let published: Value = serde_json::from_str(&published).expect("spec");
+    assert_eq!(scenario_ids(&published), ["SCN-001", "SCN-003"]);
+
+    // a higher id held on a merged side line alone
+    let roots = Roots::new();
+    roots.stored(SOURCE, MOCK_SOURCE);
+    let backends = roots.backends().await;
+    roots.checkout_targeted();
+    let project = roots.project.path();
+    roots.project.write(".gitignore", ".emery/\n");
+    roots.project.write("spec/spec.json", greeting_with(&["SCN-001"]));
+    roots.project.write("spec/design.json", EMPTY_DESIGN);
+    roots.project.write("spec/contracts.json", EMPTY_CONTRACTS);
+    roots.git.seal(project, "the specification");
+    roots.git.run(project, &["switch", "--quiet", "--create", "side"]);
+    roots.project.write("spec/spec.json", greeting_with(&["SCN-001", "SCN-004"]));
+    roots.git.seal(project, "an example, later dropped");
+    roots.git.run(project, &["switch", "--quiet", "main"]);
+    roots.project.write("notes.md", "notes\n");
+    roots.git.seal(project, "notes");
+    roots.git.run(project, &["merge", "--quiet", "--strategy", "ours", "--no-edit", "side"]);
+    let model = ScriptedModel::answering([EXTRACT_AGAIN, SCENARIOS_AGAIN]);
+    let run = roots.run(&["change", SOURCE, "--config"], &backends, &model).await;
+    assert_ok(&run);
+    model.assert_exhausted();
+    let review = reviewed(&roots, &backends, "1").await;
+    assert_eq!(scenario_ids(&review["document"]["spec"]), ["SCN-001", "SCN-005"], "{review}");
+}
+
 // Two runs of `change` for one target over one storage: the earlier run is
 // held once it has read the target while a later run opens its own change.
 // Released, the earlier run opens the next number, and neither disturbs the
