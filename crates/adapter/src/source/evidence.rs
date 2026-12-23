@@ -158,11 +158,13 @@ enum Object {
 impl Object {
     // Only a clause explaining an explicit withdrawal can cite a scenario
     // without targeting it. A keep or exception can contradict the withdrawal.
-    fn reference(self, explicit: bool) -> Self {
-        if explicit && self != Self::Reference {
-            Self::Explanation { listed: false }
-        } else {
-            Self::Reference
+    // A reference word inside an explanation keeps the scenarios it listed.
+    const fn reference(self, explicit: bool) -> Self {
+        match self {
+            Self::Explanation { listed } | Self::Joined { listed } => Self::Explanation { listed },
+            Self::Reference => Self::Reference,
+            _ if explicit => Self::Explanation { listed: false },
+            _ => Self::Reference,
         }
     }
 

@@ -156,6 +156,8 @@ async fn scenario_citation_lists() {
         "Withdraw REQ-001, superseded by SCN-001 and/or SCN-002 in REQ-002.",
         "Withdraw REQ-001; see SCN-001 in REQ-002 and REQ-003/SCN-001.",
         "Withdraw REQ-001; see REQ-002/SCN-001 and SCN-001 in REQ-003.",
+        "Withdraw REQ-001, superseded by REQ-002/SCN-001 per ADR-001 and REQ-002/SCN-002.",
+        "Withdraw REQ-001; see REQ-002/SCN-001 and REQ-003/SCN-001 per ADR-001 and REQ-002/SCN-002.",
     ] {
         let mut provider = holding(&[], held.as_bytes(), CURRENT_DESIGN);
         source(&mut provider, "intent", vec![retire("orders.export-csv", statement)]);
@@ -186,6 +188,12 @@ async fn scenario_joined_targets() {
         ("Withdraw REQ-002; see REQ-001/SCN-001 and SCN-001 in REQ-002.", "SCN-001 in REQ-002"),
         ("Withdraw REQ-002; see SCN-001 in REQ-001 and REQ-002/SCN-002.", "REQ-002/SCN-002"),
         ("Withdraw ADR-001; see REQ-001 and SCN-002.", "names `SCN-002`"),
+        ("Withdraw ADR-001; see REQ-001 per ADR-002 and REQ-002/SCN-002.", "REQ-002/SCN-002"),
+        ("Withdraw REQ-002; see REQ-001/SCN-001 per ADR-001 and SCN-002 of REQ-002.", "SCN-002"),
+        (
+            "Withdraw ADR-001; see REQ-002/SCN-001 per review and REQ-003/SCN-001 is withdrawn.",
+            "one withdrawal names one decision",
+        ),
         (
             "Withdraw REQ-001 per review and REQ-002/SCN-002 is withdrawn.",
             "one withdrawal names one record",
