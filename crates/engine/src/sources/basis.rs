@@ -415,9 +415,10 @@ pub enum Withdrawal {
     Scenario(Key<ReqId>, ScnId),
 }
 
-// Two records, or a scenario address outside the id grammar, are
-// unresolved whatever the base holds; a well-formed address no standing
-// requirement holds is `retire-unmatched`.
+// Two records, a scenario address outside the id grammar, and a scenario of
+// a requirement the change adds, whose ids review renumbers, are unresolved
+// whatever the base holds; a well-formed address no standing requirement
+// holds is `retire-unmatched`.
 pub fn withdrawal(
     extract: &Extract, claim: &Claim, base: Option<&[Requirement]>,
 ) -> Result<Withdrawal, Error> {
@@ -459,6 +460,13 @@ pub fn withdrawal(
                 claim.statement()
             )]));
         };
+        if matches!(requirement, Key::New(_)) {
+            return Err(super::unresolved_refusal(&[format!(
+                "`{id}` from `{source}` withdraws {name}, a scenario of a requirement the change \
+                 adds; restate the addition, or withdraw it whole: {}",
+                claim.statement()
+            )]));
+        }
         let held = base
             .and_then(|base| base.iter().find(|r| r.id == requirement.to_string()))
             .is_some_and(|r| r.scenarios.iter().any(|s| s.id == scenario.to_string()));

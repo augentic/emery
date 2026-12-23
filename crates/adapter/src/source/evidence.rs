@@ -102,6 +102,8 @@ enum Object {
     Described,
     Reference,
     Explanation,
+    // after a conjunction that joins something to an explanation
+    Joined,
 }
 
 impl Object {
@@ -670,7 +672,8 @@ impl Claim {
     /// - a requirement: `REQ-NNN` or `REQ-NEW-1`.
     /// - a decision: `ADR-NNN` or `ADR-NEW-1`.
     /// - a contract: `CON-NNN` or `CON-NEW-1`.
-    /// - a scenario of a requirement: `REQ-NNN/SCN-NNN` or `REQ-NEW-1/SCN-NNN`.
+    /// - a scenario of a requirement: `REQ-NNN/SCN-NNN`, or `REQ-NEW-1/SCN-NNN`, which
+    ///   the engine refuses.
     ///
     /// # Examples
     ///
@@ -761,9 +764,7 @@ impl Claim {
                             object = Object::Direct;
                         }
                     }
-                    // what a conjunction joins to an explanation may be a
-                    // second withdrawal, so the explanation ends there
-                    "and" | "or" if object == Object::Explanation => object = Object::Unknown,
+                    "and" | "or" if object == Object::Explanation => object = Object::Joined,
                     "the" | "and" | "or" => {}
                     "it" | "them" if object == Object::Direct && !named.is_empty() => {
                         if let Some(open) = &mut open {
@@ -772,6 +773,11 @@ impl Claim {
                     }
                     _ if object == Object::Explanation
                         && (addressed(word) || scenario_id(word)) => {}
+                    // a joined record stays a citation unless a scenario is
+                    // in play, when it may be a second withdrawal
+                    _ if object == Object::Joined
+                        && record_id(word)
+                        && !named.iter().any(|id: &String| id.contains('/')) => {}
                     _ if malformed_reference(word) => {
                         return Err(UnclearWithdrawal::Malformed(word.to_owned()));
                     }

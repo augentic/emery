@@ -405,11 +405,10 @@ async fn scenario_addition_applied() {
     assert_eq!(document["already-applied"], json!([{"operation": "change", "id": "REQ-002"}]));
 }
 
-// Refinement addresses an added requirement's scenarios by the numbers its
-// review shows, which run from `SCN-001` whatever an earlier refinement
-// withdrew.
+// Review renumbers an added requirement's scenarios, so a withdrawal of one
+// would shift the rest under a retry: refused, every time, with nothing saved.
 #[tokio::test]
-async fn scenario_placeholder_numbers() {
+async fn scenario_placeholder_withdrawal() {
     let example = |id: &str, name: &str| {
         json!({"id": id, "name": name, "given": [], "when": format!("{name} is asked"),
             "then": [format!("{name} answers")]})
@@ -427,36 +426,30 @@ async fn scenario_placeholder_numbers() {
         "citations": [],
     });
     save_change(&provider.storage, &earlier).await;
-    let names = |requirement: &Value| -> Vec<(String, String)> {
-        requirement["scenarios"]
-            .as_array()
-            .expect("scenarios")
-            .iter()
-            .map(|s| {
-                (
-                    s["id"].as_str().unwrap_or("").to_owned(),
-                    s["name"].as_str().unwrap_or("").to_owned(),
-                )
-            })
-            .collect()
-    };
     let refine = |statement: &str| -> Vec<String> {
         ["emery", "change", "1", "-d", &describing("intent", statement), "--config", PROJECT_CONFIG]
             .into_iter()
             .map(str::to_owned)
             .collect()
     };
-    for (statement, left) in [
-        ("Withdraw REQ-NEW-1/SCN-001.", [("SCN-001", "weekly"), ("SCN-002", "monthly")].to_vec()),
-        ("Withdraw REQ-NEW-1/SCN-002.", [("SCN-001", "weekly")].to_vec()),
+    for statement in [
+        "Withdraw REQ-NEW-1/SCN-002.",
+        "Withdraw REQ-NEW-1/SCN-002.",
+        "Withdraw REQ-NEW-9/SCN-001.",
     ] {
         source(&mut provider, "intent", vec![retire("orders.export-schedule", statement)]);
-        cli_ok(&provider, &argv(&refine(statement))).await;
-        let shown = names(&review(&provider).await["spec"]["requirements"][3]);
-        let left: Vec<(String, String)> =
-            left.into_iter().map(|(id, name)| (id.to_owned(), name.to_owned())).collect();
-        assert_eq!(shown, left, "{statement}");
+        let envelope = fail(&provider, &argv(&refine(statement)), 1, "proposal-unresolved").await;
+        assert_message(&envelope, "a scenario of a requirement the change adds");
+        assert_eq!(saved_change(&provider.storage, 1).await["request"], earlier, "{statement}");
     }
+    let reviewed = &review(&provider).await["spec"]["requirements"][3]["scenarios"];
+    let names: Vec<&str> = reviewed
+        .as_array()
+        .expect("scenarios")
+        .iter()
+        .map(|s| s["name"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(names, ["daily", "weekly", "monthly"]);
     provider.model.assert_exhausted();
 }
 

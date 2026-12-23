@@ -1963,6 +1963,7 @@ async fn decision_withdrawn() {
         "Withdraw ADR-001; see REQ-002/SCN-001.",
         "Withdraw ADR-001, superseded by SCN-001 in REQ-002.",
         "Withdraw ADR-001 per review and see REQ-002/SCN-001.",
+        "Withdraw ADR-001; see REQ-001 and REQ-002.",
     ] {
         let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
         let claim = retire("orders.export-response", statement);

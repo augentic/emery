@@ -79,6 +79,8 @@ The review lists `withdraw SCN-001` under `REQ-001`. The requirement keeps its I
 - A source of higher rank whose claim a scenario draft cites to restate that scenario keeps it; a tie at the top rank is `proposal-unresolved`.
 - An address the specification does not hold is `retire-unmatched`, and so is one the change already withdraws.
 - An address outside `REQ-NNN/SCN-NNN` (`SCN-001` alone, `REQ-001/SCN-1`), an address beside another record, or beside a withdrawal named only in words, is `proposal-unresolved`. Emery never reads it as the whole requirement.
+- A reason may cite records and scenarios (`Withdraw ADR-001; see REQ-001 and REQ-002.`), but a scenario joined after it (`Withdraw REQ-001/SCN-001 per review and REQ-001/SCN-002.`), or a record joined after a scenario withdrawal's reason, is `proposal-unresolved`: write one withdrawal per claim.
+- A scenario of a requirement the change itself adds (`REQ-NEW-1/SCN-002`) cannot be withdrawn on its own, since review numbers those scenarios afresh: restate the addition, or withdraw it whole. This is `proposal-unresolved` however often it is retried.
 - A withdrawal that leaves the requirement no scenario is `proposal-unresolved`: withdraw the requirement instead.
 
 A scenario the change adds later never takes a withdrawn scenario's ID: it numbers above every scenario ID the requirement held in the target's history.
