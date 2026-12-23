@@ -13,6 +13,7 @@ use emery_adapter::{SKIP_DIRS, is_kebab};
 use omnia_sdk::vcs::{self, Change, LogEntry, Workspace};
 use omnia_sdk::{Error, ErrorKind, bad_gateway, bad_request, server_error};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
 use crate::blueprint::Blueprint;
@@ -883,15 +884,24 @@ impl WorkingCopy {
         use vcs::types::Precondition;
         let when =
             expected.map_or(Precondition::Absent, |tip| Precondition::Matches(tip.to_owned()));
-        self.open().await?
+        self.open()
+            .await?
             .set_bookmark(branch.to_owned(), commit.to_owned(), Some(when))
             .await
             .map_err(|error| self.subject().refusal(error))?
             .map_err(|conflict| {
-                let now = conflict.current.map_or_else(|| "absent".to_owned(), |tip| format!("at `{tip}`"));
+                let now = conflict
+                    .current
+                    .as_ref()
+                    .map_or_else(|| "absent".to_owned(), |tip| format!("at `{tip}`"));
                 Error::bad_request("proposal-stale", format!(
                     "result branch `{branch}` is now {now}; left candidate `{commit}` unpublished"
                 ))
+                .with_detail(json!({
+                    "branch": branch,
+                    "tip": conflict.current,
+                    "candidate": commit,
+                }))
             })
     }
 

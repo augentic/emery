@@ -7,6 +7,7 @@
 //! first parent and its `spec/` is the one its receipt names.
 
 use omnia_sdk::{Error, bad_request};
+use serde_json::json;
 
 use super::{BuildInput, BuildOutput, DELIVERED_AS, Publication, complete, naming, published};
 use crate::change::{Delivery, Entry, Id, Named, State, identify};
@@ -260,6 +261,11 @@ impl Resumed<'_> {
                 self.entry.id, self.input.proposal
             ),
         )
+        .with_detail(json!({
+            "proposal": self.input.proposal,
+            "delivered": delivered,
+            "commit": commit,
+        }))
     }
 
     fn report(&self, base: String, commit: &str) -> BuildOutput {

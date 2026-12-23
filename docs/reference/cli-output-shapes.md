@@ -68,7 +68,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `adapter-reference` | `1` | `change`, `build` | Adapter string is not an exact `namespace:name@version` package reference, or a `change` source given by name matches no configured `[[source]]`. |
 | `unsupported-version` | `1` | `change`, `build` | Adapter component requires a newer `emery-version` than this binary supports. |
 | `proposal-unresolved` | `1` | `change`, `show change`, `build` | `change`: top-ranked sources disagree, a top-ranked `contract` claim covers a requirement claim ID that names no requirement of the proposal or several, a claim could revise or withdraw two records, a scenario lacks an evidenced outcome, a retirement withdraws a requirement a proposed contract names, a withdrawal names a contract beside another record, or a withdrawal names a decision or contract beside a behaviour it names by no record ID. Correct the sources or ranks. Nothing is saved. `show change` and `build`: an edit the saved request makes conflicts with what is current (the current record matches neither its original nor its replacement, or the edited record is now retired), or the result breaks a link. The message opens `the change request for target` and names each conflicting record, or, when no edit conflicts, a broken link. Author the change again. |
-| `proposal-stale` | `1` | `build` | The change resolves to another proposal than the one `--proposal` names, because it was edited or what is current moved since the review; the message names both IDs and the commit. Or the result branch moved during the build: the refusal names the observed standing and the candidate it did not publish. Or the change was delivered as another proposal: the message names that proposal, its commit, and the one `--proposal` names. |
+| `proposal-stale` | `1` | `build` | The change resolves to another proposal than the one `--proposal` names, because it was edited or what is current moved since the review; the message names both IDs and the commit. Or the result branch moved during the build: the refusal names the observed standing and the candidate it did not publish. Or the change was delivered as another proposal: the message names that proposal, its commit, and the one `--proposal` names. `detail` carries the IDs and commits named ([Failure detail](#failure-detail)). |
 | `checkout-ahead` | `1` | `change`, `build` | The repository's head (`HEAD`, or `origin/HEAD` for a clone) holds commits the result branch `emery/<target>` lacks, the tip among its ancestors. The message names both refs and both commits. |
 | `checkout-diverged` | `1` | `change`, `build` | The repository's head and the result branch each hold commits the other lacks. The message names both refs and both commits. |
 | `target-unmanaged` | `1` | `change`, `build`, `show` | The commit the target resolves to holds code and no `spec/`, so the target is neither new nor holds a specification. |
@@ -78,7 +78,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `retire-unmatched` | `1` | `change` | A `retire` claim matches no standing requirement, or names a decision or contract the current specification does not hold. |
 | `repository-required` | `1` | `change`, `build`, `show` | `[target] repository = "."` is set, but the project directory is not a Git repository. |
 | `base-not-sealed` | `1` | `change`, `build` | `change` or `build` found a project checkout (`repository = "."`) with no commit, which Emery never starts; or `build` found uncommitted changes outside `.emery/`. |
-| `verify-failed` | `1` | `build` | The candidate copy lacks the exact proposed documents, verification changed a tracked file, or the repair's verdict, like the first, has failed, skipped, unsupported or missing checks, a missing one including a scenario check that names no contract it is judged against. The message names the document, path or checks at issue, the candidate and its repository (and, after a repair, the candidate it repaired), and any copy left for inspection. |
+| `verify-failed` | `1` | `build` | The candidate copy lacks the exact proposed documents, verification changed a tracked file, or the repair's verdict, like the first, has failed, skipped, unsupported or missing checks, a missing one including a scenario check that names no contract it is judged against. The message names the document, path or checks at issue, the candidate and its repository (and, after a repair, the candidate it repaired), and any copy left for inspection. `detail` carries the same as data, with every check of the last verdict ([Failure detail](#failure-detail)). |
 | `secret-detected` | `1` | `change`, `build` | Secret gate caught a credential. For `change`, a token pattern in the request the run would save, in any part a store keeps: the message says the change request `carries a credential, so nothing was saved` and names each part (`title`, `intent`, `note N`, a record as `base REQ-001` or `proposed CON-NEW-1`, `work item N` or `citation N`). When only `base` records carry it, as Git holds them, the message instead says `the target's specification already carries a credential in the records this change edits`, since no source can clear it. No request is saved, and a refined change keeps its earlier version. For `build`, a credential filename or token pattern in what the build or the initialisation wrote, or in a document of the proposal. A proposed document is checked before any adapter loads, and the message then says the proposal `as proposed carries a credential`; only a refined change, reviewed again, clears it. A refused build commits nothing. |
 | `spec-rewritten` | `1` | `build` | What the build or the initialisation wrote touches root-level `spec/`. |
 | `spec-not-generated` | `2` | `show`, `build` | The target's repository is absent or has no commit, as before `emery change` first runs for a new target. |
@@ -109,6 +109,7 @@ On any error (exit codes `1`–`5`), Emery writes a flat JSON object to `stderr`
 | `error` | `string` | Yes | Stable error discriminant (from the table above). |
 | `message` | `string` | Yes | Human-readable description naming the specific rule, path, or adapter that failed. |
 | `exit-code` | `number` | Yes | Process exit code (`1`, `2`, `3`, `4`, or `5`). |
+| `detail` | `object` | Optional | The failure as data, for the codes that carry it ([Failure detail](#failure-detail)). Absent on every other failure. |
 | `hint` | `string` | Optional | Actionable recovery command or guidance. |
 
 In `text` mode, the same failure is rendered on `stderr` as:
@@ -117,6 +118,61 @@ In `text` mode, the same failure is rendered on `stderr` as:
 error[change-source-required]: no sources
   hint: pass one or more sources to `emery change`, or add `[[source]]` tables to `emery.toml`
 ```
+
+Text mode prints the message and hint alone, never the detail.
+
+### Failure detail
+
+`verify-failed` and `proposal-stale` carry a `detail` object, so a client relays what failed without parsing the message. The message stays as it was. Other codes carry no `detail`.
+
+A `verify-failed` detail:
+
+| Field | Type | Present | Description |
+| --- | --- | --- | --- |
+| `proposal` | `string` | Always | The proposal ID built. |
+| `base` | `string` | Always | The commit the build started from. |
+| `candidate` | `string` | Always | The candidate commit judged. |
+| `repository` | `string` | Always | The repository holding the candidate, as a path beneath the project root. |
+| `tree` | `string` | When a tree is left | The verification copy left for inspection. |
+| `repaired` | `string` | After a repair | The failed candidate the judged one repaired. |
+| `checks` | `array` | When the verdict did not pass | Every check of the last verdict, each shaped as in [`emery build`](#emery-build)'s `checks`, whatever its `status`. |
+| `failed` | `array` | When the verdict did not pass | Zero-based indices into `checks` of the checks that prevented the verdict from passing, in order. Use these rather than filtering by `status`: a contract check can be `unsupported` yet [proven by its consumers](../explanation/builds.md#evidence-of-conformance). |
+| `unjudged` | `array` | When the verdict did not pass | Each record, or scenario of one, no check judged: `obligation`, and `scenario` and `contract` where the check had to name them. |
+| `rewritten` | `array` | When the verification changed the tree | Each tracked path the verification changed. |
+| `document` | `string` | When the copy lacks a document | The `spec/` document the candidate copy does not hold byte for byte as approved. |
+
+```json
+{
+  "error": "verify-failed",
+  "message": "the verification of proposal `5b7df6d6…` did not pass:\n…",
+  "detail": {
+    "proposal": "5b7df6d6…",
+    "base": "9f8e7d6c…",
+    "candidate": "3ea1ed01…",
+    "repaired": "c4add1da…",
+    "repository": ".",
+    "tree": "./.emery/vcs/worktrees/builder.1",
+    "checks": [
+      {"name": "count", "obligation": "REQ-002", "scenario": "SCN-002", "command": "npm test", "status": "failed", "output": "expected count 2, got undefined"}
+    ],
+    "failed": [0],
+    "unjudged": [
+      {"obligation": "REQ-002", "scenario": "SCN-001", "contract": "CON-001"},
+      {"obligation": "ADR-001"}
+    ]
+  },
+  "exit-code": 1,
+  "hint": "inspect the tree the message names under `.emery/vcs/worktrees/`, then re-run `emery build`; a needed repair is the build's to make, never the verification's"
+}
+```
+
+A `proposal-stale` detail names what the refusal compared, by where it arose:
+
+| Arose | Fields |
+| --- | --- |
+| The change resolves to another proposal | `proposal` (the ID `--proposal` names), `resolved` (the ID the change resolves to now), `base` (the commit it resolved against), and `approved-base` (the commit the approval was resolved over) only where the change's own authored-at commit and the resolved documents give the approved ID. |
+| The change was delivered as another proposal | `proposal` (the ID `--proposal` names), `delivered` (the proposal the delivery names), `commit` (the delivering commit). |
+| The result branch moved before publication | `branch`, `tip` (where it stands now, `null` when absent), `candidate` (the verified commit left unpublished), `repaired` (the failed candidate, after a repair), `repository`, and `tree` when the verification copy is left. |
 
 ---
 

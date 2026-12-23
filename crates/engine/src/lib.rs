@@ -33,6 +33,7 @@ pub use emery_adapter::ADAPTER_FAILURE;
 pub use files::{Entry, EntryKind};
 pub use omnia_sdk::ErrorKind;
 use omnia_sdk::{Error, bad_request};
+use serde_json::Value;
 
 // How many times a question to the model, a build, or a verification is
 // put when it fails upstream or runs out of the backend's time: the first
@@ -131,8 +132,27 @@ pub fn preopen_join(base: impl AsRef<Path>, relative: impl AsRef<Path>) -> Resul
     preopen_path(base.as_ref().join(relative))
 }
 
-// The error with its description rewritten and its class and code kept, so
-// a failure gains where it happened without losing what it was.
+// The error with its description rewritten and its class, code and detail
+// kept, so a failure gains where it happened without losing what it was.
 pub(crate) fn describe(error: &Error, rewrite: impl FnOnce(&str) -> String) -> Error {
-    Error::new(error.kind(), error.code(), rewrite(error.description()))
+    describe_with_fields(error, rewrite, &[])
+}
+
+// Context belongs only on an existing detail object. A refusal with no
+// detail must keep its original envelope.
+fn describe_with_fields(
+    error: &Error, rewrite: impl FnOnce(&str) -> String, fields: &[(&str, Option<&str>)],
+) -> Error {
+    let described = Error::new(error.kind(), error.code(), rewrite(error.description()));
+    let Some(mut detail) = error.detail().cloned() else {
+        return described;
+    };
+    if let Value::Object(object) = &mut detail {
+        for &(name, value) in fields {
+            if let Some(value) = value {
+                object.insert(name.to_owned(), Value::from(value));
+            }
+        }
+    }
+    described.with_detail(detail)
 }
