@@ -32,6 +32,7 @@ A deployment profile is defined by a single `omnia::runtime!` macro invocation (
 | Plugin loader (`omnia:plugins/loader`) | `omnia_sdk::Plugins` | Host Wasmtime loader reading `~/.emery/adapters` and routing `emery` -> `augentic.io` |
 | Language model (`omnia:model`) | `omnia_sdk::Model` | `omnia_cursor::Client`, or with `--features genai` the backend `EMERY_MODEL` names (`omnia_genai::Client` by default) |
 | Project filesystem (`wasi:filesystem`) | `emery_engine::Files` | Preopened `.` directory via `std::fs` no-follow helpers |
+| Directory lending (`omnia:mounts`) | `omnia_sdk::mounts` | `omnia_wasi_mounts::WasiMounts` lends one call's working copy to the target adapter it calls |
 
 ---
 
@@ -70,11 +71,12 @@ Its version of a change names the issue's newest body edit and its newest close,
 
 ### Filesystem mounts and W^X policy
 
-The shipped `src/main.rs` profile configures one writable guest mount and one host-only adapter store under a strict Write XOR Execute (W^X) rule:
+The shipped `src/main.rs` profile configures one guest mount, writable by the engine alone, and one host-only adapter store under a strict Write XOR Execute (W^X) rule:
 
 | Location | Host path | Access | Purpose |
 | --- | --- | --- | --- |
-| Project mount (`.`) | Current working directory | Writable by the engine guest and every adapter ([what each guest may reach](#what-each-guest-may-reach)) | Reading workspace sources and managing `.emery/storage/` and `.emery/vcs/`. |
+| Project mount (`.`) | Current working directory | Writable by the engine guest, read-only to every adapter ([what each guest may reach](#what-each-guest-may-reach)) | Reading workspace sources and managing `.emery/storage/` and `.emery/vcs/`. |
+| Working copy lend (`workspace`) | `.emery/vcs/worktrees/<target>.<n>` | Writable by the one target adapter it is lent to, for one call | The tree a target adapter initialises, builds or verifies in. |
 | Adapter store | `~/.emery/adapters` | Host-only (unmounted) | Loading `.wasm` adapter components. Unreachable by guests and model workers. |
 
 If you invoke `emery` from `$HOME` itself, the runtime refuses to start because `~/.emery/adapters` would sit inside the writable `.` mount.
@@ -102,14 +104,14 @@ The shipped profile compiles in one grant table for the engine guest and one, `[
 
 | Grant | Engine guest | Adapters |
 | --- | --- | --- |
-| Mounts | `.`, writable | `.`, writable, for the tree a source adapter reads or a target adapter builds in |
+| Mounts | `.`, writable | `.`, read-only, for the tree a source adapter reads; a target call is lent its working copy |
 | Hosts | `*`, for a `repository` cloned from any host | `*`, for the egress a target adapter's worker grant names |
 | Guests | `*`, since an adapter is any package the project names | none |
-| Interfaces | `wasi:cli`, `wasi:clocks`, `wasi:random`, `wasi:filesystem`, `wasi:io`, `omnia:otel`, `omnia:keyvalue`, `omnia:blobstore`, `omnia:vcs`, `omnia:plugins`, `omnia:model`, `emery:adapter`, `emery:change` | `wasi:cli`, `wasi:clocks`, `wasi:random`, `wasi:filesystem`, `wasi:io`, `omnia:otel`, `omnia:model`, `emery:adapter` |
+| Interfaces | `wasi:cli`, `wasi:clocks`, `wasi:random`, `wasi:filesystem`, `wasi:io`, `omnia:otel`, `omnia:keyvalue`, `omnia:blobstore`, `omnia:vcs`, `omnia:plugins`, `omnia:model`, `omnia:mounts`, `emery:adapter`, `emery:change` | `wasi:cli`, `wasi:clocks`, `wasi:random`, `wasi:filesystem`, `wasi:io`, `omnia:otel`, `omnia:model`, `emery:adapter` |
 
 Three consequences follow:
 
-- Every adapter can write anywhere in the project directory, `.git/` and `.emery/` included, even a source adapter that only reads. A mount grant is read-only unless it asks for write, and both tables ask for it, since a target adapter builds in a working copy beneath the project. An adapter is trusted as the package and digest the project names. Narrowing it is [#483](https://github.com/augentic/emery/issues/483).
+- No adapter writes the project directory, `.git/` and `.emery/` included. A mount grant is read-only unless it asks for write, and only the engine's asks. The engine lends each target adapter call (an init, each build attempt and each verification attempt) that call's working copy, writable, as the preopen `workspace`, and the lend ends when the call returns. A verification is lent its own fresh copy of the candidate. A source adapter and a `metadata` call are lent nothing. An adapter is still trusted as the package and digest the project names.
 - A host pattern matches host names alone. A `repository` URL whose host is an IP address is refused before anything connects.
 - `omnia-git` holds every local address a clone or fetch dials to the guest's mounts. A local `repository` (a path or a `file://` URL) must lie beneath the project directory. One outside it is refused, and the error carries the backend's reason.
 

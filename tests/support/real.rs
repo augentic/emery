@@ -11,11 +11,12 @@ use omnia_test::host::{Backends, Deployment, Run, Scratch, ScriptedModel, scratc
 use omnia_wasi_blobstore::WasiBlobStore;
 use omnia_wasi_keyvalue::WasiKeyValue;
 use omnia_wasi_model::WasiModel;
+use omnia_wasi_mounts::WasiMounts;
 use omnia_wasi_otel::WasiOtel;
 use omnia_wasi_vcs::WasiVcs;
 
 #[path = "guest.rs"]
-mod guest;
+pub mod guest;
 
 // Each suite names the change host its deployments link, so a suite that
 // loads `src/main.rs` links the one its production wiring serves.
@@ -142,5 +143,6 @@ where
     deployment.host::<WasiOtel>()?;
     deployment.host::<WasiVcs>()?;
     deployment.host::<WasiChange>()?;
+    deployment.host::<WasiMounts>()?;
     Ok(())
 }

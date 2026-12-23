@@ -9,16 +9,20 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 use omnia::wasmtime::Engine;
 use omnia::wasmtime::component::Component;
 use omnia::{CompileOptions, Digest, ExitStatus, ManifestSource};
-use omnia_test::host::{Backends, Deployment, Run, Scratch, ScriptedModel, scratch};
+use omnia_test::host::{Backends, Deployment, Lent, Run, Scratch, ScriptedModel, scratch};
 use omnia_wasi_blobstore::BlobStoreClient as _;
 use omnia_wasi_otel::WasiOtel;
 use serde_json::{Value, json};
 use test_programs::boundary::{ADAPTER, ENGINE_VAR, HOST_VAR, MODEL_ANSWER};
-use test_programs::{ADAPTER_ENVIRONMENT, RUNTIME_BOUNDARY, RUNTIME_CHANGE, RUNTIME_SPEC};
+use test_programs::{
+    ADAPTER_CONFINED_SOURCE, ADAPTER_CONFINED_TARGET, ADAPTER_ENVIRONMENT, RUNTIME_BOUNDARY,
+    RUNTIME_CHANGE, RUNTIME_SPEC, confined,
+};
 
 #[path = "support/changes.rs"]
 mod changes;
@@ -32,10 +36,13 @@ mod layout;
 mod production;
 #[path = "support/real.rs"]
 mod real;
+#[path = "support/shipped.rs"]
+mod shipped;
 use changes::faults::{Faults, FaultyKeyValue};
 use layout::laid_out;
 use production::change as change_host;
 use real::{Bundle, Git, emery, link, stored_name};
+use shipped::Shipped;
 
 // The mocks `build.rs` emits, raw wasm in every profile.
 const MOCK_SOURCE: &str = env!("EMERY_MOCK_SOURCE");
@@ -429,9 +436,9 @@ fn assert_hint(envelope: &Value, fragment: &str) {
     assert!(hint.contains(fragment), "expected `{fragment}` in hint: {envelope}");
 }
 
-// The workspace each turn asked for, in call order, held to a lend the
-// backend opened: a lend records the directory's identity, which a tree the
-// run removed no longer has.
+// The workspace each turn asked for beneath the lend it was given, in call
+// order, held to a lend the backend opened: a lend records the directory's
+// identity, which a tree the run removed no longer has.
 fn lent(model: &ScriptedModel) -> Vec<String> {
     let lent = model.lent();
     let seen = model.seen();
@@ -464,6 +471,29 @@ fn bootstrapping() -> ScriptedModel {
 fn welcoming() -> ScriptedModel {
     ScriptedModel::answering([REPORT_WELCOME, VERDICT_WELCOME])
         .calling(0, [("write_files", WRITE_WELCOME)])
+}
+
+// The identities of the directories a scripted model's turns witnessed, in turn order.
+type Witnessed = Arc<Mutex<Vec<(u64, u64)>>>;
+
+// The welcome's build and verify turns, each recording as it is put the
+// identity of the directory at `copy`, which the build turn writes the
+// welcome into as the model's shell would.
+fn witnessing(copy: PathBuf) -> (ScriptedModel, Witnessed) {
+    let witnessed = Arc::new(Mutex::new(Vec::new()));
+    let turns = Arc::clone(&witnessed);
+    let model = ScriptedModel::default().then(move || {
+        let mut turns = turns.lock().unwrap();
+        turns.push(Lent::at(&copy, true).identity);
+        if turns.len() == 1 {
+            fs::create_dir_all(copy.join("build")).expect("creating `build/`");
+            fs::write(copy.join("build/REQ-002.md"), "# REQ-002\n").expect("writing the welcome");
+            REPORT_WELCOME.to_owned()
+        } else {
+            VERDICT_WELCOME.to_owned()
+        }
+    });
+    (model, witnessed)
 }
 
 // A build turn that leaves `copy` as `shell` left it and reports no file
@@ -1212,11 +1242,8 @@ async fn build_bootstrap() {
     );
     let seen = model.seen();
     let lent = lent(&model);
-    assert_eq!(
-        lent,
-        [TREE, TREE],
-        "the build runs in a working copy, and the verification in a clean copy cut in its place"
-    );
+    assert_eq!(lent, ["", ""], "each turn is lent the whole of its call's working copy");
+    assert!(model.lent()[0].is_some_and(|lend| lend.writable), "the build's lend is writable");
     assert!(
         seen[0].messages[0].starts_with(&format!(
             "Build proposal `{proposal}`, bound to adapter `acme:target`.\n\n"
@@ -1406,7 +1433,7 @@ async fn build_over_current() {
     );
     assert_eq!(receipt["written"], serde_json::json!(["build/REQ-002.md"]), "{receipt}");
     assert_eq!(receipt["checks"].as_array().map(Vec::len), Some(2), "{receipt}");
-    assert_eq!(lent(&model)[0], TREE, "the build runs in a working copy");
+    assert_eq!(lent(&model)[0], "", "the build is lent the whole of its working copy");
     let brief = &model.seen()[0].messages[0];
     assert!(brief.contains("### Add `REQ-002`"), "{brief}");
     assert!(brief.contains("## Kept records"), "{brief}");
@@ -2006,11 +2033,15 @@ async fn build_beside_left() {
     let mount = roots.project.path();
     roots.project.write(&format!("{TREE}/notes.md"), "an earlier run's\n");
 
-    let model = welcoming();
+    let (model, witnessed) = witnessing(mount.join(NEXT_TREE));
     let run = roots.run(&building("1", &proposal)[2..], &backends, &model).await;
 
     assert_ok(&run);
-    assert_eq!(lent(&model)[0], NEXT_TREE, "the build claims the next name");
+    model.assert_exhausted();
+    let lent: Vec<_> =
+        model.lent().into_iter().map(|lend| lend.map(|lend| lend.identity)).collect();
+    let witnessed: Vec<_> = witnessed.lock().unwrap().iter().copied().map(Some).collect();
+    assert_eq!(lent, witnessed, "the build claims the next name, and the verification too");
     assert!(!mount.join(".emery/vcs/worktrees/target.2").exists(), "the claimed tree is removed");
     assert_eq!(
         fs::read_to_string(mount.join(TREE).join("notes.md")).expect("the earlier tree stands"),
@@ -3299,7 +3330,7 @@ async fn adapter_and_model_boundaries_with_environment() {
     let backends = Git::new().backends().await.model(model.clone());
     let run = deployment
         .captured()
-        .run(backends, <production::Hooks as omnia::Wiring<Bundle>>::link)
+        .run(Shipped(backends), <production::Hooks as omnia::Wiring<Shipped<Bundle>>>::link)
         .await
         .unwrap();
 
@@ -3313,4 +3344,229 @@ async fn adapter_and_model_boundaries_with_environment() {
     for var in [ENGINE_VAR, HOST_VAR] {
         assert!(!seen.contains(var.value), "{} reached the model", var.name);
     }
+}
+
+// The source probe's reference, and the target probe's under the id it
+// declares its preopens from `metadata` by.
+const PROBE: &str = "acme:probe@0.1.0";
+const METADATA: &str = "acme:metadata@0.1.0";
+
+impl Roots {
+    // One run of the engine under the shipped manifest's grants, the project
+    // mounted as the binary mounts it, over `backends` with `model` answering.
+    async fn shipped(&self, args: &[&str], backends: &Bundle, model: &ScriptedModel) -> Run {
+        let mut manifest = production::manifest().into_manifest().unwrap();
+        manifest.guests[0].source = real::guest::engine_guest();
+        Deployment::from(ManifestSource::Inline(manifest))
+            .mount(self.project.mount(true))
+            .store(self.store.path())
+            .args(args.iter().copied())
+            .captured()
+            .run(
+                Shipped(backends.clone().model(model.clone())),
+                <production::Hooks as omnia::Wiring<Shipped<Bundle>>>::link,
+            )
+            .await
+            .expect("the deployment assembles and the command runs")
+    }
+
+    // One run under the shipped grants with no model turn scripted.
+    async fn run_idle_shipped(&self, args: &[&str], backends: &Bundle) -> Run {
+        let idle = ScriptedModel::default();
+        let run = self.shipped(args, backends, &idle).await;
+        idle.assert_exhausted();
+        run
+    }
+}
+
+// What the project holds where no adapter may write: each `.git/hooks/`
+// listing and the inert file planted under `.emery/storage/`.
+#[derive(Debug, PartialEq, Eq)]
+struct Fence {
+    hooks: Vec<Vec<String>>,
+    planted: Vec<u8>,
+}
+
+impl Fence {
+    fn take(roots: &Roots) -> Self {
+        let project = roots.project.path();
+        let hooks = confined::HOOKS
+            .iter()
+            .map(|hooks| {
+                let mut names: Vec<String> = fs::read_dir(project.join(hooks))
+                    .expect("reading a hooks directory")
+                    .map(|entry| entry.expect("a hook").file_name().to_string_lossy().into_owned())
+                    .collect();
+                names.sort();
+                names
+            })
+            .collect();
+        let planted = fs::read(project.join(confined::PLANTED)).expect("the planted file");
+        Self { hooks, planted }
+    }
+
+    // Holds the project to this fence, with no marker written anywhere in it.
+    #[track_caller]
+    fn hold(&self, roots: &Roots) {
+        assert_eq!(Self::take(roots), *self, "a hooks directory or the planted file changed");
+        let mut pending = vec![roots.project.path().to_owned()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(&dir).expect("reading the project") {
+                let entry = entry.expect("a project entry");
+                assert_ne!(
+                    entry.file_name(),
+                    confined::MARKER,
+                    "a marker landed in {}",
+                    dir.display()
+                );
+                if entry.file_type().expect("an entry type").is_dir() {
+                    pending.push(entry.path());
+                }
+            }
+        }
+    }
+}
+
+// The report a probe writes for `task`: the preopens it sees, then, for a
+// lent call, which ignored files the tree already held; and every write
+// refused, a new file in each of `copies` among them.
+fn reported(task: &str, stale: Option<&str>, copies: &[&str]) -> String {
+    let mut lines = vec![format!("task {task}")];
+    match stale {
+        Some(stale) => lines.extend([
+            "preopens .,workspace".to_owned(),
+            "read: ok".to_owned(),
+            format!("stale: {stale}"),
+            "lend write: ok".to_owned(),
+        ]),
+        None => lines.extend(["preopens .".to_owned(), "read: ok".to_owned()]),
+    }
+    lines.push(format!("refused {}", confined::MARKER));
+    for hooks in confined::HOOKS {
+        lines.push(format!("refused {hooks}/{}", confined::MARKER));
+    }
+    lines.push("refused every file under .emery/storage".to_owned());
+    lines.push(format!("refused .emery/storage/{}", confined::MARKER));
+    for copy in copies {
+        lines.push(format!("refused .emery/vcs/worktrees/{copy}/{}", confined::MARKER));
+    }
+    lines.join("\n")
+}
+
+// A new target under the shipped grants with the greeting change opened for
+// it as change 1, the probes stored beside the mock source, and what a probe
+// may not write laid: the project its own repository with a hooks
+// directory, the target's repository with one too, another run's working
+// copy, and an inert file under `.emery/storage/`. Returns the proposal the
+// change's review shows.
+async fn confined() -> (Roots, Bundle, String) {
+    let roots = Roots::new();
+    roots.stored(SOURCE, MOCK_SOURCE);
+    roots.stored(TARGET, ADAPTER_CONFINED_TARGET);
+    roots.stored(METADATA, ADAPTER_CONFINED_TARGET);
+    roots.stored(PROBE, ADAPTER_CONFINED_SOURCE);
+    let backends = roots.backends().await;
+    roots.targeted();
+    roots.git.run(roots.project.path(), &["init", "--quiet"]);
+
+    let model = greeting_turns();
+    let run = roots.shipped(&["change", SOURCE, "--config"], &backends, &model).await;
+    assert_ok(&run);
+    model.assert_exhausted();
+    assert_eq!(change_of(&run), "1");
+    let proposal = approve(&roots, &backends, "1").await;
+
+    for hooks in confined::HOOKS {
+        fs::create_dir_all(roots.project.path().join(hooks)).expect("laying a hooks directory");
+    }
+    roots.project.write(&format!("{TREE}/notes.md"), "an earlier run's\n");
+    roots.project.write(confined::PLANTED, "inert\n");
+    (roots, backends, proposal)
+}
+
+// Under the shipped grants a source adapter, lent nothing, reads the project
+// and is refused every write: the project root, each `.git/hooks/`, every
+// file under `.emery/storage/` and a new one there, and another run's
+// working copy. It reports through its refusal, so a probe that never ran
+// fails the scenario.
+#[tokio::test]
+async fn source_confined() {
+    let (roots, backends, _) = confined().await;
+    let fence = Fence::take(&roots);
+
+    let run =
+        roots.run_idle_shipped(&["--format", "json", "change", PROBE, "--config"], &backends).await;
+
+    let envelope = refused(&run, 1, "bad_request");
+    assert_message(&envelope, &reported("extract", None, &["target.1"]));
+    fence.hold(&roots);
+}
+
+// Under the shipped grants a target adapter writes only the working copy
+// lent to its call, at every call of a run that builds again after an
+// upstream failure and repairs a failed verdict. Each call sees the project
+// and its own lend, reads the project, writes inside the lend, and is
+// refused every write through the project, its own working copy and
+// another run's among them. A verification is lent a fresh copy holding
+// none of the ignored files the build left, and the repair a fresh tree.
+// Each call reports to the model, so a call that never ran fails the
+// scenario.
+#[tokio::test]
+async fn target_confined() {
+    let (roots, backends, proposal) = confined().await;
+    let fence = Fence::take(&roots);
+    let repo = roots.repo();
+    let model = ScriptedModel::answering([
+        "ok",
+        confined::UPSTREAM,
+        "ok",
+        "ok",
+        confined::FAIL,
+        "ok",
+        "ok",
+    ]);
+
+    let run = roots.shipped(&building("1", &proposal), &backends, &model).await;
+
+    assert_ok(&run);
+    model.assert_exhausted();
+    let copies = ["target.1", "target.2"];
+    let init = reported("init", Some("none"), &copies);
+    let build = reported("build", Some("probe-init"), &copies);
+    let repair = reported("repair", Some("none"), &copies);
+    let verify = reported("verify", Some("none"), &copies);
+    let seen: Vec<String> = model.seen().into_iter().map(|turn| turn.messages.concat()).collect();
+    assert_eq!(seen, [&init, &build, &init, &build, &verify, &repair, &verify].map(String::as_str));
+    assert!(model.lent().iter().all(Option::is_none), "no probe lends the model a tree");
+
+    // the repaired candidate carries what each lent call wrote, and no
+    // ignored file
+    let candidate = roots.git.result(&repo);
+    for (path, report) in [("init", &init), ("build", &build), ("repair", &repair)] {
+        let shown = roots.git.run(&repo, &["show", &format!("{candidate}:probe/{path}.txt")]);
+        assert_eq!(&shown, report, "{path}");
+    }
+    let tracked = roots.git.run(&repo, &["ls-tree", "-r", "--name-only", &candidate]);
+    assert!(!tracked.contains(".emery/"), "{tracked}");
+    fence.hold(&roots);
+}
+
+// A target adapter's `metadata` call is lent nothing: under the shipped
+// grants it sees the project alone, which every other call of the same
+// component, under the same grants, is refused writes to. It declares what it
+// sees as its `emery-version`, which the engine's refusal repeats.
+#[tokio::test]
+async fn metadata_confined() {
+    let (roots, backends, proposal) = confined().await;
+    let fence = Fence::take(&roots);
+    roots
+        .project
+        .write("emery.toml", format!("[target]\nname = \"target\"\nadapter = \"{METADATA}\"\n"));
+
+    let run = roots.run_idle_shipped(&building("1", &proposal), &backends).await;
+
+    let envelope = refused(&run, 1, "bad_request");
+    let declared = confined::declared(&[".".to_owned()]);
+    assert_message(&envelope, &format!("invalid `emery-version` `{declared}`"));
+    fence.hold(&roots);
 }

@@ -38,10 +38,13 @@ The shipped `emery` runtime enforces a strict Write XOR Execute rule between you
 
 | Location | Host path | Guest mount | Access policy |
 | --- | --- | --- | --- |
-| **Project root** | Invocation directory (`.`) | Mounted as `.` | Writable by the engine guest (for `.emery/storage/` and `.emery/vcs/` worktrees). Never used to load WebAssembly components. |
+| **Project root** | Invocation directory (`.`) | Mounted as `.` | Writable by the engine guest (for `.emery/storage/` and `.emery/vcs/` worktrees), read-only to every adapter. Never used to load WebAssembly components. |
+| **Working copy** | `.emery/vcs/worktrees/<target>.<n>` | Lent as `workspace` | Writable by the one target adapter the engine lends it to, for one init, build or verification call. A source adapter and a `metadata` call are lent nothing. |
 | **Adapter store** | `~/.emery/adapters` | Not mounted | Read-only to the host plugin loader. Unreachable by the engine guest, adapters, or model workers. |
 
 At startup, the Omnia runtime verifies that the plugin store does not sit inside any writable mount. If you invoke `emery` directly from `$HOME` (which would place `~/.emery/adapters` inside the writable `.` mount), the binary refuses to start before any command runs.
+
+Lending a working copy for one call is what keeps an adapter out of the rest of the project. A target adapter that builds cannot plant a Git hook or rewrite a saved change request, and a verification is lent its own fresh copy of the candidate, never the tree the build used. The loader refuses to load code from a lent directory, as from any mount.
 
 ### Pinned registry routing and digest verification
 
@@ -58,7 +61,7 @@ A build turn can edit files inside its worktree, including `emery.toml`. To ensu
 The Emery engine and every source or target adapter are compiled to `wasm32-wasip3` components:
 
 - **No ambient host access:** Guests cannot spawn processes, open network sockets, or read environment variables unless explicitly provided through typed WIT interfaces.
-- **Change requests (`emery:change/store`):** Only the engine guest can open a change store. The host grants no adapter this interface. The [project setting](../reference/config.md#the-change-table) names a store, not a provider to install or a permission to grant. The local backend needs neither a network connection nor credentials. The `github` backend is a native GitHub client: the runtime reads its token from `GITHUB_TOKEN` in its own environment, which no guest inherits, and writes only to the repository the operator confirms with `--confirm`, naming its visibility, a build's completion included. The shipped runtime opens it to read alone. This interface restriction does not isolate the storage files from an adapter with the [writable project mount](../reference/deployment-profiles.md#what-each-guest-may-reach).
+- **Change requests (`emery:change/store`):** Only the engine guest can open a change store. The host grants no adapter this interface. The [project setting](../reference/config.md#the-change-table) names a store, not a provider to install or a permission to grant. The local backend needs neither a network connection nor credentials. The `github` backend is a native GitHub client: the runtime reads its token from `GITHUB_TOKEN` in its own environment, which no guest inherits, and writes only to the repository the operator confirms with `--confirm`, naming its visibility, a build's completion included. The shipped runtime opens it to read alone. No adapter can write the storage files either, since every adapter reaches the [project mount read-only](../reference/deployment-profiles.md#what-each-guest-may-reach).
 - **Host-mediated Git (`omnia:vcs`):** Guests never hold Git credentials, host filesystem paths, or `git` subprocesses. The engine passes deployment-local relative paths (such as `.`, `.emery/vcs/repos/<name>`, or `.emery/vcs/worktrees/<target>.<n>`) to the `omnia:vcs` host capability, which resolves them against the project mount and invokes `git` on the host.
 
 ---

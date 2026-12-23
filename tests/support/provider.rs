@@ -19,6 +19,7 @@ use omnia_wasi_keyvalue::WasiKeyValue;
 use omnia_wasi_model::{
     Answer, Error as ModelError, FutureResult, Limits, ModelClient, Request, ToolHost, WasiModel,
 };
+use omnia_wasi_mounts::WasiMounts;
 use omnia_wasi_otel::WasiOtel;
 use omnia_wasi_vcs::WasiVcs;
 use test_programs::script::{
@@ -547,6 +548,7 @@ fn link_stores<
     deployment.host::<WasiOtel>()?;
     deployment.host::<WasiVcs>()?;
     deployment.host::<WasiChange>()?;
+    deployment.host::<WasiMounts>()?;
     Ok(())
 }
 

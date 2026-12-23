@@ -35,6 +35,8 @@ const BRANCH: &str = "emery/builder";
 // commit, and the one it claims beside a tree an earlier run left.
 const TREE: &str = "./.emery/vcs/worktrees/builder.1";
 const NEXT_TREE: &str = "./.emery/vcs/worktrees/builder.2";
+// The name a target adapter sees the working copy lent to its call under.
+const LEND: &str = "workspace";
 
 // A commit the checkout does not stand at, for a change authored elsewhere.
 const ELSEWHERE: &str = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d";
@@ -260,7 +262,7 @@ async fn published() {
     assert_eq!(calls.len(), 1, "one build: {calls:?}");
     let (guest, assignment, tree) = &calls[0];
     assert_eq!(guest, "acme:builder");
-    assert!(tree.ends_with(".emery/vcs/worktrees/builder.1"), "{tree}");
+    assert_eq!(tree, LEND, "the build is lent its working copy");
     assert_eq!(assignment.proposal, id);
     assert_eq!(assignment.base, HEAD);
     assert_eq!(
@@ -845,14 +847,13 @@ async fn bootstrap() {
     let resp = cli_ok(&provider, &building_json(&id, CREATED_CONFIG)).await;
 
     let inits = provider.target.inits();
-    assert_eq!(inits.len(), 1, "{inits:?}");
-    assert!(inits[0].ends_with(".emery/vcs/worktrees/builder.1"), "{inits:?}");
+    assert_eq!(inits, [LEND], "the init is lent its working copy");
     let (_, assignment, tree) = &provider.target.calls()[0];
-    assert_eq!(tree, &inits[0], "the build runs in the tree initialised");
+    assert_eq!(tree, LEND, "the build is lent its working copy");
     assert_eq!(assignment.base, HEAD);
     assert!(assignment.keep.is_empty(), "an empty specification keeps nothing: {assignment:?}");
     let verifies = provider.target.verifies();
-    assert!(verifies[0].1.ends_with(".emery/vcs/worktrees/builder.1"), "{verifies:?}");
+    assert_eq!(verifies[0].1, LEND, "the verification is lent its own copy");
     assert_eq!(
         operations(assignment),
         [
@@ -916,7 +917,7 @@ async fn first_build_created() {
         "an existing specification is not scaffolded"
     );
     let (_, assignment, tree) = &provider.target.calls()[0];
-    assert!(tree.ends_with(".emery/vcs/worktrees/builder.1"), "{tree}");
+    assert_eq!(tree, LEND, "the build is lent its working copy");
     assert_eq!(assignment.base, HEAD);
     assert_eq!(assignment.keep, ["REQ-003"], "the untouched record is kept");
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
@@ -956,7 +957,7 @@ async fn tree_beside_left() {
     cli_ok(&provider, &building(&id, PROJECT_CONFIG)).await;
 
     let (_, _, tree) = &provider.target.calls()[0];
-    assert!(tree.ends_with(".emery/vcs/worktrees/builder.2"), "{tree}");
+    assert_eq!(tree, LEND, "the build is lent the tree it claimed");
     provider.vcs.assert_subsequence(
         &[format!("add . {NEXT_TREE} {HEAD}"), format!("remove {NEXT_TREE}")],
         "the build claims the next name",

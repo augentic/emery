@@ -29,12 +29,18 @@ pub fn read_state<T: DeserializeOwned>() -> T {
 
 /// Records one adapter dispatch under its own numbered JSON file in `calls/`.
 ///
+/// A script staged without `calls/` records nothing, so an adapter that may
+/// not write the project still reads its script.
+///
 /// # Panics
 ///
 /// Panics when the dispatch record cannot be written.
 pub fn append_call(call: &ScriptCall) {
-    let index = claim_slot(CALLS_DIR);
     let dir = mount(CALLS_DIR);
+    if !dir.is_dir() {
+        return;
+    }
+    let index = claim_slot(CALLS_DIR);
     let staged = dir.join(format!("{index:06}.tmp"));
     let path = dir.join(format!("{index:06}.json"));
     let bytes = serde_json::to_vec(call).expect("call serialises");
