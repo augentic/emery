@@ -66,11 +66,15 @@ fn passive(pair: Option<&[&str]>) -> bool {
 }
 
 // Whether a record or scenario joined to an explanation is only cited. It may
-// be a second withdrawal when the claim withdraws a scenario, or when it is a
-// scenario of a requirement the claim withdraws.
-fn joined_citation(word: &str, named: &[String]) -> bool {
+// be a second withdrawal when the claim withdraws a scenario, when it is a
+// scenario of a requirement the claim withdraws, when it is a scenario and
+// the explanation cited nothing before it, or when `next` withdraws it.
+fn joined_citation(word: &str, named: &[String], cited: bool, next: Option<&[&str]>) -> bool {
     let parent = word.split_once('/').map(|(requirement, _)| requirement);
+    let scenario = parent.is_some() || scenario_id(word);
     (addressed(word) || scenario_id(word))
+        && (cited || !scenario)
+        && !passive(next)
         && !named.iter().any(|id| id.contains('/') || parent == Some(id.as_str()))
 }
 
@@ -114,16 +118,32 @@ enum Object {
     Direct,
     Described,
     Reference,
-    Explanation,
+    // Explaining an explicit withdrawal, and whether it has cited a record yet.
+    Explanation { cited: bool },
     // After a conjunction joins more to an explanation (see `joined_citation`).
-    Joined,
+    Joined { cited: bool },
 }
 
 impl Object {
     // Only a clause explaining an explicit withdrawal can cite a scenario
     // without targeting it. A keep or exception can contradict the withdrawal.
     fn reference(self, explicit: bool) -> Self {
-        if explicit && self != Self::Reference { Self::Explanation } else { Self::Reference }
+        if explicit && self != Self::Reference {
+            Self::Explanation { cited: false }
+        } else {
+            Self::Reference
+        }
+    }
+
+    const fn explains(self) -> bool {
+        matches!(self, Self::Explanation { .. })
+    }
+
+    const fn join(self) -> Self {
+        match self {
+            Self::Explanation { cited } => Self::Joined { cited },
+            other => other,
+        }
     }
 }
 
@@ -777,16 +797,18 @@ impl Claim {
                             object = Object::Direct;
                         }
                     }
-                    w if conjunction(w) && object == Object::Explanation => object = Object::Joined,
+                    w if conjunction(w) && object.explains() => object = object.join(),
                     "the" | "and" | "or" | "and/or" => {}
                     "it" | "them" if object == Object::Direct && !named.is_empty() => {
                         if let Some(open) = &mut open {
                             open.named = true;
                         }
                     }
-                    _ if object == Object::Explanation
-                        && (addressed(word) || scenario_id(word)) => {}
-                    _ if object == Object::Joined && joined_citation(word, &named) => {}
+                    _ if object.explains() && (addressed(word) || scenario_id(word)) => {
+                        object = Object::Explanation { cited: true };
+                    }
+                    _ if matches!(object, Object::Joined { cited }
+                        if joined_citation(word, &named, cited, words.get(i + 1..i + 3))) => {}
                     _ if malformed_reference(word) => {
                         return Err(UnclearWithdrawal::Malformed(word.to_owned()));
                     }

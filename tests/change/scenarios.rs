@@ -167,6 +167,33 @@ async fn scenario_citation_lists() {
     }
 }
 
+// A reason's conjunction may continue a list of citations, but never hides a
+// target: a passive withdrawal, or a scenario the reason has cited nothing
+// before.
+#[tokio::test]
+async fn scenario_joined_targets() {
+    let held = repeated_download().to_string();
+    for (statement, fragment) in [
+        (
+            "Withdraw REQ-001 per review and REQ-002/SCN-002 is withdrawn.",
+            "one withdrawal names one record",
+        ),
+        ("Withdraw REQ-002 per review and SCN-002 of REQ-002.", "names `SCN-002`"),
+        (
+            "Withdraw ADR-001; see REQ-002/SCN-001 and REQ-003/SCN-001 is withdrawn.",
+            "one withdrawal names one decision",
+        ),
+    ] {
+        let mut provider = holding(&[], held.as_bytes(), CURRENT_DESIGN);
+        source(&mut provider, "intent", vec![retire("orders.export-json", statement)]);
+        let envelope =
+            fail(&provider, &argv(&over_current(&["intent"])), 1, "proposal-unresolved").await;
+        assert_message(&envelope, fragment);
+        assert_eq!(last_change(&provider.storage).await, 0, "{statement}: nothing is saved");
+        provider.model.assert_exhausted();
+    }
+}
+
 #[tokio::test]
 async fn scenario_withdrawal_tied() {
     let held = repeated_download().to_string();
