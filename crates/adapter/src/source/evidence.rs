@@ -761,20 +761,17 @@ impl Claim {
                             object = Object::Direct;
                         }
                     }
+                    // what a conjunction joins to an explanation may be a
+                    // second withdrawal, so the explanation ends there
+                    "and" | "or" if object == Object::Explanation => object = Object::Unknown,
                     "the" | "and" | "or" => {}
                     "it" | "them" if object == Object::Direct && !named.is_empty() => {
                         if let Some(open) = &mut open {
                             open.named = true;
                         }
                     }
-                    // a scenario joined to an explanation may be a second
-                    // withdrawal, so only one the explanation cites passes
                     _ if object == Object::Explanation
-                        && (addressed(word) || scenario_id(word))
-                        && !(word.contains("SCN-")
-                            && i.checked_sub(1).is_some_and(|j| {
-                                matches!(words[j].to_ascii_lowercase().as_str(), "and" | "or")
-                            })) => {}
+                        && (addressed(word) || scenario_id(word)) => {}
                     _ if malformed_reference(word) => {
                         return Err(UnclearWithdrawal::Malformed(word.to_owned()));
                     }
