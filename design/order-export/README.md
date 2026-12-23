@@ -24,15 +24,15 @@ This is a hand-written illustration of an amendment before its build, not a capt
 
 ## Run the acceptance journeys
 
-From the Emery repository root, with the project's Rust toolchain and `wasm32-wasip3` target installed, Git and Node 22+ on `PATH`:
+From the Emery repository root, with the project's Rust toolchain and `wasm32-wasip3` target installed, Git and Node 22+ on `PATH`, and the kernel sandbox a model's worker runs in (Seatbelt on macOS, Landlock on Linux):
 
 ```sh
 cargo test --locked --test journey -- --nocapture
 ```
 
-The [driver](../../tests/journey.rs) runs the real Emery command guest under `omnia_test::host` with local scripted adapters and model answers, over the local change store: no operator repository, remote registry, network beyond loopback, or model credentials. Each journey seeds its own disposable Git repository and judges every result by Git and by running the committed code. `proposed/` is read only by the assertions.
+The [driver](../../tests/journey.rs) runs the real Emery command guest under `omnia_test::host` with local scripted adapters and model answers, over the local change store and the shipped toolchain host: no operator repository, remote registry, network beyond loopback, or model credentials. Each journey seeds its own disposable Git repository and judges every result by Git and by running the committed code. `proposed/` is read only by the assertions.
 
-- **`order_export`** seeds `current/` as it is and runs the two amendments above: CSV retired with the count added and three recorded examples, a wrong count refused by its example's replay though its own tests pass, then the count renamed under the same decision and its examples, with one failed verification and a retry of the same approval.
+- **`order_export`** seeds `current/` as it is and runs the two amendments above: CSV retired with the count added and three recorded examples, a wrong count refused by its example's replay though its own tests pass, then the count renamed under the same decision and its examples, with one failed verification and a retry of the same approval. Every verification replays each recorded example its assignment requires (all three for the first amendment, the two revised count examples for the rename) over the candidate, through the toolchain host in the copy it is lent, and compares what came back in code. A model reads only the other checks, from scripted answers.
 - **`stored_change_journey`** runs two independent targets, each in its own repository:
   - **Order export with a response contract.** `current/` plus an inline contract for the JSON response. Two changes open side by side. The first is refined into CSV withdrawal, counts of two and zero and a revised contract, and is built at its fresh approval while the earlier approval is refused. The second change edits the same contract, so once the first lands it is refused, abandoned and authored again over the result. The first build's completion is interrupted after publication; after a later delivery, the same build command completes it without building again.
   - **A delivery tariff.** One contract row raised from 500 to 525 minor units, which quotation, charge and refund all depend on. The review shows the one-row diff and no reworded requirement. A build whose verification misses the refund check is refused, though its own tests pass and its refunds are wrong. A build with every consumer checked publishes.
