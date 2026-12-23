@@ -12,7 +12,7 @@ The **engine** resolves authority before you are called; the requirements carry 
 
 ## Status (engine-computed)
 
-A requirement's contributing claims were grouped into agreeing classes. The engine orders the classes by their leading contributor's rank: one class is `agreed`, or `unknown` when no acceptance criterion is in evidence; a class alone at the top rank winning over lower ones is `divergence`. Two classes tied at the top rank are a `conflict`, which the engine never proposes: it names the competing statements and asks the operator to correct a source or its rank. Every requirement you are asked to draft therefore has one winning statement.
+A requirement's contributing claims were grouped into agreeing classes. The engine orders the classes by their leading contributor's rank: one class is `agreed`; a class alone at the top rank winning over lower ones is `divergence`. Two classes tied at the top rank are a `conflict`, which the engine never proposes: it names the competing statements and asks the operator to correct a source or its rank. Every requirement you are asked to draft therefore has one winning statement. Whether a criterion covers it is no part of its status.
 
-- **`agreed`** / **`unknown`** — the shared statement is the requirement's.
+- **`agreed`** — the shared statement is the requirement's.
 - **`divergence`** — the winning class's statement is the requirement's. Your scenarios follow the winner and never mention the losers.

@@ -112,7 +112,7 @@ The run is refused and nothing is saved when the sources leave the change unreso
 - sources tied at the top rank that disagree, with their statements or definitions, sources, and ranks;
 - a contract claim covering a requirement claim ID that names no requirement of the proposal, or several;
 - a claim that could revise or withdraw two standing records sharing a subject, with their IDs;
-- a scenario whose outcome no source evidences;
+- a scenario whose outcome no source evidences: an outcome comes from a `criterion` covering the requirement, or from what its winning statement itself states, a limit or an exclusion included;
 - a `keep-only` claim that lands on no standing requirement, on a new target too;
 - a retirement of a requirement a proposed contract names, with the contract;
 - a withdrawal that names a contract beside another record, with the claim and the records;

@@ -13,7 +13,7 @@ use crate::sources::basis::{Basis, Status};
 // The requirement outline of a document brief's turn, one entry per basis.
 //
 // Each entry carries the engine's facts about the requirement: its id,
-// subject, status, sources, whether a criterion covers it, every
+// subject, status, sources, the criteria that cover it, every
 // contributing claim with its role, and each standing scenario by id. The
 // drafts run from it together, so none waits on another's answer. The bases
 // are owned or borrowed, so a brief over a chunk of the run's bases lists
@@ -24,11 +24,6 @@ impl<'a, B: Borrow<Basis<'a>>> Display for BasesSection<'a, B> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         for basis in self.0 {
             let basis: &Basis<'a> = basis.borrow();
-            let coverage = if basis.covered() {
-                "evidenced"
-            } else {
-                "not evidenced — `then` is the outcome the statements name, else `[unknown]`"
-            };
             write!(
                 f,
                 "- {id} `{subject}` — Status: {status} — Sources: [",
@@ -42,7 +37,22 @@ impl<'a, B: Borrow<Basis<'a>>> Display for BasesSection<'a, B> {
                 }
                 write!(f, "{}:{}", member.source, member.id)?;
             }
-            writeln!(f, "] — acceptance criteria {coverage}")?;
+            f.write_str("] — Criteria: ")?;
+            if basis.covered() {
+                for (position, criterion) in basis.criteria.iter().enumerate() {
+                    if position > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{}:{}", criterion.source, criterion.claim)?;
+                }
+                f.write_str("\n")?;
+            } else {
+                writeln!(
+                    f,
+                    "none — each `then` is an outcome the winning statement states, else \
+                     `[unknown]`"
+                )?;
+            }
 
             for (position, class) in basis.classes.iter().enumerate() {
                 let role = match (basis.status, position) {
