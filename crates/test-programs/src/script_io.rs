@@ -1,10 +1,11 @@
 //! Script mount helpers for adapter guests.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use emery_adapter::{beneath, standing, write_whole};
 use serde::de::DeserializeOwned;
 use wasip3::clocks::monotonic_clock;
 
@@ -102,6 +103,47 @@ pub async fn rendezvous_wait(key: &str, expected: &BTreeSet<String>) {
         "`{key}` waited for parallel dispatches {missing:?} that never arrived: the engine is \
          running them one at a time"
     );
+}
+
+/// Writes `files` whole beneath `workspace`, returning each path written.
+///
+/// # Panics
+///
+/// Panics when a path is not writable beneath the tree, or the write fails.
+#[must_use]
+pub fn write(workspace: &str, files: &BTreeMap<String, String>) -> Vec<String> {
+    let root = Path::new(workspace);
+    files
+        .iter()
+        .map(|(path, contents)| {
+            let file = beneath(path).expect("a writable fixture path");
+            let found = standing(root, &file).expect("no symbolic links");
+            write_whole(root, &file, found, contents.as_bytes()).expect("scripted write");
+            file
+        })
+        .collect()
+}
+
+/// Returns each file and link beneath `dir`, relative to `root` and sorted.
+///
+/// A worktree's `.git` is version control's, not the tree's, and is left out.
+#[must_use]
+pub fn held(root: &Path, dir: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else { return files };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_name() == ".git" {
+            continue;
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => files.extend(held(root, &path)),
+            Ok(_) => files.push(path.strip_prefix(root).unwrap_or(&path).display().to_string()),
+            Err(_) => {}
+        }
+    }
+    files.sort();
+    files
 }
 
 /// Suspends the current guest task forever on a WASI waitable until cancelled.

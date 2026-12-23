@@ -60,6 +60,11 @@ path = "programs/adapter/script_target.rs"
 crate-type = ["cdylib"]
 
 [[example]]
+name = "adapter_sdk_target"
+path = "programs/adapter/sdk_target.rs"
+crate-type = ["cdylib"]
+
+[[example]]
 name = "adapter_toolchain_target"
 path = "programs/adapter/toolchain_target.rs"
 crate-type = ["cdylib"]

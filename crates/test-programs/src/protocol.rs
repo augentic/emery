@@ -1,12 +1,14 @@
 //! JSON scenario and response shapes shared by the SDK drivers and host suites.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use emery_adapter::source::{Claim, SourceInput};
 use emery_adapter::target::{Assignment, Failure, Report, Verdict};
+use emery_sdk::spec::Observed;
 use emery_sdk::survey::code::Runs;
 use emery_sdk::survey::{Inventory, Survey};
-use emery_sdk::target::{Command, Exit, Grant, Scaffold};
+use emery_sdk::target::{Command, Decided, Exit, Grant, Judgement, Scaffold};
 use emery_sdk::{Lexicon, Seam};
 use serde::{Deserialize, Serialize};
 
@@ -560,6 +562,73 @@ pub struct VerifyScenario {
     /// Commands run through the context instead of a verify turn, when any.
     #[serde(default)]
     pub commands: Vec<Command>,
+    /// What the guest's code decided before any model turn.
+    #[serde(default)]
+    pub decided: DecidedSpec,
+}
+
+/// What a guest's code decides before verification's model turn, as JSON.
+///
+/// The guest hands it to [`emery_sdk::target::verify`] as a [`Decided`].
+/// Each observation is scripted: nothing is run.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct DecidedSpec {
+    /// The ordinary obligations code decided.
+    #[serde(default)]
+    pub checks: Vec<Judgement>,
+    /// Each replay code made, by the recorded example's id.
+    #[serde(default)]
+    pub replays: BTreeMap<String, ReplaySpec>,
+    /// The command each replay names; `scripted replay` when absent.
+    #[serde(default)]
+    pub command: Option<String>,
+}
+
+/// One scripted replay: what followed it, or why it did not run.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplaySpec {
+    /// What followed the stimulus.
+    Observed(Observed),
+    /// Why the replay did not run.
+    Skipped(String),
+}
+
+impl DecidedSpec {
+    /// Returns a decision holding each of `checks` and no replay.
+    #[must_use]
+    pub fn checks(checks: impl Into<Vec<Judgement>>) -> Self {
+        Self {
+            checks: checks.into(),
+            replays: BTreeMap::new(),
+            command: None,
+        }
+    }
+
+    /// Has each replay name `command`.
+    #[must_use]
+    pub fn with_command(mut self, command: &str) -> Self {
+        self.command = Some(command.to_owned());
+        self
+    }
+
+    /// Adds `replay` of the recorded example `example`.
+    #[must_use]
+    pub fn replay(mut self, example: &str, replay: ReplaySpec) -> Self {
+        self.replays.insert(example.to_owned(), replay);
+        self
+    }
+
+    /// Returns the [`Decided`] this spells, the replays in example id order.
+    #[must_use]
+    pub fn to_decided(&self) -> Decided {
+        let decided = self.checks.iter().cloned().fold(Decided::new(), Decided::check);
+        let command = self.command.as_deref().unwrap_or("scripted replay");
+        self.replays.iter().fold(decided, |decided, (example, replay)| match replay {
+            ReplaySpec::Observed(observed) => decided.observed(example, command, observed.clone()),
+            ReplaySpec::Skipped(reason) => decided.skipped(example, command, reason),
+        })
+    }
 }
 
 impl VerifyScenario {
@@ -573,6 +642,7 @@ impl VerifyScenario {
             check: VerifyCheck::None,
             omit_verify_prompt: false,
             commands: Vec::new(),
+            decided: DecidedSpec::default(),
         }
     }
 
@@ -587,6 +657,13 @@ impl VerifyScenario {
     #[must_use]
     pub fn with_grants(mut self, grants: impl Into<Vec<Grant>>) -> Self {
         self.grants = grants.into();
+        self
+    }
+
+    /// Sets what the guest's code decided before any turn.
+    #[must_use]
+    pub fn with_decided(mut self, decided: DecidedSpec) -> Self {
+        self.decided = decided;
         self
     }
 

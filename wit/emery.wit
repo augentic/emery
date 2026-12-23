@@ -251,6 +251,17 @@ interface target {
     unsupported,
   }
 
+  /// Who decided a check. It records who decided, not proof that a
+  /// command ran.
+  enum provenance {
+    /// The adapter's code decided it, from a rule or what a command
+    /// answered.
+    code,
+    /// A model decided it, by reading the tree. A replay a model decided
+    /// fails the verdict, whatever its status.
+    model,
+  }
+
   /// One check a verification ran, or meant to run, against one record.
   record check {
     /// What the check is, for a person to read.
@@ -274,6 +285,7 @@ interface target {
     /// The command run.
     command: string,
     status: status,
+    provenance: provenance,
     /// The tail of the command's output.
     output: string,
   }

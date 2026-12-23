@@ -7,9 +7,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use emery_adapter::source::{Claim, ClaimKind, Evidence, SourceInput};
-use emery_adapter::target::{Assignment, Check, Failure, Outcome, Report, Status, Task, Verdict};
+use emery_adapter::target::{
+    Assignment, Check, Failure, Outcome, Provenance, Report, Status, Task, Verdict,
+};
 use omnia_sdk::{Error, ErrorKind};
 use serde::{Deserialize, Serialize};
+
+use crate::protocol::DecidedSpec;
 
 /// Combined script staged for both adapter guests.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -119,6 +123,10 @@ pub struct TargetScriptState {
     /// passing every check the assignment needs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verdicts: Vec<VerdictScript>,
+    /// What the SDK-backed target's code decides at each verify attempt;
+    /// past the end, nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided: Vec<DecidedSpec>,
 }
 
 /// Serialisable mirror of [`ErrorKind`].
@@ -314,6 +322,11 @@ impl TargetScriptState {
 }
 
 /// Returns a verdict with one passing check of each record or scenario `assignment` needs judged.
+///
+/// The scripted adapter stands in for a real one: each ordinary check is
+/// marked a model's reading, and each replay the adapter code's, as an
+/// SDK-backed adapter whose code replays every example and decides nothing
+/// else would mark them. Nothing is run or observed.
 #[must_use]
 pub fn passing(assignment: &Assignment) -> Verdict {
     Verdict {
@@ -328,6 +341,11 @@ pub fn passing(assignment: &Assignment) -> Verdict {
                 example: judged.example.map(ToOwned::to_owned),
                 command: "scripted".to_owned(),
                 status: Status::Passed,
+                provenance: if judged.example.is_some() {
+                    Provenance::Code
+                } else {
+                    Provenance::Model
+                },
                 output: "ok".to_owned(),
             })
             .collect(),

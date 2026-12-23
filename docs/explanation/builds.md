@@ -14,6 +14,7 @@ This page explains how `emery build` turns the proposal a review of a numbered [
   - [Why the verification cannot change the tree](#why-the-verification-cannot-change-the-tree)
   - [Repairing a failed verdict](#repairing-a-failed-verdict)
 - [Who decides the verdict](#who-decides-the-verdict)
+  - [Code first, then a model's reading](#code-first-then-a-models-reading)
   - [Evidence of conformance](#evidence-of-conformance)
   - [Recorded examples](#recorded-examples)
 - [Publishing the verified commit](#publishing-the-verified-commit)
@@ -88,7 +89,7 @@ A verdict that does not pass is repaired once in the same run, as [below](#repai
 
 ### Why the verification cannot change the tree
 
-A verifier that can repair what it judges can make any tree pass. So the verification turn carries no tool that writes the tree, and the engine checks the tree itself rather than trusting the turn:
+A verifier that can repair what it judges can make any tree pass. So the verification turn carries no tool that writes the tree, and the engine checks the tree itself rather than trusting the turn or the commands the adapter's code ran:
 
 - The verification starts from a clean copy of the candidate, with nothing pending.
 - Afterwards, any change Git reports to a path the candidate tracks — its bytes, a file swapped for a link, its mode, its removal — refuses the verdict, whatever it said (`verify-failed`).
@@ -118,7 +119,7 @@ The failed candidate is never published and never built on, since publishing a c
 
 ## Who decides the verdict
 
-A verdict is one result per check: the record it judges, the scenario's ID (`SCN-NNN`) for a requirement check, the contracts it shows that requirement honours, the command, how it ended (`passed`, `failed`, `skipped`, or `unsupported`), and the tail of its output. It carries no pass or fail of its own.
+A verdict is one result per check: the record it judges, the scenario's ID (`SCN-NNN`) for a requirement check, the contracts it shows that requirement honours, the command, how it ended (`passed`, `failed`, `skipped`, or `unsupported`), who decided it (`provenance`), and the tail of its output. It carries no pass or fail of its own.
 
 The engine decides it. A verdict passes only when every check passed, and every record the assignment needs judged has a check:
 
@@ -133,7 +134,17 @@ A scenario judged against a contract needs a check that names that contract. The
 
 A missing result is a failure, never a correction sent back to the model. Asking the model for a result it did not report would push it to invent one. The SDK sends a correction only for a malformed result, such as a check naming a record outside the assignment or a scenario the record does not hold.
 
-The check results are the adapter's own report. Emery does not independently observe the commands it reports.
+### Code first, then a model's reading
+
+The SDK builds the verdict in three steps, and marks who decided each check:
+
+1. **The adapter's code decides what it can.** It runs its toolchain through the host, as a build can, in the clean copy the verification is lent, and records each result from the command's real exit status and output. A rule over the tree can decide a check too. These checks are marked `code`.
+2. **Code replays each recorded example** the assignment needs: the adapter starts the candidate from the example's state and sends its request or message, and the SDK compares what followed with the example ([Recorded examples](#recorded-examples)). Replays are marked `code`.
+3. **A model reads what is left.** Each record or scenario no code check judges goes to one verify turn, whose brief lists those alone. Its checks are marked `model`. A model never answers a replay, and never answers what code decided: a reading that judges a decided record, even through one of several contracts, is sent back. Nor does it answer anything else: a check that judges nothing the brief lists is sent back too, even of a record the assignment holds, such as a decision it retires. Where code decides everything, no turn runs.
+
+A failed check code decided stands. The model is never asked for a second opinion, and the failure goes to the bounded [repair](#repairing-a-failed-verdict).
+
+Provenance records who decided a check, not proof that a command ran. The host runs the adapter's commands inside the same sandbox a model's worker gets, and the adapter's code, not a model, records what they answered. The engine does not tie an exit status to a check itself.
 
 ### Evidence of conformance
 
@@ -156,16 +167,19 @@ Each example of a requirement the assignment adds, changes, or keeps is replayed
 - A replay judges its example alone. It never stands for a scenario or whole-requirement check, so a kept requirement whose only check is its replay still has no check of its own.
 - No other check stands for a replay. A check that cites an example among its `contracts`, names one as its `obligation`, or replays one with a scenario, contracts, or another requirement is a malformed result the SDK sends back.
 - A replay that fails, is skipped, is `unsupported`, or is missing fails the verdict, naming it as `` `REQ-002` example `CON-001` ``.
+- A replay marked `model` fails the verdict whatever its status: a replay counts only as the adapter's code observed it.
+
+The SDK compares what a replay observed with its example in code (`Example::mismatches`): the status, each header the example names (names case-insensitively, values exactly), the JSON body where the example names one, an explicit `null` included, each record it names, and the exact ordered list of messages where it lists them. Each mismatch is named in the check's output, such as `response body: expected {"orderCount":2}, observed {"orderCount":1}`. A replay the adapter could not run is `skipped` with its reason, and one it did not observe at all is `skipped` too, never a guessed pass.
 
 An untouched example is replayed only where its requirement is judged. A retired example is not replayed; a requirement the proposal retires is judged as a whole, as before.
 
 So a verdict's checks rest on three kinds of evidence:
 
 - A replay's expectation comes from a source and stands under `spec/`, where the build cannot change it.
-- A scenario check rests on the build's own tests or on the verifying model's reading of the code.
-- A decision's check is the verifying model's reading of the code.
+- A scenario check rests on a command the adapter's code ran, such as the build's own tests, or on the verifying model's reading of the code.
+- A decision's check is usually the verifying model's reading of the code.
 
-The target adapter still runs each replay in its verification turn and reports how it ended. Emery checks that each replay was reported and how, but does not yet observe a replay run itself; running the examples without a model turn is planned ([#541](https://github.com/augentic/emery/issues/541)).
+Each check's `provenance` says which: `code` where the adapter's code decided it, `model` where a model read it.
 
 ---
 

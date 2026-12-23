@@ -6,8 +6,12 @@ mod support;
 
 use std::collections::BTreeMap;
 
-use emery_adapter::target::{Action, Assignment, Check, Failure, Item, Status, Verdict};
+use emery_adapter::target::{
+    Action, Assignment, Check, Failure, Item, Provenance, Status, Verdict,
+};
+use emery_sdk::target::Judgement;
 use omnia_sdk::{bad_gateway, bad_request};
+use omnia_test::host::ScriptedModel;
 use omnia_wasi_vcs::{Change, ChangeKind};
 use serde_json::{Value, json};
 use support::files::REVISION;
@@ -21,6 +25,7 @@ use support::vcs::{HEAD, entry};
 use support::{
     cli, cli_ok, completed_after_read, fail, refuse, written_after_nth_read, written_after_read,
 };
+use test_programs::protocol::{DecidedSpec, ReplaySpec};
 
 // The config building `acme:builder@2.1.0` over the project checkout,
 // `repository = "."`, under the adapter's name, `builder`.
@@ -197,6 +202,7 @@ fn files(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
     entries.iter().map(|(path, content)| ((*path).to_owned(), (*content).to_owned())).collect()
 }
 
+// A check of `obligation`, or of its `scenario`, as a model's reading.
 fn check(obligation: &str, scenario: Option<&str>, status: Status, output: &str) -> Check {
     Check {
         name: "count".to_owned(),
@@ -206,6 +212,7 @@ fn check(obligation: &str, scenario: Option<&str>, status: Status, output: &str)
         example: None,
         command: "npm test".to_owned(),
         status,
+        provenance: Provenance::Model,
         output: output.to_owned(),
     }
 }
@@ -1869,10 +1876,10 @@ async fn verify_failed() {
             "tree": TREE,
             "checks": [
                 {"name": "count", "obligation": "REQ-002", "scenario": "SCN-002",
-                    "command": "npm test", "status": "failed",
+                    "command": "npm test", "status": "failed", "provenance": "model",
                     "output": "expected count 2, got undefined"},
                 {"name": "count", "obligation": "REQ-003", "command": "npm test",
-                    "status": "skipped", "output": ""},
+                    "status": "skipped", "provenance": "model", "output": ""},
             ],
             "failed": [0, 1],
             "unjudged": [
@@ -2487,10 +2494,12 @@ async fn denial_recorded(base: &[Value], proposed: &[Value]) -> (Provider, Strin
         .await
 }
 
+// A replay of `example`, as the adapter's code decided it.
 fn replay(obligation: &str, example: &str, status: Status, output: &str) -> Check {
     Check {
         name: "two orders".to_owned(),
         example: Some(example.to_owned()),
+        provenance: Provenance::Code,
         ..check(obligation, None, status, output)
     }
 }
@@ -2701,4 +2710,235 @@ async fn example_altered() {
     assert_text(&envelope, "message", "- spec/contracts.json");
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0]);
     assert!(provider.target.verifies().is_empty(), "nothing is verified");
+}
+
+// An `unsupported` replay fails the verdict: a replay is never a definition
+// whose consumers could prove it.
+#[tokio::test]
+async fn example_unsupported() {
+    let (provider, id) = amended_with_example().await;
+    let unsupported = replay("REQ-002", "CON-001", Status::Unsupported, "no server starts");
+    let mut checks = amended_checks();
+    checks.push(unsupported.clone());
+
+    let (envelope, handed) = refused_twice(&provider, &id, checks).await;
+
+    let line = "- `REQ-002` example `CON-001`: `two orders` is unsupported: no server starts";
+    assert_text(&envelope, "message", line);
+    assert_eq!(handed, [Failure::Check(unsupported)]);
+    assert_eq!(envelope["detail"]["failed"], json!([5]), "{envelope}");
+}
+
+// A check that binds a replay to anything but its example and the
+// requirement it is of breaks the verdict gate, each binding named: a
+// scenario, contracts, another requirement, and an example the proposal
+// does not hold. Nothing is published.
+#[tokio::test]
+async fn replay_misbound() {
+    let (provider, id) = amended_with_example().await;
+    let bound = |name: &str, obligation: &str, example: &str| Check {
+        name: name.to_owned(),
+        ..replay(obligation, example, Status::Passed, "200")
+    };
+    let mut checks = amended_checks();
+    checks.extend([
+        Check {
+            scenario: Some("SCN-001".to_owned()),
+            ..bound("scenario", "REQ-002", "CON-001")
+        },
+        Check {
+            contracts: vec!["CON-001".to_owned()],
+            ..bound("cited", "REQ-002", "CON-001")
+        },
+        bound("elsewhere", "REQ-001", "CON-001"),
+        bound("unheld", "REQ-002", "CON-009"),
+    ]);
+    provider.target.verdict(Ok(Verdict { checks }));
+
+    let envelope = fail(&provider, &building(&id, PROJECT_CONFIG), 3, "server_error").await;
+
+    assert_text(&envelope, "message", "returned an invalid verdict");
+    for finding in [
+        "- check `scenario` replays `CON-001` and names scenario `SCN-001`; a replay names none",
+        "- check `cited` replays `CON-001` and names `contracts`; a replay names none",
+        "- check `elsewhere` replays `CON-001` against `REQ-001`, but that example is of `REQ-002`",
+        "- check `unheld` replays `CON-009`, which is not one of the proposal's recorded examples",
+    ] {
+        assert_text(&envelope, "message", finding);
+    }
+    assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
+}
+
+// A passing replay a model reported is no replay at all: the verdict fails
+// naming it a model's reading, whatever its status, and the repair is
+// handed it as it was answered.
+#[tokio::test]
+async fn example_read() {
+    let (provider, id) = amended_with_example().await;
+    let read = Check {
+        provenance: Provenance::Model,
+        ..replay("REQ-002", "CON-001", Status::Passed, "200, two orders")
+    };
+    let mut checks = amended_checks();
+    checks.push(read.clone());
+
+    let (envelope, handed) = refused_twice(&provider, &id, checks).await;
+
+    let line = "- `REQ-002` example `CON-001`: `two orders` is a model's reading, not a replay \
+                code observed";
+    assert_text(&envelope, "message", line);
+    assert_eq!(handed, [Failure::Check(read)], "the repair is handed the reading");
+    assert_eq!(envelope["detail"]["failed"], json!([5]), "{envelope}");
+    assert_eq!(envelope["detail"]["checks"][5]["provenance"], "model", "{envelope}");
+}
+
+// --- verification in code ---
+
+// The SDK-backed target's config, whose verification runs `emery_sdk`'s.
+const VERIFIED_CONFIG: &str = "tests/build/verified.toml";
+
+// What code decides of each ordinary obligation the amendment with its
+// unchanged example is judged on, the `SCN-002` check ending `scn_002`.
+fn decided(scn_002: Status, replay: Option<ReplaySpec>) -> DecidedSpec {
+    let judgement = |obligation: &str, scenario: Option<&str>, status: Status| Judgement {
+        name: format!("{obligation} by rule"),
+        obligation: obligation.to_owned(),
+        scenario: scenario.map(ToOwned::to_owned),
+        contracts: Vec::new(),
+        command: "npm test".to_owned(),
+        status,
+        output: if status == Status::Passed { "ok" } else { "expected 2, got 1" }.to_owned(),
+    };
+    let checks = DecidedSpec::checks([
+        judgement("REQ-001", None, Status::Passed),
+        judgement("REQ-002", Some("SCN-001"), Status::Passed),
+        judgement("REQ-002", Some("SCN-002"), scn_002),
+        judgement("REQ-002", Some("SCN-003"), Status::Passed),
+        judgement("ADR-001", None, Status::Passed),
+    ]);
+    match replay {
+        Some(replay) => checks.replay("CON-001", replay),
+        None => checks,
+    }
+}
+
+// What a replay of the two-order export observed: a response of `status`.
+fn responded(status: u16) -> ReplaySpec {
+    ReplaySpec::Observed(
+        serde_json::from_value(json!({"response": {"status": status}})).expect("an observation"),
+    )
+}
+
+// Code decides every ordinary obligation and observes the replay as
+// recorded, so the build publishes with no model request, and every check
+// it reports is the adapter code's.
+#[tokio::test]
+async fn decided_match() {
+    let (mut provider, id) = amended_with_example().await;
+    provider.target.decided = vec![decided(Status::Passed, Some(responded(200)))];
+
+    let resp = cli_ok(&provider, &building_json(&id, VERIFIED_CONFIG)).await;
+
+    assert!(provider.model.seen().is_empty(), "no model request is made");
+    assert_eq!(provider.target.verifies().len(), 1, "the SDK-backed target verified once");
+    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
+    assert_eq!(envelope["result"], CANDIDATE, "{envelope}");
+    let checks = envelope["checks"].as_array().expect("the checks");
+    assert_eq!(checks.len(), 6, "{envelope}");
+    assert!(checks.iter().all(|check| check["provenance"] == "code"), "{envelope}");
+    assert_eq!(
+        checks[5],
+        json!({"name": "Two orders exported", "obligation": "REQ-002", "example": "CON-001",
+            "command": "scripted replay", "status": "passed", "provenance": "code",
+            "output": "observed as recorded"})
+    );
+    delivered(&provider, &id, CANDIDATE).await;
+}
+
+// A fully decided verdict that fails is refused and repaired with no model
+// request: the failed check and the replay whose status departs from the
+// example are each code's, carried with their provenance into the failure
+// and the repair, and the second verdict ends the run.
+#[tokio::test]
+async fn decided_mismatch() {
+    let (mut provider, id) = amended_with_example().await;
+    provider.vcs.commits.script(TREE, Ok(Some(REPAIRED.to_owned())));
+    let failing = decided(Status::Failed, Some(responded(500)));
+    provider.target.decided = vec![failing.clone(), failing];
+
+    let envelope = fail(&provider, &building(&id, VERIFIED_CONFIG), 1, "verify-failed").await;
+
+    assert!(provider.model.seen().is_empty(), "no model request is made");
+    for line in [
+        "- `REQ-002` scenario `SCN-002`: `REQ-002 by rule` failed: expected 2, got 1",
+        "- `REQ-002` example `CON-001`: `Two orders exported` failed: response status: expected \
+         200, observed 500",
+    ] {
+        assert_text(&envelope, "message", line);
+    }
+    assert_eq!(envelope["detail"]["failed"], json!([2, 5]), "{envelope}");
+    let checks = envelope["detail"]["checks"].as_array().expect("the checks");
+    assert!(checks.iter().all(|check| check["provenance"] == "code"), "{envelope}");
+    let handed = provider.target.handed().pop().expect("the repair").0;
+    assert_eq!(handed.len(), 2, "{handed:?}");
+    assert!(
+        handed.iter().all(|failure| matches!(failure,
+            Failure::Check(check) if check.provenance == Provenance::Code)),
+        "{handed:?}"
+    );
+    assert_eq!(provider.target.verifies().len(), 2, "both candidates verified");
+    assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
+}
+
+// A replay the SDK-backed target's code did not observe is a skipped check
+// of the code's, never a guessed pass, so the run fails with every ordinary
+// obligation passing and no model request.
+#[tokio::test]
+async fn decided_unreplayed() {
+    let (mut provider, id) = amended_with_example().await;
+    provider.vcs.commits.script(TREE, Ok(Some(REPAIRED.to_owned())));
+    provider.target.decided = vec![decided(Status::Passed, None), decided(Status::Passed, None)];
+
+    let envelope = fail(&provider, &building(&id, VERIFIED_CONFIG), 1, "verify-failed").await;
+
+    assert!(provider.model.seen().is_empty(), "no model request is made");
+    assert_text(
+        &envelope,
+        "message",
+        "- `REQ-002` example `CON-001`: `Two orders exported` was skipped",
+    );
+    assert_eq!(
+        envelope["detail"]["checks"][5]["output"],
+        "the adapter's code observed no replay of `CON-001`",
+        "{envelope}"
+    );
+}
+
+// A kept requirement whose example code replays still needs its own check:
+// the replay leaves it to a model's reading, the one request made, whose
+// brief lists it alone and whose check is reported as the model's.
+#[tokio::test]
+async fn residual_read() {
+    let (mut provider, id) = denial_recorded(&[], &[denied()]).await;
+    provider.model = ScriptedModel::answering([r#"{"checks": [{"name": "denied",
+        "obligation": "REQ-003", "command": "npm test", "status": "passed", "output": "403"}]}"#]);
+    provider.target.decided = vec![DecidedSpec::default().replay("CON-001", responded(403))];
+
+    let resp = cli_ok(&provider, &building_json(&id, VERIFIED_CONFIG)).await;
+
+    let seen = provider.model.seen();
+    assert_eq!(seen.len(), 1, "one reading: {seen:?}");
+    let user = &seen[0].messages[0];
+    assert!(user.contains("Each of these needs at least one check: `REQ-003`."), "{user}");
+    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
+    let who: Vec<(&str, &str)> = envelope["checks"]
+        .as_array()
+        .expect("the checks")
+        .iter()
+        .map(|check| {
+            (check["name"].as_str().unwrap_or(""), check["provenance"].as_str().unwrap_or(""))
+        })
+        .collect();
+    assert_eq!(who, [("Denied export", "code"), ("denied", "model")], "{envelope}");
+    provider.model.assert_exhausted();
 }

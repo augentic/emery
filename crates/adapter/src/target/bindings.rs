@@ -38,8 +38,8 @@ use self::generated::emery::adapter::target as wit;
 use crate::ADAPTER_FAILURE;
 use crate::source::types;
 use crate::target::{
-    Assignment, Check, Failure, Item, Operation, Outcome, Report, Status, TargetMetadata, Task,
-    Verdict,
+    Assignment, Check, Failure, Item, Operation, Outcome, Provenance, Report, Status,
+    TargetMetadata, Task, Verdict,
 };
 
 /// The WebAssembly guest interface implemented by a target adapter.
@@ -177,6 +177,7 @@ impl From<Check> for wit::Check {
             example: check.example,
             command: check.command,
             status: check.status.into(),
+            provenance: check.provenance.into(),
             output: check.output,
         }
     }
@@ -192,7 +193,26 @@ impl From<wit::Check> for Check {
             example: check.example,
             command: check.command,
             status: check.status.into(),
+            provenance: check.provenance.into(),
             output: check.output,
+        }
+    }
+}
+
+impl From<Provenance> for wit::Provenance {
+    fn from(provenance: Provenance) -> Self {
+        match provenance {
+            Provenance::Code => Self::Code,
+            Provenance::Model => Self::Model,
+        }
+    }
+}
+
+impl From<wit::Provenance> for Provenance {
+    fn from(provenance: wit::Provenance) -> Self {
+        match provenance {
+            wit::Provenance::Code => Self::Code,
+            wit::Provenance::Model => Self::Model,
         }
     }
 }

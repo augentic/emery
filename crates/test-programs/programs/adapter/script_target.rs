@@ -2,16 +2,13 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 use emery_adapter::target::{Outcome, Task};
-use emery_adapter::{beneath, standing, write_whole};
 use emery_sdk::target::export::{self, Guest};
 use test_programs::script::{CombinedScript, ScriptCall};
 use test_programs::script_io::{
-    append_call, claim_build_attempt, claim_verify_attempt, read_state,
+    append_call, claim_build_attempt, claim_verify_attempt, held, read_state, write,
 };
 
 struct Adapter;
@@ -37,40 +34,6 @@ impl Guest for Adapter {
 
 fn scripted_emery_version(id: &str) -> Option<String> {
     (id == "acme:builderv100").then(|| "100.0.0".to_owned())
-}
-
-// Writes `files` whole beneath `workspace`, returning each path written.
-fn write(workspace: &str, files: &BTreeMap<String, String>) -> Vec<String> {
-    let root = Path::new(workspace);
-    files
-        .iter()
-        .map(|(path, contents)| {
-            let file = beneath(path).expect("a writable fixture path");
-            let found = standing(root, &file).expect("no symbolic links");
-            write_whole(root, &file, found, contents.as_bytes()).expect("scripted write");
-            file
-        })
-        .collect()
-}
-
-// Each file and link beneath `dir`, relative to `root` and sorted; a
-// worktree's `.git` is version control's, not the tree's.
-fn held(root: &Path, dir: &Path) -> Vec<String> {
-    let mut files = Vec::new();
-    let Ok(entries) = fs::read_dir(dir) else { return files };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if entry.file_name() == ".git" {
-            continue;
-        }
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_dir() => files.extend(held(root, &path)),
-            Ok(_) => files.push(path.strip_prefix(root).unwrap_or(&path).display().to_string()),
-            Err(_) => {}
-        }
-    }
-    files.sort();
-    files
 }
 
 fn dispatch(
@@ -115,7 +78,7 @@ fn dispatch(
             export::Outcome::Built(report.into())
         }
         Outcome::Verified(verdict) => {
-            write(workspace, &combined.target.verify_writes);
+            let _ = write(workspace, &combined.target.verify_writes);
             export::Outcome::Verified(verdict.into())
         }
     })

@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use emery_sdk::spec::Contract;
 use emery_sdk::target::{
-    Assignment, Check, Command, Failure, Grant, Guarded, Item, Marker, Operation, Report, Scaffold,
-    Status, metadata,
+    Assignment, Check, Command, Failure, Grant, Guarded, Item, Marker, Operation, Provenance,
+    Report, Scaffold, Status, metadata,
 };
 use omnia_sdk::ErrorKind;
 use omnia_test::host::{Lent, Scratch, ScriptedModel, scratch};
@@ -257,6 +257,7 @@ async fn repair_brief() {
             example: None,
             command: "cargo test".to_owned(),
             status: Status::Failed,
+            provenance: Provenance::Model,
             output: "expected 2 orders, got 0".to_owned(),
         }),
         Failure::Unjudged {
