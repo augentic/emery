@@ -366,7 +366,7 @@ License. It is embedded in the analysis page and runs only when Atlas 3D is
 opened. The complete license is preserved in
 `modules/code-analysis/overlay/vendor/THREE-LICENSE.txt` in the packaged Skill.</metadata>
         <title id="archify-diagram-title">Code around each model turn · RFC 0004</title>
-        <desc id="archify-diagram-description">Steps tagged proposed, and the purple dashed lines through Recorded examples, are not built.</desc>
+        <desc id="archify-diagram-description">The dashed path carries approved examples to verification. A missing replay stops publication.</desc>
         <!-- Definitions -->
         <defs>
           <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
@@ -537,8 +537,8 @@ opened. The complete license is preserved in
           <text x="652" y="296.1" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">Affected records</text>
         </g>
 
-        <g id="node-examples" data-node-id="examples" data-node-label="Recorded examples" tabindex="0" role="button" aria-label="Focus Recorded examples, Builder cannot write, emery change · One bounded extraction turn per seam" aria-pressed="false" data-node-kind="database" data-node-sublabel="Builder cannot write" data-node-tag="proposed #544" data-node-context="emery change · One bounded extraction turn per seam" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
-          <title>Recorded examples · Builder cannot write · emery change · One bounded extraction turn per seam · proposed #544</title>
+        <g id="node-examples" data-node-id="examples" data-node-label="Recorded examples" tabindex="0" role="button" aria-label="Focus Recorded examples, Builder cannot write, emery change · One bounded extraction turn per seam" aria-pressed="false" data-node-kind="database" data-node-sublabel="Builder cannot write" data-node-tag="emery-example/1" data-node-context="emery change · One bounded extraction turn per seam" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
+          <title>Recorded examples · Builder cannot write · emery change · One bounded extraction turn per seam · emery-example/1</title>
           <rect x="763.6" y="242" width="112" height="68" rx="8" fill="rgb(255, 255, 255)" stroke="none" stroke-width="1px"/>
           <rect x="763.6" y="242" width="112" height="68" rx="8" data-animate="node" fill="rgba(167, 139, 250, 0.2)" stroke="rgb(124, 58, 237)" stroke-width="1.25px"/>
           <g aria-hidden="true" data-semantic-sigil="database" transform="translate(769.6 248) scale(0.6875)" fill="none" stroke="rgb(124, 58, 237)" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round" opacity="0.76">
@@ -547,7 +547,7 @@ opened. The complete license is preserved in
           </g>
           <text data-node-label="" x="819.6" y="273.2" fill="rgb(17, 24, 39)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="10.1px" font-weight="600" text-anchor="middle">Recorded examples</text>
           <text x="819.6" y="287.9" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">Builder cannot write</text>
-        <text x="819.6" y="300.7" fill="rgb(124, 58, 237)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="7px" font-weight="400" text-anchor="middle">proposed #544</text>
+        <text x="819.6" y="300.7" fill="rgb(124, 58, 237)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="7px" font-weight="400" text-anchor="middle">emery-example/1</text>
         </g>
 
         <g id="node-approve" data-node-id="approve" data-node-label="Approve proposal" tabindex="0" role="button" aria-label="Focus Approve proposal, Reads show change, Approval of one proposal" aria-pressed="false" data-node-kind="external" data-node-sublabel="Reads show change" data-node-context="Approval of one proposal" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
@@ -628,8 +628,8 @@ opened. The complete license is preserved in
           <text x="819.6" y="787.6" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="7px" font-weight="400" text-anchor="middle">Moves only on a pass</text>
         </g>
 
-        <g id="node-verify" data-node-id="verify" data-node-label="Judge a clean copy" tabindex="0" role="button" aria-label="Focus Judge a clean copy, Today a model reports, Verification and the local result branch" aria-pressed="false" data-node-kind="security" data-node-sublabel="Today a model reports" data-node-context="Verification and the local result branch" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
-          <title>Judge a clean copy · Today a model reports · Verification and the local result branch</title>
+        <g id="node-verify" data-node-id="verify" data-node-label="Judge a clean copy" tabindex="0" role="button" aria-label="Focus Judge a clean copy, Code checks replays, Verification and the local result branch" aria-pressed="false" data-node-kind="security" data-node-sublabel="Code checks replays" data-node-context="Verification and the local result branch" fill="rgb(0, 0, 0)" stroke="none" stroke-width="1px">
+          <title>Judge a clean copy · Code checks replays · Verification and the local result branch</title>
           <rect x="759.6" y="650" width="120" height="52" rx="8" fill="rgb(255, 255, 255)" stroke="none" stroke-width="1px"/>
           <rect x="759.6" y="650" width="120" height="52" rx="8" data-animate="node" fill="rgba(251, 113, 133, 0.15)" stroke="rgb(225, 29, 72)" stroke-width="1.25px"/>
           <g aria-hidden="true" data-semantic-sigil="security" transform="translate(765.6 656) scale(0.6875)" fill="none" stroke="rgb(225, 29, 72)" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round" opacity="0.76">
@@ -637,7 +637,7 @@ opened. The complete license is preserved in
             <path d="m5.8 8 1.5 1.5 3-3" fill="none" stroke="rgb(225, 29, 72)" stroke-width="1.35px" stroke-linecap="round" stroke-linejoin="round"/>
           </g>
           <text data-node-label="" x="819.6" y="681.4" fill="rgb(17, 24, 39)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="10.3px" font-weight="600" text-anchor="middle">Judge a clean copy</text>
-          <text x="819.6" y="696.1" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">Today a model reports</text>
+          <text x="819.6" y="696.1" fill="rgb(91, 100, 116)" stroke="none" stroke-width="1px" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono CJK SC, PingFang SC, Hiragino Sans GB, Microsoft YaHei, monospace" font-size="8px" font-weight="400" text-anchor="middle">Code checks replays</text>
         </g>
 
         <!-- Edge labels -->
