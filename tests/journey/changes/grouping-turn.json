@@ -1,0 +1,7 @@
+{
+  "groups": [
+    {"claims": [0, 2], "classes": [[0], [2]]},
+    {"claims": [1, 3], "classes": [[1], [3]]},
+    {"claims": [4], "classes": [[4]]}
+  ]
+}

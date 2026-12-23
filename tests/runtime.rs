@@ -92,12 +92,16 @@ const WRITE_IGNORED: &str = r##"{"files": [
     {"path": "build/out.cache", "content": "build output\n"}]}"##;
 const REPORT_IGNORED: &str = r#"{"covered": ["REQ-002", "REQ-001"],
     "written": ["build/REQ-002.md", ".gitignore", "build/out.cache"]}"#;
-// A greeting reworded with its scenario standing, and a build that writes
-// nothing for it yet judges that scenario.
-const EXTRACT_REWORD: &str = r#"{"claims": [{"kind": "requirement", "id": "greeting.behaviour",
-    "statement": "GET /greeting.behaviour returns one fixed string."}]}"#;
-const SCENARIOS_REWORD: &str = r#"{"requirements": [{"subject": "greeting.behaviour", "scenarios": [
-    {"name": "Answer a request", "given": [], "when": "it is requested", "then": ["it answers"]}]}]}"#;
+// A greeting reworded with its scenario standing, the grouping classing the
+// rewording apart, and a build that writes nothing for it yet judges that
+// scenario.
+const REWORD: [&str; 3] = [
+    r#"{"claims": [{"kind": "requirement", "id": "greeting.behaviour",
+    "statement": "GET /greeting.behaviour returns one fixed string."}]}"#,
+    r#"{"groups": [{"claims": [0, 1], "classes": [[0], [1]]}]}"#,
+    r#"{"requirements": [{"subject": "greeting.behaviour", "scenarios": [
+    {"name": "Answer a request", "given": [], "when": "it is requested", "then": ["it answers"]}]}]}"#,
+];
 const REPORT_REWORD: &str = r#"{"covered": ["REQ-001"], "written": []}"#;
 const VERDICT_REWORD: &str = r#"{"checks": [{"name": "greeting answers", "obligation": "REQ-001",
     "scenario": "SCN-001", "command": "test -f spec/spec.json", "status": "passed", "output": ""}]}"#;
@@ -1524,7 +1528,7 @@ async fn publish_checked_out() {
     let repo = roots.repo();
     roots.git.run(&repo, &["switch", "-c", BRANCH]);
     let before = roots.git.checkout(&repo);
-    let model = ScriptedModel::answering([EXTRACT_REWORD, SCENARIOS_REWORD]);
+    let model = ScriptedModel::answering(REWORD);
     assert_ok(&roots.run(&["change", SOURCE, "--config"], &backends, &model).await);
     model.assert_exhausted();
     let model = ScriptedModel::answering([REPORT_REWORD, VERDICT_REWORD]);
@@ -1548,7 +1552,7 @@ async fn publish_checked_out() {
 async fn resume_after_later_delivery() {
     let (roots, backends, base, proposal) = welcomed().await;
     let repo = roots.repo();
-    let model = ScriptedModel::answering([EXTRACT_REWORD, SCENARIOS_REWORD]);
+    let model = ScriptedModel::answering(REWORD);
     assert_ok(&roots.run(&["change", SOURCE, "--config"], &backends, &model).await);
     model.assert_exhausted();
 
@@ -1746,7 +1750,7 @@ async fn build_candidate_checkout_changes_design() {
 async fn editorial_candidate() {
     let (roots, backends, base) = greeted().await;
     let repo = roots.repo();
-    let model = ScriptedModel::answering([EXTRACT_REWORD, SCENARIOS_REWORD]);
+    let model = ScriptedModel::answering(REWORD);
     let run = roots.run(&["change", SOURCE, "--config"], &backends, &model).await;
     assert_ok(&run);
     model.assert_exhausted();

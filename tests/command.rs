@@ -386,6 +386,7 @@ const CURRENT_DESIGN: &[u8] = include_bytes!("../design/order-export/current/spe
 const PROPOSED_SPEC: &[u8] = include_bytes!("../design/order-export/proposed/spec.json");
 const PROPOSED_DESIGN: &[u8] = include_bytes!("../design/order-export/proposed/design.json");
 const ORDER_EVIDENCE: &str = include_str!("journey/changes/evidence.json");
+const ORDER_GROUPING: &str = include_str!("journey/changes/grouping-turn.json");
 const ORDER_SCENARIOS: &str = include_str!("journey/changes/spec-turn.json");
 const ORDER_DECISION: &str = include_str!("journey/changes/design-turn.json");
 const TARGET: &str = "builder";
@@ -445,7 +446,8 @@ fn hinted(envelope: &Value, fragment: &str) {
     reason = "one store's lifecycle, each step over the changes the last saved"
 )]
 async fn change_lifecycle() {
-    let mut provider = Provider::answering([ORDER_SCENARIOS, ORDER_DECISION, ORDER_DECISION]);
+    let mut provider =
+        Provider::answering([ORDER_GROUPING, ORDER_SCENARIOS, ORDER_DECISION, ORDER_DECISION]);
     for (name, body) in [
         ("spec.json", CURRENT_SPEC),
         ("design.json", CURRENT_DESIGN),

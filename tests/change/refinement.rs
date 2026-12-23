@@ -83,9 +83,13 @@ fn says(provider: &mut Provider, claims: Vec<Claim>) {
 // change is kept. A retirement the change already makes matches nothing.
 #[tokio::test]
 async fn refine_kept() {
-    // the withdrawal apart from the two requirements the change leaves standing
+    // the count apart from the JSON export it extends, then the withdrawal
+    // apart from the two requirements the change leaves standing
+    let counted = r#"{"groups": [{"claims": [0, 1], "classes": [[0], [1]]},
+        {"claims": [2], "classes": [[2]]}]}"#;
     let grouping = alone(3);
-    let mut provider = holding(&[SCENARIOS_COUNT, &grouping], CURRENT_SPEC, CURRENT_DESIGN);
+    let mut provider =
+        holding(&[counted, SCENARIOS_COUNT, &grouping], CURRENT_SPEC, CURRENT_DESIGN);
     let earlier = change(HEAD, &[order_requirement(0)], &[], &["REQ-001"]);
     save_change(&provider.storage, &earlier).await;
     says(
