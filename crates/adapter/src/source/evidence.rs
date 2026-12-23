@@ -65,6 +65,10 @@ fn passive(pair: Option<&[&str]>) -> bool {
     })
 }
 
+fn conjunction(word: &str) -> bool {
+    matches!(word, "and" | "or" | "and/or")
+}
+
 fn addressed(word: &str) -> bool {
     record_id(word) || scenario_address(word)
 }
@@ -102,7 +106,9 @@ enum Object {
     Described,
     Reference,
     Explanation,
-    // after a conjunction that joins something to an explanation
+    // After a conjunction joins more to an explanation. A record there stays
+    // a citation unless a scenario is in play, when it may be a second
+    // withdrawal.
     Joined,
 }
 
@@ -764,8 +770,8 @@ impl Claim {
                             object = Object::Direct;
                         }
                     }
-                    "and" | "or" if object == Object::Explanation => object = Object::Joined,
-                    "the" | "and" | "or" => {}
+                    w if conjunction(w) && object == Object::Explanation => object = Object::Joined,
+                    "the" | "and" | "or" | "and/or" => {}
                     "it" | "them" if object == Object::Direct && !named.is_empty() => {
                         if let Some(open) = &mut open {
                             open.named = true;
@@ -773,8 +779,6 @@ impl Claim {
                     }
                     _ if object == Object::Explanation
                         && (addressed(word) || scenario_id(word)) => {}
-                    // a joined record stays a citation unless a scenario is
-                    // in play, when it may be a second withdrawal
                     _ if object == Object::Joined
                         && record_id(word)
                         && !named.iter().any(|id: &String| id.contains('/')) => {}

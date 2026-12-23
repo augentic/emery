@@ -67,6 +67,14 @@ async fn scenario_address_malformed() {
             "Withdraw REQ-002/SCN-001 per review and the requirement REQ-001.",
             "mentions REQ-001 without identifying",
         ),
+        (
+            "Withdraw REQ-002/SCN-001 per review and/or REQ-002/SCN-002.",
+            "mentions REQ-002/SCN-002 without identifying",
+        ),
+        (
+            "Withdraw REQ-002 per review and/or REQ-002/SCN-002.",
+            "mentions REQ-002/SCN-002 without identifying",
+        ),
         ("Withdraw REQ-002/SCN-2.", "names `REQ-002/SCN-2`, which is not a scenario address"),
         ("Withdraw REQ-002/SCN-002 and REQ-001.", "one withdrawal names one record"),
         ("Withdraw REQ-002/SCN-002 and ADR-001.", "one withdrawal names one decision"),
