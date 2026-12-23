@@ -1,4 +1,5 @@
-//! Driver for [`emery_sdk::survey::surfaces`] and [`emery_sdk::survey::seams`]:
+//! Driver for [`emery_sdk::survey::surfaces`], [`emery_sdk::survey::seams`] and
+//! [`emery_sdk::survey::Survey::extract`]:
 //! reads [`SurveyCommand`] JSON from argv and prints a [`Response`] as JSON on stdout.
 
 #![cfg(target_arch = "wasm32")]
@@ -15,6 +16,7 @@ async fn run() {
     match scenario::<SurveyCommand>() {
         SurveyCommand::Surfaces(scenario) => run_surfaces(&scenario).await,
         SurveyCommand::Seams(scenario) => emit(seams::run(&scenario).await).await,
+        SurveyCommand::Mined(scenario) => emit(seams::mined(&scenario).await).await,
     }
 }
 

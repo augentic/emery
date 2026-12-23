@@ -4,13 +4,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use emery_prose::Doc;
-use emery_sdk::Context;
-use emery_sdk::survey::Lines;
 use emery_sdk::survey::code::{
-    Arg, Binding, BindingKind, Call, Callee, EnvRead, Export, ExportKind, Init, Listing, Manifest,
-    MemberKind, Parsed, Runs, Scope, Tree, Use,
+    Arg, Binding, BindingKind, Call, Callee, Decision, EnvRead, Export, ExportKind, Init, Listing,
+    Manifest, MemberKind, Parsed, Runs, Scope, Tree, Use,
 };
 use emery_sdk::survey::resolve::Target;
+use emery_sdk::survey::{Lines, Survey};
+use emery_sdk::{Context, Evidence};
 
 use crate::helpers::{err, ok};
 use crate::protocol::{
@@ -18,8 +18,8 @@ use crate::protocol::{
 };
 use crate::stub::{
     PYTHON, Plain, Stub, TYPESCRIPT, binding, call, callee, class, class_decl, decorated, dynamic,
-    export, from_module, from_package, function, line, literal, member, module, name, named_import,
-    path, reference, span, tree, value,
+    export, from_module, from_package, function, inline, line, literal, member, module, name,
+    named_import, path, reference, span, tree, value,
 };
 
 const SEAMS_PROSE: &[Doc] = &[
@@ -45,11 +45,35 @@ pub async fn run(scenario: &SeamsScenario) -> Response<SeamsOutcome> {
     }
 }
 
+/// Mines a workspace or inline value through [`Survey::extract`].
+pub async fn mined(scenario: &SeamsScenario) -> Response<Evidence> {
+    let input = scenario.input.source_input();
+    let root = scenario.input.root();
+    let settled = build_tree(&scenario.tree, &root);
+    let ctx = Context::new(&scenario.adapter_id, input);
+    let survey = if scenario.input.workspace().is_some() {
+        match emery_sdk::survey::seams(&ctx, SEAMS_PROSE, &settled).await {
+            Ok(survey) => survey,
+            Err(error) => return err(&error),
+        }
+    } else {
+        let Some(module) = settled.modules.values().next() else {
+            return err(&emery_sdk::Error::server_error("server_error", "missing inline module"));
+        };
+        Survey::value(settled.dialect, module)
+    };
+    match survey.extract(&ctx, SEAMS_PROSE).await {
+        Ok(evidence) => ok(evidence),
+        Err(error) => err(&error),
+    }
+}
+
 fn build_tree(spec: &SeamsTree, root: &Path) -> Tree<Stub> {
     match spec {
         SeamsTree::Service { bootstrap } => {
             service(root, bootstrap.as_ref().map(BootstrapSpec::to_runs))
         }
+        SeamsTree::Ready { inline, large } => ready(root, *inline, *large),
         SeamsTree::Fixed { kind } => match kind {
             SeamsTreeKind::ClassDecorator => class_decorator(root),
             SeamsTreeKind::ExportsDeclared => exports_declared(root),
@@ -193,6 +217,66 @@ fn fill_service(m: &mut Plain) {
         }
         _ => {}
     }
+}
+
+fn decision(at: Lines, function: Option<&str>) -> Decision {
+    Decision {
+        lines: at,
+        function: function.map(str::to_owned),
+        class: None,
+        text: "if (ok)".to_owned(),
+    }
+}
+
+fn ready(root: &Path, inline_live: bool, large: bool) -> Tree<Stub> {
+    let mut server = module("src/server.ts", 10);
+    server.0.imports = vec![from_module("healthRouter", "src/routes/health.ts")];
+    server.0.references = vec![reference("healthRouter", 4)];
+    if inline_live {
+        server.0.calls = vec![
+            call(
+                callee("app", &["get"]),
+                vec![literal("/live", line(6)), inline(span(6, 9))],
+                Use::Discarded,
+                span(6, 9),
+            ),
+            call(
+                callee("app", &["get"]),
+                vec![literal("/ping", line(9)), inline(span(9, 10))],
+                Use::Discarded,
+                span(9, 10),
+            ),
+        ];
+        server.0.decisions = vec![decision(line(7), None)];
+    }
+
+    let mut health = module("src/routes/health.ts", 16);
+    health.0.bindings = vec![function("within", span(3, 6)), function("healthRouter", line(16))];
+    health.0.exports = vec![export("healthRouter", ExportKind::Function, line(16))];
+    health.0.calls = vec![call(
+        callee("router", &["get"]),
+        vec![literal("/ready", line(8)), inline(span(8, 14))],
+        Use::Discarded,
+        span(8, 14),
+    )];
+    health.0.decisions = vec![decision(line(4), Some("within")), decision(line(10), None)];
+    health.0.returns = vec![line(12)];
+    health.0.references = vec![reference("within", 9)];
+
+    let mut modules = vec![server, health];
+    if large {
+        modules.push(module("src/big.ts", 14_000));
+    }
+    let stub = Stub {
+        manifest: Manifest {
+            name: Some("svc".to_owned()),
+            says: vec!["`main` is `src/server.ts`".to_owned()],
+            entries: vec!["src/server.ts".to_owned()],
+        },
+        bootstrap: Some(("src/server.ts".to_owned(), Runs::Load)),
+        mounts: BTreeMap::from([("src/routes/health.ts".to_owned(), "/health".to_owned())]),
+    };
+    tree(root, &TYPESCRIPT, modules, stub)
 }
 
 fn class_decorator(root: &Path) -> Tree<Stub> {

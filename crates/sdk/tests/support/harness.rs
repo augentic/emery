@@ -65,6 +65,15 @@ pub async fn seams_in<M: ModelClient + Clone + 'static>(
     drive_mount(test_programs::SDK_SURVEY, project.mount(false), &command, model).await
 }
 
+pub async fn mined<M: ModelClient + Clone + 'static>(
+    scenario: &SeamsScenario, model: M,
+) -> DriverRun<Evidence> {
+    let project = scratch();
+    stage_workspace(&project, scenario.input.workspace());
+    let command = SurveyCommand::Mined(scenario.clone());
+    drive_mount(test_programs::SDK_SURVEY, project.mount(false), &command, model).await
+}
+
 pub async fn build<M: ModelClient + Clone + 'static>(
     project: &Scratch, scenario: &BuildScenario, model: M,
 ) -> DriverRun<BuildOutcome> {

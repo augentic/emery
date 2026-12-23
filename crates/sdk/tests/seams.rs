@@ -10,9 +10,10 @@ use emery_sdk::survey::Survey;
 use emery_sdk::survey::code::{
     Assigned, Assignment, Binding, BindingKind, ExportKind, Init, MemberKind, Scalar, Scope, Use,
 };
-use emery_sdk::{ClaimKind, Evidence, Lexicon, Trigger};
+use emery_sdk::{ClaimKind, ErrorKind, Evidence, Lexicon, Trigger};
 use omnia_test::host::{ScriptedModel, scratch};
-use support::harness::{DriverRun, seams, seams_in};
+use support::by_file::{ByFile, file_answers};
+use support::harness::{DriverRun, mined, seams, seams_in};
 use test_programs::protocol::{
     BootstrapSpec, FileSpec, InputSpec, SeamsOutcome, SeamsScenario, SeamsTree, SeamsTreeKind,
     WorkspaceInput,
@@ -211,8 +212,9 @@ async fn whole_tree() {
              from outside the process:\n\n- Surface `start` — entry `src/main.ts` — stem `start`: \
              the process bootstrap, run at load: claimed for what those the program serves \
              observe of it as a whole — a rule applied to every request, a health or status \
-             answer, a setting it refuses to run without; how it readies itself, reaches other \
-             systems, and shuts down is the design's, in `excerpt` and `call` claims; id \
+             answer no surface of its own registers, a setting it refuses to run without; how it \
+             readies itself, reaches other systems, and shuts down is the design's, in \
+             `excerpt` and `call` claims; id \
              `start`; reaches `src/routes/orders.ts`, \
              `src/config.ts`.\n- Surface `GET /orders` — entry `src/routes/orders.ts` — stem \
              `orders`: registered L3; through `express`; id `orders`; reaches `src/store.ts`.\n- \
@@ -1189,6 +1191,320 @@ async fn bound_steps() {
         !seam.text.contains("`psycopg2:conn.cursor`"),
         "a bare call bound is kept off the list: {}",
         seam.text
+    );
+    model.assert_exhausted();
+}
+
+// The readiness service: a bootstrap mounting a router at `/health`, whose
+// `GET /ready` handler is registered inline at L8-L14 beside a helper at
+// L3-L6. The bootstrap's inline registrations share their boundary at L9.
+fn ready(inline: bool, large: bool) -> SeamsScenario {
+    SeamsScenario {
+        adapter_id: "source:probe".to_owned(),
+        input: InputSpec::Workspace(WorkspaceInput {
+            name: "svc".to_owned(),
+            subpath: None,
+            files: vec![
+                file("package.json", "{\"name\":\"svc\"}\n"),
+                file("src/server.ts", pad(10)),
+                file("src/routes/health.ts", pad(16)),
+            ],
+        }),
+        tree: SeamsTree::Ready { inline, large },
+    }
+}
+
+// The survey names `GET /ready` at its registration's first line alone.
+const READY: &str = r#"{"surfaces":[
+    {"name":"GET /ready","anchor":"src/routes/health.ts#L8","stem":"health"}
+]}"#;
+
+fn claims(claims: &[(&str, &str)]) -> String {
+    let listed: Vec<String> = claims
+        .iter()
+        .map(|(id, path)| {
+            format!(
+                r#"{{"kind":"requirement","id":"{id}","path":"{path}","statement":"The service answers."}}"#
+            )
+        })
+        .collect();
+    format!(r#"{{"claims":[{}]}}"#, listed.join(","))
+}
+
+fn joined(evidence: &Evidence) -> Vec<(ClaimKind, Option<&str>, Option<&str>)> {
+    evidence
+        .claims
+        .iter()
+        .map(|claim| (claim.kind, claim.id.as_deref(), claim.path.as_deref()))
+        .collect()
+}
+
+// A `start` requirement citing lines nested in a mounted route's handler is
+// that route's to state, though the survey anchored the route at its first
+// line alone: the finding names the registration whole, and no anchor to
+// move to. The corrected answer keeps the route's own claim and what start
+// states beside the handler: a citation partly outside it, one adjacent to
+// it, and one in the helper it calls. The code's endpoint joins once.
+#[tokio::test]
+async fn handler_cited() {
+    let rejected = claims(&[("start.ready", "src/routes/health.ts#L10-L12")]);
+    let corrected = claims(&[
+        ("health.ready", "src/routes/health.ts#L10-L12"),
+        ("start.ready-window", "src/routes/health.ts#L6-L9"),
+        ("start.router", "src/routes/health.ts#L15-L16"),
+        ("start.probe-timeout", "src/routes/health.ts#L3-L6"),
+        ("start.body-limit", "src/server.ts#L3"),
+    ]);
+    let model = ScriptedModel::answering([READY, &rejected, &corrected]);
+
+    let evidence = mined(&ready(false, false), model.clone()).await.evidence();
+
+    let exchanges = model.exchanges();
+    assert_eq!(exchanges.len(), 3, "the survey, one rejection, one acceptance");
+    let correction = exchanges[1].outcome.as_ref().expect_err("the startup claim is refused");
+    assert!(
+        correction.contains(
+            "- claim 0: path `src/routes/health.ts#L10-L12` lies wholly within the registration \
+             of `health` at `src/routes/health.ts#L8-L14`, whose own claims state what it does; \
+             anchor `start.ready` where its own behaviour is decided, or leave it out"
+        ),
+        "{correction}"
+    );
+    assert!(!correction.contains("it names"), "no other anchor is offered: {correction}");
+    assert_eq!(exchanges[2].outcome, Ok(String::new()));
+    assert_eq!(
+        joined(&evidence),
+        [
+            (ClaimKind::Requirement, Some("health.ready"), Some("src/routes/health.ts#L10-L12")),
+            (
+                ClaimKind::Requirement,
+                Some("start.ready-window"),
+                Some("src/routes/health.ts#L6-L9")
+            ),
+            (ClaimKind::Requirement, Some("start.router"), Some("src/routes/health.ts#L15-L16")),
+            (
+                ClaimKind::Requirement,
+                Some("start.probe-timeout"),
+                Some("src/routes/health.ts#L3-L6")
+            ),
+            (ClaimKind::Requirement, Some("start.body-limit"), Some("src/server.ts#L3")),
+            (ClaimKind::Endpoint, Some("health"), Some("src/routes/health.ts#L8-L14")),
+        ]
+    );
+    model.assert_exhausted();
+}
+
+// A route the bootstrap registers inline is that route's too, though its
+// lines lie in the bootstrap's own module; the rest of that module stays
+// start's.
+#[tokio::test]
+async fn handler_cited_inline() {
+    const BOTH_READY: &str = r#"{"surfaces":[
+        {"name":"GET /ready","anchor":"src/routes/health.ts#L8","stem":"health"},
+        {"name":"GET /live","anchor":"src/server.ts#L6","stem":"live"}
+    ]}"#;
+    let rejected = claims(&[("start.live", "src/server.ts#L7")]);
+    let corrected =
+        claims(&[("live.answer", "src/server.ts#L7"), ("start.body-limit", "src/server.ts#L3")]);
+    let model = ScriptedModel::answering([BOTH_READY, &rejected, &corrected]);
+
+    let evidence = mined(&ready(true, false), model.clone()).await.evidence();
+
+    let exchanges = model.exchanges();
+    let correction = exchanges[1].outcome.as_ref().expect_err("the startup claim is refused");
+    assert!(
+        correction.contains(
+            "- claim 0: path `src/server.ts#L7` lies wholly within the registration of `live` at \
+             `src/server.ts#L6-L9`"
+        ),
+        "{correction}"
+    );
+    assert_eq!(
+        joined(&evidence),
+        [
+            (ClaimKind::Requirement, Some("live.answer"), Some("src/server.ts#L7")),
+            (ClaimKind::Requirement, Some("start.body-limit"), Some("src/server.ts#L3")),
+            (ClaimKind::Endpoint, Some("health"), Some("src/routes/health.ts#L8-L14")),
+            (ClaimKind::Endpoint, Some("live"), Some("src/server.ts#L6-L9")),
+        ]
+    );
+    model.assert_exhausted();
+}
+
+// Cut by stem, the startup seam reaches the mounted module and is held the
+// same way; the route's own seam is not.
+#[tokio::test]
+async fn handler_cited_by_stem() {
+    let rejected = claims(&[
+        ("start.ready", "src/routes/health.ts#L10-L12"),
+        ("start.status", "src/routes/health.ts#L11"),
+    ]);
+    let corrected = claims(&[("start.probe-timeout", "src/routes/health.ts#L3-L6")]);
+    let route = claims(&[("health.ready", "src/routes/health.ts#L10-L12")]);
+    let model = ByFile::default()
+        .file("src/big.ts", file_answers([READY]))
+        .file("start", file_answers([rejected.as_str(), corrected.as_str()]))
+        .file("health", file_answers([route.as_str()]));
+
+    let evidence = mined(&ready(false, true), model.clone()).await.evidence();
+
+    let correction = model.model("start").exchanges()[0]
+        .outcome
+        .clone()
+        .expect_err("the startup claim is refused");
+    assert!(
+        correction.contains(
+            "lies wholly within the registration of `health` at `src/routes/health.ts#L8-L14`"
+        ),
+        "{correction}"
+    );
+    assert!(correction.contains("`src/routes/health.ts#L11` lies wholly within"), "{correction}");
+    assert!(!correction.contains("it names"), "no other anchor is offered: {correction}");
+    assert_eq!(model.model("health").exchanges().len(), 1, "the route's claim stands");
+    assert_eq!(
+        joined(&evidence),
+        [
+            (
+                ClaimKind::Requirement,
+                Some("start.probe-timeout"),
+                Some("src/routes/health.ts#L3-L6")
+            ),
+            (ClaimKind::Requirement, Some("health.ready"), Some("src/routes/health.ts#L10-L12")),
+            (ClaimKind::Endpoint, Some("health"), Some("src/routes/health.ts#L8-L14")),
+        ]
+    );
+    model.assert_exhausted();
+}
+
+// Two registrations share L9. Either stem may cite it, but startup may not.
+#[tokio::test]
+async fn shared_registration_line() {
+    const SHARED: &str = r#"{"surfaces":[
+        {"name":"GET /ready","anchor":"src/routes/health.ts#L8","stem":"health"},
+        {"name":"GET /live","anchor":"src/server.ts#L6","stem":"live"},
+        {"name":"GET /ping","anchor":"src/server.ts#L9","stem":"ping"}
+    ]}"#;
+    let model = ByFile::default()
+        .file("src/big.ts", file_answers([SHARED]))
+        .file(
+            "start",
+            file_answers([
+                claims(&[("start.ping", "src/server.ts#L9")]),
+                claims(&[("start.listen", "src/server.ts#L3")]),
+            ]),
+        )
+        .file("health", file_answers([claims(&[("health.ready", "src/routes/health.ts#L10")])]))
+        .file("live", file_answers([claims(&[("live.answer", "src/server.ts#L9")])]))
+        .file("ping", file_answers([claims(&[("ping.answer", "src/server.ts#L9")])]));
+
+    let evidence = mined(&ready(true, true), model.clone()).await.evidence();
+    let exchanges = model.model("start").exchanges();
+    let correction = exchanges[0].outcome.as_ref().expect_err("neither owner is startup");
+    assert!(correction.contains("`live` at `src/server.ts#L6-L9`"), "{correction}");
+    assert!(correction.contains("`ping` at `src/server.ts#L9-L10`"), "{correction}");
+    assert_eq!(
+        joined(&evidence),
+        [
+            (ClaimKind::Requirement, Some("start.listen"), Some("src/server.ts#L3")),
+            (ClaimKind::Requirement, Some("health.ready"), Some("src/routes/health.ts#L10")),
+            (ClaimKind::Requirement, Some("live.answer"), Some("src/server.ts#L9")),
+            (ClaimKind::Requirement, Some("ping.answer"), Some("src/server.ts#L9")),
+            (ClaimKind::Endpoint, Some("health"), Some("src/routes/health.ts#L8-L14")),
+            (ClaimKind::Endpoint, Some("live"), Some("src/server.ts#L6-L9")),
+            (ClaimKind::Endpoint, Some("ping"), Some("src/server.ts#L9-L10")),
+        ]
+    );
+    model.assert_exhausted();
+}
+
+// The decorator in ctl.ts carries no trigger, so it reserves no lines.
+#[tokio::test]
+async fn surveyed_claims() {
+    let model = ScriptedModel::answering([
+        BOTH,
+        &claims(&[("items.list", "src/routes/orders.ts#L3")]),
+        r#"{"claims":[
+        {"kind":"requirement","id":"orders.list","path":"src/routes/orders.ts#L3","statement":"The service lists orders."},
+        {"kind":"requirement","id":"start.guard","path":"src/ctl.ts#L4","statement":"The service checks access."},
+        {"kind":"endpoint","id":"orders","route":"GET /invented"},
+        {"kind":"type","name":"Gone","signature":"class Gone {}"}
+    ]}"#,
+    ]);
+    let evidence =
+        mined(&service(false, Some(BootstrapSpec::Load)), model.clone()).await.evidence();
+    let exchanges = model.exchanges();
+    let correction = exchanges[1].outcome.as_ref().expect_err("items is not the owner");
+    assert!(correction.contains("`orders` at `src/routes/orders.ts#L3`"), "{correction}");
+    assert_eq!(
+        joined(&evidence),
+        [
+            (ClaimKind::Requirement, Some("orders.list"), Some("src/routes/orders.ts#L3")),
+            (ClaimKind::Requirement, Some("start.guard"), Some("src/ctl.ts#L4")),
+            (ClaimKind::Type, None, Some("src/store.ts#L1-L3")),
+            (ClaimKind::Type, None, Some("src/ctl.ts#L2-L8")),
+            (ClaimKind::Endpoint, Some("orders"), Some("src/routes/orders.ts#L3")),
+        ]
+    );
+    assert_eq!(evidence.claims[4].extras["route"], "GET /orders");
+    model.assert_exhausted();
+}
+
+#[tokio::test]
+async fn no_endpoints() {
+    let mut scenario = fixed_workspace(
+        "svc",
+        None,
+        vec![file("src/index.ts", pad(5))],
+        SeamsTreeKind::ExportsDeclared,
+    );
+    let model = ScriptedModel::answering([
+        r#"{"surfaces":[{"name":"run","anchor":"src/index.ts#L1","stem":"run"}]}"#,
+        &claims(&[("run.task", "src/index.ts#L1")]),
+    ]);
+    let evidence = mined(&scenario, model.clone()).await.evidence();
+    assert_eq!(
+        joined(&evidence),
+        [
+            (ClaimKind::Requirement, Some("run.task"), Some("src/index.ts#L1")),
+            (ClaimKind::Type, None, Some("src/index.ts#L2-L3")),
+            (ClaimKind::Type, None, Some("src/index.ts#L4-L5")),
+        ]
+    );
+    model.assert_exhausted();
+
+    scenario.input = InputSpec::Value {
+        name: "svc".to_owned(),
+        text: "export function run() {}\nexport class Dto extends TypedDict {\n}\nexport class Plain {\n}".to_owned(),
+    };
+    let model = ScriptedModel::answering([
+        r#"{"claims":[{"kind":"requirement","id":"run.task","statement":"The service runs a task."}]}"#,
+    ]);
+    let evidence = mined(&scenario, model.clone()).await.evidence();
+    assert_eq!(
+        joined(&evidence),
+        [
+            (ClaimKind::Requirement, Some("run.task"), None),
+            (ClaimKind::Type, None, None),
+            (ClaimKind::Type, None, None),
+        ]
+    );
+    model.assert_exhausted();
+}
+
+// An answer still citing the route's lines when the rounds run out refuses
+// the source, its finding last.
+#[tokio::test]
+async fn handler_cited_spent() {
+    let rejected = claims(&[("start.ready", "src/routes/health.ts#L10-L12")]);
+    let model = ScriptedModel::answering([READY, &rejected]);
+
+    let error = mined(&ready(false, false), model.clone()).await.error();
+
+    assert_eq!(error.kind(), ErrorKind::BadRequest, "{error}");
+    assert_eq!(error.code(), "exhausted");
+    assert!(
+        error.description().contains("lies wholly within the registration of `health`"),
+        "{error}"
     );
     model.assert_exhausted();
 }

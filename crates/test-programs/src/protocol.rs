@@ -53,6 +53,8 @@ pub enum SurveyCommand {
     Surfaces(SurveyScenario),
     /// Run `survey::seams`.
     Seams(SeamsScenario),
+    /// Run [`Survey::extract`] on a workspace survey or an inline value's survey.
+    Mined(SeamsScenario),
 }
 
 /// A `survey::surfaces` driver scenario.
@@ -146,6 +148,20 @@ pub enum SeamsTree {
     Fixed {
         /// Fixed tree shape selector.
         kind: SeamsTreeKind,
+    },
+    /// A `TypeScript` service whose bootstrap `src/server.ts` mounts
+    /// `src/routes/health.ts` at `/health`, which registers `GET /ready` at
+    /// L8-L14 over an inline handler deciding at L10 and returning at L12,
+    /// beside a helper at L3-L6 deciding at L4.
+    Ready {
+        /// Whether the bootstrap also registers `GET /live` at L6-L9
+        /// and `GET /ping` at L9-L10, both inline.
+        #[serde(default)]
+        inline: bool,
+        /// Whether an unreached `src/big.ts` puts the tree past the inline
+        /// budget, so it is cut by stem.
+        #[serde(default)]
+        large: bool,
     },
 }
 
