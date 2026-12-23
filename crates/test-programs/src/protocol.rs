@@ -570,7 +570,8 @@ pub struct VerifyScenario {
 /// What a guest's code decides before verification's model turn, as JSON.
 ///
 /// The guest hands it to [`emery_sdk::target::verify`] as a [`Decided`].
-/// Each observation is scripted: nothing is run.
+/// Each observation `replays` names is scripted. The SDK-backed target runs
+/// each replay it does not name through `harness`, when one is given.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct DecidedSpec {
     /// The ordinary obligations code decided.
@@ -582,6 +583,23 @@ pub struct DecidedSpec {
     /// The command each replay names; `scripted replay` when absent.
     #[serde(default)]
     pub command: Option<String>,
+    /// The program each replay `replays` does not name is run through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<Harness>,
+}
+
+/// A program that replays one recorded example over the lent candidate.
+///
+/// It runs in the verification's lend through `emery:toolchain`. Its last
+/// argument is the example's `given` and `when` as one JSON object, never
+/// its `then`. Its standard output is what followed, as one [`Observed`].
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Harness {
+    /// The program, found on the host's `PATH`.
+    pub program: String,
+    /// The arguments before the example.
+    #[serde(default)]
+    pub args: Vec<String>,
 }
 
 /// One scripted replay: what followed it, or why it did not run.
@@ -602,6 +620,16 @@ impl DecidedSpec {
             checks: checks.into(),
             replays: BTreeMap::new(),
             command: None,
+            harness: None,
+        }
+    }
+
+    /// Returns a decision with no ordinary check that runs each replay through `harness`.
+    #[must_use]
+    pub fn replaying(harness: Harness) -> Self {
+        Self {
+            harness: Some(harness),
+            ..Self::default()
         }
     }
 
@@ -619,7 +647,9 @@ impl DecidedSpec {
         self
     }
 
-    /// Returns the [`Decided`] this spells, the replays in example id order.
+    /// Returns the [`Decided`] this spells, the scripted replays in example id order.
+    ///
+    /// It runs no `harness`.
     #[must_use]
     pub fn to_decided(&self) -> Decided {
         let decided = self.checks.iter().cloned().fold(Decided::new(), Decided::check);

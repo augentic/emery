@@ -3,6 +3,7 @@
 use std::fs;
 
 use emery_adapter::source::SourceInput;
+use emery_toolchain_host::WasiToolchain;
 use omnia_test::host::{Run, Scratch, ScriptedModel, scratch};
 use serde_json::{Value, json};
 use test_programs::script::{
@@ -11,6 +12,7 @@ use test_programs::script::{
 
 use crate::git::Repo;
 use crate::real::{self, Bundle};
+use crate::shipped::Shipped;
 
 // The proposed specification the first proposal must stage; an oracle, never input.
 pub const FIRST_SPEC: &[u8] = include_bytes!("../../design/order-export/proposed/spec.json");
@@ -27,19 +29,27 @@ pub struct Journey {
 }
 
 impl Journey {
-    // The journey over a project whose target is named `target`.
+    // The journey over a project whose target is named `target`, built by
+    // the SDK-backed target, whose verification runs each replay over the
+    // candidate through the confined toolchain host.
     pub async fn new(target: &str) -> Self {
-        Self::over(Repo::new(target)).await
+        Self::with_builder(Repo::new(target), test_programs::ADAPTER_SDK_TARGET).await
     }
 
-    // The journey over the seeded project `repo`.
+    // The journey over the seeded project `repo`, built by the scripted
+    // target.
     pub async fn over(repo: Repo) -> Self {
+        Self::with_builder(repo, test_programs::ADAPTER_SCRIPT_TARGET).await
+    }
+
+    // The journey over `repo` whose `acme:builder` is the component `builder`.
+    async fn with_builder(repo: Repo, builder: &str) -> Self {
         let backends = repo.git.backends().await;
         let store = scratch();
         for (reference, component) in [
             ("acme:intent@0.1.0", test_programs::ADAPTER_SCRIPT_SOURCE),
             ("acme:design-note@0.1.0", test_programs::ADAPTER_SCRIPT_SOURCE),
-            ("acme:builder@0.1.0", test_programs::ADAPTER_SCRIPT_TARGET),
+            ("acme:builder@0.1.0", builder),
         ] {
             fs::copy(component, store.path().join(real::stored_name(reference)))
                 .expect("local adapter");
@@ -99,12 +109,11 @@ impl Journey {
     pub async fn attempt(&self, step: &str, argv: &[&str], model: &ScriptedModel) -> Run {
         eprintln!("{step}: emery {}", argv.join(" "));
         self.repo.unchanged_checkout();
-        let run = real::emery(
-            real::deployment(&self.repo.project, &self.store, argv),
-            &self.backends,
-            model,
-        )
-        .await;
+        let run = real::deployment(&self.repo.project, &self.store, argv)
+            .captured()
+            .run(Shipped(self.backends.clone().model(model.clone())), confined)
+            .await
+            .expect("the deployment assembles and the command runs");
         self.repo.unchanged_checkout();
         run
     }
@@ -214,6 +223,14 @@ impl Journey {
         self.repo.review(&review.stdout);
         proposal
     }
+}
+
+// The hosts `real::link` links, and the shipped toolchain host, which runs
+// a target adapter's programs in its lend inside the kernel sandbox.
+fn confined(deployment: &mut omnia::Deployment<Shipped<Bundle>>) -> anyhow::Result<()> {
+    real::link(deployment)?;
+    deployment.host::<WasiToolchain>()?;
+    Ok(())
 }
 
 pub fn outcome(run: &Run) -> String {
