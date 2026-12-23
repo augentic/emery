@@ -767,8 +767,14 @@ impl Claim {
                             open.named = true;
                         }
                     }
+                    // a scenario joined to an explanation may be a second
+                    // withdrawal, so only one the explanation cites passes
                     _ if object == Object::Explanation
-                        && (addressed(word) || scenario_id(word)) => {}
+                        && (addressed(word) || scenario_id(word))
+                        && !(word.contains("SCN-")
+                            && i.checked_sub(1).is_some_and(|j| {
+                                matches!(words[j].to_ascii_lowercase().as_str(), "and" | "or")
+                            })) => {}
                     _ if malformed_reference(word) => {
                         return Err(UnclearWithdrawal::Malformed(word.to_owned()));
                     }
