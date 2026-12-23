@@ -3,7 +3,7 @@
   "diagram_type": "workflow",
   "meta": {
     "title": "Code around each model turn · RFC 0004",
-    "subtitle": "Steps tagged proposed, and the purple dashed lines through Recorded examples, are not built.",
+    "subtitle": "The dashed path carries approved examples to verification. A missing replay stops publication.",
     "locale": "en",
     "quality_profile": "showcase",
     "output": "design/.archify/0004-directed-delivery/0004-directed-delivery.html",
@@ -149,8 +149,8 @@
       "type": "database",
       "label": "Recorded examples",
       "sublabel": "Builder cannot write",
-      "tag": "proposed #544",
-      "explanation": "Proposed in #544: a requirement carries recorded examples, a request or a delivered message with what must come back. The build's model cannot write them."
+      "tag": "emery-example/1",
+      "explanation": "A source records the input, prior state and expected observations in a contract for one requirement. The builder cannot alter it."
     },
     {
       "id": "approve",
@@ -207,7 +207,7 @@
       "icon": "stop",
       "label": "Verdict unmet",
       "sublabel": "Branch does not move",
-      "explanation": "A failed verdict ends the run. A rerun builds from the base, never on top of the failed candidate.",
+      "explanation": "A failed verdict allows one repair from the base. A second failure ends the run without publishing either candidate.",
       "yOffset": -46
     },
     {
@@ -216,8 +216,8 @@
       "col": 5,
       "type": "security",
       "label": "Judge a clean copy",
-      "sublabel": "Today a model reports",
-      "explanation": "The engine decides the verdict from each check on a clean copy of the candidate commit. Today a model runs the toolchain and reports on tests the build wrote. Proposed in #541: the adapter replays the recorded examples with no model turn.",
+      "sublabel": "Code checks replays",
+      "explanation": "Every build judges untouched requirements too. The SDK compares the adapter's observations with approved examples. A model can judge only remaining ordinary checks. Missing replays fail the verdict.",
       "yOffset": -46
     },
     {
@@ -355,10 +355,10 @@
     },
     {
       "dot": "amber",
-      "title": "The receipt a build still lacks",
+      "title": "What a replay proves",
       "items": [
-        "Analysis has one: the claim gate holds every claim to cited lines and digests.",
-        "A build's model writes the assertions its verification accepts. Proposed: recorded examples (#544) replayed with no model turn (#541)."
+        "A replay checks what the candidate did against an expectation fixed before the build.",
+        "The order-export journey catches a wrong count even when the builder's tests pass. The Node.js and Omnia adapters still need to observe replays (emery-adapters#285)."
       ]
     }
   ]

@@ -1,6 +1,6 @@
 # RFC 0004: Directed analysis and house-stack builds with a small language model
 
-**An idea on the whiteboard, not a delivery plan.** Decisions, evidence and the roadmap belong in issues.
+**The engine supports independent checks. The Omnia pilot still has to demonstrate them.** [Goal #520](https://github.com/augentic/emery/issues/520) carries the experiments and their exit criteria.
 
 ## What a working delivery model looks like
 
@@ -19,20 +19,24 @@ Emery applies that principle to analysis and builds. Test two hypotheses separat
 1. **Direction improves delivery.** With the same capable model, code before, around and after each turn helps an engineer deliver correct behaviour more completely and repeatably than an undirected agent. Establish what Emery can deliver with that model pinned, then compare the two workflows on the same tasks.
 2. **Direction lets a smaller model do the work.** Keep Emery, the tasks and the independent checks fixed. Substitute a small, local model for the reference model. Measure how much work it can deliver unaided and at what cost.
 
-Three of the four layers below are built on both axes. The fourth, a receipt the model did not write, is built for analysis and not yet for builds.
+The fourth layer matters most when the builder writes a test that agrees with its own mistake. A recorded example gives the verifier an expectation the builder cannot change.
 
 | Harness layer | ARTEX (offensive security) | Emery analysis adapters (`change`) | Emery build adapters (`build`) |
 | --- | --- | --- | --- |
 | **1. Enumeration before inference** | Parsers ingest raw scanner output into an asset graph, so noise never reaches the prompt. | The adapter's code parses the source and reads its manifest, bootstrap and every registration. The model names the surfaces among them; code derives each surface's stem, trigger and reach, and refuses an answer that leaves a registration's module unaccounted for. | The engine derives the change list by record ID (`add`, `change`, `retire`). The adapter lays the skeleton before the turn: crates, handlers, registrations, and one test per scenario. |
 | **2. Bounded, directed turns** | Narrow worker intents run within a frozen scope, budgets and loop brakes. | One extraction turn per [seam](../docs/glossary.md#seam): the files its surfaces reach, the stems it may emit, the lines its claims may cite. | The model fills marked blocks in guarded files. The toolchain's output reaches it through its own shell today; the adapter feeding it back is proposed. |
 | **3. State outside the conversation** | Linked asset and exploration graphs survive sessions; scope freezes at approval. | The [system specification](../docs/glossary.md#system-specification), `spec.json`, `design.json` and `contracts.json`, reconciled by record ID and authority rank; each numbered [change request](../docs/glossary.md#change-request) resolved to one [proposal](../docs/glossary.md#proposal) when it is reviewed. | One candidate commit over the base holding code, tests and the proposed specification, published to [`emery/<target>`](../docs/glossary.md#result-branch) only on a pass. |
-| **4. A receipt the model did not write** | A server-side gate binds every finding to captured HTTP traffic. | The claim gate: cited lines must stand in the seam's files, stems and technology names are checked, and a conflict at the top rank saves nothing. | **Not built.** A build's model writes the assertions its verification accepts. Proposed: recorded examples the builder cannot write, replayed against the candidate with no model turn. |
+| **4. A receipt the model did not write** | A server-side gate binds every finding to captured HTTP traffic. | The claim gate: cited lines must stand in the seam's files, stems and technology names are checked, and a conflict at the top rank saves nothing. | The adapter supplies observations from the candidate. The SDK compares them with recorded examples in code. A missing replay or a model's account of one cannot pass. |
 
-![In one emery change run, each source adapter surveys its source, extracts claims in one bounded model turn per seam and checks them against that seam. The engine reconciles evidence from all seams and sources by record ID and authority rank. It saves one change request holding the affected records. An unresolved conflict stops the run before anything is saved. After a reviewer approves the proposal, the build checks that it was given the same proposal ID; then a target adapter lays the skeleton and a model fills the marked blocks. Only a passing verdict on a clean copy advances the result branch. Proposed: replay recorded examples the builder cannot write, without a model turn.](0004-directed-delivery.svg)
+![Source adapters extract claims by seam. Emery reconciles them into a change and checks the approved proposal ID before building. The builder can read the approved examples but cannot change what verification expects. Only a passing verdict on a clean copy advances the result branch.](0004-directed-delivery.svg)
 
 ## What the evidence says
 
-Each line is from an eval card in [`augentic/emery-adapters`](https://github.com/augentic/emery-adapters/tree/3162c0321a6813015adfa448d261196b68d05144/evals/cards):
+The [Omnia order-export pilot](https://github.com/augentic/emery-adapters/blob/77445484d556ce5e0263051e6251c0efd74e22bc/evals/cards/omnia-order-export.md) separated two failures. One build passed all 12 of its own checks but only two of six independent checks: it denied even authorised callers. A later first build passed all six. Review then caught an amendment that retired the CSV layout but kept the download. Neither the amendment nor the deliberately wrong build was tested in that round.
+
+The [express-orders benchmark](https://github.com/augentic/emery-adapters/issues/269#issuecomment-7969221105) initially stopped three times before a build. A [later candidate](https://github.com/augentic/emery-adapters/issues/269#issuecomment-7983788932) reached the independent check, but its test harness could not start. Neither failure is a score of zero out of 57. Report whether the service was built and whether the caller ran before comparing scores.
+
+Earlier [evaluation cards](https://github.com/augentic/emery-adapters/tree/3162c0321a6813015adfa448d261196b68d05144/evals/cards) explain why the distinction matters:
 
 - **Moving work into the adapter moves the result.** A build of the express-orders service passed 102 of 102 of its own checks and 10 of 57 requests recorded from the service it replaced. Four rounds each moved one class of failure from the model into Rust: the number rule, the body extractor and error codes, the gate, the data table. The best run reached 51 of 57; the same arm also gave 10 and 27 ([scenario oracle](https://github.com/augentic/emery-adapters/blob/3162c0321a6813015adfa448d261196b68d05144/evals/cards/scenarios.md)).
 - **A build's own tests are not a receipt.** In the first live order-export round on Node.js, three of four deliberately wrong builds had passing tests that asserted the wrong outcome. They were refused only because that adapter's verification has a model read each assertion ([order-export](https://github.com/augentic/emery-adapters/blob/3162c0321a6813015adfa448d261196b68d05144/evals/cards/order-export.md)).
@@ -52,7 +56,7 @@ The engine stays stack-neutral. It owns the system specification (its requiremen
 | --- | --- | --- |
 | **1. Structure laid in code before the turn** | Built: a crate per stem, handlers, route and topic registrations, one test per scenario, each file guarded with its markers. | The application shell, router, house theme, typed API client and test harness. |
 | **2. A closed idiom the toolchain enforces** | Built: Omnia's macros and capability traits, `rustc`, `clippy`, and the adapter's own checks of the tree. | Workflow components (tables, filters, forms, dialogs, role-gated actions); raw stylesheets, inline styles, untyped values and compiler suppressions refused in code. |
-| **3. Verification against recorded examples, with no model** | Not built. Today a model runs the toolchain and reports on the tests the build wrote. | In Node, with no browser: the backend's recorded examples replayed against each screen. |
+| **3. Verification against recorded examples, with no model** | The engine requires replays. Until [the adapter observes them](https://github.com/augentic/emery-adapters/issues/285), the SDK reports them as skipped and the verdict fails. | In Node, with no browser: the backend's recorded examples replayed against each screen. |
 
 Bespoke visual UI and general-purpose stacks fail the test and stay outside Emery.
 
@@ -68,13 +72,11 @@ Bespoke visual UI and general-purpose stacks fail the test and stay outside Emer
 
 Git can prove which commit delivered an approved proposal. A passing test written by the builder cannot independently prove that the builder understood it. For [order export](order-export/README.md), a test can agree with a wrong count. An independent caller knows how many orders it supplied and which ones it should see.
 
-The proposed verification has three obligations:
+The [order-export acceptance journey](order-export/README.md) exercises three rules. Its test adapter runs the candidate. That demonstrates the engine and SDK behaviour, not live replay by the Node.js and Omnia adapters.
 
-1. **Independent expectations** ([#544](https://github.com/augentic/emery/issues/544)). Record examples from the existing service or agree them with the client before the build. Include the request or message and the expected reply, stored records or outbound messages. For the new JSON count, expect both visible orders and `orderCount: 2` in one example, an empty list and `orderCount: 0` in another. The builder cannot write or alter those expectations. Emery must know which examples to expect independently of the results the adapter returns. A missing replay fails verification.
-2. **Independent execution** ([#541](https://github.com/augentic/emery/issues/541)). Have the adapter run the toolchain and replay the examples against the exact candidate under confinement. Where examples or rules in code cover every obligation, verification needs no model turn. Report any remaining model judgements separately from observed results.
-3. **Continuing conformance** ([#526](https://github.com/augentic/emery/issues/526)). Recheck requirements the change leaves untouched. Adding a count to JSON export leaves the permission rule unchanged. Replay the request from a caller without permission and check that the service still denies it without disclosing any orders. A regression stops publication.
-
-How to represent and identify examples remains open. A later web target could use the backend's verified contract as a ranked source and its recorded examples as fixtures.
+1. **Independent expectations.** A source supplies a [recorded example](../docs/explanation/builds.md#recorded-examples) as an `emery-example/1` contract naming one requirement. For JSON export, expect both visible orders and `orderCount: 2` in one example, an empty list and `orderCount: 0` in another. The approved proposal fixes those expectations before the build.
+2. **Independent execution.** The adapter can run confined commands against the exact candidate. The SDK compares each observation with its example in a separate check. A model may judge ordinary obligations that code leaves open, never a replay. Each check says who judged it, not whether a command ran. Keep the external caller to test the verifier itself.
+3. **Continuing conformance.** Every build judges untouched requirements too. Renaming the count must not let a caller without permission see orders. The denial example runs again even when neither it nor the permission rule changed. A failure prevents publication.
 
 ## Host-agent independent without building a host agent
 
@@ -90,7 +92,7 @@ Teams keep change requests locally. The [GitHub change store](../docs/how-to/rev
 | --- | --- |
 | 1. Authoring | Review shows exactly the requested change. Untouched records stand byte for byte, and no scenario lacks evidence. |
 | 2. Delivery | An independent caller can export CSV and JSON on the first Omnia commit, gets only JSON with the right count after the amendment, and catches a deliberately wrong build that still serves CSV. |
-| 3. Scale | Three fresh whole-service builds of express-orders show how many of the 57 recorded requests each answers correctly. Count runs that exhaust their budget. |
+| 3. Scale | Run express-orders three times. Report results by group for all 57 recorded HTTP scenarios, distinguishing a measured failure from an exhausted budget or a check that never ran. |
 | 4. Independent verification | Repeat both experiments. Compare Emery's verdict with the independent caller's observations, including wrong builds and regressions in unchanged behaviour. |
 | 5. Small-model capability | Increase the size of amendments to one verified service. Find the largest a pinned local model lands unaided in two of three runs and what stops the next. A local first build is a separate question. |
 | 6. Field viability | Another engineer can repeat a permitted client handoff within the agreed review budget, with external network access blocked throughout. |
