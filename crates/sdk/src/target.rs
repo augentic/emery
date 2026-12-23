@@ -199,10 +199,10 @@ impl Grant {
         }
     }
 
-    fn checked_union(grants: &[Self]) -> Result<Option<WorkerGrant>, Error> {
+    fn checked_union(grants: &[Self]) -> Result<Option<WorkerGrant>, String> {
         let findings = Self::findings(grants);
         if !findings.is_empty() {
-            return Err(server_error!(
+            return Err(format!(
                 "the adapter's grants break the grant's shape: {}",
                 findings.join("; ")
             ));
@@ -393,10 +393,10 @@ impl BuildContext {
     ///
     /// # Errors
     ///
-    /// Returns [`ErrorKind::ServerError`](crate::ErrorKind::ServerError) when
-    /// the grants have [`findings`](Grant::findings), or when the host runs
-    /// no program or stops it, with the code `denied`, `invalid`,
-    /// `timed-out`, `unavailable`, or `other`.
+    /// Returns [`ErrorKind::BadRequest`](crate::ErrorKind::BadRequest) with
+    /// code `invalid` for malformed grants. If the host refuses or stops the
+    /// program, the code is `denied`, `invalid`, `timed-out`, `unavailable`
+    /// or `other`.
     ///
     /// # Panics
     ///
@@ -559,10 +559,10 @@ impl VerifyContext {
     ///
     /// # Errors
     ///
-    /// Returns [`ErrorKind::ServerError`](crate::ErrorKind::ServerError) when
-    /// the grants have [`findings`](Grant::findings), or when the host runs
-    /// no program or stops it, with the code `denied`, `invalid`,
-    /// `timed-out`, `unavailable`, or `other`.
+    /// Returns [`ErrorKind::BadRequest`](crate::ErrorKind::BadRequest) with
+    /// code `invalid` for malformed grants. If the host refuses or stops the
+    /// program, the code is `denied`, `invalid`, `timed-out`, `unavailable`
+    /// or `other`.
     ///
     /// # Panics
     ///
@@ -889,7 +889,7 @@ fn granted<T>(question: Question<T>, grants: &[Grant]) -> Result<Question<T>, Er
 where
     T: schemars::JsonSchema + serde::de::DeserializeOwned + Send,
 {
-    Ok(match Grant::checked_union(grants)? {
+    Ok(match Grant::checked_union(grants).map_err(|detail| server_error!("{detail}"))? {
         Some(grant) => question.worker(grant),
         None => question,
     })

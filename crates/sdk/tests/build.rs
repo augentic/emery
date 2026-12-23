@@ -2046,7 +2046,7 @@ async fn toolchain_invalid_grants() {
 
     let denied = BuildScenario::new(assignment()).with_commands([Command::new(DENIED)]);
     let error = build_ran(&project, &denied, model.clone()).await.error();
-    assert_eq!(error.kind(), ErrorKind::ServerError);
+    assert_eq!(error.kind(), ErrorKind::BadRequest);
     assert_eq!(error.code(), "denied");
     assert!(error.description().contains("running `denied`"), "{error}");
 
@@ -2054,7 +2054,8 @@ async fn toolchain_invalid_grants() {
         .with_grants([Grant::new().read(["~/../etc"])])
         .with_commands([Command::new("cargo")]);
     let error = build_ran(&project, &malformed, model.clone()).await.error();
-    assert_eq!(error.kind(), ErrorKind::ServerError);
+    assert_eq!(error.kind(), ErrorKind::BadRequest);
+    assert_eq!(error.code(), "invalid");
     assert!(error.description().contains("break the grant's shape"), "{error}");
     model.assert_exhausted();
 }

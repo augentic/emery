@@ -212,7 +212,7 @@ async fn build(ctx: &BuildContext, prose: &[Doc]) -> Result<Report, Error> {
 }
 ```
 
-The program runs in the kernel sandbox a model's worker runs in, under the same grants: the union of your `metadata().grants`. It reaches nothing else of the machine or of the operator's environment. An init has no `run`, and the host refuses a program from any call but a build or a verification. A refusal, a time bound passed (ten minutes by default, at most an hour), or a host without the kernel sandbox comes back as a `server_error` whose code is `denied`, `invalid`, `timed-out`, `unavailable` or `other`. See [what an adapter's program may reach](../reference/deployment-profiles.md#what-an-adapters-program-may-reach).
+The program runs in the kernel sandbox a model's worker runs in, under the same grants: the union of your `metadata().grants`. It reaches nothing else of the machine or of the operator's environment. An init has no `run`, and the host refuses a program from any call but a build or a verification. A refusal, a timeout (ten minutes by default, at most an hour), or a host without the kernel sandbox comes back as a `bad_request`. Propagate it with `?` to stop the task rather than retry it as an upstream failure. See [what an adapter's program may reach](../reference/deployment-profiles.md#what-an-adapters-program-may-reach).
 
 ---
 

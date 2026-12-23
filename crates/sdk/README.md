@@ -151,7 +151,7 @@ Before calling `target::build`, an adapter can generate skeleton files from the 
 
 ### Running the toolchain (`Command` and `Exit`)
 
-`BuildContext::run` and `VerifyContext::run` run one `Command` (a program, its arguments, and a timeout, ten minutes by default and at most an hour) through the host's `emery:toolchain` runner, with no model turn. The host runs it in the root of the tree lent to the call, inside the kernel sandbox a model's worker runs in, under the union of the context's `grants`. The returned `Exit` holds the exit code and up to the last 64 KiB of the first 16 MiB captured from each stream. `truncated` indicates that either stream was cut. An init has no `run`, and the host refuses a program from any call but a build or a verification. A refusal is a `server_error` whose code names it: `denied`, `invalid`, `timed-out`, `unavailable` or `other`.
+`BuildContext::run` and `VerifyContext::run` run one `Command` (a program, its arguments, and a timeout, ten minutes by default and at most an hour) through the host's `emery:toolchain` runner, with no model turn. The host runs it in the root of the tree lent to the call, inside the kernel sandbox a model's worker runs in, under the union of the context's `grants`. The returned `Exit` holds the exit code and up to the last 64 KiB of the first 16 MiB captured from each stream. `truncated` indicates that either stream was cut. An init has no `run`, and the host refuses a program from any call but a build or a verification. A refusal is a `bad_request` whose code names it: `denied`, `invalid`, `timed-out`, `unavailable` or `other`.
 
 ---
 

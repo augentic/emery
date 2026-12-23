@@ -96,10 +96,12 @@ impl Exit {
     }
 }
 
-// Runs `command` under the worker grant `grants` unite to, refusing a
-// grant that breaks the shape before the host is asked.
+// A command refusal is not an upstream model failure. A server error
+// crosses the adapter boundary as one and can repeat the entire task.
 pub async fn run(grants: &[Grant], command: &Command) -> Result<Exit, Error> {
-    let grant = Grant::checked_union(grants)?.unwrap_or_default();
+    let grant = Grant::checked_union(grants)
+        .map_err(|detail| Error::bad_request("invalid", detail))?
+        .unwrap_or_default();
     let timeout_ms = u32::try_from(command.timeout.as_millis()).unwrap_or(u32::MAX);
     host::run(command, grant, timeout_ms).await
 }
@@ -165,7 +167,7 @@ mod host {
                 runner::Error::Unavailable(detail) => ("unavailable", detail),
                 runner::Error::Other(detail) => ("other", detail),
             };
-            Error::server_error(code, format!("running `{}`: {detail}", command.program))
+            Error::bad_request(code, format!("running `{}`: {detail}", command.program))
         })?;
         Ok(Exit {
             code: exit.code,

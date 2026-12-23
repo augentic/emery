@@ -146,7 +146,7 @@ A target adapter may run a program of its toolchain with no model turn, through 
 4. **The bounds:** A run has a timeout of 1 ms to one hour. The sandbox captures the first 16 MiB of each stream and discards the rest. The host returns the exit code and up to the last 64 KiB of each capture as UTF-8. It replaces invalid sequences and keeps the resulting text within the same limit. `truncated` is true if either stream was cut. The host logs the program and its exit code, never its output.
 5. **No fallback:** Where the kernel sandbox is unavailable, the host refuses the call and runs nothing.
 
-A refusal reaches the adapter as `denied`, `invalid`, `timed-out`, `unavailable` or `other`, which the SDK returns as a `server_error` with that code.
+A refusal reaches the adapter as `denied`, `invalid`, `timed-out`, `unavailable` or `other`. The SDK returns a `bad_request` with that code so the engine does not retry the task as an upstream failure.
 
 ---
 
