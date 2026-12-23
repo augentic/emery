@@ -119,22 +119,6 @@ async fn scenario_address_malformed() {
         provider.model.assert_exhausted();
     }
 
-    // a requirement's withdrawal may cite a list of other scenarios
-    for statement in [
-        "Withdraw REQ-001; see REQ-002/SCN-001 and REQ-002/SCN-002.",
-        "Withdraw REQ-001, superseded by SCN-001 and/or SCN-002 in REQ-002.",
-    ] {
-        let mut provider = holding(&[], held.as_bytes(), CURRENT_DESIGN);
-        source(&mut provider, "intent", vec![retire("orders.export-csv", statement)]);
-        cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
-        assert_eq!(
-            reviewed(&provider).await,
-            json!([{"operation": "retire", "id": "REQ-001", "old": repeated_download()["requirements"][0]}]),
-            "{statement}"
-        );
-        provider.model.assert_exhausted();
-    }
-
     // verbs sharing the address withdraw it once
     let mut provider = holding(&[], held.as_bytes(), CURRENT_DESIGN);
     let shared = retire("orders.export-json", "Withdraw and remove the scenario REQ-002/SCN-002.");
@@ -160,6 +144,27 @@ async fn scenario_address_malformed() {
     let envelope = fail(&provider, &argv, 1, "proposal-unresolved").await;
     assert_message(&envelope, "one withdrawal names one record");
     provider.model.assert_exhausted();
+}
+
+// A reason after a requirement's withdrawal may cite a list of other
+// scenarios, which withdraws none of them.
+#[tokio::test]
+async fn scenario_citation_lists() {
+    let held = repeated_download().to_string();
+    for statement in [
+        "Withdraw REQ-001; see REQ-002/SCN-001 and REQ-002/SCN-002.",
+        "Withdraw REQ-001, superseded by SCN-001 and/or SCN-002 in REQ-002.",
+    ] {
+        let mut provider = holding(&[], held.as_bytes(), CURRENT_DESIGN);
+        source(&mut provider, "intent", vec![retire("orders.export-csv", statement)]);
+        cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
+        assert_eq!(
+            reviewed(&provider).await,
+            json!([{"operation": "retire", "id": "REQ-001", "old": repeated_download()["requirements"][0]}]),
+            "{statement}"
+        );
+        provider.model.assert_exhausted();
+    }
 }
 
 #[tokio::test]
