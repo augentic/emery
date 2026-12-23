@@ -236,7 +236,9 @@ impl Evidence {
     /// - every `endpoint` carries exactly one `route` or `message` extra
     ///   that parses as a [`Trigger`];
     /// - every `contract`'s `content` is non-blank text that is more than a
-    ///   URL, and its `requirements` list distinct claim ids.
+    ///   URL, and its `requirements` list distinct claim ids;
+    /// - every `requirement`'s `keep-only`, where it carries one, is a
+    ///   boolean.
     ///
     /// # Examples
     ///
@@ -328,6 +330,11 @@ impl Claim {
     pub const CRITERION: &'static str = "criterion";
     /// The extra a `decision` carries its directive in.
     pub const DECISION: &'static str = "decision";
+    /// The extra that marks a `requirement` as saying only that a behaviour stays.
+    ///
+    /// A boolean. `true` marks the claim; `false` or absence leaves it an
+    /// ordinary requirement. See [`keeps_only`](Self::keeps_only).
+    pub const KEEP_ONLY: &'static str = "keep-only";
     /// The extra an `endpoint` carries its inbound message's name in.
     pub const MESSAGE: &'static str = "message";
     /// The extra a `type` carries its declared identifier in.
@@ -482,6 +489,30 @@ impl Claim {
             Some(other) => normalise(&other.to_string()),
             None => String::new(),
         }
+    }
+
+    /// Returns whether the claim says only that a behaviour stays as it stands.
+    ///
+    /// `true` for a `requirement` whose [`KEEP_ONLY`](Self::KEEP_ONLY) extra
+    /// is `true`. Such a claim states nothing new: the engine keeps the
+    /// standing requirement it is matched to and never takes its
+    /// `statement` as that requirement's wording.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use emery_adapter::source::{Claim, ClaimKind};
+    ///
+    /// let claim = Claim::new(ClaimKind::Requirement)
+    ///     .with_id("orders.export-permission")
+    ///     .with_extra(Claim::STATEMENT, "The export's authorization stays as it is.")
+    ///     .with_extra(Claim::KEEP_ONLY, true);
+    /// assert!(claim.keeps_only());
+    /// ```
+    #[must_use]
+    pub fn keeps_only(&self) -> bool {
+        self.kind == ClaimKind::Requirement
+            && self.extras.get(Self::KEEP_ONLY).and_then(serde_json::Value::as_bool) == Some(true)
     }
 
     /// Returns the `criterion` extra as text, a `criterion`'s condition.
@@ -748,10 +779,20 @@ impl Claim {
         match kind {
             ClaimKind::Contract => findings.extend(self.definition(index, label)),
             ClaimKind::Endpoint => findings.extend(self.endpoint_finding(index, label)),
+            ClaimKind::Requirement => findings.extend(self.keep_finding(index, label)),
             _ => {}
         }
 
         findings
+    }
+
+    fn keep_finding(&self, index: usize, label: &str) -> Option<String> {
+        match self.extras.get(Self::KEEP_ONLY) {
+            None | Some(serde_json::Value::Bool(_)) => None,
+            Some(_) => Some(format!(
+                "- claim {index}: `requirement` `{label}` `keep-only` is not `true` or `false`"
+            )),
+        }
     }
 
     fn endpoint_finding(&self, index: usize, label: &str) -> Option<String> {
@@ -980,11 +1021,12 @@ impl ClaimKind {
     /// [`Claim::ROUTE`], [`Claim::MESSAGE`], [`Claim::CONTENT`], or
     /// [`Claim::REQUIREMENTS`] extra on it is another kind's claim. A
     /// contract refuses [`Claim::ROUTE`] and [`Claim::MESSAGE`], which
-    /// observe an `endpoint` rather than define one. Other kinds refuse
-    /// none.
+    /// observe an `endpoint` rather than define one. Every kind but a
+    /// requirement refuses [`Claim::KEEP_ONLY`].
     #[must_use]
     pub const fn refused_extras(self) -> &'static [&'static str] {
         match self {
+            Self::Requirement => &[],
             Self::Retire => &[
                 Claim::CRITERION,
                 Claim::CALLEE,
@@ -993,9 +1035,10 @@ impl ClaimKind {
                 Claim::MESSAGE,
                 Claim::CONTENT,
                 Claim::REQUIREMENTS,
+                Claim::KEEP_ONLY,
             ],
-            Self::Contract => &[Claim::ROUTE, Claim::MESSAGE],
-            _ => &[],
+            Self::Contract => &[Claim::ROUTE, Claim::MESSAGE, Claim::KEEP_ONLY],
+            _ => &[Claim::KEEP_ONLY],
         }
     }
 }

@@ -2237,6 +2237,320 @@ async fn keep_standing_subject() {
     }
 }
 
+const AUTHORIZATION_APART: &str = r#"{"groups": [{"claims": [0, 2], "classes": [[0], [2]]},
+    {"claims": [3], "classes": [[3]]}, {"claims": [1, 4], "classes": [[1], [4]]}]}"#;
+const AUTHORIZATION_UNKNOWN: &str = r#"{"requirements": [{"subject": "orders.json-export-authorization",
+    "scenarios": [{"name": "Authorization of the export is unchanged",
+     "given": ["an operator requests an order export"],
+     "when": "the export request is checked for authorization",
+     "then": ["[unknown]"]}]}]}"#;
+const AUTHORIZATION_FINDING: &str = "`orders.json-export-authorization` (REQ-003): scenario `SCN-002` states no outcome a \
+     source evidences; bind a source that states it";
+
+// A source that says only that a behaviour stays marks its claim
+// `keep-only`. However the grouping classes the claim beside the standing
+// requirement it lands on, the requirement stands word for word and no
+// scenario is drafted for it. The same claim unmarked is judged as any
+// other: classed apart, it changes the requirement to a statement with no
+// outcome, which is refused.
+#[tokio::test]
+async fn keep_only() {
+    const AUTHORIZATION: &str = "orders.json-export-authorization";
+    const STAYS: &str = "The authorization of the JSON order export stays as it is.";
+    let scripted = |answers: &[&str], claim: Claim| {
+        let mut provider = holding(answers, CURRENT_SPEC, CURRENT_DESIGN);
+        provider.source.evidence.insert(
+            "intent".to_owned(),
+            Ok(evidence(vec![retire("orders.export-csv", "Retire CSV order export."), claim])),
+        );
+        provider
+    };
+    let base = parsed(CURRENT_SPEC);
+
+    let provider = scripted(&[AUTHORIZATION_APART], kept(AUTHORIZATION, STAYS));
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
+    assert_changes(&resp.stdout, "1 change: retire REQ-001");
+    let (_, spec, _) = proposal(&provider).await;
+    assert_eq!(parsed(&spec)["requirements"][1], base["requirements"][2], "REQ-003 stands");
+    provider.model.assert_exhausted();
+
+    let provider =
+        scripted(&[AUTHORIZATION_APART, AUTHORIZATION_UNKNOWN], requirement(AUTHORIZATION, STAYS));
+    let envelope =
+        fail(&provider, &argv(&over_current(&["intent"])), 1, "proposal-unresolved").await;
+    assert_message(&envelope, AUTHORIZATION_FINDING);
+    assert_eq!(last_change(&provider.storage).await, 0, "nothing is saved");
+    provider.model.assert_exhausted();
+}
+
+// Beside a keep, a count the sources add is drafted alone. A draft that
+// also invents an outcome for the kept requirement is refused for repair,
+// and the repaired draft drafts the count alone.
+#[tokio::test]
+async fn keep_only_beside_addition() {
+    const GROUPING: &str = r#"{"groups": [{"claims": [0, 3], "classes": [[0], [3]]},
+        {"claims": [4], "classes": [[4]]}, {"claims": [1, 5], "classes": [[1], [5]]},
+        {"claims": [2], "classes": [[2]]}]}"#;
+    let invented = r#"{"requirements": [
+        {"subject": "orders.json-export-authorization", "scenarios": [
+            {"name": "Deny a second caller", "given": ["a second operator lacks permission"],
+             "when": "that operator requests an order export",
+             "then": ["the request is denied"]}]},
+        {"subject": "orders.export-count", "scenarios": [
+            {"name": "Count the exported orders", "given": ["three orders are exported"],
+             "when": "an operator exports the orders", "then": ["the export shows 3"]}]}]}"#;
+    let count = scenarios(&["orders.export-count"]);
+    let mut provider = holding(&[GROUPING, invented, &count], CURRENT_SPEC, CURRENT_DESIGN);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![
+            retire("orders.export-csv", "Retire CSV order export."),
+            kept(
+                "orders.json-export-authorization",
+                "The authorization of the JSON order export stays as it is.",
+            ),
+            requirement("orders.export-count", "The number of orders exported is shown."),
+        ])),
+    );
+
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
+
+    assert_changes(&resp.stdout, "2 changes: retire REQ-001, add REQ-NEW-1");
+    assert!(
+        corrections(&provider).contains("`orders.json-export-authorization` is not a requirement"),
+        "{}",
+        corrections(&provider)
+    );
+    let (_, spec, _) = proposal(&provider).await;
+    let base = parsed(CURRENT_SPEC);
+    assert_eq!(parsed(&spec)["requirements"][1], base["requirements"][2], "REQ-003 stands");
+    provider.model.assert_exhausted();
+}
+
+// A keep lands on no standing requirement, over an amendment or a new
+// target, or on a behaviour two standing requirements share.
+#[tokio::test]
+async fn keep_only_unmatched() {
+    let alone = r#"{"groups": [{"claims": [0, 2], "classes": [[0], [2]]},
+        {"claims": [3], "classes": [[3]]}, {"claims": [4], "classes": [[4]]},
+        {"claims": [1], "classes": [[1]]}]}"#;
+    let mut provider = holding(&[alone], CURRENT_SPEC, CURRENT_DESIGN);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![
+            retire("orders.export-csv", "Retire CSV order export."),
+            kept("orders.export-audit", "The export audit stays as it is."),
+        ])),
+    );
+    let envelope =
+        fail(&provider, &argv(&over_current(&["intent"])), 1, "proposal-unresolved").await;
+    assert_message(
+        &envelope,
+        "`orders.export-audit` from `intent` only keeps a behaviour no standing requirement states",
+    );
+    provider.model.assert_exhausted();
+
+    let mut provider = Provider::idle();
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![kept("orders.export-audit", "The export audit stays as it is.")])),
+    );
+    let created = ["emery", "change", &reference("intent"), "--config", CREATED_CONFIG];
+    let envelope = fail(&provider, &created, 1, "proposal-unresolved").await;
+    assert_message(
+        &envelope,
+        "`orders.export-audit` from `intent` only keeps a behaviour no standing requirement states",
+    );
+    provider.model.assert_exhausted();
+
+    let shared =
+        String::from_utf8_lossy(CURRENT_SPEC).replace("orders.export-json", "orders.export-csv");
+    let mut provider = holding(&[], shared.as_bytes(), CURRENT_DESIGN);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![kept("orders.export-csv", "The export stays as it is.")])),
+    );
+    let envelope =
+        fail(&provider, &argv(&over_current(&["intent"])), 1, "proposal-unresolved").await;
+    assert_message(
+        &envelope,
+        "`orders.export-csv` from `intent` could revise or withdraw REQ-001, REQ-002",
+    );
+    provider.model.assert_exhausted();
+}
+
+// `keep-only: false` is an ordinary claim, judged as an unmarked one is. A
+// marker that is no boolean, or one on another kind, fails the load gate.
+#[tokio::test]
+async fn keep_only_markers() {
+    let stays = requirement(
+        "orders.json-export-authorization",
+        "The authorization of the JSON order export stays as it is.",
+    );
+    let mut provider =
+        holding(&[AUTHORIZATION_APART, AUTHORIZATION_UNKNOWN], CURRENT_SPEC, CURRENT_DESIGN);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![
+            retire("orders.export-csv", "Retire CSV order export."),
+            stays.with_extra(Claim::KEEP_ONLY, false),
+        ])),
+    );
+    let envelope =
+        fail(&provider, &argv(&over_current(&["intent"])), 1, "proposal-unresolved").await;
+    assert_message(&envelope, AUTHORIZATION_FINDING);
+    provider.model.assert_exhausted();
+
+    for (claim, fragment) in [
+        (
+            requirement("orders.export-json", "The JSON export stays.")
+                .with_extra(Claim::KEEP_ONLY, "yes"),
+            "claim 0: `requirement` `orders.export-json` `keep-only` is not `true` or `false`",
+        ),
+        (
+            retire("orders.export-csv", "Retire CSV order export.")
+                .with_extra(Claim::KEEP_ONLY, true),
+            "claim 0: `retire` `orders.export-csv` carries extra `keep-only`",
+        ),
+    ] {
+        let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
+        provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![claim])));
+        let envelope = fail(&provider, &argv(&over_current(&["intent"])), 3, "server_error").await;
+        assert_message(&envelope, fragment);
+        provider.model.assert_exhausted();
+    }
+}
+
+// A keep beside other claims of its requirement: rank decides between a
+// keep and a revision or a withdrawal, either way round, and a tie is a
+// conflict, even within one source.
+#[tokio::test]
+async fn keep_only_authority() {
+    const REVISED: &str = "Only operators with export permission may download, and it is logged.";
+    let base = parsed(CURRENT_SPEC);
+    let ranked = r#"{"groups": [{"claims": [0, 3], "classes": [[0], [3]]},
+        {"claims": [4], "classes": [[4]]}, {"claims": [1, 2, 5], "classes": [[1], [2], [5]]}]}"#;
+    let keep = || kept("orders.json-export-authorization", "Its authorization stays as it is.");
+    let revision = || requirement("orders.export-authorization", REVISED);
+    let retired = || retire("orders.export-csv", "Retire CSV order export.");
+
+    let mut provider = holding(&[ranked], CURRENT_SPEC, CURRENT_DESIGN);
+    provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![retired(), keep()])));
+    provider.source.evidence.insert("docs".to_owned(), Ok(evidence(vec![revision()])));
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent", "docs"]))).await;
+    assert_changes(&resp.stdout, "1 change: retire REQ-001");
+    let (_, spec, _) = proposal(&provider).await;
+    assert_eq!(parsed(&spec)["requirements"][1], base["requirements"][2], "the keep outranks");
+    provider.model.assert_exhausted();
+
+    let draft = scenarios(&["orders.export-authorization"]);
+    let mut provider = holding(&[ranked, &draft], CURRENT_SPEC, CURRENT_DESIGN);
+    provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![retired(), revision()])));
+    provider.source.evidence.insert("docs".to_owned(), Ok(evidence(vec![keep()])));
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent", "docs"]))).await;
+    assert_changes(&resp.stdout, "2 changes: retire REQ-001, change REQ-003");
+    let (_, spec, _) = proposal(&provider).await;
+    assert_eq!(parsed(&spec)["requirements"][1]["statement"], REVISED, "the revision outranks");
+    provider.model.assert_exhausted();
+
+    let tied = r#"{"groups": [{"claims": [2], "classes": [[2]]},
+        {"claims": [3], "classes": [[3]]}, {"claims": [0, 1, 4], "classes": [[0], [1], [4]]}]}"#;
+    let mut provider = holding(&[tied], CURRENT_SPEC, CURRENT_DESIGN);
+    provider.source.evidence.insert("docs".to_owned(), Ok(evidence(vec![keep()])));
+    provider.source.evidence.insert("wiki".to_owned(), Ok(evidence(vec![revision()])));
+    let envelope =
+        fail(&provider, &argv(&over_current(&["docs", "wiki"])), 1, "proposal-unresolved").await;
+    assert_message(&envelope, "(REQ-003) is in conflict between sources tied at the top rank");
+    provider.model.assert_exhausted();
+
+    // a source's withdrawal beside its own keep is no restatement
+    let withdrawn = r#"{"groups": [{"claims": [2], "classes": [[2]]},
+        {"claims": [0, 1, 3], "classes": [[0], [1], [3]]}, {"claims": [4], "classes": [[4]]}]}"#;
+    let mut provider = holding(&[withdrawn], CURRENT_SPEC, CURRENT_DESIGN);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![
+            kept("orders.export-json", "The JSON export stays as it is."),
+            retire("orders.export-json", "The JSON export is no longer offered."),
+        ])),
+    );
+    let envelope =
+        fail(&provider, &argv(&over_current(&["intent"])), 1, "proposal-unresolved").await;
+    assert_message(&envelope, "(REQ-002) is in conflict between sources tied at the top rank");
+    provider.model.assert_exhausted();
+}
+
+// Keeps join the class the grouping gave their standing requirement, beside
+// a claim already there, so nothing changes. A criterion beside a keep
+// redrafts the scenarios under the standing statement.
+#[tokio::test]
+async fn keep_only_beside_class() {
+    let base = parsed(CURRENT_SPEC);
+    let joined = r#"{"groups": [{"claims": [3], "classes": [[3]]},
+        {"claims": [4], "classes": [[4]]}, {"claims": [0, 1, 2, 5], "classes": [[0], [1], [2, 5]]}]}"#;
+    let mut provider = holding(&[joined], CURRENT_SPEC, CURRENT_DESIGN);
+    provider.source.evidence.insert(
+        "docs".to_owned(),
+        Ok(evidence(vec![kept("orders.json-export-authorization", "Its authorization stays.")])),
+    );
+    provider.source.evidence.insert(
+        "wiki".to_owned(),
+        Ok(evidence(vec![kept("export.permission", "Export permission stays as it is.")])),
+    );
+    provider.source.evidence.insert(
+        "code".to_owned(),
+        Ok(evidence(vec![requirement(
+            "orders.export-access",
+            "Only an operator holding export permission downloads an order export.",
+        )])),
+    );
+    let resp = cli_ok(&provider, &argv(&over_current(&["docs", "wiki", "code"]))).await;
+    assert_unchanged(&resp.stdout);
+    provider.model.assert_exhausted();
+
+    let redraft = r#"{"requirements": [{"subject": "orders.export-permission", "scenarios": [
+        {"name": "Deny with a 403 response",
+         "given": ["an operator does not have export permission"],
+         "when": "the operator requests an order export",
+         "then": ["the request is denied with a 403 response and no orders"]}]}]}"#;
+    let denied = "A denied request is answered 403 with no orders.";
+    let mut provider = holding(&[AUTHORIZATION_APART, redraft], CURRENT_SPEC, CURRENT_DESIGN);
+    provider.source.evidence.insert(
+        "intent".to_owned(),
+        Ok(evidence(vec![
+            retire("orders.export-csv", "Retire CSV order export."),
+            kept("export.authorization", "Its authorization stays."),
+        ])),
+    );
+    provider.source.evidence.insert(
+        "docs".to_owned(),
+        Ok(evidence(vec![criterion("export.authorization.denied", denied)])),
+    );
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent", "docs"]))).await;
+    assert_changes(&resp.stdout, "2 changes: retire REQ-001, change REQ-003");
+    let (_, spec, _) = proposal(&provider).await;
+    let standing = &base["requirements"][2];
+    let changed = &parsed(&spec)["requirements"][1];
+    assert_eq!(changed["subject"], standing["subject"]);
+    assert_eq!(changed["statement"], standing["statement"]);
+    assert_eq!(
+        changed["scenarios"],
+        json!([standing["scenarios"][0], {
+            "id": "SCN-002",
+            "name": "Deny with a 403 response",
+            "given": ["an operator does not have export permission"],
+            "when": "the operator requests an order export",
+            "then": ["the request is denied with a 403 response and no orders"],
+        }]),
+        "SCN-001 stands beside the redrafted SCN-002"
+    );
+    provider.model.assert_exhausted();
+}
+
+fn kept(id: &str, statement: &str) -> Claim {
+    requirement(id, statement).with_extra(Claim::KEEP_ONLY, true)
+}
+
 // Agreement between tied sources cannot resolve which of two standing
 // requirements they mean, so even different wording needs no grouping turn.
 #[tokio::test]
