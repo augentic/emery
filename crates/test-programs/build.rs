@@ -14,6 +14,7 @@ fn main() {
             // the runtime guests drive the engine itself
             "crates/engine/src",
             "wit/change",
+            "wit/toolchain",
             "wit/spec",
         ])
         .build()

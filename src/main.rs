@@ -4,7 +4,8 @@
 //! adapters loaded from `~/.emery/adapters` or fetched from `augentic.io`
 //! with `.` read-only and each target call lent its own working copy,
 //! state under `.emery/storage`, version control via host `git`, and model
-//! workers confined to `.emery/vcs/worktrees`, where every build and verification runs.
+//! workers and a target adapter's toolchain confined to
+//! `.emery/vcs/worktrees`, where every build and verification runs.
 //! The model backend is Cursor, or, in a build with the `genai` feature, the
 //! one `EMERY_MODEL` names (`genai` by default, or `cursor`).
 
@@ -15,6 +16,9 @@ pub mod change;
 cfg_select! {
     not(target_arch = "wasm32") => {
         use change::WasiChange;
+        // `SHELL_ROOT` is the one directory a model worker or a toolchain
+        // program is given a shell beneath
+        use emery_toolchain_host::{SHELL_ROOT, WasiToolchain};
         use omnia_cursor::{Client as Cursor, ConnectOptions as CursorOptions};
         use omnia_filesystem::{Client as Filesystem, ConnectOptions as FilesystemOptions};
         #[cfg(feature = "genai")]
@@ -28,9 +32,6 @@ cfg_select! {
         use omnia_wasi_vcs::WasiVcs;
 
         const STORAGE_ROOT: &str = ".emery/storage";
-
-        // the one directory a model worker is given a shell beneath
-        const SHELL_ROOT: &str = ".emery/vcs/worktrees";
 
         // The model backend the runtime connects, read once at startup.
         enum ModelBackend {
@@ -86,11 +87,14 @@ cfg_select! {
                     hosts: ["*"],
                     // an adapter is any package the project names
                     guests: ["*"],
+                    // an adapter reaches only what the engine does; the engine is
+                    // lent no tree, so the host runs no `emery:toolchain` program
+                    // for it
                     interfaces: [
                         "wasi:cli", "wasi:clocks", "wasi:random", "wasi:filesystem",
                         "wasi:io", "omnia:otel", "omnia:keyvalue", "omnia:blobstore",
                         "omnia:vcs", "omnia:plugins", "omnia:model", "omnia:mounts",
-                        "emery:adapter", "emery:change",
+                        "emery:adapter", "emery:change", "emery:toolchain",
                     ],
                 },
             }],
@@ -103,9 +107,12 @@ cfg_select! {
                     mounts: ["."],
                     // a target adapter's worker grant names the hosts its toolchain reaches
                     hosts: ["*"],
+                    // `emery:toolchain` runs a program only in a build's or a
+                    // verification's lend
                     interfaces: [
                         "wasi:cli", "wasi:clocks", "wasi:random", "wasi:filesystem",
                         "wasi:io", "omnia:otel", "omnia:model", "emery:adapter",
+                        "emery:toolchain",
                     ],
                 },
             },
@@ -132,6 +139,7 @@ cfg_select! {
                 WasiBlobStore: Filesystem(storage()),
                 WasiChange: Filesystem(storage()),
                 WasiMounts: WasiMounts,
+                WasiToolchain: WasiToolchain,
                 WasiVcs: Git,
             },
         });

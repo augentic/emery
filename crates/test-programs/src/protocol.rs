@@ -6,7 +6,7 @@ use emery_adapter::source::{Claim, SourceInput};
 use emery_adapter::target::{Assignment, Failure, Report, Verdict};
 use emery_sdk::survey::code::Runs;
 use emery_sdk::survey::{Inventory, Survey};
-use emery_sdk::target::{Grant, Scaffold};
+use emery_sdk::target::{Command, Exit, Grant, Scaffold};
 use emery_sdk::{Lexicon, Seam};
 use serde::{Deserialize, Serialize};
 
@@ -439,6 +439,9 @@ pub struct BuildScenario {
     /// The previous attempt's failures, set on a repair.
     #[serde(default)]
     pub failures: Vec<Failure>,
+    /// Commands run through the context instead of a build turn, when any.
+    #[serde(default)]
+    pub commands: Vec<Command>,
 }
 
 impl BuildScenario {
@@ -453,7 +456,15 @@ impl BuildScenario {
             check: BuildCheck::None,
             omit_build_prompt: false,
             failures: Vec::new(),
+            commands: Vec::new(),
         }
+    }
+
+    /// Runs `commands` through the context in place of the turn.
+    #[must_use]
+    pub fn with_commands(mut self, commands: impl Into<Vec<Command>>) -> Self {
+        self.commands = commands.into();
+        self
     }
 
     /// Hands the build the previous attempt's `failures`, as a repair.
@@ -494,6 +505,13 @@ pub struct BuildOutcome {
     pub checks: usize,
 }
 
+/// What a driver answers for the commands it ran through a context.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct RunOutcome {
+    /// Each command's exit, in the order run.
+    pub exits: Vec<Exit>,
+}
+
 /// Which adapter check callback the verify guest applies.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -523,6 +541,9 @@ pub struct VerifyScenario {
     /// Whether `verify.md` is omitted from embedded prose.
     #[serde(default)]
     pub omit_verify_prompt: bool,
+    /// Commands run through the context instead of a verify turn, when any.
+    #[serde(default)]
+    pub commands: Vec<Command>,
 }
 
 impl VerifyScenario {
@@ -535,7 +556,15 @@ impl VerifyScenario {
             grants: Vec::new(),
             check: VerifyCheck::None,
             omit_verify_prompt: false,
+            commands: Vec::new(),
         }
+    }
+
+    /// Runs `commands` through the context in place of the turn.
+    #[must_use]
+    pub fn with_commands(mut self, commands: impl Into<Vec<Command>>) -> Self {
+        self.commands = commands.into();
+        self
     }
 
     /// Attaches worker `grants` to the scenario.

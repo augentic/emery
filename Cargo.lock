@@ -1070,6 +1070,7 @@ dependencies = [
  "emery-cli",
  "emery-engine",
  "emery-sdk",
+ "emery-toolchain-host",
  "futures",
  "hex",
  "omnia",
@@ -1205,17 +1206,30 @@ dependencies = [
  "emery-adapter",
  "emery-lexicon",
  "emery-prose",
+ "emery-toolchain-host",
  "futures",
  "omnia",
  "omnia-sdk",
  "omnia-test",
  "omnia-wasi-model",
+ "omnia-wasi-otel",
  "schemars 1.2.3",
  "serde",
  "serde_json",
  "tempfile",
  "test-programs",
  "tokio",
+ "tracing",
+ "wit-bindgen 0.64.1",
+]
+
+[[package]]
+name = "emery-toolchain-host"
+version = "0.39.0"
+dependencies = [
+ "omnia",
+ "omnia-core",
+ "omnia-sandbox",
  "tracing",
 ]
 

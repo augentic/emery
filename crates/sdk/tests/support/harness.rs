@@ -7,15 +7,20 @@ use emery_adapter::source::Evidence;
 use emery_adapter::target::{Report, Verdict};
 use emery_sdk::Error;
 use emery_sdk::survey::{Inventory, Survey};
-use omnia::{ExitStatus, Mount, SourceSpec};
+use emery_sdk::target::Exit;
+use omnia::{ExitStatus, Mount, Provides, SourceSpec};
 use omnia_test::host::{Backends, Deployment, Scratch, precompiled, scratch};
 use omnia_wasi_model::{ModelClient, WasiModel};
+use omnia_wasi_otel::WasiOtel;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use test_programs::protocol::{
-    BuildOutcome, BuildScenario, ExtractScenario, Response, SeamsOutcome, SeamsScenario,
-    SurveyCommand, SurveyScenario, VERIFY_WORKSPACE, VerifyOutcome, VerifyScenario, WorkspaceInput,
+    BuildOutcome, BuildScenario, ExtractScenario, Response, RunOutcome, SeamsOutcome,
+    SeamsScenario, SurveyCommand, SurveyScenario, VERIFY_WORKSPACE, VerifyOutcome, VerifyScenario,
+    WorkspaceInput,
 };
+
+use super::toolchain::EchoToolchain;
 
 pub struct DriverRun<T> {
     pub response: Response<T>,
@@ -73,6 +78,19 @@ pub async fn verify<M: ModelClient + Clone + 'static>(
     drive_mount(test_programs::SDK_VERIFY, mount, scenario, model).await
 }
 
+pub async fn build_ran<M: ModelClient + Clone + 'static>(
+    project: &Scratch, scenario: &BuildScenario, model: M,
+) -> DriverRun<RunOutcome> {
+    drive_mount(test_programs::SDK_BUILD, project.mount(true), scenario, model).await
+}
+
+pub async fn verify_ran<M: ModelClient + Clone + 'static>(
+    project: &Scratch, scenario: &VerifyScenario, model: M,
+) -> DriverRun<RunOutcome> {
+    let mount = project.mount_as(VERIFY_WORKSPACE, true);
+    drive_mount(test_programs::SDK_VERIFY, mount, scenario, model).await
+}
+
 async fn drive_mount<T, A, M>(guest: &str, mount: Mount, payload: &A, model: M) -> DriverRun<T>
 where
     T: DeserializeOwned,
@@ -87,7 +105,7 @@ where
         .args([arg])
         .captured();
     let backends = Backends::defaults().await.model(model);
-    let run = captured.run_host::<WasiModel, _>(backends).await.expect("driver runs");
+    let run = captured.run(backends, link).await.expect("driver runs");
     assert_eq!(run.status, ExitStatus::SUCCESS, "driver stdout:\n{}", run.stdout);
     let response = serde_json::from_str(run.stdout.trim()).unwrap_or_else(|err| {
         panic!("driver JSON on stdout: {err}: {}", run.stdout);
@@ -96,6 +114,18 @@ where
         response,
         stdout: run.stdout,
     }
+}
+
+// The model and telemetry, and the stand-in toolchain a build or verify
+// driver runs commands through.
+fn link<B>(deployment: &mut omnia::Deployment<B>) -> omnia::anyhow::Result<()>
+where
+    B: Provides<WasiModel> + Provides<WasiOtel>,
+{
+    deployment.host::<WasiModel>()?;
+    deployment.host::<WasiOtel>()?;
+    deployment.host::<EchoToolchain>()?;
+    Ok(())
 }
 
 fn cached_driver(guest: &str) -> SourceSpec {
@@ -173,6 +203,13 @@ impl DriverRun<BuildOutcome> {
     #[track_caller]
     pub fn report(self) -> Report {
         self.outcome().report
+    }
+}
+
+impl DriverRun<RunOutcome> {
+    #[track_caller]
+    pub fn exits(self) -> Vec<Exit> {
+        self.expect_ok("exits").exits
     }
 }
 

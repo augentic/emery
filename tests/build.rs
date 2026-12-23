@@ -35,8 +35,10 @@ const BRANCH: &str = "emery/builder";
 // commit, and the one it claims beside a tree an earlier run left.
 const TREE: &str = "./.emery/vcs/worktrees/builder.1";
 const NEXT_TREE: &str = "./.emery/vcs/worktrees/builder.2";
-// The name a target adapter sees the working copy lent to its call under.
+// The names a target adapter sees the working copy lent to its call under:
+// a build's or a verification's, and an init's.
 const LEND: &str = "workspace";
+const INIT_LEND: &str = "init";
 
 // A commit the checkout does not stand at, for a change authored elsewhere.
 const ELSEWHERE: &str = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d";
@@ -848,7 +850,7 @@ async fn bootstrap() {
     let resp = cli_ok(&provider, &building_json(&id, CREATED_CONFIG)).await;
 
     let inits = provider.target.inits();
-    assert_eq!(inits, [LEND], "the init is lent its working copy");
+    assert_eq!(inits, [INIT_LEND], "the init is lent its working copy");
     let (_, assignment, tree) = &provider.target.calls()[0];
     assert_eq!(tree, LEND, "the build is lent its working copy");
     assert_eq!(assignment.base, HEAD);

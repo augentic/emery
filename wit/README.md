@@ -1,6 +1,6 @@
 # `emery:adapter` WIT Contract
 
-This directory contains [`emery.wit`](emery.wit), the WebAssembly Interface Types (WIT) contract between the Emery engine and all source and target adapters, published as the `emery:adapter` package. [`spec/spec.wit`](spec/spec.wit) holds the `emery:spec` package, the record types of a system specification described [below](#shared-specification-records-emeryspec). [`change/change.wit`](change/change.wit) holds the `emery:change` package, the record types of a [change request](#change-requests-emerychange) and the store interface that saves it.
+This directory contains [`emery.wit`](emery.wit), the WebAssembly Interface Types (WIT) contract between the Emery engine and all source and target adapters, published as the `emery:adapter` package. [`spec/spec.wit`](spec/spec.wit) holds the `emery:spec` package, the record types of a system specification described [below](#shared-specification-records-emeryspec). [`change/change.wit`](change/change.wit) holds the `emery:change` package, the record types of a [change request](#change-requests-emerychange) and the store interface that saves it. [`toolchain/toolchain.wit`](toolchain/toolchain.wit) holds the `emery:toolchain` package, the [runner](#a-target-adapters-toolchain-emerytoolchain) a target adapter runs its own programs through.
 
 ## Contract structure
 
@@ -60,6 +60,16 @@ If the reply to `complete` is lost, repeat the call with the same change number,
 A store with no conditional write, such as GitHub's issues, finds a competing edit rather than prevents one. It answers `uncertain` when it cannot tell whether a write landed, distinct from `interrupted`, which promises nothing was published, and `overwritten`, naming the `intervening` event, when a write landed over another hand's edit. `too-large` reports its `size` in the store's own unit: bytes of compact request JSON, or characters of the text written.
 
 See [the storage boundary](../docs/reference/deployment-profiles.md#the-storage-boundary) for local and GitHub persistence and failure semantics.
+
+## A target adapter's toolchain (`emery:toolchain`)
+
+`toolchain/toolchain.wit` defines one interface, `runner`, and the `imports` world a target adapter imports it through. Neither adapter world names it: `emery-sdk` binds it on its own, so only an adapter that runs a program imports it, and the engine never calls it.
+
+- **`run(command) -> result<exit, error>`:** Runs one `program` with its `args` in the root of the tree lent to the calling target adapter's build or verification, held to `timeout-ms`. It returns the exit `code` and up to the last 64 KiB of the first 16 MiB captured from each of `stdout` and `stderr`, with `truncated` set when either was cut.
+- **`grant`:** What the program reaches beyond the tree, shaped as a model turn's worker grant: `egress` hosts, `read` roots beneath the operator's home, and `env` variables. The SDK sends the union of the adapter's `metadata().grants`.
+- **`error`:** `denied` for a call with no build or verification lend or a grant the sandbox refuses, `invalid` for a malformed entry or timeout, `timed-out`, `unavailable` where the host cannot confine a program, and `other`.
+
+The native host is `crates/toolchain-host`; [what an adapter's program may reach](../docs/reference/deployment-profiles.md#what-an-adapters-program-may-reach) lists its admission rules.
 
 ---
 

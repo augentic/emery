@@ -27,6 +27,7 @@ genai = ["dep:omnia-genai"]
 emery-change-github.workspace = true
 emery-change-host.workspace = true
 emery-change-local.workspace = true
+emery-toolchain-host.workspace = true
 omnia.workspace = true
 omnia-cursor.workspace = true
 omnia-filesystem.workspace = true
@@ -145,10 +146,12 @@ emery-engine = { path = "crates/engine" }
 emery-lexicon = { path = "crates/lexicon" }
 emery-prose = { path = "crates/prose" }
 emery-sdk = { path = "crates/sdk" }
+emery-toolchain-host = { path = "crates/toolchain-host" }
 test-programs = { path = "crates/test-programs" }
 
 omnia = { version = "0.40.0", default-features = false, features = ["jit", "link", "loader"] }
 omnia-compile = "0.40.0"
+omnia-core = { version = "0.40.0", default-features = false }
 omnia-sdk = { version = "0.40.0", default-features = false, features = ["command"] }
 omnia-test = { version = "0.40.0", default-features = false }
 omnia-wasi-blobstore = "0.40.0"
@@ -162,6 +165,7 @@ omnia-cursor = "0.34.0"
 omnia-filesystem = "0.34.0"
 omnia-genai = "0.34.0"
 omnia-git = "0.34.0"
+omnia-sandbox = "0.34.0"
 
 [profile.release]
 lto = true

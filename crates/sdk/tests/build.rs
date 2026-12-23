@@ -7,17 +7,19 @@ mod support;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::time::Duration;
 
 use emery_sdk::spec::Contract;
 use emery_sdk::target::{
-    Assignment, Check, Failure, Grant, Guarded, Item, Marker, Operation, Report, Scaffold, Status,
-    metadata,
+    Assignment, Check, Command, Failure, Grant, Guarded, Item, Marker, Operation, Report, Scaffold,
+    Status, metadata,
 };
 use omnia_sdk::ErrorKind;
 use omnia_test::host::{Lent, Scratch, ScriptedModel, scratch};
 use omnia_test::{Seen, SeenFormat, SeenWorker};
 use support::build_fixtures::{VALID, assignment, order_export};
-use support::harness::{DriverRun, build};
+use support::harness::{DriverRun, build, build_ran};
+use support::toolchain::{DENIED, ECHOED};
 use test_programs::protocol::{BuildCheck, BuildOutcome, BuildScenario};
 
 async fn ask(project: &Scratch, model: &ScriptedModel, assignment: &Assignment) -> Report {
@@ -1992,5 +1994,68 @@ async fn check_error() {
     let exchanges = model.exchanges();
     assert_eq!(exchanges.len(), 1, "one candidate, no correction: {exchanges:?}");
     assert!(exchanges[0].outcome.is_ok(), "the candidate ends the turn: {exchanges:?}");
+    model.assert_exhausted();
+}
+
+// A build runs one program of its toolchain through the host, with no
+// model turn: the program, its arguments, its time bound and the union of
+// the adapter's grants go out, and the exit code and output the host
+// answered come back.
+#[tokio::test]
+async fn toolchain_run() {
+    let project = scratch();
+    let model = ScriptedModel::default();
+    let grants = [
+        Grant::new().egress(["index.crates.io"]).env([("RUSTUP_HOME", "~/.rustup")]),
+        Grant::new().egress(["index.crates.io", "static.crates.io"]).read(["~/.rustup"]),
+    ];
+    let test = Command::new("cargo").args(["test", "--workspace"]).timeout(Duration::from_secs(90));
+    let scenario = BuildScenario::new(assignment()).with_grants(grants).with_commands([test]);
+
+    let exits = build_ran(&project, &scenario, model.clone()).await.exits();
+
+    model.assert_exhausted();
+    assert!(model.seen().is_empty(), "no turn is put");
+    let [exit] = exits.as_slice() else { panic!("one exit: {exits:?}") };
+    assert_eq!(exit.code, Some(2));
+    assert!(!exit.success());
+    assert_eq!(exit.stderr, ECHOED);
+    assert!(!exit.truncated);
+    let sent: serde_json::Value = serde_json::from_str(&exit.stdout).expect("the echoed command");
+    assert_eq!(
+        sent,
+        serde_json::json!({
+            "program": "cargo",
+            "args": ["test", "--workspace"],
+            "timeout-ms": 90_000,
+            "grant": {
+                "egress": ["index.crates.io", "static.crates.io"],
+                "read": ["~/.rustup"],
+                "env": [["RUSTUP_HOME", "~/.rustup"]],
+            },
+        })
+    );
+}
+
+// A call the host refuses is the run's error, named for the program, and a
+// grant that breaks the shape is refused before the host is asked.
+#[tokio::test]
+async fn toolchain_invalid_grants() {
+    let project = scratch();
+    let model = ScriptedModel::default();
+
+    let denied = BuildScenario::new(assignment()).with_commands([Command::new(DENIED)]);
+    let error = build_ran(&project, &denied, model.clone()).await.error();
+    assert_eq!(error.kind(), ErrorKind::BadRequest);
+    assert_eq!(error.code(), "denied");
+    assert!(error.description().contains("running `denied`"), "{error}");
+
+    let malformed = BuildScenario::new(assignment())
+        .with_grants([Grant::new().read(["~/../etc"])])
+        .with_commands([Command::new("cargo")]);
+    let error = build_ran(&project, &malformed, model.clone()).await.error();
+    assert_eq!(error.kind(), ErrorKind::BadRequest);
+    assert_eq!(error.code(), "invalid");
+    assert!(error.description().contains("break the grant's shape"), "{error}");
     model.assert_exhausted();
 }

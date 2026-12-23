@@ -6,3 +6,4 @@
 pub mod build_fixtures;
 pub mod by_file;
 pub mod harness;
+pub mod toolchain;
