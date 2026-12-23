@@ -50,9 +50,7 @@ impl<'a> GroupingBrief<'a> {
         let mut contributors: Vec<Contributor<'a>> = Vec::new();
         let mut criteria = Vec::new();
 
-        // the ids each source states a requirement under, so a withdrawal
-        // of one of its own is passed over: a source cannot conflict with
-        // itself, and one that withdraws and restates has restated
+        // ordinary restatements that supersede their source's withdrawal
         let restated: BTreeSet<(&str, &str)> = extracts
             .iter()
             .flat_map(|extract| {
@@ -60,7 +58,7 @@ impl<'a> GroupingBrief<'a> {
                     .evidence
                     .claims
                     .iter()
-                    .filter(|claim| claim.kind == ClaimKind::Requirement)
+                    .filter(|claim| claim.kind == ClaimKind::Requirement && !claim.keeps_only())
                     .filter_map(move |claim| Some((extract.source.as_str(), claim.id.as_deref()?)))
             })
             .collect();
@@ -108,6 +106,7 @@ impl<'a> GroupingBrief<'a> {
                     statement: claim.statement(),
                     synopsis: claim.synopsis.as_deref(),
                     withdraws,
+                    keeps: claim.keeps_only(),
                     target,
                     record: None,
                     index: contributors.len(),
@@ -324,7 +323,11 @@ impl Display for GroupingBrief<'_> {
 
         for claim in self.claims() {
             let synopsis = claim.synopsis.unwrap_or("-");
-            let kind = if claim.withdraws { " (retire)" } else { "" };
+            let kind = match (claim.withdraws, claim.keeps) {
+                (true, _) => " (retire)",
+                (false, true) => " (keep)",
+                (false, false) => "",
+            };
             writeln!(
                 f,
                 "- {index} `{source}` `{id}`{kind} — {statement} — {synopsis}",
@@ -391,7 +394,11 @@ impl Display for GroupingBrief<'_> {
                  rather than stating one: it joins the group of the standing requirement that \
                  states the behaviour, in a class of its own, and is never a group of its own or \
                  of other claims alone, since a withdrawal of a behaviour the specification does \
-                 not hold is refused after your answer.\n",
+                 not hold is refused after your answer.\n\nA claim marked `(keep)` says only \
+                 that the behaviour its id names stays: it joins the group of the standing \
+                 requirement that states the behaviour, however the two spell it. The engine \
+                 puts it in that requirement's class whatever class you give it, and refuses \
+                 one in a group with no standing requirement.\n",
             )?;
         }
         Ok(())
@@ -574,8 +581,11 @@ impl Grouping {
     // The grouping was verified to place every contributor exactly once,
     // so an index it misses or repeats is the engine's own defect.
     fn bases<'a>(
-        &self, contributors: Vec<Contributor<'a>>, criteria: &[Criterion<'a>],
+        mut self, contributors: Vec<Contributor<'a>>, criteria: &[Criterion<'a>],
     ) -> Result<Vec<Basis<'a>>, Error> {
+        for group in &mut self.groups {
+            group.keep(&contributors);
+        }
         let mut contributors: Vec<Option<Contributor<'a>>> =
             contributors.into_iter().map(Some).collect();
         let mut groups: Vec<(usize, Vec<Vec<Contributor<'a>>>)> =
@@ -616,6 +626,32 @@ struct Group {
     claims: Vec<usize>,
     /// Partitions of [`Group::claims`] that express equivalent statements.
     classes: Vec<Vec<usize>>,
+}
+
+impl Group {
+    // Moves each keep into the class of the group's one standing
+    // requirement, whatever class the grouping gave it. A group with no
+    // standing requirement, or with two, stands as it is: the change set
+    // refuses the first and the second is ambiguous.
+    fn keep(&mut self, contributors: &[Contributor<'_>]) {
+        let member = |index: usize| contributors.get(index);
+        let keeps = |index: usize| member(index).is_some_and(|c| c.keeps);
+        if !self.claims.iter().any(|&index| keeps(index)) {
+            return;
+        }
+        let mut records =
+            self.claims.iter().copied().filter(|&i| member(i).is_some_and(|c| c.record.is_some()));
+        let (Some(record), None) = (records.next(), records.next()) else {
+            return;
+        };
+        for class in &mut self.classes {
+            class.retain(|&index| !keeps(index));
+        }
+        self.classes.retain(|class| !class.is_empty());
+        if let Some(class) = self.classes.iter_mut().find(|class| class.contains(&record)) {
+            class.extend(self.claims.iter().copied().filter(|&i| keeps(i)));
+        }
+    }
 }
 
 // The reconciliation status of a requirement.
@@ -858,6 +894,9 @@ pub struct Contributor<'a> {
     pub statement: String,
     pub synopsis: Option<&'a str>,
     pub withdraws: bool,
+    // Whether the claim says only that the behaviour stays, so it joins its
+    // standing requirement's class and its statement is never the wording.
+    pub keeps: bool,
     // An explicit withdrawal is matched by this record rather than the source's claim ID.
     pub target: Option<Key<ReqId>>,
     // The standing requirement this contributor is, from `BASELINE`; `None`

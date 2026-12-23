@@ -11,7 +11,9 @@
 //!   claims say. Claims in the requirement's own class leave its subject
 //!   and statement byte for byte. Beside them, a criterion redrafts only its
 //!   scenarios;
-//! - a group of claims alone is added under the next free id;
+//! - a group of claims alone is added under the next free id, unless one
+//!   of them only keeps a behaviour, which is unresolved: there is nothing
+//!   standing to keep;
 //! - a group whose claims could revise two standing requirements, or whose
 //!   top-ranked claims disagree, is unresolved, and a `retire` no standing
 //!   requirement states is refused.
@@ -48,6 +50,7 @@ pub fn standing(requirements: &[Requirement]) -> Result<Vec<Contributor<'_>>, Er
                 statement: requirement.statement.clone(),
                 synopsis: None,
                 withdraws: false,
+                keeps: false,
                 target: None,
                 record: Some(id::held(&requirement.id)?),
                 index,
@@ -240,6 +243,19 @@ impl<'a> Placing<'a> {
 
     // Claims standing alone: a requirement added under the next free id.
     fn added(&mut self, basis: Basis<'a>) -> Result<(), Error> {
+        let keeps: Vec<String> = basis
+            .contributors()
+            .filter(|member| member.keeps)
+            .map(|member| format!("`{}` from `{}`", member.id, member.source))
+            .collect();
+        if !keeps.is_empty() {
+            self.set.unresolved.push(format!(
+                "{} only keeps a behaviour no standing requirement states; name the requirement \
+                 it keeps, or state the behaviour",
+                keeps.join(", ")
+            ));
+            return Ok(());
+        }
         if basis.statement().is_none() {
             self.set.unresolved.push(conflict(&basis, None));
             return Ok(());
