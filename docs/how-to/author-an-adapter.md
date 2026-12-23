@@ -42,7 +42,7 @@ An adapter crate needs no `wit-bindgen` setup or `build.rs`—`emery-sdk` re-exp
 
 ## Author a source adapter (`SourceAdapter`)
 
-A source adapter inspects a workspace directory or inline string, divides it into one or more extraction **seams** (`Seam`), and calls `emery_sdk::extract` to run a gated model turn per seam.
+A source adapter inspects a workspace directory or inline string and divides it into one or more extraction **seams** (`Seam`). Use `Survey::extract` for a parsed code survey or `emery_sdk::extract` for ordinary seams. Both run a gated model turn per seam.
 
 ### 1. Write the extraction prompt (`prose/extract.md`)
 
@@ -72,7 +72,7 @@ Follow the claim schema and technology rules in [claims.md](claims.md).
 
 Keep what your source observes apart from what it requires:
 
-- **Observed:** a route or message the source's code serves is an `endpoint` claim. A code adapter's survey (`emery_sdk::survey::seams`) emits these itself from the registrations it reads, and `Survey::join` puts them in place of any the model answered. An `endpoint` is evidence for analysis and binds nothing.
+- **Observed:** a route or message the source's code serves is an `endpoint` claim. A code adapter's survey (`emery_sdk::survey::seams`) reads these claims from registrations. Call `survey.extract(ctx, docs).await` to mine the seams and replace the model's endpoint claims with the survey's. A requirement citing lines wholly inside a surveyed endpoint's registration goes back for correction unless at least one endpoint containing those lines shares its stem. An `endpoint` is evidence for analysis and binds nothing.
 - **Required:** use a `contract` claim for a definition the source says a replacement must honour, such as a response schema or a tariff table. Give it an `id` and list the distinct requirement claim IDs it covers in `requirements` (`[]` for a system-wide definition). Copy the definition into `content`, preserving whitespace; a `\r\n` line ending may be copied as `\n`. For a workspace, cite the UTF-8 file and lines in `path`. If `emery_sdk::extract` cannot verify the text against those lines or the inline value, it asks the model to correct the claim.
 
 `emery change` turns each `contract` claim into a contract the build must honour, so ask for one only where your source states the definition is required. Each covered ID must name a requirement claim of the run or a requirement's subject; one that names none refuses the run (`proposal-unresolved`).

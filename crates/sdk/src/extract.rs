@@ -91,14 +91,25 @@ const NEAREST: usize = 16;
 /// - Returns [`ErrorKind::BadGateway`] when a model tool or transport fails on
 ///   the retried request too.
 pub async fn extract(ctx: &Context, docs: &[Doc], seams: &[Seam]) -> Result<Evidence, Error> {
+    mine(ctx, docs, seams, &[]).await
+}
+
+// Mines `seams` as `extract` does, each `requirement` held to the surfaces
+// whose `endpoint` claims own the lines it cites.
+pub async fn mine(
+    ctx: &Context, docs: &[Doc], seams: &[Seam], endpoints: &[Claim],
+) -> Result<Evidence, Error> {
     let source = &ctx.input.name;
     if seams.is_empty() {
         return Err(bad_request!("`{source}`: nothing to extract"));
     }
 
     // settle every seam and the system before the first turn is spent
-    let plans =
-        seams.iter().map(|seam| Plan::of(seam, &ctx.input)).collect::<Result<Vec<_>, _>>()?;
+    let owners: Vec<Owner> = endpoints.iter().filter_map(Owner::of).collect();
+    let plans = seams
+        .iter()
+        .map(|seam| Plan::of(seam, &ctx.input, &owners))
+        .collect::<Result<Vec<_>, _>>()?;
     let system = format!("{}\n\n---\n\n{}", prompt(docs, EXTRACT)?, prompt(RUNTIME, CLAIMS)?);
 
     // one gated turn per seam, largest first, at most CONCURRENT pending
@@ -218,12 +229,13 @@ struct Plan<'a> {
     lend: Lend<'a>,
     anchors: Vec<Anchored>,
     lexicon: &'a Lexicon,
+    owners: &'a [Owner<'a>],
 }
 
 impl<'a> Plan<'a> {
     // Files over an inline value, or a malformed stem, is the adapter's own
     // defect, so `server_error`; the rest is the operator's input.
-    fn of(seam: &'a Seam, input: &'a SourceInput) -> Result<Self, Error> {
+    fn of(seam: &'a Seam, input: &'a SourceInput, owners: &'a [Owner<'a>]) -> Result<Self, Error> {
         let source = &input.name;
 
         // the stems
@@ -276,6 +288,7 @@ impl<'a> Plan<'a> {
             lend,
             anchors,
             lexicon: &seam.lexicon,
+            owners,
         })
     }
 
@@ -309,7 +322,8 @@ impl<'a> Plan<'a> {
     // the lend and the seam's files, with lines the file holds, an id under
     // the seam's stems and naming no technology, a `requirement`, `criterion`,
     // or behaviour's `retire` stated by role, a `requirement` at one of the
-    // seam's anchors, and a `contract` copied from what the source holds.
+    // seam's anchors and under a holding endpoint's stem if any, and a
+    // `contract` copied from what the source holds.
     fn findings(&self, content: &SourceContent, evidence: &Evidence) -> Vec<String> {
         let mut findings = Vec::new();
         let mut files: BTreeMap<String, Vec<Citation<'_>>> = BTreeMap::new();
@@ -319,7 +333,7 @@ impl<'a> Plan<'a> {
                 if !self.stems.is_empty()
                     && let Some(id) = claim.id.as_deref()
                 {
-                    let stem = id.split('.').next().unwrap_or(id);
+                    let stem = stem(id);
                     if !self.stems.contains(&stem) {
                         findings.push(format!(
                             "- claim {index}: id `{id}` leads with `{stem}`, not a stem of this \
@@ -418,10 +432,18 @@ impl<'a> Plan<'a> {
                 }
             }
 
+            // a registration owned by another stem offers no substitute anchor
+            if claim.kind != ClaimKind::Requirement {
+                continue;
+            }
+            if let Some(finding) = self.owned(*index, claim, path, cited) {
+                findings.push(finding);
+                continue;
+            }
+
             // a requirement at one of the seam's anchors, the nearest in its
             // file named so one correction can land
-            if claim.kind == ClaimKind::Requirement
-                && !self.anchors.is_empty()
+            if !self.anchors.is_empty()
                 && !self.anchors.iter().any(|at| at.overlaps(path, cited.lines))
             {
                 let nearest = self.nearest(path, cited.lines);
@@ -442,6 +464,27 @@ impl<'a> Plan<'a> {
             }
         }
         findings
+    }
+
+    // A `requirement` citing lines wholly within registrations no surface of
+    // its own stem shares is theirs to state, so it names them and no other
+    // anchor to move to.
+    fn owned(&self, index: usize, claim: &Claim, path: &str, cited: &Anchor<'_>) -> Option<String> {
+        let id = claim.id.as_deref()?;
+        let stem = stem(id);
+        let holders: Vec<&Owner> =
+            self.owners.iter().filter(|owner| owner.holds(path, cited.lines)).collect();
+        if holders.is_empty() || holders.iter().any(|owner| owner.stem == stem) {
+            return None;
+        }
+        let named: Vec<String> =
+            holders.iter().map(|owner| format!("`{}` at `{}`", owner.id, owner.cited)).collect();
+        Some(format!(
+            "- claim {index}: path `{cited}` lies wholly within the registration of {}, whose own \
+             claims state what it does; anchor `{id}` where its own behaviour is decided, or \
+             leave it out",
+            named.join(" and ")
+        ))
     }
 
     // A `requirement`, `criterion`, or `retire` whose id or body names a
@@ -532,6 +575,38 @@ impl Anchored {
     }
 }
 
+// The lines an `endpoint` claim says its surface registers, root-relative,
+// and the stem the surface's id leads with.
+#[derive(Debug)]
+struct Owner<'a> {
+    id: &'a str,
+    stem: &'a str,
+    path: String,
+    lines: (u64, u64),
+    cited: Anchor<'a>,
+}
+
+impl<'a> Owner<'a> {
+    fn of(claim: &'a Claim) -> Option<Self> {
+        let id = claim.id.as_deref()?;
+        let cited = claim.anchor()?.ok()?;
+        Some(Self {
+            id,
+            stem: stem(id),
+            path: beneath(cited.path).ok()?,
+            lines: cited.lines?,
+            cited,
+        })
+    }
+
+    // Whether a citation at `path` over `lines` lies wholly within these
+    // lines; a whole-file citation does not.
+    fn holds(&self, path: &str, lines: Option<(u64, u64)>) -> bool {
+        let (start, end) = self.lines;
+        self.path == path && lines.is_some_and(|(from, to)| start <= from && to <= end)
+    }
+}
+
 // What the turn is put over: the lent tree, files settled beneath it, or the
 // inline value itself.
 #[derive(Debug)]
@@ -545,6 +620,10 @@ struct Citation<'a> {
     index: usize,
     claim: &'a Claim,
     cited: Anchor<'a>,
+}
+
+fn stem(id: &str) -> &str {
+    id.split('.').next().unwrap_or(id)
 }
 
 // Blank or missing content is the claim gate's finding.

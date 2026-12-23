@@ -303,8 +303,8 @@ impl Display for Brief<'_> {
 /// The seams of a surveyed source, and the claims its code states by itself.
 ///
 /// [`seams`] returns one for a parsed workspace tree and [`Survey::value`]
-/// for an inline value; [`Survey::join`] puts the `type` and `endpoint`
-/// claims into the evidence the seams were mined to.
+/// for an inline value; [`Survey::extract`] mines the seams and joins the
+/// `type` and `endpoint` claims to the evidence through [`Survey::join`].
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Survey {
     /// One seam per cut, each carrying its brief, files, stems, and anchors.
@@ -331,6 +331,31 @@ impl Survey {
             types: types(dialect, [module], false),
             endpoints: Vec::new(),
         }
+    }
+
+    /// Mines this survey's seams and returns the evidence with its own claims joined.
+    ///
+    /// The checks of [`extract`](crate::extract) apply to every seam.
+    /// [`Survey::join`] replaces the model's `type` and `endpoint` claims
+    /// with this survey's.
+    ///
+    /// A `requirement` citing lines wholly inside an endpoint's registration
+    /// goes back for correction unless at least one endpoint containing
+    /// those lines shares its stem.
+    ///
+    /// # Errors
+    ///
+    /// As for [`extract`](crate::extract):
+    ///
+    /// - [`ErrorKind::BadRequest`](crate::ErrorKind::BadRequest) for invalid
+    ///   input, a refused request or exhausted corrections or time budget.
+    /// - [`ErrorKind::ServerError`](crate::ErrorKind::ServerError) for an
+    ///   invalid seam configuration or missing prompt.
+    /// - [`ErrorKind::BadGateway`](crate::ErrorKind::BadGateway) for a model
+    ///   tool or transport failure that persists after retry.
+    pub async fn extract(self, ctx: &Context, docs: &[Doc]) -> Result<Evidence, Error> {
+        let evidence = crate::extract::mine(ctx, docs, &self.seams, &self.endpoints).await?;
+        Ok(self.join(evidence))
     }
 
     /// Returns `evidence` with this survey's `type` and `endpoint` claims in
