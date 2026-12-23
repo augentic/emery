@@ -75,6 +75,11 @@ async fn scenario_address_malformed() {
             "Withdraw REQ-002 per review and/or REQ-002/SCN-002.",
             "mentions REQ-002/SCN-002 without identifying",
         ),
+        (
+            "Withdraw REQ-002 per review and REQ-002/SCN-002.",
+            "mentions REQ-002/SCN-002 without identifying",
+        ),
+        ("Withdraw REQ-002/SCN-001; see REQ-001/SCN-001 and SCN-002.", "names `SCN-002`"),
         ("Withdraw REQ-002/SCN-2.", "names `REQ-002/SCN-2`, which is not a scenario address"),
         ("Withdraw REQ-002/SCN-002 and REQ-001.", "one withdrawal names one record"),
         ("Withdraw REQ-002/SCN-002 and ADR-001.", "one withdrawal names one decision"),
@@ -111,6 +116,22 @@ async fn scenario_address_malformed() {
             fail(&provider, &argv(&over_current(&["intent"])), 1, "proposal-unresolved").await;
         assert_message(&envelope, fragment);
         assert_eq!(last_change(&provider.storage).await, 0, "{statement}: nothing is saved");
+        provider.model.assert_exhausted();
+    }
+
+    // a requirement's withdrawal may cite a list of other scenarios
+    for statement in [
+        "Withdraw REQ-001; see REQ-002/SCN-001 and REQ-002/SCN-002.",
+        "Withdraw REQ-001, superseded by SCN-001 and/or SCN-002 in REQ-002.",
+    ] {
+        let mut provider = holding(&[], held.as_bytes(), CURRENT_DESIGN);
+        source(&mut provider, "intent", vec![retire("orders.export-csv", statement)]);
+        cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
+        assert_eq!(
+            reviewed(&provider).await,
+            json!([{"operation": "retire", "id": "REQ-001", "old": repeated_download()["requirements"][0]}]),
+            "{statement}"
+        );
         provider.model.assert_exhausted();
     }
 

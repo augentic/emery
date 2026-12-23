@@ -65,6 +65,15 @@ fn passive(pair: Option<&[&str]>) -> bool {
     })
 }
 
+// Whether a record or scenario joined to an explanation is only cited. It may
+// be a second withdrawal when the claim withdraws a scenario, or when it is a
+// scenario of a requirement the claim withdraws.
+fn joined_citation(word: &str, named: &[String]) -> bool {
+    let parent = word.split_once('/').map(|(requirement, _)| requirement);
+    (addressed(word) || scenario_id(word))
+        && !named.iter().any(|id| id.contains('/') || parent == Some(id.as_str()))
+}
+
 fn conjunction(word: &str) -> bool {
     matches!(word, "and" | "or" | "and/or")
 }
@@ -106,9 +115,7 @@ enum Object {
     Described,
     Reference,
     Explanation,
-    // After a conjunction joins more to an explanation. A record there stays
-    // a citation unless a scenario is in play, when it may be a second
-    // withdrawal.
+    // After a conjunction joins more to an explanation (see `joined_citation`).
     Joined,
 }
 
@@ -779,9 +786,7 @@ impl Claim {
                     }
                     _ if object == Object::Explanation
                         && (addressed(word) || scenario_id(word)) => {}
-                    _ if object == Object::Joined
-                        && record_id(word)
-                        && !named.iter().any(|id: &String| id.contains('/')) => {}
+                    _ if object == Object::Joined && joined_citation(word, &named) => {}
                     _ if malformed_reference(word) => {
                         return Err(UnclearWithdrawal::Malformed(word.to_owned()));
                     }
