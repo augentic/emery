@@ -154,6 +154,8 @@ async fn scenario_citation_lists() {
     for statement in [
         "Withdraw REQ-001; see REQ-002/SCN-001 and REQ-002/SCN-002.",
         "Withdraw REQ-001, superseded by SCN-001 and/or SCN-002 in REQ-002.",
+        "Withdraw REQ-001; see SCN-001 in REQ-002 and REQ-003/SCN-001.",
+        "Withdraw REQ-001; see REQ-002/SCN-001 and SCN-001 in REQ-003.",
     ] {
         let mut provider = holding(&[], held.as_bytes(), CURRENT_DESIGN);
         source(&mut provider, "intent", vec![retire("orders.export-csv", statement)]);
@@ -167,28 +169,37 @@ async fn scenario_citation_lists() {
     }
 }
 
-// A reason's conjunction may continue a list of citations, but never hides a
-// target: a passive withdrawal, or a scenario the reason has cited nothing
-// before.
+// A reason's conjunction may continue a list of cited scenarios, but never
+// hides a target: a scenario of the withdrawn requirement, however it is
+// written; a scenario no earlier scenario citation lists; or a passive
+// withdrawal.
 #[tokio::test]
 async fn scenario_joined_targets() {
     let held = repeated_download().to_string();
+    let mut statements = Vec::new();
+    for reason in ["review", "ADR-001", "REQ-001/SCN-001"] {
+        for tail in ["REQ-002/SCN-002", "REQ-002 / SCN-002", "SCN-002 of REQ-002"] {
+            statements.push((format!("Withdraw REQ-002 per {reason} and {tail}."), "SCN-002"));
+        }
+    }
     for (statement, fragment) in [
+        ("Withdraw REQ-002; see REQ-001/SCN-001 and SCN-001 in REQ-002.", "SCN-001 in REQ-002"),
+        ("Withdraw REQ-002; see SCN-001 in REQ-001 and REQ-002/SCN-002.", "REQ-002/SCN-002"),
+        ("Withdraw ADR-001; see REQ-001 and SCN-002.", "names `SCN-002`"),
         (
             "Withdraw REQ-001 per review and REQ-002/SCN-002 is withdrawn.",
             "one withdrawal names one record",
         ),
-        ("Withdraw REQ-002 per review and SCN-002 of REQ-002.", "names `SCN-002`"),
-        ("Withdraw REQ-002 per ADR-001 and SCN-002 of REQ-002.", "names `SCN-002`"),
-        ("Withdraw REQ-002 per ADR-001 and REQ-002 / SCN-002.", "names `SCN-002`"),
-        ("Withdraw ADR-001; see REQ-001 and SCN-002.", "names `SCN-002`"),
         (
             "Withdraw ADR-001; see REQ-002/SCN-001 and REQ-003/SCN-001 is withdrawn.",
             "one withdrawal names one decision",
         ),
     ] {
+        statements.push((statement.to_owned(), fragment));
+    }
+    for (statement, fragment) in statements {
         let mut provider = holding(&[], held.as_bytes(), CURRENT_DESIGN);
-        source(&mut provider, "intent", vec![retire("orders.export-json", statement)]);
+        source(&mut provider, "intent", vec![retire("orders.export-json", &statement)]);
         let envelope =
             fail(&provider, &argv(&over_current(&["intent"])), 1, "proposal-unresolved").await;
         assert_message(&envelope, fragment);

@@ -65,24 +65,48 @@ fn passive(pair: Option<&[&str]>) -> bool {
     })
 }
 
-// Whether a record or scenario joined to an explanation is only cited. It may
-// be a second withdrawal when the claim withdraws a scenario, when it is a
-// scenario of a requirement the claim withdraws, when it is a scenario that
-// continues no list of cited scenarios, or when `next` withdraws it.
-fn joined_citation(word: &str, named: &[String], listed: bool, next: Option<&[&str]>) -> bool {
-    let parent = word.split_once('/').map(|(requirement, _)| requirement);
-    citable(word)
-        && (listed || !scenario_like(word))
-        && !passive(next)
-        && !named.iter().any(|id| id.contains('/') || parent == Some(id.as_str()))
+// A record or scenario an explanation cites, read whole: a scenario with the
+// requirement its address, a following `of` or `in REQ-NNN`, or a split
+// `REQ-NNN / SCN-NNN` names.
+struct Cited<'w> {
+    end: usize,
+    scenario: bool,
+    parent: Option<&'w str>,
 }
 
-fn citable(word: &str) -> bool {
-    addressed(word) || scenario_id(word)
-}
-
-fn scenario_like(word: &str) -> bool {
-    word.contains('/') || scenario_id(word)
+impl<'w> Cited<'w> {
+    fn at(words: &[&'w str], at: usize) -> Option<Self> {
+        let word = words[at];
+        let requirement = |offset: usize| {
+            words.get(at + offset).copied().filter(|w| w.starts_with("REQ-") && record_id(w))
+        };
+        let scenario = |end, parent| Self {
+            end,
+            scenario: true,
+            parent,
+        };
+        if scenario_address(word) {
+            return Some(scenario(at, word.split_once('/').map(|(parent, _)| parent)));
+        }
+        if scenario_id(word) {
+            let qualified = words
+                .get(at + 1)
+                .is_some_and(|w| matches!(w.to_ascii_lowercase().as_str(), "of" | "in"));
+            let parent = requirement(2).filter(|_| qualified);
+            return Some(scenario(if parent.is_some() { at + 2 } else { at }, parent));
+        }
+        if !record_id(word) {
+            return None;
+        }
+        let split =
+            words.get(at + 1) == Some(&"/") && words.get(at + 2).is_some_and(|w| scenario_id(w));
+        let parent = requirement(0).filter(|_| split);
+        Some(Self {
+            end: if parent.is_some() { at + 2 } else { at },
+            scenario: parent.is_some(),
+            parent,
+        })
+    }
 }
 
 fn conjunction(word: &str) -> bool {
@@ -127,7 +151,7 @@ enum Object {
     Reference,
     // Explaining an explicit withdrawal, and whether it has cited a scenario.
     Explanation { listed: bool },
-    // After a conjunction joins more to an explanation (see `joined_citation`).
+    // After a conjunction joins more to an explanation (see `Object::cite`).
     Joined { listed: bool },
 }
 
@@ -146,10 +170,25 @@ impl Object {
         matches!(self, Self::Explanation { .. })
     }
 
-    fn cite(self, word: &str) -> Self {
-        let listed = self == Self::Explanation { listed: true };
-        Self::Explanation {
-            listed: listed || scenario_like(word),
+    // The state once an explanation cites `cited`, or `None` where it may be
+    // a second withdrawal. After a conjunction it is one when `next` withdraws
+    // it, when the claim withdraws a scenario, when it is a scenario of a
+    // requirement the claim withdraws, or when it is a scenario that continues
+    // no list of cited scenarios.
+    fn cite(self, cited: &Cited<'_>, named: &[String], next: Option<&[&str]>) -> Option<Self> {
+        match self {
+            Self::Explanation { listed } => Some(Self::Explanation {
+                listed: listed || cited.scenario,
+            }),
+            Self::Joined { listed } => {
+                let target = passive(next)
+                    || (cited.scenario && !listed)
+                    || named.iter().any(|id| id.contains('/') || cited.parent == Some(id.as_str()));
+                (!target).then_some(Self::Joined {
+                    listed: listed || cited.scenario,
+                })
+            }
+            _ => None,
         }
     }
 
@@ -754,6 +793,10 @@ impl Claim {
     /// does not plainly withdraw, names a scenario outside the address grammar,
     /// or withdraws a decision, contract or scenario beside a clause whose own
     /// withdrawal names no record.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass over each clause keeps the directive, object and citation state together"
+    )]
     pub fn withdrawn_records(&self) -> Result<Vec<String>, UnclearWithdrawal> {
         if self.kind != ClaimKind::Retire {
             return Ok(Vec::new());
@@ -769,7 +812,18 @@ impl Claim {
             let mut open: Option<Directive> = None;
             let words = withdrawal_words(clause);
             let mut object = Object::Unknown;
+            let mut consumed = None;
             for (i, &word) in words.iter().enumerate() {
+                if consumed.is_some_and(|end| i <= end) {
+                    continue;
+                }
+                if let Some(cited) = Cited::at(&words, i)
+                    && let Some(cites) =
+                        object.cite(&cited, &named, words.get(cited.end + 1..cited.end + 3))
+                {
+                    (object, consumed) = (cites, Some(cited.end));
+                    continue;
+                }
                 match word.to_ascii_lowercase().as_str() {
                     "retire" | "withdraw" | "remove" | "deprecate" | "drop" => {
                         let previous = i.checked_sub(1).map(|j| words[j].to_ascii_lowercase());
@@ -818,9 +872,6 @@ impl Claim {
                             open.named = true;
                         }
                     }
-                    _ if object.explains() && citable(word) => object = object.cite(word),
-                    _ if matches!(object, Object::Joined { listed }
-                        if joined_citation(word, &named, listed, words.get(i + 1..i + 3))) => {}
                     _ if malformed_reference(word) => {
                         return Err(UnclearWithdrawal::Malformed(word.to_owned()));
                     }
