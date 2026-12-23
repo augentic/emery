@@ -65,8 +65,9 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///   untouched;
 /// - on any build, each requirement a contract the change edits applies to,
 ///   before or after the change, that the change list leaves untouched;
-/// - on a build whose change adds, changes, or retires a contract, every
-///   decision the change list leaves untouched.
+/// - on a build whose change adds, changes, or retires a definition
+///   contract, every decision the change list leaves untouched. A recorded
+///   example is no definition.
 ///
 /// The build runs in a tree claimed for this run alone beneath
 /// [`WORKTREES`](vcs::WORKTREES), so no other run's tree is ever removed: a
@@ -448,8 +449,8 @@ pub struct Work {
     /// The records the proposal leaves as they were that the verification
     /// judged too: on a target's first build over an existing specification,
     /// every one; on any build, each requirement an edited contract applies
-    /// to; and on a build whose change adds, changes, or retires a contract,
-    /// every decision.
+    /// to; and on a build whose change adds, changes, or retires a definition
+    /// contract, every decision.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keep: Vec<String>,
     /// The paths a new target's initialisation scaffolded, sorted.
@@ -1069,10 +1070,12 @@ impl<'a> Unmet<'a> {
                     obligation,
                     scenario,
                     contract,
+                    example,
                 } => unjudged.push(Unjudged {
                     obligation,
                     scenario: scenario.as_deref(),
                     contract: contract.as_deref(),
+                    example: example.as_deref(),
                 }),
             }
         }
@@ -1085,7 +1088,7 @@ impl<'a> Unmet<'a> {
 }
 
 // A record, or one scenario of it, that no check judged, with the contract
-// the check had to name.
+// the check had to name or the recorded example it had to replay.
 #[derive(Serialize)]
 struct Unjudged<'a> {
     obligation: &'a str,
@@ -1093,6 +1096,8 @@ struct Unjudged<'a> {
     scenario: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     contract: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    example: Option<&'a str>,
 }
 
 // What a failed candidate carried over its base, which its repair starts

@@ -1,0 +1,31 @@
+{
+  "contracts": [
+    {
+      "claims": [
+        {
+          "claim": 0,
+          "name": "Count two visible orders",
+          "description": "An owner with two visible orders exports both and their count."
+        }
+      ]
+    },
+    {
+      "claims": [
+        {
+          "claim": 1,
+          "name": "Count no visible orders",
+          "description": "An operator with no visible orders exports none and a count of zero."
+        }
+      ]
+    },
+    {
+      "claims": [
+        {
+          "claim": 2,
+          "name": "Deny the export",
+          "description": "A caller without export permission is refused and sees no orders."
+        }
+      ]
+    }
+  ]
+}

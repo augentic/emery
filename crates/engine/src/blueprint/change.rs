@@ -139,8 +139,13 @@ impl Changes {
         &self.affected
     }
 
-    pub const fn edits_contract(&self) -> bool {
-        !self.contracts.is_empty()
+    // Whether the proposal edits a definition. A recorded example is none,
+    // on every side an edit of it has.
+    pub fn edits_contract(&self) -> bool {
+        self.contracts.iter().any(|edit| {
+            let (old, new) = edit.sides();
+            old.into_iter().chain(new).any(|contract| !contract.is_example())
+        })
     }
 
     // The same list as a target adapter is assigned it, each change and

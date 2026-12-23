@@ -13,7 +13,7 @@ mod refinement;
 
 use emery_adapter::Trigger;
 use emery_adapter::source::{Claim, ClaimKind, Evidence, SourceContent};
-use emery_adapter::spec::Decision;
+use emery_adapter::spec::{Contract, Decision};
 use emery_engine::vcs::SPECIFICATION;
 use omnia_sdk::{bad_gateway, bad_request};
 use omnia_test::host::Backends;
@@ -1386,6 +1386,170 @@ async fn definition_authority() {
     moved["requirements"] = json!(["REQ-002"]);
     assert_eq!(contracts["contracts"][1], moved);
     provider.model.assert_exhausted();
+}
+
+// A recorded example of two exported orders, as a source recorded it.
+const TWO_ORDERS: &str = "```emery-example/1\n{\"when\": {\"request\": {\"method\": \"GET\", \"path\": \"/orders/export/json\", \"headers\": {\"x-operator\": \"alice\"}}}, \"then\": {\"response\": {\"status\": 200, \"body\": {\"orders\": [{\"id\": \"A-1\"}, {\"id\": \"A-2\"}]}}}}\n```\n";
+
+const EXAMPLE_ANSWER: &str = r#"{"contracts": [{"claims": [{"claim": 0, "name": "Two orders exported",
+    "description": "Alice's export of her two visible orders."}]}]}"#;
+
+// A source states a recorded example as a contract claim: it is saved byte
+// for byte as a contract naming the one requirement it is an example of,
+// and the review lists that requirement as affected.
+#[tokio::test]
+async fn example_contract() {
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, EMPTY_CONTRACTS];
+    let claim = contract("orders.export-two", TWO_ORDERS, json!(["orders.export-json"]));
+    let provider = defining(EXAMPLE_ANSWER, documents, vec![("docs", claim)]);
+
+    let resp = cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
+
+    assert_changes(&resp.stdout, "1 change: add CON-NEW-1");
+    let document = review(&provider).await;
+    assert_eq!(
+        document["contracts"]["contracts"][0],
+        json!({"id": "CON-001", "name": "Two orders exported",
+               "description": "Alice's export of her two visible orders.",
+               "requirements": ["REQ-002"], "content": TWO_ORDERS})
+    );
+    assert_eq!(document["affected"], json!(["REQ-002"]), "{document}");
+    provider.model.assert_exhausted();
+
+    // only the first fence reserves the content
+    let definition = format!("~~~json\n{{}}\n~~~\n{TWO_ORDERS}");
+    let claim = contract("orders.export-two", &definition, json!([]));
+    let provider = defining(EXAMPLE_ANSWER, documents, vec![("docs", claim)]);
+    cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
+    assert_eq!(review(&provider).await["contracts"]["contracts"][0]["content"], definition);
+    provider.model.assert_exhausted();
+}
+
+#[tokio::test]
+async fn example_bodies() {
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, EMPTY_CONTRACTS];
+    for body in [
+        json!({"when":{"request":{"method":"POST","path":"/","body":null}},
+            "then":{"response":{"status":200,"body":null}}}),
+        json!({"when":{"message":{"topic":"order","payload":[]}},
+            "then":{"messages":[{"topic":"export","payload":null}]}}),
+    ] {
+        let content = format!("~~~~ emery-example/1\n{body}\n~~~~");
+        let claim = contract("orders.export-two", &content, json!(["orders.export-json"]));
+        let provider = defining(EXAMPLE_ANSWER, documents, vec![("docs", claim)]);
+        cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
+        let saved: Contract =
+            serde_json::from_value(review(&provider).await["contracts"]["contracts"][0].take())
+                .expect("a saved contract");
+        let example = saved.example().expect("valid").expect("a recorded example");
+        assert_eq!(serde_json::to_value(&example.when).expect("stimulus"), body["when"]);
+        assert_eq!(serde_json::to_value(&example.then).expect("outcome"), body["then"]);
+        provider.model.assert_exhausted();
+    }
+}
+
+// Content reserved for a recorded example that is not one, or an example
+// covering other than exactly one requirement claim, leaves the run
+// unresolved and saves nothing.
+#[tokio::test]
+async fn example_malformed() {
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, EMPTY_CONTRACTS];
+    let both = json!(["orders.export-csv", "orders.export-json"]);
+    let json = || json!(["orders.export-json"]);
+    let fenced = |body: &str| format!("```emery-example/1\n{body}\n```");
+    for (content, covers, fragment) in [
+        (
+            fenced(r#"[{},{"request":{"method":"GET","path":"/"}},{"response":{"status":200}}]"#),
+            json(),
+            "object",
+        ),
+        (
+            fenced(r#"{"when":{"request":{"method":"GET","path":"/"}},"then":{"response":[200]}}"#),
+            json(),
+            "object",
+        ),
+        (
+            fenced(r#"{"when":{"request":["GET","/"]},"then":{"response":{"status":200}}}"#),
+            json(),
+            "object",
+        ),
+        (
+            fenced(
+                r#"{"when":{"message":{"topic":"order","payload":null}},"then":{"response":null}}"#,
+            ),
+            json(),
+            "object",
+        ),
+        (
+            fenced(
+                r#"{"when":{"message":{"topic":"order","payload":[]}},"then":{"messages":null}}"#,
+            ),
+            json(),
+            "sequence",
+        ),
+        (
+            TWO_ORDERS.replace(r#""alice""#, r#""alice","x-operator":"bob""#),
+            json(),
+            "named more than once",
+        ),
+        (
+            TWO_ORDERS.replace(r#""alice""#, r#""alice","X-Operator":"bob""#),
+            json(),
+            "named more than once",
+        ),
+        ("~~~emery-example/2\n{}\n~~~".to_owned(), json(), "is not `emery-example/1`"),
+        (
+            fenced(
+                r#"{"when":{"message":{"topic":"order","payload":null}},"then":{"response":{"status":200}}}"#,
+            ),
+            json(),
+            "a delivered message",
+        ),
+        (
+            fenced(r#"{"when":{"request":{"method":"GET","path":"/"}},"then":{}}"#),
+            json(),
+            "a request states no",
+        ),
+        (
+            TWO_ORDERS.replace("emery-example/1", "emery-example/2"),
+            json(),
+            "is not `emery-example/1`",
+        ),
+        (TWO_ORDERS.replace("\"then\"", "\"than\""), json(), "unknown field `than`"),
+        (TWO_ORDERS.replace("\"status\": 200, ", ""), json(), "missing field `status`"),
+        (format!("The export:\n\n{TWO_ORDERS}"), json(), "text before"),
+        (format!("{TWO_ORDERS}Read it closely.\n"), json(), "text after"),
+        (format!("{TWO_ORDERS}\n```json\n{{}}\n```\n"), json(), "more than one fence"),
+        (TWO_ORDERS.to_owned(), both, "naming 2 requirements"),
+        (TWO_ORDERS.to_owned(), json!([]), "naming 0 requirements"),
+    ] {
+        let claim = contract("orders.export-two", &content, covers);
+        let provider = defining(EXAMPLE_ANSWER, documents, vec![("docs", claim)]);
+
+        let envelope = unresolved(&provider, &["docs"]).await;
+
+        assert_message(&envelope, "`CON-NEW-1` ");
+        assert_message(&envelope, fragment);
+        assert_message(&envelope, "as `orders.export-two` from `docs` states it");
+        assert_eq!(last_change(&provider.storage).await, 0, "nothing is saved");
+        provider.model.assert_exhausted();
+    }
+}
+
+// A specification holding a malformed recorded example is refused before
+// any source is read.
+#[tokio::test]
+async fn example_malformed_current() {
+    let reserved = TWO_ORDERS.replace("emery-example/1", "emery-example/2");
+    let contracts = json!({"contracts": [{"id": "CON-001", "name": "Two orders exported",
+        "description": "Alice's export.", "requirements": ["REQ-002"], "content": reserved}]})
+    .to_string();
+    let provider = holding_contracts(&[], [CURRENT_SPEC, CURRENT_DESIGN, contracts.as_bytes()]);
+
+    let envelope = fail(&provider, &argv(&over_current(&["docs"])), 1, "spec-malformed").await;
+
+    assert_message(&envelope, "`CON-001` is reserved for a recorded example");
+    assert!(provider.source.calls().is_empty(), "no source is read");
 }
 
 // A criterion's id names the requirement it covers only for that

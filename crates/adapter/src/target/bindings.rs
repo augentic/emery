@@ -174,6 +174,7 @@ impl From<Check> for wit::Check {
             obligation: check.obligation,
             scenario: check.scenario,
             contracts: check.contracts,
+            example: check.example,
             command: check.command,
             status: check.status.into(),
             output: check.output,
@@ -188,6 +189,7 @@ impl From<wit::Check> for Check {
             obligation: check.obligation,
             scenario: check.scenario,
             contracts: check.contracts,
+            example: check.example,
             command: check.command,
             status: check.status.into(),
             output: check.output,
@@ -203,10 +205,12 @@ impl From<Failure> for wit::Failure {
                 obligation,
                 scenario,
                 contract,
+                example,
             } => Self::Unjudged(wit::Unjudged {
                 obligation,
                 scenario,
                 contract,
+                example,
             }),
         }
     }
@@ -220,6 +224,7 @@ impl From<wit::Failure> for Failure {
                 obligation: unjudged.obligation,
                 scenario: unjudged.scenario,
                 contract: unjudged.contract,
+                example: unjudged.example,
             },
         }
     }

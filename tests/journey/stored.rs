@@ -46,6 +46,7 @@ pub fn passed(obligation: &str, scenario: Option<&str>, contracts: &[&str], outp
         obligation: obligation.to_owned(),
         scenario: scenario.map(ToOwned::to_owned),
         contracts: contracts.iter().map(|id| (*id).to_owned()).collect(),
+        example: None,
         command: "node --test".to_owned(),
         status: Status::Passed,
         output: output.to_owned(),

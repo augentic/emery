@@ -886,8 +886,8 @@ impl Display for Brief<'_> {
              that defines only a response leaves its route free within the decisions. Never \
              record such a choice in the specification. Where you cannot tell what an \
              obligation requires, or the layout cannot satisfy it, leave its id out of `covered` \
-             rather than guess. A test of behaviour a contract applies to expects the values its \
-             definition states, never a value read back from the code.\n\n",
+             rather than guess. A test of behaviour a definition governs expects the values it \
+             states, never a value read back from the code. A recorded example is not a definition.\n\n",
             proposal = assignment.proposal,
             adapter = self.adapter_id,
             base = assignment::base(assignment),
@@ -973,6 +973,7 @@ struct VerifyBrief<'a> {
 impl Display for VerifyBrief<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let assignment = self.assignment;
+        let judged = assignment.judged();
         write!(
             f,
             "Verify proposal `{proposal}`, bound to adapter `{adapter}`.\n\n\
@@ -984,12 +985,12 @@ impl Display for VerifyBrief<'_> {
              failed.\n\n\
              Run the checks the prompt names, and probe each record below as its scenarios \
              state it. {}\n\n",
-            assignment::judged(assignment),
+            assignment::judged(&judged),
             proposal = assignment.proposal,
             adapter = self.adapter_id,
             base = assignment::candidate(assignment),
         )?;
-        if assignment.judged().iter().any(|judged| judged.contract.is_some()) {
+        if judged.iter().any(|item| item.contract.is_some()) {
             f.write_str(
                 "A scenario listed against a contract needs a check that names that contract in \
                  `contracts`, showing the scenario's behaviour honours the contract's definition. \
@@ -1003,6 +1004,23 @@ impl Display for VerifyBrief<'_> {
                  that contract has a passing check naming it.\n\n",
             )?;
         }
+        let replays: Vec<String> =
+            judged.iter().filter(|item| item.example.is_some()).map(ToString::to_string).collect();
+        if !replays.is_empty() {
+            write!(
+                f,
+                "Each of these replays a recorded example: {}. A replay is one check naming the \
+                 requirement as `obligation` and the example's id as `example`, with no \
+                 `scenario` and no `contracts`. Start the candidate from the example's `given` \
+                 state, send its `when`, and compare what follows with its `then`. Take every \
+                 expected value from the example, never from the code or the build's tests. A \
+                 replay you cannot run is `skipped`, or `failed` naming why in its `output`; it \
+                 is never `unsupported`. A replay never stands for a scenario check, and a \
+                 scenario check never stands for a replay, so a requirement listed both ways \
+                 needs both.\n\n",
+                replays.join(", ")
+            )?;
+        }
         write!(f, "{}\n\n", assignment::work(assignment))?;
         f.write_str(
             "The prompt's references are available through this call's `read_doc` tool \
@@ -1011,7 +1029,8 @@ impl Display for VerifyBrief<'_> {
              you ran or meant to run. Each names the record it judges as `obligation`, the id \
              (`SCN-NNN`) of the `scenario` of that requirement it exercises where it exercises \
              one, never its position, the ids of the `contracts` it shows that requirement \
-             honours, the `command` run, its `status`, and the tail of its `output`. `status` is \
+             honours, the recorded `example` it replays where it replays one, the `command` \
+             run, its `status`, and the tail of its `output`. `status` is \
              `passed` or `failed` as the command's own outcome showed, `unsupported` for a \
              contract's definition you cannot check, and `skipped` for a check you did not run; \
              a check you did not run is never `passed`. Report what ran rather than what the \

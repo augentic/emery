@@ -50,7 +50,7 @@ Every source adapter returns an `Evidence` document containing a list of typed c
 | `criterion` | All source adapters | Concrete acceptance condition (`criterion`) paired with a `statement` under a requirement subject. | `spec.json` scenarios |
 | `retire` | Prose adapters (`intent`, `documentation`) | Explicit withdrawal of an existing behaviour, or of a design decision (`ADR-001`) or contract (`CON-001`) its statement names (`statement` required). | Retires a requirement, or withdraws a decision or contract |
 | `endpoint` | Code adapters (survey pass) | An observed inbound surface (`route` for HTTP or `message` for topic subscriptions), read by code at the registration. | Evidence for analysis; it binds nothing |
-| `contract` | Sources that state a required definition | An exact definition the source requires a replacement to honour (`content`, copied verbatim), and the requirement claims it applies to (`requirements`). | A contract in `contracts.json` (see [How definitions become contracts](#how-definitions-become-contracts)) |
+| `contract` | Sources that state a required definition | An exact definition the source requires a replacement to honour (`content`, copied verbatim), and the requirement claims it applies to (`requirements`). | A contract in `contracts.json` (see [How definitions become contracts](#how-definitions-become-contracts)), or a [recorded example](builds.md#recorded-examples) where `content` is one `emery-example/1` fence |
 | `decision` | Prose adapters (`intent`, `documentation`) | A source-backed architectural or technology choice. | A decision in `design.json` |
 | `type`, `call`, `excerpt` | Code adapters | Observed data structures, outbound calls and implementation details. | Supporting evidence, not design decisions |
 
@@ -133,6 +133,8 @@ A contract is an exact definition the customer requires, such as a tariff table 
 - **Authority names it too.** The winning definition's top-ranked claims decide the contract's name and description; a lower-ranked source cannot rename a contract. A claim that gives no name or description keeps the standing one, so it agrees with a claim that repeats it. Claims of one rank carry no name of their own, so the contract turn gives them one name and description; an answer that words them differently is sent back for repair.
 - **Untouched records stay.** A tariff edit changes one row of the contract's content. The requirements it names, and every decision, stay byte for byte.
 - **Withdrawal is explicit.** A `retire` whose statement names a contract (`Withdraw CON-001.`) withdraws it, matched by that ID with no contract turn. It is ranked with the definitions stated for that contract: a higher-ranked withdrawal retires the contract, and a lower-ranked one loses. One tied at the top rank with a definition is a conflict, which refuses the run with `proposal-unresolved`. A withdrawal naming a contract the specification lacks is `retire-unmatched`.
+
+- **A recorded example is a contract too.** Content that is one `emery-example/1` fence is a [recorded example](builds.md#recorded-examples): a request or message and what must follow, which a build replays. It must cover exactly one requirement claim. A top-ranked example that is malformed, or covers none or several, refuses the run with `proposal-unresolved`.
 
 A requirement a proposed contract names cannot retire: state the contract without it, or withdraw the contract, in the same run. A contract never retires by silence, or because the requirements it names retire.
 

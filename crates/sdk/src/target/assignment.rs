@@ -5,7 +5,7 @@
 use std::fmt::{self, Display, Formatter};
 
 use emery_adapter::spec::{Contract, Decision, Requirement};
-use emery_adapter::target::{Assignment, Item, Operation};
+use emery_adapter::target::{Assignment, Item, Judged, Operation};
 
 use crate::quoted;
 
@@ -36,9 +36,8 @@ pub fn candidate(assignment: &Assignment) -> impl Display + '_ {
 
 // The sentence naming what the verification must check, one per record or
 // scenario of one.
-pub fn judged(assignment: &Assignment) -> impl Display + '_ {
+pub fn judged<'a>(judged: &'a [Judged<'_>]) -> impl Display + 'a {
     fmt::from_fn(move |f| {
-        let judged = assignment.judged();
         if judged.is_empty() {
             return f.write_str("The assignment names nothing a check must judge.");
         }
@@ -66,7 +65,7 @@ pub fn work(assignment: &Assignment) -> impl Display + '_ {
                 f,
                 "\n\n## Kept records\n\nThe proposal leaves these as the base held them, and they \
                  must stand in the tree, and the verification judges each kept requirement too, \
-                 and each kept decision where the proposal edits a contract: {}. Keep them as \
+                 and each kept decision where the proposal edits a definition: {}. Keep them as \
                  they stand.",
                 quoted(&assignment.keep)
             )?;
@@ -90,8 +89,8 @@ pub fn work(assignment: &Assignment) -> impl Display + '_ {
             write!(f, "\n\n{}", Record(decision, 3))?;
         }
         f.write_str(
-            "\n\n## Proposed contracts\n\nThe exact definitions the implementation honours, \
-             each with the requirements it applies to, for reference.",
+            "\n\n## Proposed contracts\n\nThe definitions the implementation honours and the \
+             recorded examples verification replays, each with its requirements, for reference.",
         )?;
         if specification.contracts.is_empty() {
             f.write_str(" It holds no contract.")?;
@@ -192,6 +191,14 @@ impl Display for Record<'_, Contract> {
         let Self(contract, level) = self;
         let heading = "#".repeat(*level);
         write!(f, "{heading} {}: {}\n\n{}", contract.id, contract.name, contract.description)?;
+        if contract.is_example() {
+            return write!(
+                f,
+                "\n\nA recorded example of {}, verbatim:\n\n{}",
+                contract.requirements.join(", "),
+                contract.content
+            );
+        }
         if contract.requirements.is_empty() {
             f.write_str("\n\nApplies to: every requirement; it is system-wide")?;
         } else {

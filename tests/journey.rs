@@ -36,7 +36,8 @@ use serde_json::json;
 use test_programs::script::ScriptCall::{TargetBuild, TargetInit, TargetVerify};
 use test_programs::script::{CombinedScript, VerdictScript};
 
-use crate::proposal::{DESIGN_DRAFT, Journey};
+use crate::git::Refs;
+use crate::proposal::{DESIGN_DRAFT, FIRST_CONTRACTS, Journey};
 
 const RENAME: &str = "Rename the integer JSON export count from orderCount to exportedCount. Revise ADR-001; do not change the behaviour.";
 const FIRST: &str = "orderCount";
@@ -45,20 +46,37 @@ const BAD_RENAME: &str = "JSON still returns orderCount instead of exportedCount
 const CSV_STILL_LIVE: &str = "GET /orders/export/csv still answers 200 with text/csv";
 const HANDLER: &str = include_str!("journey/build/exports.mjs");
 const HANDLER_CSV_LIVE: &str = include_str!("journey/build/exports-csv-live.mjs");
+const HANDLER_WRONG_COUNT: &str = include_str!("journey/build/exports-wrong-count.mjs");
+const WRONG_COUNT: &str = "GET /orders/export/json as owner answers orderCount 1, expected 2";
 const TESTS: &str = include_str!("journey/build/exports.test.mjs");
 
 impl Journey {
     // Opens change 2 from the inline intent alone and reviews it; returns the
-    // proposal the review shows.
+    // proposal the review shows. The intent revises the two count examples
+    // with the decision, so the published specification never contradicts
+    // its own decision.
     async fn rename_proposal(&self, first: &str) -> String {
+        let examples = proposal::json(FIRST_CONTRACTS.as_bytes());
+        let revised = |at: usize| {
+            let old = &examples["contracts"][at];
+            json!({"kind": "contract", "id": format!("orders.export-example-{at}"),
+                "path": "intent", "synopsis": "The example under the renamed count",
+                "content": old["content"].as_str().expect("content").replace(FIRST, SECOND),
+                "requirements": ["orders.export-json"]})
+        };
         self.stage(&CombinedScript {
             source: serde_json::from_value(json!({"evidence": {"intent": {"claims": [
-                {"kind":"decision", "decision": RENAME}
+                {"kind":"decision", "decision": RENAME}, revised(0), revised(1)
             ]}}}))
             .expect("inline evidence"),
             ..CombinedScript::default()
         });
-        let model = ScriptedModel::answering([DESIGN_DRAFT.replace(FIRST, SECOND)]);
+        let placed = json!({"contracts": [
+            {"claims": [{"claim": 0}], "id": "CON-001"},
+            {"claims": [{"claim": 1}], "id": "CON-002"},
+        ]});
+        let model =
+            ScriptedModel::answering([DESIGN_DRAFT.replace(FIRST, SECOND), placed.to_string()]);
         // only the inline intent: the first proposal's sources are not replayed
         let sources = [("acme:intent".into(), SourceInput::value("intent", RENAME))];
         let intent = format!("intent={RENAME}");
@@ -67,7 +85,54 @@ impl Journey {
             .await;
         assert!(run.stdout.contains("ADR-001"), "C1: missing ADR-001 in summary: {}", run.stdout);
         assert!(run.stdout.starts_with("opened change 2 "), "C1: {}", run.stdout);
-        self.approve("C1 review", "2").await.0
+        let (approved, review) = self.approve("C1 review", "2").await;
+        let doc = &proposal::json(review.stdout.as_bytes())["document"];
+        let listed: Vec<(&str, &str)> = doc["changes"]
+            .as_array()
+            .expect("the change list")
+            .iter()
+            .map(|change| {
+                (change["operation"].as_str().unwrap_or(""), change["id"].as_str().unwrap_or(""))
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [("change", "ADR-001"), ("change", "CON-001"), ("change", "CON-002")],
+            "C1: the decision and the two count examples: {doc}"
+        );
+        assert_eq!(doc["affected"], json!(["REQ-002"]), "C1: {doc}");
+        assert_eq!(
+            doc["contracts"]["contracts"][2], examples["contracts"][2],
+            "C1: the denial stands"
+        );
+        approved
+    }
+
+    // A3b: a candidate whose own tests pass but whose count is wrong is
+    // refused by the recorded example's replay alone, and publishes nothing.
+    async fn wrong_count(&self, change: (&str, &str), baseline: &Refs) {
+        let wrong = self
+            .build(
+                "A3b wrong count",
+                change,
+                HANDLER_WRONG_COUNT.to_owned(),
+                TESTS.to_owned(),
+                Some(Check {
+                    example: Some("CON-001".to_owned()),
+                    ..failed("count two", "REQ-002", WRONG_COUNT)
+                }),
+            )
+            .await;
+        let unmet: Vec<_> = wrong.stderr.lines().filter(|line| line.starts_with("- ")).collect();
+        assert_eq!(
+            unmet,
+            [format!("- `REQ-002` example `CON-001`: `count two` failed: {WRONG_COUNT}")],
+            "A3b: the replay must be the sole reason for the refusal"
+        );
+        let refused = self.repo.candidate(&wrong.stderr);
+        self.repo.wrong_count(&refused, FIRST);
+        assert_eq!(&self.repo.refs(), baseline, "A3b: a refused candidate publishes nothing");
+        recorded("A3b wrong count", &refused, &wrong.stderr);
     }
 
     // A build of change `number` at the approved `proposal`, writing
@@ -131,6 +196,7 @@ fn failed(name: &str, obligation: &str, output: &str) -> Check {
         obligation: obligation.to_owned(),
         scenario: None,
         contracts: Vec::new(),
+        example: None,
         command: "node --test".to_owned(),
         status: Status::Failed,
         output: output.to_owned(),
@@ -178,6 +244,8 @@ async fn order_export() {
     repo.csv_live(&refused, FIRST);
     assert_eq!(repo.refs(), baseline, "a refused candidate publishes nothing");
     recorded("A3a CSV left live", &refused, &live.stderr);
+
+    journey.wrong_count(first_change, &baseline).await;
 
     // the corrected candidate, probed before anything publishes it
     let run = journey

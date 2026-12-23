@@ -15,6 +15,7 @@ use crate::real::{self, Bundle};
 // The proposed specification the first proposal must stage; an oracle, never input.
 pub const FIRST_SPEC: &[u8] = include_bytes!("../../design/order-export/proposed/spec.json");
 pub const FIRST_DESIGN: &str = include_str!("../../design/order-export/proposed/design.json");
+pub const FIRST_CONTRACTS: &str = include_str!("../../design/order-export/proposed/contracts.json");
 
 pub const DESIGN_DRAFT: &str = include_str!("changes/design-turn.json");
 const GROUPING: &str = include_str!("changes/grouping-turn.json");
@@ -159,15 +160,22 @@ impl Journey {
     // the proposal the review shows.
     pub async fn first_proposal(&self) -> String {
         let before = self.repo.refs();
+        // the design note states the recorded examples beside its decision
+        let mut evidence = json(include_bytes!("changes/evidence.json"));
+        let examples = json(include_bytes!("changes/examples.json"));
+        evidence["evidence"]["design-note"]["claims"]
+            .as_array_mut()
+            .expect("the design note's claims")
+            .extend(examples["claims"].as_array().expect("the examples").iter().cloned());
         self.stage(&CombinedScript {
-            source: serde_json::from_str(include_str!("changes/evidence.json"))
-                .expect("two-source evidence"),
+            source: serde_json::from_value(evidence).expect("two-source evidence"),
             ..CombinedScript::default()
         });
         let model = ScriptedModel::answering([
             GROUPING,
             include_str!("changes/spec-turn.json"),
             DESIGN_DRAFT,
+            include_str!("changes/contract-turn.json"),
         ]);
         let sources = [
             (
@@ -193,7 +201,10 @@ impl Journey {
             )
             .await;
         assert!(
-            run.stdout.contains("\n  3 changes: retire REQ-001, change REQ-002, change ADR-001\n"),
+            run.stdout.contains(
+                "\n  6 changes: retire REQ-001, change REQ-002, change ADR-001, add CON-NEW-1, add \
+                 CON-NEW-2, add CON-NEW-3\n"
+            ),
             "A1: the summary names each operation by id: {}",
             run.stdout
         );
@@ -228,6 +239,7 @@ impl Repo {
         let seed_spec = json(&self.file(&self.seed, "spec/spec.json"));
         let seed_design = json(&self.file(&self.seed, "spec/design.json"));
         let (spec, design) = (json(FIRST_SPEC), json(FIRST_DESIGN.as_bytes()));
+        let contracts = json(FIRST_CONTRACTS.as_bytes());
         let record = |document: &Value, key: &str, id: &str| {
             by_id(&document[key], id).cloned().unwrap_or_else(|| panic!("no {id} in {document}"))
         };
@@ -241,8 +253,15 @@ impl Repo {
             .collect();
         assert_eq!(
             listed,
-            [("retire", "REQ-001"), ("change", "REQ-002"), ("change", "ADR-001")],
-            "three operations, REQ-003 among none: {doc}"
+            [
+                ("retire", "REQ-001"),
+                ("change", "REQ-002"),
+                ("change", "ADR-001"),
+                ("add", "CON-001"),
+                ("add", "CON-002"),
+                ("add", "CON-003"),
+            ],
+            "the three edits, then the three recorded examples; REQ-003 among none: {doc}"
         );
 
         // the retired download, which the proposal no longer states
@@ -290,5 +309,12 @@ impl Repo {
             doc["design"], design,
             "the complete proposed design: ADR-001 revised, nothing added"
         );
+
+        // the recorded examples, byte for byte, each of one requirement
+        for (at, change) in changes[3..].iter().enumerate() {
+            assert_eq!(change["new"], contracts["contracts"][at], "{change}");
+        }
+        assert_eq!(doc["contracts"], contracts, "the complete proposed contracts");
+        assert_eq!(doc["affected"], json!(["REQ-002", "REQ-003"]), "{doc}");
     }
 }

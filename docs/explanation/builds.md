@@ -15,6 +15,7 @@ This page explains how `emery build` turns the proposal a review of a numbered [
   - [Repairing a failed verdict](#repairing-a-failed-verdict)
 - [Who decides the verdict](#who-decides-the-verdict)
   - [Evidence of conformance](#evidence-of-conformance)
+  - [Recorded examples](#recorded-examples)
 - [Publishing the verified commit](#publishing-the-verified-commit)
 - [See also](#see-also)
 
@@ -42,7 +43,7 @@ The first build of a target that already holds a specification has never been ve
 
 A contract names the requirements it applies to; they never name it. Raising a delivery tariff from 500 to 525 pence edits one contract and no requirement, yet quotation, charge and refund must all use the new price.
 
-So on any build whose proposal adds, changes, or retires a contract, two more kinds of record are kept and judged, though no operation names them:
+So on any build whose proposal adds, changes, or retires a definition contract, two more kinds of record are kept and judged, though no operation names them:
 
 - each requirement the contract applies to before or after the change, a system-wide contract applying to every requirement on its side. The verification judges every scenario of each, by its `SCN-NNN`.
 - every decision. A decision names no requirement, so Emery cannot tell which ones a contract touches, and judges them all.
@@ -50,6 +51,8 @@ So on any build whose proposal adds, changes, or retires a contract, two more ki
 A scenario of a requirement in the proposed scope of an added or changed contract is judged **against** that contract: its check must name the contract. A requirement that left the contract's scope, or one under a retired contract, is judged on its own scenarios, as the proposal now states them, never against the withdrawn definition.
 
 These judgements apply to a first build too. Without a contract edit, a first build judges each kept requirement once as a whole and its kept decisions not at all.
+
+A [recorded example](#recorded-examples) is a contract too, but no definition. Adding, changing, or retiring one keeps the one requirement it names, judged as a whole, and nothing else: no decision, and no scenario judged against it.
 
 ---
 
@@ -121,9 +124,10 @@ The engine decides it. A verdict passes only when every check passed, and every 
 
 - each scenario of a requirement the proposal adds or changes;
 - each requirement it retires, as a whole;
-- each decision and each contract it adds or changes;
-- each kept requirement: scenario by scenario where the proposal edits a contract, else as a whole;
-- each kept decision where the proposal edits a contract. Otherwise a kept decision is kept standing, but needs no check of its own.
+- each decision and each definition contract it adds or changes;
+- each kept requirement: scenario by scenario where the proposal edits a definition, else as a whole;
+- each kept decision where the proposal edits a definition. Otherwise a kept decision is kept standing, but needs no check of its own;
+- one replay of each recorded example of a requirement added, changed, or kept.
 
 A scenario judged against a contract needs a check that names that contract. The one exception to "every check passed" is below.
 
@@ -140,6 +144,28 @@ So the verdict fails for each consumer scenario with no check, a check naming no
 An adapter may not be able to test a definition itself, such as the layout of a table. It then reports the contract's own check `unsupported`, naming in the output what it cannot check. That check passes only when its output names something, at least one scenario is judged against the contract, and each such scenario has a passing check naming it. Otherwise it fails like a skipped check, and the repair build is handed it.
 
 Emery never rewrites a scenario to fit a contract. A scenario that still promises the old price of £5.00 contradicts the new tariff: its check fails, naming both, and the operator refines the change.
+
+### Recorded examples
+
+A build writes the tests that judge it, so a build that misreads a requirement can write a test that agrees with it. In order export, a test can agree with a wrong count. A recorded example fixes the expected outcome before any build: one request or delivered message, the state before it, and the reply, stored records, and messages that must follow. A source states it, as a client agrees it or as the service being replaced answered it.
+
+An example is a [contract](../glossary.md#system-specification) whose content is exactly one fence with the info string `emery-example/1` holding the example as JSON ([format](../reference/adapters.md#recorded-examples)). It names exactly one requirement, and its `CON-NNN` is its name. It is authored, ranked, reviewed and retired as any contract is, and lives in `spec/contracts.json`, which a build cannot write (`spec-rewritten`). Content that starts a fence with `emery-example` but is not a valid example is refused, by `emery change` with `proposal-unresolved` and in a committed specification with `spec-malformed`. Examples are optional; a requirement may carry any number.
+
+Each example of a requirement the assignment adds, changes, or keeps is replayed once. Its check names the requirement as `obligation` and the example as `example`, with no scenario and no contracts. The two kinds of check stay apart:
+
+- A replay judges its example alone. It never stands for a scenario or whole-requirement check, so a kept requirement whose only check is its replay still has no check of its own.
+- No other check stands for a replay. A check that cites an example among its `contracts`, names one as its `obligation`, or replays one with a scenario, contracts, or another requirement is a malformed result the SDK sends back.
+- A replay that fails, is skipped, is `unsupported`, or is missing fails the verdict, naming it as `` `REQ-002` example `CON-001` ``.
+
+An untouched example is replayed only where its requirement is judged. A retired example is not replayed; a requirement the proposal retires is judged as a whole, as before.
+
+So a verdict's checks rest on three kinds of evidence:
+
+- A replay's expectation comes from a source and stands under `spec/`, where the build cannot change it.
+- A scenario check rests on the build's own tests or on the verifying model's reading of the code.
+- A decision's check is the verifying model's reading of the code.
+
+The target adapter still runs each replay in its verification turn and reports how it ended. Emery checks that each replay was reported and how, but does not yet observe a replay run itself; running the examples without a model turn is planned ([#541](https://github.com/augentic/emery/issues/541)).
 
 ---
 

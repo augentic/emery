@@ -82,7 +82,10 @@ interface types {
     /// The distinct requirements the contract applies to. Empty means
     /// system-wide, never unknown.
     requirements: list<requirement-id>,
-    /// The definition, as verbatim Markdown text.
+    /// The definition, as verbatim Markdown text. Content whose first
+    /// fence's info string starts with `emery-example` is reserved: one
+    /// `emery-example/1` fence holding a recorded example as JSON, of the
+    /// one requirement the contract names, and never a definition.
     content: string,
   }
 

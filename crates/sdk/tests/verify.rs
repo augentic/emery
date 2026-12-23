@@ -260,6 +260,84 @@ async fn conformance_brief() {
     model.assert_exhausted();
 }
 
+// A recorded example the order-export proposal adds is replayed after its
+// requirement's scenarios. The brief lists each replay with its binding
+// rules; a check that binds a replay to anything else is a gate finding;
+// and an `unsupported` replay leaves the verdict unmet.
+#[tokio::test]
+async fn replay_brief() {
+    let project = scratch();
+    let mut assignment = order_export();
+    assignment.operations.push(Operation::Add {
+        id: "CON-001".to_owned(),
+    });
+    assignment.specification.contracts.push(Contract {
+        id: "CON-001".to_owned(),
+        name: "Two orders exported".to_owned(),
+        description: "Alice's export of her two visible orders.".to_owned(),
+        requirements: vec!["REQ-002".to_owned()],
+        content: "```emery-example/1\n{\"when\": {\"request\": {\"method\": \"GET\", \"path\": \"/orders/export/json\"}}, \"then\": {\"response\": {\"status\": 200, \"body\": {\"orderCount\": 2}}}}\n```\n".to_owned(),
+    });
+    let ordinary = r#"
+        {"name":"csv gone","obligation":"REQ-001","command":"npm test","status":"passed","output":"404"},
+        {"name":"two","obligation":"REQ-002","scenario":"SCN-001","command":"npm test","status":"passed","output":"ok"},
+        {"name":"none","obligation":"REQ-002","scenario":"SCN-002","command":"npm test","status":"passed","output":"ok"},
+        {"name":"integer","obligation":"ADR-001","command":"npm test","status":"passed","output":"ok"},
+        {"name":"denied","obligation":"REQ-003","command":"npm test","status":"passed","output":"403"}"#;
+    let misbound = format!(
+        r#"{{"checks":[{ordinary},
+        {{"name":"scenario","obligation":"REQ-002","scenario":"SCN-001","example":"CON-001","command":"curl","status":"passed","output":""}},
+        {{"name":"cited","obligation":"REQ-002","contracts":["CON-001"],"example":"CON-001","command":"curl","status":"passed","output":""}},
+        {{"name":"ordinary","obligation":"REQ-002","scenario":"SCN-002","contracts":["CON-001"],"command":"npm test","status":"passed","output":""}},
+        {{"name":"record","obligation":"CON-001","command":"curl","status":"passed","output":""}},
+        {{"name":"elsewhere","obligation":"REQ-003","example":"CON-001","command":"curl","status":"passed","output":""}},
+        {{"name":"unheld","obligation":"REQ-002","example":"CON-009","command":"curl","status":"passed","output":""}}]}}"#
+    );
+    let unsupported = format!(
+        r#"{{"checks":[{ordinary},
+        {{"name":"replay","obligation":"REQ-002","example":"CON-001","command":"curl","status":"unsupported","output":"no server starts"}}]}}"#
+    );
+    let model = ScriptedModel::answering([misbound.as_str(), unsupported.as_str()]);
+    let scenario = VerifyScenario::new(assignment.clone());
+
+    let verdict = verify(&project, &scenario, model.clone()).await.verdict();
+
+    assert_eq!(
+        verdict.unmet(&assignment),
+        ["- `REQ-002` example `CON-001`: `replay` is unsupported: no server starts"]
+    );
+    let user = &model.seen()[0].messages[0];
+    for fragment in [
+        "Each of these needs at least one check: `REQ-001`, `REQ-002` scenario `SCN-001`, \
+         `REQ-002` scenario `SCN-002`, `REQ-002` example `CON-001`, `ADR-001`, `REQ-003`.",
+        "Each of these replays a recorded example: `REQ-002` example `CON-001`.",
+        "Take every expected value from the example, never from the code or the build's tests.",
+        "A replay never stands for a scenario check, and a scenario check never stands for a \
+         replay",
+        "A recorded example of REQ-002, verbatim:",
+    ] {
+        assert!(user.contains(fragment), "{fragment}: {user}");
+    }
+    assert!(!user.contains("listed against a contract"), "an example is no definition: {user}");
+    let exchanges = model.exchanges();
+    let correction = exchanges[0].outcome.as_ref().expect_err("the misbound verdict is refused");
+    for finding in [
+        "- check `scenario` replays `CON-001` and names scenario `SCN-001`; a replay names none",
+        "- check `cited` replays `CON-001` and names `contracts`; a replay names none",
+        "- check `ordinary` names recorded example `CON-001` in `contracts`; only its replay \
+         names it, as `example`",
+        "- check `record` judges recorded example `CON-001` as a record",
+        "- check `elsewhere` replays `CON-001` against `REQ-003`, but that example is of \
+         `REQ-002`",
+        "- check `unheld` replays `CON-009`, which is not one of the proposal's recorded \
+         examples",
+    ] {
+        assert!(correction.contains(finding), "{finding}: {correction}");
+    }
+    assert_eq!(exchanges[1].outcome, Ok(String::new()), "the corrected verdict is accepted");
+    model.assert_exhausted();
+}
+
 // The verify turn offers the adapter's references alone through the
 // reference tools: neither prompt is listed, a read still answers each, and
 // the runtime references a source's turns import are neither listed nor
