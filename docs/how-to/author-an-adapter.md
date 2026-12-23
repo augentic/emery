@@ -12,6 +12,7 @@ This guide shows how to write, compile, and install a custom WebAssembly (Wasm) 
   - [1. Write `prose/build.md` and `prose/verify.md`](#1-write-prosebuildmd-and-proseverifymd)
   - [2. Implement `TargetAdapter` in `src/lib.rs`](#2-implement-targetadapter-in-srclibrs)
   - [3. Run a program of your toolchain](#3-run-a-program-of-your-toolchain)
+  - [4. Decide checks in code and replay examples](#4-decide-checks-in-code-and-replay-examples)
 - [Model-turn tools](#model-turn-tools)
 - [Test your adapter corpus and logic](#test-your-adapter-corpus-and-logic)
 - [Build and install into `~/.emery/adapters`](#build-and-install-into-emeryadapters)
@@ -128,11 +129,11 @@ A target adapter handles three tasks for `emery build`:
 
 - **`Task::Init(InitContext)`:** Before a new target's first build, deterministically scaffolds missing project layout files with `create_new` (no model turn) and returns `Outcome::Initialised`.
 - **`Task::Build(BuildContext)`:** Optionally scaffolds files from the typed `Assignment` (`ctx.with_scaffold(..)`), runs one gated turn via `emery_sdk::target::build` under `prose/build.md`, and returns `Outcome::Built(Report)`. The assignment carries each requirement, decision, or contract the proposal adds, changes, or retires — the old record beside each change and retirement — the records the build keeps (on a first build every untouched record, on any build each requirement an edited contract applies to, and every decision where a definition is added, changed, or retired), and the proposed specification whole. On a repair, after a verdict that did not pass, the tree holds what the failed build wrote and `ctx.failures` holds why that verdict did not pass, which `emery_sdk::target::build` lists in the brief.
-- **`Task::Verify(VerifyContext)`:** Runs one gated turn via `emery_sdk::target::verify` under `prose/verify.md` over a clean copy of the candidate commit the engine made of the build, with no write tool, and returns `Outcome::Verified(Verdict)`: one check per check, each naming the record — and, for a requirement, the scenario's `SCN-NNN` and the `contracts` it shows honoured — it judges. The model is sent a correction only for a malformed result. The `check` closure reads the accepted verdict once, beside the tree, and any finding it answers refuses the call without reaching the model, which could not change the tree to answer it. The engine refuses a verdict over a tree the turn changed, and decides whether it passes: every check passed, and every record `Assignment::judged` lists has a check, one naming the contract where it is listed against one. A contract `prose/verify.md` cannot test directly takes an `unsupported` check naming what it cannot check; a blank output fails it, and it stands only on passing checks of the scenarios listed against it. See [evidence of conformance](../explanation/builds.md#evidence-of-conformance). Each [recorded example](../reference/adapters.md#recorded-examples) the assignment lists needs its own replay: a check naming the example as `example`, with no scenario or contracts, whose expectation is the example's and never the code's. Build a `Check` or `Judged` with `example: None` for any other check.
+- **`Task::Verify(VerifyContext)`:** Verifies a clean copy of the candidate commit the engine made of the build through `emery_sdk::target::verify`, and returns `Outcome::Verified(Verdict)`: one check per check, each naming the record — and, for a requirement, the scenario's `SCN-NNN` and the `contracts` it shows honoured — it judges, and who decided it (`provenance`). Your code decides what it can first and hands it over as a `Decided`: a `Judgement` per ordinary obligation, from a rule or a command it ran, and what each [recorded example](../reference/adapters.md#recorded-examples)'s replay observed. The SDK compares each replay with its example, and puts one turn under `prose/verify.md`, with no write tool, for what your code left; with nothing left, it puts none. The model is sent a correction only for a malformed result, or one that answers a record your code decided. The `check` closure reads the whole verdict once, beside the tree, and any finding it answers refuses the call without reaching the model. The engine refuses a verdict over a tree the verification changed, and decides whether it passes: every check passed, every replay is your code's, and every record `Assignment::judged` lists has a check, one naming the contract where it is listed against one. A contract you cannot test directly takes an `unsupported` check naming what it cannot check; a blank output fails it, and it stands only on passing checks of the scenarios listed against it. See [who decides the verdict](../explanation/builds.md#who-decides-the-verdict).
 
 ### 1. Write `prose/build.md` and `prose/verify.md`
 
-Every target adapter embeds `prose/build.md` (with a `## Worked example` JSON fence parsing as `Report`) and `prose/verify.md` (with a `## Worked example` JSON fence parsing as `Verdict`). See [`examples/target/prose/`](../../examples/target/prose/build.md) for minimal templates.
+Every target adapter embeds `prose/build.md` (with a `## Worked example` JSON fence parsing as `Report`) and `prose/verify.md`, the prompt of the model's reading of whatever your code leaves undecided. Its answer holds `checks`, each a `Judgement`: no `provenance`, which the SDK records, and no `example`, since a model never answers a replay. See [`examples/target/prose/`](../../examples/target/prose/build.md) for minimal templates.
 
 ### 2. Implement `TargetAdapter` in `src/lib.rs`
 
@@ -141,7 +142,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::path::Path;
 
-use emery_sdk::target::{InitContext, Metadata, Outcome, TargetAdapter, Task};
+use emery_sdk::target::{Decided, InitContext, Metadata, Outcome, TargetAdapter, Task};
 use emery_sdk::{Doc, Error, server_error};
 
 pub struct Adapter;
@@ -160,9 +161,13 @@ impl TargetAdapter for Adapter {
             Task::Build(ctx) => emery_sdk::target::build(&ctx, PROSE, |_| Ok(Vec::new()))
                 .await
                 .map(Outcome::Built),
-            Task::Verify(ctx) => emery_sdk::target::verify(&ctx, PROSE, |_| Ok(Vec::new()))
-                .await
-                .map(Outcome::Verified),
+            // code decides nothing here: every ordinary check is the model's reading,
+            // and every replay is skipped as unobserved, failing the verdict; see step 4
+            Task::Verify(ctx) => {
+                emery_sdk::target::verify(&ctx, PROSE, Decided::new(), |_| Ok(Vec::new()))
+                    .await
+                    .map(Outcome::Verified)
+            }
         }
     }
 }
@@ -213,6 +218,51 @@ async fn build(ctx: &BuildContext, prose: &[Doc]) -> Result<Report, Error> {
 ```
 
 The program runs in the kernel sandbox a model's worker runs in, under the same grants: the union of your `metadata().grants`. It reaches nothing else of the machine or of the operator's environment. An init has no `run`, and the host refuses a program from any call but a build or a verification. A refusal, a timeout (ten minutes by default, at most an hour), or a host without the kernel sandbox comes back as a `bad_request`. Propagate it with `?` to stop the task rather than retry it as an upstream failure. See [what an adapter's program may reach](../reference/deployment-profiles.md#what-an-adapters-program-may-reach).
+
+### 4. Decide checks in code and replay examples
+
+A verification decides in code whatever it can, so a model reads only the rest. This one replays each recorded example through a harness the layout ships, `replay.mjs`. The harness gets the example's state and stimulus alone, never what must follow: it starts the candidate from the `given` records, sends the `when` request or message, and prints what followed as JSON. Every ordinary obligation is left to the model's reading:
+
+```rust
+use std::time::Duration;
+
+use emery_sdk::serde_json::{self, json};
+use emery_sdk::spec::Observed;
+use emery_sdk::target::{Command, Decided, Verdict, VerifyContext};
+use emery_sdk::{Doc, Error};
+
+async fn verify(ctx: &VerifyContext, prose: &[Doc]) -> Result<Verdict, Error> {
+    let mut decided = Decided::new();
+    for replay in ctx.replays() {
+        let stimulus = json!({"given": replay.example.given, "when": replay.example.when});
+        let harness = Command::new("node")
+            .args(["replay.mjs", &stimulus.to_string()])
+            .timeout(Duration::from_secs(120));
+        // a refusal to run the harness is the call's error, never a check's result
+        let exit = ctx.run(&harness).await?;
+        let id = &replay.contract.id;
+        let unobserved = if !exit.success() {
+            Some(format!("the harness exited {:?}: {}", exit.code, exit.stderr.trim()))
+        } else if exit.truncated {
+            Some("the harness's output was cut, so no observation is whole".to_owned())
+        } else {
+            None
+        };
+        decided = match (unobserved, serde_json::from_str::<Observed>(&exit.stdout)) {
+            (Some(reason), _) => decided.skipped(id, "node replay.mjs", reason),
+            (None, Ok(observed)) => decided.observed(id, "node replay.mjs", observed),
+            (None, Err(err)) => {
+                decided.skipped(id, "node replay.mjs", format!("the harness printed no observation: {err}"))
+            }
+        };
+    }
+    emery_sdk::target::verify(ctx, prose, decided, |_| Ok(Vec::new())).await
+}
+```
+
+- The SDK compares each observation with its example (`Example::mismatches`) and records the replay `passed`, or `failed` naming each mismatch. A replay you cannot run is `skipped` with its reason. One you leave out is `skipped` too, and fails the verdict.
+- `Decided::check` takes a `Judgement` for an ordinary obligation your code can decide, from a rule or a command, and the model never answers what it judges. Decide one only where the result shows the obligation itself held. A test runner's exit status alone does not: a name filter that matches no test still exits `0`, and a test the build wrote can read its expectation back from the code. Leave such a scenario to the model's reading.
+- A decided check or replay breaking the verdict gate, such as one naming no command, or an observation of an example the assignment needs no replay of, is your adapter's defect, refused before any turn.
 
 ---
 

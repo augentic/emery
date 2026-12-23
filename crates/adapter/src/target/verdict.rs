@@ -8,12 +8,16 @@
 //!   assignment's records, a scenario that record holds, and contracts that
 //!   apply to it, by their ids, or replays one recorded example of the
 //!   requirement it names and nothing else.
-//! - [`Verdict::unmet`] decides it: a check that did not pass, and a record
-//!   the assignment needs judged that no check judges, each keep it from
-//!   passing, except an [`Unsupported`](Status::Unsupported) check of a
-//!   contract that names what it cannot check and its consumers' checks
-//!   prove. [`Verdict::failures`] answers the
-//!   same reasons typed, as a repair build is handed them.
+//! - [`Verdict::unmet`] decides it: a check that did not pass, a replay a
+//!   model read rather than code observed, and a record the assignment
+//!   needs judged that no check judges, each keep it from passing, except an
+//!   [`Unsupported`](Status::Unsupported) check of a contract that names
+//!   what it cannot check and its consumers' checks prove.
+//!   [`Verdict::failures`] answers the same reasons typed, as a repair build
+//!   is handed them.
+//!
+//! Each check says who decided it, the adapter's code or a model
+//! ([`Provenance`]). That records who decided, not proof that a command ran.
 
 use std::fmt::{self, Display};
 
@@ -64,8 +68,25 @@ pub struct Check {
     /// How the check ended, as its run showed: `skipped` where it did not
     /// run, `unsupported` where it could not judge the definition.
     pub status: Status,
+    /// Who decided the check: the adapter's code, or a model's reading.
+    pub provenance: Provenance,
     /// The tail of the command's output.
     pub output: String,
+}
+
+/// Who decided a check.
+///
+/// It records who decided, not proof that a command ran: the host runs an
+/// adapter's commands, and the adapter's code records what they answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Provenance {
+    /// The adapter's code decided it, from a rule or what a command answered.
+    Code,
+    /// A model decided it, by reading the tree.
+    ///
+    /// A replay a model decided fails the verdict: see [`Verdict::failures`].
+    Model,
 }
 
 impl Check {
@@ -80,16 +101,24 @@ impl Check {
         }
     }
 
-    // Whatever its status: the record, and the scenario and the contract
-    // where `required` names them. A replay judges its example's replay
-    // alone, and only a replay of that example judges one.
-    fn judges(&self, required: &Judged<'_>) -> bool {
+    /// Returns whether the check judges `required`, whatever its status.
+    ///
+    /// It judges the record `required` names, and the scenario and contract
+    /// where `required` names them. A replay judges its example's replay
+    /// alone, and only a replay of that example judges one.
+    #[must_use]
+    pub fn judges(&self, required: &Judged<'_>) -> bool {
         self.obligation == required.id
             && self.example.as_deref() == required.example
             && required.scenario.is_none_or(|scenario| self.scenario.as_deref() == Some(scenario))
             && required
                 .contract
                 .is_none_or(|contract| self.contracts.iter().any(|id| id == contract))
+    }
+
+    // A replay a model decided, which no status makes stand.
+    fn is_read_replay(&self) -> bool {
+        self.example.is_some() && self.provenance == Provenance::Model
     }
 }
 
@@ -143,6 +172,7 @@ impl Failure {
     /// It reads as `` `REQ-002` scenario `SCN-002`: `count` failed: expected 2 ``,
     /// `` `REQ-001` scenario `SCN-001` against `CON-001`: `price` failed: expected 525 ``,
     /// `` `REQ-002` example `CON-003`: `count two` failed: expected 2 ``,
+    /// `` `REQ-002` example `CON-003`: `count two` is a model's reading, not a replay code observed ``,
     /// `` `CON-001`: `tariff` is unsupported: tables are not parsed ``,
     /// `` `CON-001`: `tariff` is unsupported and names nothing it cannot check ``,
     /// `` `REQ-001` scenario `SCN-001` against `CON-001` has no check ``,
@@ -164,6 +194,9 @@ impl Failure {
                 f.write_str(" (kept)")?;
             }
             match self {
+                Self::Check(check) if check.is_read_replay() => {
+                    write!(f, ": `{}` is a model's reading, not a replay code observed", check.name)
+                }
                 Self::Check(check) if check.status == Status::Skipped => {
                     write!(f, ": `{}` was skipped", check.name)
                 }
@@ -238,7 +271,7 @@ impl Verdict {
     /// };
     /// let verdict: Verdict = serde_json::from_str(
     ///     r#"{ "checks": [{ "name": "count", "obligation": "REQ-009", "command": "npm test",
-    ///          "status": "passed", "output": "ok" }] }"#,
+    ///          "status": "passed", "provenance": "model", "output": "ok" }] }"#,
     /// )?;
     ///
     /// // The check judges a record the assignment does not hold.
@@ -328,16 +361,14 @@ impl Verdict {
 
     /// Returns why the verdict does not pass `assignment`, one line each; empty when it passes.
     ///
-    /// The verdict passes only when every check passed, and each of the
-    /// assignment's [`judged`](Assignment::judged) records has a check, one
-    /// naming the contract where it names one. A check of a contract may
-    /// instead be [`Status::Unsupported`]: see [`failures`](Self::failures).
+    /// The verdict passes only when every check passed, every replay is
+    /// one the adapter's code decided, and each of the assignment's
+    /// [`judged`](Assignment::judged) records has a check, one naming the
+    /// contract where it names one. A check of a contract may instead be
+    /// [`Status::Unsupported`]: see [`failures`](Self::failures).
     /// Each line is one of [`failures`](Self::failures), in its order, as
     /// [`Failure::describe`] reads it, so a record the assignment keeps is
     /// marked `(kept)`.
-    ///
-    /// A check's word that it passed is all the verdict holds; the engine
-    /// trusts no other field of it.
     ///
     /// # Examples
     ///
@@ -379,6 +410,10 @@ impl Verdict {
     /// the assignment's [`judged`](Assignment::judged) records no check
     /// judged, in the assignment's order.
     ///
+    /// A replay a model decided ([`Provenance::Model`]) is a failure
+    /// whatever its status: a replay counts only as the adapter's code
+    /// observed it.
+    ///
     /// An [`Unsupported`](Status::Unsupported) check of a contract is no
     /// failure where its output names what it cannot check, and the assignment
     /// judges at least one scenario against that contract and each has a
@@ -403,6 +438,7 @@ impl Verdict {
             .checks
             .iter()
             .filter(|check| match check.status {
+                _ if check.is_read_replay() => true,
                 Status::Passed => false,
                 Status::Unsupported => check.output.trim().is_empty() || !proven(&check.obligation),
                 Status::Failed | Status::Skipped => true,

@@ -24,7 +24,8 @@ async fn run() {
     }
     let docs = if scenario.omit_verify_prompt { VERIFY_PROSE_OMIT_PROMPT } else { VERIFY_PROSE };
     let mut checks = 0_usize;
-    let response = match emery_sdk::target::verify(&ctx, docs, |verdict| {
+    let decided = scenario.decided.to_decided();
+    let response = match emery_sdk::target::verify(&ctx, docs, decided, |verdict| {
         checks += 1;
         match scenario.check {
             VerifyCheck::None => Ok(Vec::new()),

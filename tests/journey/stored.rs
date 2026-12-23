@@ -1,7 +1,7 @@
 //! What both stored-change journeys drive: numbered changes, their reads, and builds whose dispatch is held to its attempts.
 
 use emery_adapter::source::{Claim, ClaimKind};
-use emery_adapter::target::{Check, Status};
+use emery_adapter::target::{Check, Provenance, Status};
 use omnia_test::host::{Run, ScriptedModel};
 use serde_json::{Value, json};
 use test_programs::script::ScriptCall::{TargetBuild, TargetVerify};
@@ -39,7 +39,8 @@ pub fn placing(id: &str) -> String {
     json!({"contracts": [{"claims": [{"claim": 0}], "id": id}]}).to_string()
 }
 
-// A passing check of `obligation`, or of its `scenario`, naming `contracts`.
+// A passing check of `obligation`, or of its `scenario`, naming `contracts`,
+// as a model's reading of the tree.
 pub fn passed(obligation: &str, scenario: Option<&str>, contracts: &[&str], output: &str) -> Check {
     Check {
         name: format!("check {obligation}"),
@@ -49,6 +50,7 @@ pub fn passed(obligation: &str, scenario: Option<&str>, contracts: &[&str], outp
         example: None,
         command: "node --test".to_owned(),
         status: Status::Passed,
+        provenance: Provenance::Model,
         output: output.to_owned(),
     }
 }

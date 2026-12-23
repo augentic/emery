@@ -41,11 +41,12 @@
 //!
 //! A contract whose content is one `emery-example/1` fence is a recorded
 //! [`Example`] of the one requirement it names, read by [`Contract::example`].
+//! [`Example::mismatches`] compares what a replay [`Observed`] with it.
 
 mod example;
 
 pub use self::example::{
-    Example, Given, MalformedExample, Message, Record, Request, Response, Then, When,
+    Example, Given, MalformedExample, Message, Observed, Record, Request, Response, Then, When,
 };
 
 mod generated {
