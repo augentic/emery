@@ -138,6 +138,21 @@ pub struct VcsScript {
     // head is unborn
     unborn: Arc<Mutex<BTreeSet<String>>>,
     files: Arc<Mutex<Option<Files>>>,
+    // the first commit another run lands in a repository, by repository
+    // and how often the head has been read unborn since
+    beside: Arc<Mutex<BTreeMap<String, (Beside, usize)>>>,
+}
+
+// A first commit another run makes while this run starts the same
+// repository. At the run's first read of the head, which answers unborn,
+// the other run is `writing` into the repository's directory. At the run's
+// next read its commit stands, with `parents` and a separate `checkout`.
+#[derive(Clone, Debug, Default)]
+pub struct Beside {
+    pub commit: String,
+    pub parents: Vec<String>,
+    pub writing: Vec<(String, Vec<u8>)>,
+    pub checkout: Vec<(String, Vec<u8>)>,
 }
 
 impl VcsScript {
@@ -162,6 +177,40 @@ impl VcsScript {
             parent = id;
         }
         drop(histories);
+    }
+
+    // Has another run start `repo` beside this one.
+    pub fn started_beside(&self, repo: &str, beside: Beside) {
+        self.beside.lock().expect("beside").insert(repo.to_owned(), (beside, 0));
+    }
+
+    // Lands the commit another run makes in `key`, when its time has come.
+    fn land_beside(&self, key: &str) -> Option<String> {
+        let mut besides = self.beside.lock().expect("beside");
+        // the host's `open` reads the head before the engine does, so the
+        // run's first read is two
+        let (beside, unborn_reads) = besides.get_mut(key)?;
+        *unborn_reads += 1;
+        if *unborn_reads <= 2 {
+            let writing = beside.writing.clone();
+            drop(besides);
+            if let Some(files) = self.files.lock().expect("files").as_ref() {
+                for (path, bytes) in writing {
+                    files.holds_bytes(key, &path, &bytes);
+                }
+            }
+            return None;
+        }
+        let (beside, _) = besides.remove(key)?;
+        drop(besides);
+        let parents: Vec<&str> = beside.parents.iter().map(String::as_str).collect();
+        self.commit_with_parents(key, &entry(&beside.commit, "Start target"), &parents);
+        if let Some(files) = self.files.lock().expect("files").as_ref() {
+            files.checkout_files(&beside.commit, beside.checkout);
+        }
+        self.unborn.lock().expect("unborn").remove(key);
+        self.cut.lock().expect("cut").insert(key.to_owned(), beside.commit.clone());
+        Some(beside.commit)
     }
 
     pub fn bind_project(&self, root: &Path) {
@@ -276,6 +325,9 @@ impl VcsClient for VcsScript {
         self.record(format!("head {key}"));
         let inited = self.inited.lock().expect("inited").contains(&key);
         let unborn = self.unborn.lock().expect("unborn").contains(&key);
+        if let Some(commit) = unborn.then(|| self.land_beside(&key)).flatten() {
+            return async move { Ok(commit) }.boxed();
+        }
         let answer = if unborn {
             self.heads.take(&key);
             Err(Error::NotFound("HEAD".to_owned()))
@@ -368,10 +420,11 @@ impl VcsClient for VcsScript {
         self.record(format!("add {repo_key} {at_key} {revision}"));
         let answer = self.adds.take(&at_key).unwrap_or(Ok(()));
         if answer.is_ok() {
-            // a build's tree holds what its commit did; any other copy
-            // holds what a scripted commit left, where one made its revision
+            // a claimed tree holds what its commit did, or what its fixture
+            // stages; any other copy holds what a scripted commit left, where
+            // one made its revision
             if let Some(files) = self.files.lock().expect("files").as_ref()
-                && (at_key.contains("worktrees") || files.committed(&revision))
+                && (claimed(&at_key) || files.committed(&revision))
             {
                 files.checkout(&at_key, &revision);
             }
@@ -390,7 +443,7 @@ impl VcsClient for VcsScript {
             self.branches.lock().expect("branches").owners.remove(&key);
         }
         if answer.is_ok()
-            && key.contains("worktrees")
+            && claimed(&key)
             && let Some(files) = self.files.lock().expect("files").as_ref()
         {
             files.purge(&key);
@@ -483,6 +536,11 @@ impl VcsClient for VcsScript {
         let call = format!("pushed `{label}` to `{remote}` from `{key}`");
         async move { panic!("the engine never pushes, yet {call}") }.boxed()
     }
+}
+
+// Whether `at` is a tree a run claims, which Git removes whole.
+fn claimed(at: &str) -> bool {
+    at.contains("/.emery/vcs/worktrees/") || at.contains("/.emery/vcs/reads/")
 }
 
 // A commit as `log` answers it.

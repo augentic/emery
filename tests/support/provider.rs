@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use emery_adapter::source::{Claim, ClaimKind, Evidence, SourceInput};
 use emery_adapter::target::{Assignment, Failure, Report, Verdict};
-use emery_engine::vcs::{REVISION, SPECIFICATION};
+use emery_engine::vcs::SPECIFICATION;
 use futures::FutureExt as _;
 use futures::executor::block_on;
 use omnia::{Digest, Provides, RegistryConfig, SourceSpec};
@@ -28,6 +28,7 @@ use test_programs::script::{
 
 use super::change_host::WasiChange;
 use super::faults::{Faults, FaultyKeyValue};
+use super::files::REVISION;
 use super::guest::engine_guest;
 use super::prefix::{PrefixedBlobStore, PrefixedKeyValue};
 use super::storage::Storage;

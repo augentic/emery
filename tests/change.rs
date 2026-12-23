@@ -14,17 +14,18 @@ mod refinement;
 use emery_adapter::Trigger;
 use emery_adapter::source::{Claim, ClaimKind, Evidence, SourceContent};
 use emery_adapter::spec::Decision;
-use emery_engine::vcs::{REVISION, SPECIFICATION};
+use emery_engine::vcs::SPECIFICATION;
 use omnia_sdk::{bad_gateway, bad_request};
 use omnia_test::host::Backends;
 use omnia_wasi_vcs::Error;
 use serde_json::{Value, json};
+use support::files::{HISTORY, REVISION};
 use support::layout::laid_out;
 use support::provider::{Provider, Rendezvous, claim, digest, evidence, requirement, retire};
 use support::store::{
     self as staging, EMPTY_CONTRACTS, last_change, request_between, save_change, saved_change,
 };
-use support::vcs::{HEAD, committed_as, entry};
+use support::vcs::{Beside, HEAD, committed_as, entry};
 use support::{cli, cli_ok, fail, refuse};
 
 const SOURCE: &str = "acme:source@1.0.0";
@@ -41,9 +42,6 @@ const PROJECT_CONFIG: &str = "tests/build/project.toml";
 const TARGET: &str = "builder";
 // The `[target]` table a project file names to bootstrap a new target.
 const TARGET_TABLE: &str = "\n[target]\nadapter = \"acme:builder@2.1.0\"\n";
-// The working copy each commit of a target's history is read in.
-const HISTORY: &str = "./.emery/vcs/history";
-
 // The specification the order-export fixture starts from, and the one it
 // proposes.
 const CURRENT_SPEC: &[u8] = include_bytes!("../design/order-export/current/spec/spec.json");
@@ -473,6 +471,143 @@ async fn first_commit_partial() {
     assert_message(&envelope, "`spec/contracts.json` is left out");
     assert!(provider.vcs.messages().is_empty(), "nothing is committed");
     assert!(provider.source.calls().is_empty(), "no source is dispatched");
+}
+
+// Git's refusal of a first commit another run's commit holds the index for.
+fn index_locked() -> Error {
+    Error::Other("unable to create '.git/index.lock': File exists".to_owned())
+}
+
+fn empty_checkout() -> Vec<(String, Vec<u8>)> {
+    [
+        ("spec/spec.json", staging::EMPTY_SPEC),
+        ("spec/design.json", staging::EMPTY_DESIGN),
+        ("spec/contracts.json", EMPTY_CONTRACTS),
+        (".git", b"gitdir: ../worktrees/revision.1\n"),
+    ]
+    .into_iter()
+    .map(|(path, bytes)| (path.to_owned(), bytes.to_vec()))
+    .collect()
+}
+
+// Another run makes the first commit while this run starts the same new
+// target, so this run's commit fails on Git's index lock. The first commit
+// standing then has no parent and holds the empty specification alone: the
+// run takes it as its own, with no second commit.
+#[tokio::test]
+async fn first_commit_raced() {
+    let provider = Provider::answering([GREETING_DRAFT]);
+    let theirs = committed_as("Theirs");
+    provider.vcs.commits.script(CREATED_REPO, Err(index_locked()));
+    provider.vcs.started_beside(
+        CREATED_REPO,
+        Beside {
+            commit: theirs.clone(),
+            checkout: empty_checkout(),
+            ..Beside::default()
+        },
+    );
+
+    cli_ok(&provider, &["emery", "change", SOURCE, "--config", CREATED_CONFIG]).await;
+
+    assert_eq!(saved_change(&provider.storage, 1).await["request"]["authored-at"], theirs);
+    assert_eq!(provider.vcs.messages(), [format!("Start target {TARGET}")], "one attempt");
+    assert!(!provider.files.stands(REVISION), "the copy it read is removed");
+    provider.model.assert_exhausted();
+}
+
+// A document another run is still writing stands half-written when this run
+// starts the same new target. The run leaves it as it stands, then finds the
+// other run's first commit holding the empty specification alone, and takes
+// it with nothing written or committed.
+#[tokio::test]
+async fn first_commit_overlapped() {
+    let provider = Provider::answering([GREETING_DRAFT]);
+    let theirs = committed_as("Theirs");
+    let half = &staging::EMPTY_SPEC[..8];
+    provider.vcs.started_beside(
+        CREATED_REPO,
+        Beside {
+            commit: theirs.clone(),
+            writing: vec![("spec/spec.json".to_owned(), half.to_vec())],
+            checkout: empty_checkout(),
+            ..Beside::default()
+        },
+    );
+
+    cli_ok(&provider, &["emery", "change", SOURCE, "--config", CREATED_CONFIG]).await;
+
+    assert_eq!(saved_change(&provider.storage, 1).await["request"]["authored-at"], theirs);
+    assert!(provider.vcs.messages().is_empty(), "nothing is committed");
+    assert_eq!(provider.files.read_at(CREATED_REPO, "spec/spec.json"), half, "nothing truncated");
+    provider.model.assert_exhausted();
+}
+
+// A first commit that fails is answered by its own error, with no second
+// commit, unless the commit standing after it is a parentless one holding
+// the empty specification alone.
+#[tokio::test]
+async fn first_commit_raced_otherwise() {
+    let theirs = committed_as("Theirs");
+    let other_bytes = {
+        let mut documents = empty_checkout();
+        documents[0].1 = b"{\"requirements\":[]}".to_vec();
+        documents
+    };
+    let mut extra = empty_checkout();
+    extra.push(("notes.md".to_owned(), b"ours\n".to_vec()));
+    let mut misspelled = empty_checkout();
+    misspelled[0].0 = "spec/Spec.json".to_owned();
+    let mut missing_git = empty_checkout();
+    missing_git.retain(|(path, _)| path != ".git");
+    let cases = [
+        None,
+        Some(Beside {
+            parents: vec![HEAD.to_owned()],
+            checkout: empty_checkout(),
+            ..Beside::default()
+        }),
+        Some(Beside {
+            checkout: extra,
+            ..Beside::default()
+        }),
+        Some(Beside {
+            checkout: other_bytes,
+            ..Beside::default()
+        }),
+        Some(Beside {
+            checkout: misspelled,
+            ..Beside::default()
+        }),
+        Some(Beside {
+            checkout: missing_git,
+            ..Beside::default()
+        }),
+    ];
+    for beside in cases {
+        let provider = Provider::idle();
+        provider.vcs.commits.script(CREATED_REPO, Err(index_locked()));
+        if let Some(beside) = beside {
+            let beside = Beside {
+                commit: theirs.clone(),
+                ..beside
+            };
+            provider.vcs.started_beside(CREATED_REPO, beside);
+        }
+
+        let envelope = fail(
+            &provider,
+            &["emery", "change", SOURCE, "--config", CREATED_CONFIG],
+            3,
+            "server_error",
+        )
+        .await;
+
+        assert_message(&envelope, ".git/index.lock");
+        assert_eq!(provider.vcs.messages(), [format!("Start target {TARGET}")], "one attempt");
+        assert!(!provider.files.stands(REVISION), "no read copy is left");
+        assert!(provider.source.calls().is_empty(), "no source is dispatched");
+    }
 }
 
 // A new target's sources must state a requirement; a decision alone is no
@@ -2931,7 +3066,7 @@ async fn invalid_contract() {
 #[tokio::test]
 async fn spec_occupied() {
     let provider = Provider::idle();
-    provider.write_project(&format!("{REVISION}/{SPECIFICATION}/openapi.yaml"), b"");
+    provider.files.holds_bytes(REVISION, &format!("{SPECIFICATION}/openapi.yaml"), b"");
 
     let envelope = fail(
         &provider,
@@ -3301,7 +3436,7 @@ mod repository {
 
     const URL: &str = "https://example.com/acme/shop.git";
     const CLONE: &str = "./.emery/vcs/repos/f4c82940a714c3c5";
-    const CHECKOUT: &str = "./.emery/vcs/sources/upstream";
+    const CHECKOUT: &str = "./.emery/vcs/reads/source-upstream.1";
 
     fn upstream(provider: &Provider, body: &str) -> String {
         provider.write_project(
@@ -3369,10 +3504,45 @@ mod repository {
         provider.model.assert_exhausted();
     }
 
+    // A copy another run holds stands where the read of what is current and
+    // the repository source would each claim first. The run reads beside
+    // each, leaves each as it stood, and saves what it saves with none there.
     #[tokio::test]
-    async fn repo_shared_clone() {
-        let provider = Provider::answering([baseline_grouping(2).as_str(), GREETING_DRAFT]);
-        let config = provider.write_project(
+    async fn read_beside_left() {
+        const LEFT: [&str; 2] = [REVISION, CHECKOUT];
+        let alone = Provider::answering([GREETING_DRAFT]);
+        let config = upstream(&alone, "revision = \"main\"\n");
+        cli_ok(&alone, &["emery", "change", "--config", &config]).await;
+
+        let provider = Provider::answering([GREETING_DRAFT]);
+        let config = upstream(&provider, "revision = \"main\"\n");
+        for left in LEFT {
+            provider.write_project(&format!("{left}/notes.md"), "another run's copy\n");
+        }
+
+        cli_ok(&provider, &["emery", "change", "--config", &config]).await;
+
+        assert_eq!(
+            saved_change(&provider.storage, 1).await["request"],
+            saved_change(&alone.storage, 1).await["request"],
+        );
+        let calls = provider.vcs.calls();
+        for (left, beside) in LEFT.iter().zip(["revision.2", "source-upstream.2"]) {
+            let beside = format!("./.emery/vcs/reads/{beside}");
+            assert!(calls.iter().any(|call| call.contains(&format!(" {beside} "))), "{calls:?}");
+            assert!(calls.contains(&format!("remove {beside}")), "{calls:?}");
+            assert!(!calls.iter().any(|call| call.contains(left)), "{left} untouched: {calls:?}");
+            assert_eq!(provider.files.read_at(left, "notes.md"), b"another run's copy\n");
+        }
+        assert_eq!(
+            provider.source.calls()[0].1.content,
+            SourceContent::Workspace("./.emery/vcs/reads/source-upstream.2".to_owned())
+        );
+        provider.model.assert_exhausted();
+    }
+
+    fn shared_clone(provider: &Provider) -> String {
+        provider.write_project(
             "emery.toml",
             format!(
                 "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\n\
@@ -3381,7 +3551,13 @@ mod repository {
                  repository = \"HTTPS://Example.com/acme/shop/\"\nrevision = \"v2\"\npath = \
                  \"api\"\n{TARGET_TABLE}"
             ),
-        );
+        )
+    }
+
+    #[tokio::test]
+    async fn repo_shared_clone() {
+        let provider = Provider::answering([baseline_grouping(2).as_str(), GREETING_DRAFT]);
+        let config = shared_clone(&provider);
 
         cli_ok(&provider, &["emery", "change", "--config", &config]).await;
 
@@ -3389,11 +3565,11 @@ mod repository {
             &[
                 format!("clone {URL} {CLONE}"),
                 format!("resolve {CLONE} main"),
-                format!("add {CLONE} ./.emery/vcs/sources/docs main-commit"),
+                format!("add {CLONE} ./.emery/vcs/reads/source-docs.1 main-commit"),
                 format!("resolve {CLONE} v2"),
-                format!("add {CLONE} ./.emery/vcs/sources/api v2-commit"),
-                "remove ./.emery/vcs/sources/docs".to_owned(),
-                "remove ./.emery/vcs/sources/api".to_owned(),
+                format!("add {CLONE} ./.emery/vcs/reads/source-api.1 v2-commit"),
+                "remove ./.emery/vcs/reads/source-docs.1".to_owned(),
+                "remove ./.emery/vcs/reads/source-api.1".to_owned(),
             ],
             "shared clone",
         );
@@ -3409,12 +3585,32 @@ mod repository {
         assert_eq!(
             roots,
             std::collections::BTreeSet::from([
-                "./.emery/vcs/sources/docs".to_owned(),
-                "./.emery/vcs/sources/api/api".to_owned(),
+                "./.emery/vcs/reads/source-docs.1".to_owned(),
+                "./.emery/vcs/reads/source-api.1/api".to_owned(),
             ]),
             "each source reads in its own working copy"
         );
         provider.model.assert_exhausted();
+    }
+
+    #[tokio::test]
+    async fn repo_copies_locked() {
+        const DOCS: &str = "./.emery/vcs/reads/source-docs.1";
+        const API: &str = "./.emery/vcs/reads/source-api.1";
+        let provider = Provider::idle();
+        let config = shared_clone(&provider);
+        provider.vcs.removes.script(DOCS, Err(Error::Other("docs locked".to_owned())));
+        provider.vcs.removes.script(API, Err(Error::Other("api locked".to_owned())));
+
+        let envelope =
+            fail(&provider, &["emery", "change", "--config", &config], 3, "server_error").await;
+
+        assert_message(&envelope, "docs locked");
+        provider.vcs.assert_subsequence(
+            &[format!("remove {DOCS}"), format!("remove {API}")],
+            "both removals attempted in declaration order",
+        );
+        provider.vcs.assert_exhausted();
     }
 
     #[tokio::test]
@@ -3425,7 +3621,6 @@ mod repository {
             .source
             .evidence
             .insert("upstream".to_string(), Err(bad_gateway!("the adapter exploded")));
-        provider.vcs.adds.script(CHECKOUT, Err(Error::Exists(CHECKOUT.to_owned())));
 
         let envelope =
             fail(&provider, &["emery", "change", "--config", &config], 4, "bad_gateway").await;
@@ -3437,11 +3632,42 @@ mod repository {
                 format!("resolve {CLONE} main"),
                 format!("add {CLONE} {CHECKOUT} main-commit"),
                 format!("remove {CHECKOUT}"),
-                format!("add {CLONE} {CHECKOUT} main-commit"),
-                format!("remove {CHECKOUT}"),
             ],
             "extract error cleanup",
         );
+        assert!(!provider.files.stands(CHECKOUT), "the claimed copy is removed");
+        provider.vcs.assert_exhausted();
+    }
+
+    // A source whose revision is missing ends the run, and the copy claimed
+    // for the source before it goes.
+    #[tokio::test]
+    async fn repo_claim_error() {
+        const DOCS: &str = "./.emery/vcs/reads/source-docs.1";
+        let provider = Provider::idle();
+        let config = provider.write_project(
+            "emery.toml",
+            format!(
+                "[[source]]\nname = \"docs\"\nadapter = \"emery:documentation@1.2.0\"\n\
+                 repository = \"{URL}\"\nrevision = \"main\"\n\n\
+                 [[source]]\nname = \"api\"\nadapter = \"emery:documentation@1.2.0\"\n\
+                 repository = \"{URL}\"\nrevision = \"v9\"\n{TARGET_TABLE}"
+            ),
+        );
+        provider.vcs.resolves.script(CLONE, Ok("main-commit".to_owned()));
+        provider.vcs.resolves.script(CLONE, Err(Error::NotFound("v9".to_owned())));
+
+        let envelope =
+            fail(&provider, &["emery", "change", "--config", &config], 2, "revision-not-found")
+                .await;
+
+        assert_message(&envelope, &format!("repository `{URL}` has no `v9`"));
+        provider.vcs.assert_subsequence(
+            &[format!("add {CLONE} {DOCS} main-commit"), format!("remove {DOCS}")],
+            "the copy claimed first is removed",
+        );
+        assert!(!provider.files.stands(DOCS), "no copy is left");
+        assert!(provider.source.calls().is_empty(), "no source is asked");
         provider.vcs.assert_exhausted();
     }
 

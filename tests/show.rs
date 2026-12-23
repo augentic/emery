@@ -4,8 +4,9 @@
 
 mod support;
 
-use emery_engine::vcs::REVISION;
+use omnia_wasi_vcs::Error;
 use serde_json::{Value, json};
+use support::files::{HISTORY, REVISION};
 use support::layout::laid_out;
 use support::provider::Provider;
 use support::store::{
@@ -626,6 +627,63 @@ async fn reviewed(provider: &Provider, id: u64) -> (Value, String) {
     }
     assert_eq!(envelope["revision"], envelope["document"]["proposal"]);
     (envelope["document"].clone(), text)
+}
+
+// What `show spec` and `show change` print for change 142 over a history of
+// two commits, with another run's copy standing at each name in `left`.
+async fn shown_beside(left: &[&str]) -> (Vec<u8>, Value, Provider) {
+    const ANCESTOR: &str = "c0ffee0000000000000000000000000000000000";
+    let current = orders(&[csv_export(), json_export(), permission(REFUSED)]);
+    let provider = history(&[(ANCESTOR, &current), (HEAD, &current)]);
+    let id = save_change(&provider.storage, &change_142(HEAD)).await;
+    for at in left {
+        provider.write_project(&format!("{at}/notes.md"), "another run's copy\n");
+    }
+    let spec = cli_ok(&provider, &["emery", "show", "spec", "--config", PROJECT_CONFIG]).await;
+    let (review, _) = reviewed(&provider, id).await;
+    (spec.stdout, review, provider)
+}
+
+// Copies other runs hold stand where `show spec` and `show change` would
+// claim first: what is current, and an earlier commit of the history. Each
+// reads beside them, leaves them as they stood, and shows what it shows with
+// none there.
+#[tokio::test]
+async fn read_beside_left() {
+    const LEFT: [&str; 2] = [REVISION, HISTORY];
+    let (spec_alone, review_alone, _) = shown_beside(&[]).await;
+
+    let (spec, review, provider) = shown_beside(&LEFT).await;
+
+    assert_eq!((spec, review), (spec_alone, review_alone));
+    let calls = provider.vcs.calls();
+    for (left, beside) in LEFT.iter().zip(["revision.2", "history.2"]) {
+        let beside = format!("./.emery/vcs/reads/{beside}");
+        assert!(calls.iter().any(|call| call.contains(&format!(" {beside} "))), "{calls:?}");
+        assert!(calls.contains(&format!("remove {beside}")), "{calls:?}");
+        assert!(!calls.iter().any(|call| call.contains(left)), "{left} untouched: {calls:?}");
+        assert_eq!(provider.files.read_at(left, "notes.md"), b"another run's copy\n");
+    }
+}
+
+// A copy that will not go after its read failed leaves the read's own
+// failure; after a read that succeeded, the run fails naming the copy.
+#[tokio::test]
+async fn read_left_unremoved() {
+    let locked = || Err(Error::Other("the copy is locked".to_owned()));
+    let show = ["emery", "show", "spec", "--config", PROJECT_CONFIG];
+
+    let provider = system_target(&system());
+    provider.files.holds_bytes(REVISION, "spec/contracts.json", b"{");
+    provider.vcs.removes.script(REVISION, locked());
+    let envelope = fail(&provider, &show, 1, "spec-malformed").await;
+    assert!(envelope["message"].as_str().unwrap().contains("contracts.json"), "{envelope}");
+
+    let provider = system_target(&system());
+    provider.vcs.removes.script(REVISION, locked());
+    let envelope = fail(&provider, &show, 3, "server_error").await;
+    let message = envelope["message"].as_str().expect("a message");
+    assert!(message.contains(REVISION) && message.contains("the copy is locked"), "{envelope}");
 }
 
 // Change 142 reviewed over the commit it was authored at: one whole change,

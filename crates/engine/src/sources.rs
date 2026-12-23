@@ -42,9 +42,9 @@ mod sections;
 mod shape;
 mod spec;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
-use std::path::Path;
 
 use emery_adapter::is_kebab;
 pub use emery_adapter::source::SourceContent;
@@ -360,8 +360,9 @@ impl SourceConfig {
             repository.prepare_identity(&name)?;
         }
 
-        // spell a lent root beneath the `.` mount: the project root or the
-        // source's working copy itself, or `<root>/<path>`
+        // spell a lent root beneath the `.` mount: the project root, or
+        // `./<path>`; a repository source's path stays relative to the copy
+        // it is read in, which is claimed only once the run reads it
         let content = match (content, &repository) {
             (SourceContent::Workspace(relative), None) => {
                 let relative = preopen_path(&relative)?.display().to_string();
@@ -374,13 +375,7 @@ impl SourceConfig {
                         "source `{name}`: path `{relative}` must lie within the repository"
                     ));
                 };
-                let checkout = vcs::source_checkout(&name);
-                let root = if within_repository == Path::new(".") {
-                    checkout
-                } else {
-                    format!("{checkout}/{}", within_repository.display())
-                };
-                SourceContent::Workspace(root)
+                SourceContent::Workspace(within_repository.display().to_string())
             }
             (value @ SourceContent::Value(_), None) => value,
             (SourceContent::Value(_), Some(_)) => {
@@ -480,7 +475,8 @@ pub struct RepositorySource {
 }
 
 // A source as a run binds it: checked, its input prepared, and ready to
-// extract once its adapter is loaded.
+// extract once its adapter is loaded. A repository source's input names a
+// path within its repository, lent once its copy is claimed.
 pub(crate) struct Bound {
     adapter: AdapterRef,
     digest: Option<String>,
@@ -535,20 +531,20 @@ impl Bound {
     pub(crate) async fn extract_all(bound: &[Self]) -> Result<Extracted, Error> {
         let loaded = Self::adapters(bound)?.load().await?;
         let checkouts = Checkouts::prepare(bound).await?;
-        let extracted =
-            future::try_join_all(bound.iter().map(|source| source.extract(&loaded))).await;
-        let removed = checkouts.remove().await;
-        let extracts = extracted?;
-        let repositories = removed?;
+        let extracted = future::try_join_all(
+            bound.iter().map(|source| source.extract(&loaded, checkouts.lent(source))),
+        )
+        .await;
+        let (repositories, removed) = checkouts.remove().await;
         Ok(Extracted {
-            extracts,
+            extracts: vcs::settled(extracted, removed)?,
             repositories,
         })
     }
 
     #[tracing::instrument(skip_all, fields(source = %self.input.name, adapter = %self.adapter))]
     async fn extract(
-        &self, loaded: &BTreeMap<AdapterRef, Loaded<SourceMetadata>>,
+        &self, loaded: &BTreeMap<AdapterRef, Loaded<SourceMetadata>>, input: Cow<'_, SourceInput>,
     ) -> Result<Extract, Error> {
         let source = &self.input.name;
         let adapter = &self.adapter;
@@ -559,7 +555,7 @@ impl Bound {
         let kind = metadata.kind;
         let rank = self.rank.unwrap_or_else(|| Rank::from(kind));
         tracing::info!(%source, adapter = %id, %kind, %rank, "extracting");
-        let evidence = source_adapter::extract(id, &self.input).await?;
+        let evidence = source_adapter::extract(id, &input).await?;
 
         let findings = evidence.findings();
         if !findings.is_empty() {
@@ -603,18 +599,26 @@ pub(crate) struct Extract {
     pub(crate) evidence: Evidence,
 }
 
-// The working copies the repository sources are read in, one per source,
-// cut before extraction and removed after it.
+// The working copies the repository sources are read in, one claimed per
+// source by its name, cut before extraction and removed after it.
+#[derive(Default)]
 struct Checkouts {
-    copies: Vec<WorkingCopy>,
-    read: Vec<RepositorySource>,
+    copies: Vec<(RepositorySource, WorkingCopy)>,
 }
 
 impl Checkouts {
+    // Claims every repository source's copy; a failure removes the copies
+    // claimed before it.
     async fn prepare(bound: &[Bound]) -> Result<Self, Error> {
+        let mut checkouts = Self::default();
+        match checkouts.claim_all(bound).await {
+            Ok(()) => Ok(checkouts),
+            Err(error) => vcs::settled(Err(error), checkouts.remove().await.1),
+        }
+    }
+
+    async fn claim_all(&mut self, bound: &[Bound]) -> Result<(), Error> {
         let mut ensured = BTreeSet::new();
-        let mut copies = Vec::new();
-        let mut read = Vec::new();
         for source in bound {
             let Some(repository) = &source.repository else { continue };
             let name = source.name();
@@ -624,29 +628,46 @@ impl Checkouts {
                 repo.ensure().await?;
             }
             let commit = repo.resolve(&repository.revision).await?;
-            let at = vcs::source_checkout(name);
-            copies.push(WorkingCopy::cut(&path, &at, &commit).await?);
+            let copy = WorkingCopy::read(&path, &format!("source-{name}"), &commit).await?;
             tracing::info!(
                 source = %name,
                 repository = %repo.url(),
                 revision = %repository.revision,
                 %commit,
+                at = %copy.path(),
                 "checked out"
             );
-            read.push(RepositorySource {
+            let read = RepositorySource {
                 source: name.to_owned(),
                 repository: repo.url().to_owned(),
                 revision: repository.revision.clone(),
                 commit,
-            });
+            };
+            self.copies.push((read, copy));
         }
-        Ok(Self { copies, read })
+        Ok(())
     }
 
-    async fn remove(self) -> Result<Vec<RepositorySource>, Error> {
-        for copy in self.copies {
-            copy.remove().await?;
-        }
-        Ok(self.read)
+    // The repository sources read, and the removal of every copy, each
+    // attempted.
+    async fn remove(self) -> (Vec<RepositorySource>, Result<(), Error>) {
+        let (read, copies) = self.copies.into_iter().unzip();
+        (read, WorkingCopy::remove_all(copies).await)
+    }
+
+    // The input `source` is lent: a repository source's path joined onto
+    // the copy claimed for it, any other's as bound.
+    fn lent<'a>(&self, source: &'a Bound) -> Cow<'a, SourceInput> {
+        let copy = self.copies.iter().find(|(read, _)| read.source == source.name());
+        let (Some((_, copy)), SourceContent::Workspace(within)) = (copy, &source.input.content)
+        else {
+            return Cow::Borrowed(&source.input);
+        };
+        let root = if within == "." {
+            copy.path().to_owned()
+        } else {
+            format!("{}/{within}", copy.path())
+        };
+        Cow::Owned(SourceInput::workspace(source.name(), root))
     }
 }

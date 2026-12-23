@@ -3,7 +3,8 @@
 //! [`SourceClone`] manages cached source clones beneath [`ROOT`],
 //! [`BuildRepo`] resolves the target repository a specification lives in and a
 //! build lands in, and [`WorkingCopy`] manages isolated worktrees. A build
-//! claims its tree beneath [`WORKTREES`] for itself alone.
+//! claims its tree beneath [`WORKTREES`] for itself alone, and every read of
+//! a commit claims its copy the same way beneath a directory of its own.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -23,12 +24,10 @@ use crate::id::{AdrId, ConId, ReqId};
 /// The directory beneath the project root that holds every clone and working copy.
 pub const ROOT: &str = ".emery/vcs";
 
-/// The working copy what is current for a target is read from.
-pub const REVISION: &str = "./.emery/vcs/revision";
-
-// The working copy each commit of a target's history is read from, for the
-// ids its `spec/` held.
-const HISTORY: &str = "./.emery/vcs/history";
+// The directory each read of a commit claims its copy beneath, as a build
+// claims beneath `WORKTREES`. It lies outside `WORKTREES`, the build worker's
+// shell root, so no worker's shell reaches another read's tree.
+const READS: &str = "./.emery/vcs/reads";
 
 /// The directory each build claims the tree it builds and verifies in beneath, one of its own per run.
 ///
@@ -60,12 +59,6 @@ const STRIDE: usize = 64;
 
 /// The project's own checkout, as the capability names it and as a target's `repository` names it to build into.
 pub const PROJECT: &str = ".";
-
-/// The working copy a repository source is read from, by source name.
-#[must_use]
-pub fn source_checkout(name: &str) -> String {
-    format!("./{ROOT}/sources/{name}")
-}
 
 /// The repository a build lands in when the target is not the project, by target name.
 #[must_use]
@@ -519,16 +512,18 @@ impl BuildRepo {
     /// Starts the repository the engine keeps with a first commit holding an empty specification, and answers that commit.
     ///
     /// A repository a run created and left without a commit is completed,
-    /// and one that already has a commit is left as it stands. The other
-    /// two kinds are never started: the project is the operator's and a
-    /// clone is its origin's.
+    /// and one that already has a commit is left as it stands. Where this
+    /// run's start fails, a first commit another run made at the same moment
+    /// is answered instead, when it has no parent and holds the empty
+    /// specification alone. The other two kinds are never started: the
+    /// project is the operator's and a clone is its origin's.
     ///
     /// # Errors
     ///
     /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code `base-not-sealed` for
     ///   the project repository.
-    /// - Returns [`omnia_sdk::ErrorKind::ServerError`] for a clone; when a document
-    ///   already stands there with other bytes than the empty specification's,
+    /// - Returns [`omnia_sdk::ErrorKind::ServerError`] for a clone; when a link
+    ///   or a file with other bytes stands where an empty document goes,
     ///   or Git would commit anything but the three documents, or leaves one out,
     ///   naming the repository and each path, with nothing committed; when the first
     ///   commit holds nothing; or when the capability fails.
@@ -541,52 +536,47 @@ impl BuildRepo {
         if let Some(first) = head(&at).await? {
             return Ok(first);
         }
+        match start(name, &at).await {
+            Ok(first) => {
+                tracing::info!(repository = %at, commit = %first, "started the target repository");
+                Ok(first)
+            }
+            Err(failed) => self.started_beside(&at, failed).await,
+        }
+    }
 
-        // the empty specification, never over a document the operator left
-        // there, held to be all Git would commit, then the first commit;
-        // nothing pending is a commit another run made, or documents Git
-        // leaves out whole
-        let documents = Blueprint::empty().documents()?;
-        let mut held = Vec::new();
-        for (name, body) in documents.named() {
-            let path = format!("{SPECIFICATION}/{name}");
-            if files::read_optional(&at, &path)?.is_some_and(|bytes| bytes != body.as_bytes()) {
-                held.push(format!(
-                    "- `{path}` holds other bytes than the empty specification: move it out"
-                ));
+    // The first commit another run started the repository at `at` with while
+    // this run's start failed: read once, and answered only when it has no
+    // parent and holds the empty specification alone. Anything else, a read
+    // that fails included, answers `failed`, and nothing is committed.
+    async fn started_beside(&self, at: &str, failed: Error) -> Result<String, Error> {
+        let first = match head(at).await {
+            Ok(Some(first)) => first,
+            Ok(None) => return Err(failed),
+            Err(error) => {
+                tracing::warn!(repository = %at, %error, "the head could not be read again");
+                return Err(failed);
+            }
+        };
+        let started = async {
+            if self.parent(&first).await?.is_some() {
+                return Ok(false);
+            }
+            let copy = WorkingCopy::read(at, "revision", &first).await?;
+            let empty = holds_empty(copy.path());
+            settled(empty, copy.remove().await)
+        };
+        match started.await {
+            Ok(true) => {
+                tracing::info!(repository = %at, commit = %first, "another run started the target repository");
+                Ok(first)
+            }
+            Ok(false) => Err(failed),
+            Err(error) => {
+                tracing::warn!(repository = %at, commit = %first, %error, "the commit standing could not be read");
+                Err(failed)
             }
         }
-        if !held.is_empty() {
-            return Err(server_error!(
-                "the first commit of the target repository `{at}` would overwrite what stands \
-                 there, so nothing was written or committed:\n{}",
-                held.join("\n")
-            ));
-        }
-        let mut expected = BTreeSet::new();
-        for (name, body) in documents.named() {
-            let path = format!("{SPECIFICATION}/{name}");
-            files::write(&at, &path, body.as_bytes())?;
-            expected.insert(path);
-        }
-        let pending: BTreeSet<String> =
-            pending(&at).await?.into_iter().map(|change| change.path).collect();
-        if !pending.is_empty() && pending != expected {
-            return Err(first_commit_refusal(&at, &expected, &pending));
-        }
-        if let Some(first) = commit(&at, &format!("Start target {name}")).await? {
-            tracing::info!(repository = %at, commit = %first, "started the target repository");
-            return Ok(first);
-        }
-
-        // nothing was pending: a concurrent run made the commit, or Git
-        // left the documents out
-        head(&at).await?.ok_or_else(|| {
-            server_error!(
-                "the first commit of the target repository `{at}` holds nothing: Git left \
-                 `{SPECIFICATION}/` out of it, so check the ignore rules that apply there"
-            )
-        })
     }
 
     /// The commit the local branch `name` points at; `None` when the repository has no such branch.
@@ -650,7 +640,7 @@ impl BuildRepo {
     /// The highest ids `spec/` held at any commit `tip` reaches through any parent, `tip` itself excepted.
     ///
     /// The caller reads `tip`, which it resolved already. Each other commit
-    /// is read in a working copy of its own, removed once read.
+    /// is read in a working copy claimed for it alone, removed once read.
     ///
     /// # Errors
     ///
@@ -666,12 +656,11 @@ impl BuildRepo {
         // what each held
         let mut used = Used::default();
         for commit in &commits {
-            let copy = WorkingCopy::cut(&self.path(), HISTORY, commit).await?;
-            let read = used.read(copy.path(), commit);
-            copy.remove().await?;
-            read.map_err(|e| {
-                server_error!("at historical commit `{commit}`: {}", e.description())
-            })?;
+            let copy = WorkingCopy::read(&self.path(), "history", commit).await?;
+            let read = used
+                .read(copy.path(), commit)
+                .map_err(|e| server_error!("at historical commit `{commit}`: {}", e.description()));
+            settled(read, copy.remove().await)?;
         }
         tracing::debug!(commits = commits.len(), ?used, "history read for the ids it held");
         Ok(used)
@@ -785,36 +774,6 @@ pub struct WorkingCopy {
 }
 
 impl WorkingCopy {
-    /// Cuts a working copy of `repo` at `at`, on `revision`.
-    ///
-    /// A working copy a failed run left at `at` is removed first.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`omnia_sdk::ErrorKind::NotFound`] with code `revision-not-found` when the
-    /// repository holds no such revision, and [`omnia_sdk::ErrorKind::ServerError`] when the
-    /// capability fails otherwise.
-    pub async fn cut(repo: &str, at: &str, revision: &str) -> Result<Self, Error> {
-        let copy = Self::checkout(at);
-        let repo_workspace = copy.subject().open(repo).await?;
-        if repo_workspace
-            .add(at, revision)
-            .await
-            .map_err(|error| copy.subject().refusal(error))?
-            .is_ok()
-        {
-            return Ok(copy);
-        }
-        tracing::info!(at, "removing the working copy an earlier run left");
-        Self::checkout(at).remove().await?;
-        repo_workspace
-            .add(at, revision)
-            .await
-            .map_err(|error| copy.subject().refusal(error))?
-            .map(|_workspace| copy)
-            .map_err(|_occupied| server_error!("the working copy could not be cut at `{at}`"))
-    }
-
     /// Cuts a working copy of `repo` on `revision` in a directory claimed for this run alone beneath [`WORKTREES`].
     ///
     /// The directory is `<stem>.<n>` for the lowest `n` nothing stands at,
@@ -828,7 +787,23 @@ impl WorkingCopy {
     /// no directory can be claimed, a link stands on the way to it, or the
     /// capability fails otherwise.
     pub async fn claim(repo: &str, stem: &str, revision: &str) -> Result<Self, Error> {
-        let at = files::claim(WORKTREES, stem)?;
+        Self::claimed(WORKTREES, repo, stem, revision).await
+    }
+
+    /// Cuts a working copy of `repo` on `revision` to read, claimed as [`claim`](Self::claim) claims one but outside [`WORKTREES`].
+    ///
+    /// No build worker's shell reaches the copy, and no read removes or
+    /// reuses another's.
+    ///
+    /// # Errors
+    ///
+    /// As [`claim`](Self::claim).
+    pub async fn read(repo: &str, stem: &str, revision: &str) -> Result<Self, Error> {
+        Self::claimed(READS, repo, stem, revision).await
+    }
+
+    async fn claimed(parent: &str, repo: &str, stem: &str, revision: &str) -> Result<Self, Error> {
+        let at = files::claim(parent, stem)?;
         let copy = Self::checkout(&at);
         let cut = async {
             copy.subject()
@@ -914,12 +889,123 @@ impl WorkingCopy {
         self.open().await?.remove().await.map_err(|error| self.subject().refusal(error))
     }
 
+    // Removes every copy, each attempted whatever another answered: the
+    // first failure is answered and each later one logged.
+    pub(crate) async fn remove_all(copies: Vec<Self>) -> Result<(), Error> {
+        let mut first = None;
+        for copy in copies {
+            let at = copy.at.clone();
+            if let Err(error) = copy.remove().await {
+                if first.is_none() {
+                    first = Some(error);
+                } else {
+                    tracing::warn!(at, %error, "a claimed copy could not be removed");
+                }
+            }
+        }
+        first.map_or(Ok(()), Err)
+    }
+
     async fn open(&self) -> Result<Workspace, Error> {
         self.subject().open(&self.at).await
     }
 
     fn subject(&self) -> Subject<'_> {
         Subject::WorkingCopy(&self.at)
+    }
+}
+
+// Writes the empty specification into the repository at `at` and commits it
+// as the first commit. A document is created only where nothing stands, and
+// one standing in the empty specification's bytes is left, so no run
+// truncates what another is about to commit. Git must see the three
+// documents alone as pending; nothing to commit is Git leaving them out.
+async fn start(target: &str, at: &str) -> Result<String, Error> {
+    let documents = Blueprint::empty().documents()?;
+    let (mut held, mut absent) = (Vec::new(), Vec::new());
+    for (name, body) in documents.named() {
+        let path = format!("{SPECIFICATION}/{name}");
+        match files::read_entry(at, &path)? {
+            None => absent.push((path, body)),
+            Some((files::EntryKind::File, bytes)) if bytes == body.as_bytes() => {}
+            Some((files::EntryKind::Link, _)) => {
+                held.push(format!("- `{path}` is a symbolic link: move it out"));
+            }
+            Some(_) => held.push(format!(
+                "- `{path}` holds other bytes than the empty specification: move it out"
+            )),
+        }
+    }
+    if !held.is_empty() {
+        return Err(server_error!(
+            "the first commit of the target repository `{at}` would overwrite what stands \
+             there, so nothing was written or committed:\n{}",
+            held.join("\n")
+        ));
+    }
+    for (path, body) in absent {
+        files::create(at, &path, body.as_bytes())?;
+    }
+
+    // all Git would commit, then the first commit
+    let expected: BTreeSet<String> =
+        documents.named().iter().map(|(name, _)| format!("{SPECIFICATION}/{name}")).collect();
+    let pending: BTreeSet<String> =
+        pending(at).await?.into_iter().map(|change| change.path).collect();
+    if !pending.is_empty() && pending != expected {
+        return Err(first_commit_refusal(at, &expected, &pending));
+    }
+    commit(at, &format!("Start target {target}")).await?.ok_or_else(|| {
+        server_error!(
+            "the first commit of the target repository `{at}` holds nothing: Git left \
+             `{SPECIFICATION}/` out of it, so check the ignore rules that apply there"
+        )
+    })
+}
+
+// Whether the tree at `at` holds the empty specification alone: `spec/`
+// beside nothing but `.git`, holding the three documents in their empty
+// bytes and nothing else, none a link.
+fn holds_empty(at: &str) -> Result<bool, Error> {
+    let has = |entries: &[files::Entry], name: &str, kind| {
+        entries.iter().any(|entry| entry.name == name && entry.kind == kind)
+    };
+    let root = files::list(at, ".")?;
+    if root.len() != 2
+        || !has(&root, ".git", files::EntryKind::File)
+        || !has(&root, SPECIFICATION, files::EntryKind::Directory)
+    {
+        return Ok(false);
+    }
+    let documents = Blueprint::empty().documents()?;
+    let entries = files::list(at, SPECIFICATION)?;
+    if entries.len() != documents.named().len() {
+        return Ok(false);
+    }
+    for (name, body) in documents.named() {
+        if !has(&entries, name, files::EntryKind::File) {
+            return Ok(false);
+        }
+        match files::read_entry(at, &format!("{SPECIFICATION}/{name}"))? {
+            Some((files::EntryKind::File, bytes)) if bytes == body.as_bytes() => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+// What a read answers once the copies it read in are removed: the read's own
+// failure stands, and a removal failing after it is logged; a removal
+// failing after a read that succeeded is the run's failure.
+pub(crate) fn settled<T>(read: Result<T, Error>, removed: Result<(), Error>) -> Result<T, Error> {
+    match (read, removed) {
+        (Ok(value), Ok(())) => Ok(value),
+        (Ok(_), Err(removal)) => Err(removal),
+        (Err(error), Ok(())) => Err(error),
+        (Err(error), Err(removal)) => {
+            tracing::warn!(%removal, "a claimed copy could not be removed after the run failed");
+            Err(error)
+        }
     }
 }
 

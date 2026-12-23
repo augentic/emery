@@ -691,6 +691,28 @@ async fn new_target_unclean() {
     }
 }
 
+// A link's target can spell the canonical bytes without being a document.
+#[tokio::test]
+async fn new_target_linked_document() {
+    let roots = Roots::new();
+    let backends = roots.backends().await;
+    roots.targeted();
+    let repo = roots.repo();
+    fs::create_dir_all(repo.join("spec")).expect("creating spec");
+    roots.git.run(&repo, &["init", "--quiet"]);
+    let path = repo.join("spec/design.json");
+    symlink(EMPTY_DESIGN, &path).expect("planting the link");
+
+    let run = roots.run_idle(&["--format", "json", "change", SOURCE, "--config"], &backends).await;
+
+    let envelope = refused(&run, 3, "server_error");
+    assert_message(&envelope, "`spec/design.json`");
+    assert_eq!(fs::read_link(path).expect("the link stands"), Path::new(EMPTY_DESIGN));
+    assert!(
+        !roots.git.output(&repo, &["rev-parse", "--verify", "--quiet", "HEAD"]).status.success()
+    );
+}
+
 // Git can spell a new repository's initial branch as the result branch
 // (`init.defaultBranch`), so the first commit makes `emery/<target>`. That
 // branch is no build's: `change` and `build` refuse it, naming the branch
@@ -844,7 +866,9 @@ async fn propose_over_current() {
     assert_eq!(proposed["requirements"][1]["subject"], "welcome.behaviour");
     assert_eq!(roots.git.head(project), head, "nothing is committed");
     assert_eq!(roots.git.branches(project), ["main", "side"], "no branch is created");
-    assert!(!project.join(".emery/vcs/history").exists(), "the history's copy is removed");
+    let reads: Vec<_> =
+        fs::read_dir(project.join(".emery/vcs/reads")).expect("the reads").collect();
+    assert!(reads.is_empty(), "every read's copy is removed: {reads:?}");
 }
 
 // Two runs of `change` for one target over one storage: the earlier run is
@@ -2178,47 +2202,141 @@ async fn empty_remote_target() {
 }
 
 // A `[[source]]` naming a repository is read in a working copy of it at the
-// revision, which the mock source's turn is lent; the clone is kept under
-// the project and the working copy removed once the source answered.
+// revision, claimed beneath `.emery/vcs/reads/`, outside the build worker's
+// shell root, which the mock source's turn is lent, at the source's root or
+// at its path within the repository. The clone is kept under the project and
+// the working copy removed once the source answered.
 #[tokio::test]
 async fn repository_source() {
+    let cases = [
+        ("", "", ".emery/vcs/reads/source-docs.1"),
+        ("api/", "path = \"api\"\n", ".emery/vcs/reads/source-docs.1/api"),
+    ];
+    for (within, path, root) in cases {
+        let roots = Roots::new();
+        roots.stored(SOURCE, MOCK_SOURCE);
+        let greeting = format!("{within}docs/greeting.md");
+        let (upstream, url) = roots.git.published("upstream", &[(&greeting, GREETING)], "v1");
+        let tagged = roots.git.run(&upstream, &["rev-parse", "v1^{commit}"]);
+        roots.project.write(
+            "emery.toml",
+            format!(
+                "[[source]]\nname = \"docs\"\nadapter = \"{SOURCE}\"\nrepository = \"{url}\"\n\
+                 revision = \"v1\"\n{path}\n[target]\nname = \"target\"\nadapter = \"{TARGET}\"\n"
+            ),
+        );
+        let backends = roots.backends().await;
+        let model = greeting_turns();
+
+        let run = emery(roots.deployment(&["change"]), &backends, &model).await;
+
+        assert_ok(&run);
+        model.assert_exhausted();
+        assert!(
+            run.stdout.contains(&format!("\n  docs read from {url} at v1: {tagged}\n")),
+            "{}",
+            run.stdout
+        );
+        let repos = roots.project.path().join(".emery/vcs/repos");
+        let clones: Vec<PathBuf> = fs::read_dir(&repos)
+            .expect("the clones")
+            .map(|entry| entry.expect("a clone").path())
+            .filter(|clone| *clone != roots.repo())
+            .collect();
+        let [clone] = clones.as_slice() else {
+            panic!("one clone beside the target's: {clones:?}")
+        };
+        assert_eq!(
+            roots.git.run(clone, &["rev-parse", "v1^{commit}"]),
+            tagged,
+            "the clone is kept"
+        );
+        let reads = roots.project.path().join(".emery/vcs/reads");
+        let left: Vec<_> = fs::read_dir(&reads).expect("the reads").collect();
+        assert!(left.is_empty(), "every read's copy is removed: {left:?}");
+        let listed = roots.git.run(clone, &["worktree", "list", "--porcelain"]);
+        assert_eq!(listed.matches("worktree ").count(), 1, "the working copy is gone: {listed}");
+
+        // the extract turn was lent the working copy, not the project
+        assert_eq!(lent(&model)[0], root);
+    }
+}
+
+// Targets the engine keeps, each named in a project file of its own and
+// holding a specification of one requirement under its subject.
+fn kept_targets(roots: &Roots, targets: &[(&str, &str)]) {
+    for (name, subject) in targets {
+        let repo = roots.project.path().join(format!(".emery/vcs/repos/{name}"));
+        let documents = [
+            ("spec.json", spec_of(&[(1, subject)])),
+            ("design.json", EMPTY_DESIGN.to_owned()),
+            ("contracts.json", EMPTY_CONTRACTS.to_owned()),
+        ];
+        for (document, body) in documents {
+            fs::create_dir_all(repo.join("spec")).expect("creating `spec/`");
+            fs::write(repo.join("spec").join(document), body).expect("writing a document");
+        }
+        roots.git.seal(&repo, "specified");
+        roots.project.write(
+            &format!("{name}.toml"),
+            format!("[target]\nname = \"{name}\"\nadapter = \"{TARGET}\"\n"),
+        );
+    }
+}
+
+// Two targets whose repositories hold different specifications are each
+// read by `show spec` while a copy another run left stands at the first name
+// a read claims: each shows its own, and the copy stands as it was.
+#[tokio::test]
+async fn two_targets_read() {
     let roots = Roots::new();
-    roots.stored(SOURCE, MOCK_SOURCE);
-    let (upstream, url) = roots.git.published("upstream", &[("docs/greeting.md", GREETING)], "v1");
-    let tagged = roots.git.run(&upstream, &["rev-parse", "v1^{commit}"]);
-    roots.project.write(
-        "emery.toml",
-        format!(
-            "[[source]]\nname = \"docs\"\nadapter = \"{SOURCE}\"\nrepository = \"{url}\"\n\
-             revision = \"v1\"\n\n[target]\nname = \"target\"\nadapter = \"{TARGET}\"\n"
-        ),
-    );
     let backends = roots.backends().await;
-    let model = greeting_turns();
+    kept_targets(&roots, &[("alpha", "greeting"), ("beta", "farewell")]);
+    roots.project.write(".emery/vcs/reads/revision.1/notes.md", "another run's copy\n");
 
-    let run = emery(roots.deployment(&["change"]), &backends, &model).await;
+    for (name, own, other) in [("alpha", "greeting", "farewell"), ("beta", "farewell", "greeting")]
+    {
+        let config = format!("{name}.toml");
+        let run = roots.run_idle(&["show", "spec", "--config", &config], &backends).await;
 
-    assert_ok(&run);
-    model.assert_exhausted();
-    assert!(
-        run.stdout.contains(&format!("\n  docs read from {url} at v1: {tagged}\n")),
-        "{}",
-        run.stdout
-    );
-    let repos = roots.project.path().join(".emery/vcs/repos");
-    let clones: Vec<PathBuf> = fs::read_dir(&repos)
-        .expect("the clones")
-        .map(|entry| entry.expect("a clone").path())
-        .filter(|clone| *clone != roots.repo())
+        assert_ok(&run);
+        assert!(run.stdout.contains(own) && !run.stdout.contains(other), "{name}: {}", run.stdout);
+    }
+    let reads = roots.project.path().join(".emery/vcs/reads");
+    let left: Vec<_> = fs::read_dir(&reads)
+        .expect("the reads")
+        .map(|entry| entry.expect("entry").file_name())
         .collect();
-    let [clone] = clones.as_slice() else { panic!("one clone beside the target's: {clones:?}") };
-    assert_eq!(roots.git.run(clone, &["rev-parse", "v1^{commit}"]), tagged, "the clone is kept");
-    assert!(!roots.project.path().join(".emery/vcs/sources").join("docs").exists());
-    let listed = roots.git.run(clone, &["worktree", "list", "--porcelain"]);
-    assert_eq!(listed.matches("worktree ").count(), 1, "the working copy is gone: {listed}");
+    assert_eq!(left, ["revision.1"], "each read's own copy is removed");
+    assert_eq!(
+        fs::read_to_string(reads.join("revision.1/notes.md")).expect("the copy stands"),
+        "another run's copy\n"
+    );
+}
 
-    // the extract turn was lent the working copy, not the project
-    assert_eq!(lent(&model)[0], ".emery/vcs/sources/docs");
+// A link standing where the reads' directory goes is refused before any copy
+// is claimed: nothing is made or removed where it leads.
+#[tokio::test]
+async fn reads_linked() {
+    let roots = Roots::new();
+    let backends = roots.backends().await;
+    kept_targets(&roots, &[("alpha", "greeting")]);
+    let elsewhere = roots.registry.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("creating the link's target");
+    fs::write(elsewhere.join("kept.txt"), "outside the project\n").expect("writing a file there");
+    symlink(&elsewhere, roots.project.path().join(".emery/vcs/reads")).expect("the link");
+
+    let run = roots
+        .run_idle(&["--format", "json", "show", "spec", "--config", "alpha.toml"], &backends)
+        .await;
+
+    let envelope = refused(&run, 3, "server_error");
+    assert_message(&envelope, "making `./.emery/vcs/reads`");
+    let left: Vec<_> = fs::read_dir(&elsewhere)
+        .expect("listing")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert_eq!(left, ["kept.txt"], "nothing is laid where the link leads");
 }
 
 // A local repository beneath no mount is out of reach, as one beside the

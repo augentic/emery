@@ -119,6 +119,14 @@ pub fn write(at: &str, path: &str, bytes: &[u8]) -> Result<(), Error> {
         .map_err(|error| server_error!("writing `{path}` under `{at}`: {error}"))
 }
 
+// Writes `bytes` as a new file at `path` beneath `at`, never over what
+// stands there: a file, a link, or anything else at the path fails the
+// write, as a link on the way to it does.
+pub(crate) fn create(at: &str, path: &str, bytes: &[u8]) -> Result<(), Error> {
+    write_whole(Path::new(at), path, Standing::Absent, bytes)
+        .map_err(|error| server_error!("creating `{path}` under `{at}`: {error}"))
+}
+
 // Claims a directory of its own beneath `parent` for one run: `<stem>.<n>`
 // for the lowest `n` nothing stands at. The directories of `parent` are made
 // or found one at a time, a link anywhere on the way refused, and the claim

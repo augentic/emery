@@ -5,12 +5,32 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use emery_engine::EntryKind;
-use emery_engine::vcs::SPECIFICATION;
 use omnia_test::host::Scratch;
 
 type BytesSnapshot = BTreeMap<String, Vec<u8>>;
 
-const REVISION_DIR: &str = ".emery/vcs/revision";
+// The directory every read of a commit claims its copy beneath.
+const READS_DIR: &str = ".emery/vcs/reads";
+
+// The copy the first read of what is current claims.
+pub const REVISION: &str = "./.emery/vcs/reads/revision.1";
+
+// The copy the first read of an earlier commit claims.
+pub const HISTORY: &str = "./.emery/vcs/reads/history.1";
+
+// The fixture a read copy is staged under: its stem, whatever `n` the run
+// claims, so a fixture is laid where the run reads and never occupies a
+// claim itself.
+fn staged(at: &str) -> Option<String> {
+    let rest = at.strip_prefix("./").unwrap_or(at).strip_prefix(READS_DIR)?.strip_prefix('/')?;
+    let (stem, n) = rest.split('/').next()?.rsplit_once('.')?;
+    n.parse::<u32>().ok()?;
+    Some(format!("./{READS_DIR}/{stem}"))
+}
+
+fn key(at: &str) -> String {
+    staged(at).unwrap_or_else(|| at.to_owned())
+}
 
 type Preserved = BTreeMap<String, BTreeMap<String, Vec<u8>>>;
 
@@ -20,6 +40,8 @@ pub struct Files {
     before_revision: Arc<Mutex<BytesSnapshot>>,
     before_project: Arc<Mutex<BytesSnapshot>>,
     preserved: Arc<Mutex<Preserved>>,
+    // directories a staged read copy holds, by stem
+    directories: Arc<Mutex<BTreeMap<String, Vec<String>>>>,
     committed: Arc<Mutex<BTreeMap<String, BytesSnapshot>>>,
 }
 
@@ -29,17 +51,17 @@ impl Files {
     }
 
     pub fn mark_run_start(&self) {
-        self.before_revision.lock().expect("before revision").clone_from(&self.snapshot_revision());
+        self.before_revision.lock().expect("before revision").clone_from(&self.snapshot_reads());
         self.before_project.lock().expect("before project").clone_from(&self.snapshot_project());
     }
 
     pub fn writes(&self) -> Vec<(String, String)> {
         let before = self.before_revision.lock().expect("before revision");
-        let after = self.snapshot_revision();
+        let after = self.snapshot_reads();
         after
             .into_iter()
             .filter(|(path, bytes)| before.get(path) != Some(bytes))
-            .map(|(path, _)| (format!("./{REVISION_DIR}"), path))
+            .map(|(path, _)| (format!("./{READS_DIR}"), path))
             .collect()
     }
 
@@ -49,7 +71,7 @@ impl Files {
         after
             .into_iter()
             .filter(|(path, bytes)| before.get(path) != Some(bytes))
-            .filter(|(path, _)| !path.starts_with(REVISION_DIR))
+            .filter(|(path, _)| !path.starts_with(READS_DIR))
             .filter_map(|(path, bytes)| {
                 working_copy_at(&path).map(|at| {
                     let path = strip_working_path(&path, &at);
@@ -62,13 +84,22 @@ impl Files {
     // Lays a directory at `path` so a credential read answers as neither file nor link.
     pub fn unreadable(&self, at: &str, path: &str) {
         self.remove(at, path);
+        if let Some(stem) = staged(at) {
+            self.directories
+                .lock()
+                .expect("directories")
+                .entry(stem)
+                .or_default()
+                .push(path.to_owned());
+            return;
+        }
         self.ensure_working_copy(at);
         let dir = self.resolve(at, path);
         std::fs::create_dir_all(&dir).expect("unreadable directory");
     }
 
     pub fn remove(&self, at: &str, path: &str) {
-        if let Some(paths) = self.preserved.lock().expect("preserved").get_mut(at) {
+        if let Some(paths) = self.preserved.lock().expect("preserved").get_mut(&key(at)) {
             paths.remove(path);
         }
         let file = self.resolve(at, path);
@@ -82,19 +113,6 @@ impl Files {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    pub fn clear_preserved(&self, at: &str) {
-        let stripped = at.strip_prefix("./").unwrap_or(at);
-        let mut keys = vec![at.to_owned(), stripped.to_owned()];
-        if !at.starts_with("./") {
-            keys.push(format!("./{stripped}"));
-        }
-        let mut preserved = self.preserved.lock().expect("preserved");
-        for key in keys {
-            preserved.remove(&key);
-        }
-        drop(preserved);
-    }
-
     pub fn holds(&self, at: &str, path: &str, content: &str) {
         self.holds_bytes(at, path, content.as_bytes());
     }
@@ -103,9 +121,12 @@ impl Files {
         self.preserved
             .lock()
             .expect("preserved")
-            .entry(at.to_owned())
+            .entry(key(at))
             .or_default()
             .insert(path.to_owned(), content.to_vec());
+        if staged(at).is_some() {
+            return;
+        }
         self.ensure_working_copy(at);
         let file = self.resolve(at, path);
         if let Some(parent) = file.parent() {
@@ -115,10 +136,25 @@ impl Files {
     }
 
     pub fn commit(&self, at: &str, revision: &str) {
+        if let Some(stem) = staged(at) {
+            let held = self.preserved.lock().expect("preserved").get(&stem).cloned();
+            self.committed
+                .lock()
+                .expect("committed")
+                .insert(revision.to_owned(), held.unwrap_or_default());
+            return;
+        }
         let root = self.resolve(at, "");
         let mut snapshot = BytesSnapshot::new();
         walk_snapshot(&root, &root, &mut snapshot);
         self.committed.lock().expect("committed").insert(revision.to_owned(), snapshot);
+    }
+
+    pub fn checkout_files(&self, revision: &str, files: Vec<(String, Vec<u8>)>) {
+        self.committed
+            .lock()
+            .expect("committed")
+            .insert(revision.to_owned(), files.into_iter().collect());
     }
 
     // Whether a scripted commit left `revision`.
@@ -127,16 +163,23 @@ impl Files {
     }
 
     pub fn checkout(&self, at: &str, revision: &str) {
+        let key = key(at);
         let paths = self
             .committed
             .lock()
             .expect("committed")
             .get(revision)
             .cloned()
-            .or_else(|| self.preserved.lock().expect("preserved").get(at).cloned());
-        let Some(paths) = paths else { return };
+            .or_else(|| self.preserved.lock().expect("preserved").get(&key).cloned());
+        let directories = self.directories.lock().expect("directories").get(&key).cloned();
+        if paths.is_none() && directories.is_none() {
+            return;
+        }
         self.ensure_working_copy(at);
-        for (path, content) in paths {
+        for path in directories.unwrap_or_default() {
+            std::fs::create_dir_all(self.resolve(at, &path)).expect("unreadable directory");
+        }
+        for (path, content) in paths.unwrap_or_default() {
             let file = self.resolve(at, &path);
             if let Some(parent) = file.parent() {
                 std::fs::create_dir_all(parent).expect("mkdir working copy path");
@@ -192,12 +235,6 @@ impl Files {
             .unwrap_or_else(|err| panic!("read `{path}` under `{working_copy}`: {err}"))
     }
 
-    pub fn written(&self, name: &str) -> Vec<u8> {
-        let root = self.project.as_ref().expect("project bound");
-        let path = root.join(REVISION_DIR).join(document(name));
-        std::fs::read(path).unwrap_or_else(|err| panic!("{name} sealed: {err}"))
-    }
-
     fn resolve(&self, at: &str, path: &str) -> PathBuf {
         let root = self.project.as_ref().expect("project bound");
         let at = at.strip_prefix("./").unwrap_or(at);
@@ -210,8 +247,8 @@ impl Files {
         std::fs::create_dir_all(root.join(at)).expect("mkdir working copy");
     }
 
-    fn snapshot_revision(&self) -> BytesSnapshot {
-        let root = self.project.as_ref().expect("project bound").join(REVISION_DIR);
+    fn snapshot_reads(&self) -> BytesSnapshot {
+        let root = self.project.as_ref().expect("project bound").join(READS_DIR);
         let mut snap = BytesSnapshot::new();
         walk_snapshot(&root, &root, &mut snap);
         snap
@@ -255,8 +292,4 @@ fn working_copy_at(rel: &str) -> Option<String> {
 fn strip_working_path(rel: &str, at: &str) -> String {
     let prefix = at.strip_prefix("./").unwrap_or(at);
     rel.strip_prefix(prefix).and_then(|rest| rest.strip_prefix('/')).unwrap_or(rel).to_owned()
-}
-
-pub fn document(name: &str) -> String {
-    format!("{SPECIFICATION}/{name}.json")
 }

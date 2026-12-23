@@ -79,7 +79,7 @@ path = "packages/orders/src"
 How Emery handles remote sources:
 
 1. Emery normalizes the `repository` URL and clones it once under `.emery/vcs/repos/<key>` (or fetches updates on subsequent runs).
-2. It creates a temporary Git worktree at `.emery/vcs/sources/<name>` checked out at `revision` (which can be a branch, tag, or commit SHA).
+2. It claims a temporary Git worktree of its own at `.emery/vcs/reads/source-<name>.<n>`, `n` the lowest free, checked out at `revision` (which can be a branch, tag, or commit SHA). A worktree another run holds is never removed or reused.
 3. It lends the `path` subdirectory inside that worktree to the adapter (read-only), then removes the temporary worktree as soon as extraction finishes.
 4. The resolved commit SHA is printed in terminal output and recorded under `repositories` in `--format json`.
 

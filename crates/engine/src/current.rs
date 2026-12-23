@@ -17,7 +17,7 @@ use omnia_sdk::{Error, bad_request};
 
 use crate::blueprint::{Blueprint, DOCUMENTS, Documents, Refusal};
 use crate::files::{self, Entry, EntryKind};
-use crate::vcs::{BuildRepo, REVISION, SPECIFICATION, WorkingCopy};
+use crate::vcs::{self, BuildRepo, SPECIFICATION, WorkingCopy};
 
 // What is current for one target, read once by every verb that reads or
 // changes it.
@@ -233,14 +233,13 @@ impl Current {
 }
 
 impl Base {
-    // What `commit` of `repo` holds under `spec/`, read in a working copy of
-    // its own and removed once read, whatever any branch names now. Refuses
-    // what `classify` refuses.
+    // What `commit` of `repo` holds under `spec/`, read in a working copy
+    // claimed for this read alone and removed once read, whatever any branch
+    // names now. Refuses what `classify` refuses.
     pub async fn at(repo: &BuildRepo, commit: &str) -> Result<Self, Error> {
-        let copy = WorkingCopy::cut(&repo.path(), REVISION, commit).await?;
+        let copy = WorkingCopy::read(&repo.path(), "revision", commit).await?;
         let base = classify(copy.path(), commit);
-        copy.remove().await?;
-        base
+        vcs::settled(base, copy.remove().await)
     }
 
     const fn noun(&self) -> &'static str {
