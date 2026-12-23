@@ -116,12 +116,14 @@ pub struct Assignment {
     pub operations: Vec<Operation>,
     /// The ids of untouched proposed records the build must keep standing.
     ///
+    /// - Every build keeps each requirement no operation names.
     /// - A target's first build over an existing specification keeps every
     ///   record no operation names.
-    /// - Any build keeps each untouched requirement a contract the proposal
-    ///   edits applies to, a recorded example's one requirement among them.
     /// - A build whose proposal adds, changes, or retires a definition
     ///   contract keeps every untouched decision.
+    ///
+    /// A later build keeps no contract: a recorded example is replayed
+    /// through the requirement it names.
     ///
     /// The verification judges each kept requirement too, with a replay of
     /// each recorded example of it, and on a build that edits a definition

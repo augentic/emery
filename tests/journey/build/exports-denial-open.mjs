@@ -1,0 +1,13 @@
+export function orderExports({ authorizedOperator, visibleOrders }) {
+  return (request, response) => {
+    const { pathname } = new URL(request.url, 'http://localhost');
+    if (request.method !== 'GET' || pathname !== '/orders/export/json') {
+      response.writeHead(404).end();
+      return;
+    }
+    const operator = authorizedOperator(request);
+    const orders = visibleOrders(operator);
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ orders, orderCount: orders.length }));
+  };
+}

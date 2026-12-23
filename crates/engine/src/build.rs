@@ -58,16 +58,19 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///
 /// The assignment is the change list between the specification that commit
 /// holds and the proposed one, the proposed specification whole beside it as
-/// reference. Its `keep` records are judged too:
+/// reference. Its `keep` records are those the build keeps standing:
 ///
+/// - on any build, every requirement the change list leaves untouched;
 /// - on a target's first build, where the result branch does not exist yet
-///   over an existing specification, every record the change list leaves
-///   untouched;
-/// - on any build, each requirement a contract the change edits applies to,
-///   before or after the change, that the change list leaves untouched;
+///   over an existing specification, every decision and contract the change
+///   list leaves untouched too;
 /// - on a build whose change adds, changes, or retires a definition
 ///   contract, every decision the change list leaves untouched. A recorded
 ///   example is no definition.
+///
+/// The verification judges each kept requirement, and each kept decision
+/// where the change edits a definition. A kept contract, and a kept
+/// decision otherwise, needs no check of its own.
 ///
 /// The build runs in a tree claimed for this run alone beneath
 /// [`WORKTREES`](vcs::WORKTREES), so no other run's tree is ever removed: a
@@ -248,17 +251,13 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         adapter::load_target(&input.adapter, input.digest.as_deref()).await?;
 
     // the assignment: the change list, and the records it leaves untouched
-    // that are judged too, every decision among them once a contract changes
-    let first = current.result.is_none();
-    let mut judged: BTreeSet<&str> =
-        resolved.changes.affected().iter().map(String::as_str).collect();
-    if resolved.changes.edits_contract() {
-        judged.extend(resolved.proposed.decisions().iter().map(|decision| decision.id.as_str()));
-    }
-    let keep = untouched(&resolved.proposed, &summary)
-        .into_iter()
-        .filter(|id| first || judged.contains(id.as_str()))
-        .collect();
+    // that are judged too
+    let keep = kept(
+        &resolved.proposed,
+        &summary,
+        current.result.is_none(),
+        resolved.changes.edits_contract(),
+    );
     let assignment = Assignment {
         proposal: resolved.proposal.clone(),
         base: resolved.base.clone(),
@@ -447,11 +446,13 @@ pub enum Publication {
 pub struct Work {
     /// Every record the proposal adds, changes, or retires.
     pub changes: Summary,
-    /// The records the proposal leaves as they were that the verification
-    /// judged too: on a target's first build over an existing specification,
-    /// every one; on any build, each requirement an edited contract applies
-    /// to; and on a build whose change adds, changes, or retires a definition
-    /// contract, every decision.
+    /// The records the proposal leaves as they were that the build kept
+    /// standing: on any build, every requirement; on a target's first build
+    /// over an existing specification, every one; and on a build whose change
+    /// adds, changes, or retires a definition contract, every decision.
+    ///
+    /// The verification judged each kept requirement, and each kept decision
+    /// where a definition changed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keep: Vec<String>,
     /// The paths a new target's initialisation scaffolded, sorted.
@@ -1238,12 +1239,14 @@ impl Snapshot {
     }
 }
 
-// The records of `proposed` the change list leaves as they were: every
-// requirement, then every decision, then every contract, no operation names.
-fn untouched(proposed: &Blueprint, summary: &Summary) -> Vec<String> {
+// The records of `proposed` no operation names that a build keeps, in record
+// order: every requirement; every decision on a target's first build or where
+// the change edits a definition; every contract on a target's first build.
+fn kept(proposed: &Blueprint, summary: &Summary, first: bool, definitions: bool) -> Vec<String> {
     let requirements = proposed.requirements().iter().map(|requirement| &requirement.id);
     let decisions = proposed.decisions().iter().map(|decision| &decision.id);
-    let contracts = proposed.contracts().iter().map(|contract| &contract.id);
+    let decisions = decisions.filter(|_| first || definitions);
+    let contracts = proposed.contracts().iter().map(|contract| &contract.id).filter(|_| first);
     requirements
         .chain(decisions)
         .chain(contracts)

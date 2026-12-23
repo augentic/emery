@@ -146,6 +146,18 @@ impl Repo {
         assert_eq!(seen["csv"]["status"], 404, "{seen}");
     }
 
+    // The denial control's candidate, probed over HTTP: JSON counts under
+    // `field` and CSV is gone, but a caller with no permission is answered
+    // 200 and their orders looked up.
+    pub fn denial_open(&self, commit: &str, field: &str) {
+        let seen = self.probe(commit);
+        assert_eq!(seen["json"]["body"][field], 2, "{seen}");
+        assert_eq!(seen["zero"]["body"][field], 0, "{seen}");
+        assert_eq!(seen["csv"]["status"], 404, "{seen}");
+        assert_eq!(seen["denied"]["status"], 200, "denial no longer holds: {seen}");
+        assert_ne!(seen["denied"]["lookups"], json!([]), "{seen}");
+    }
+
     pub fn service(&self, commit: &str, field: Option<&str>) {
         // Serve the committed handler without ever checking it out over the operator's files.
         let snapshot = scratch();

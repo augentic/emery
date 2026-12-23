@@ -57,7 +57,7 @@ The adapter is assigned the proposal's change list against what is current, the 
 
 The proposed specification comes whole beside them, for reference: requirements with their named scenarios, decisions, and contracts. A check names a scenario by its requirement and its `SCN-NNN`, never by its position, so reordering or inserting a scenario never changes which one a check judges.
 
-On a target's **first build** — no result branch yet, over an existing specification — every record the change list leaves alone is **kept**. On any build, editing a contract keeps each untouched requirement it names before or after the edit. A system-wide definition applies to every requirement. Editing a definition also keeps every untouched decision. Editing a [recorded example](../../explanation/builds.md#recorded-examples) does not. Otherwise, once a result exists, a build keeps nothing else.
+Every build **keeps** each requirement the change list leaves alone, and its verification judges each one, with a replay of each of its [recorded examples](../../explanation/builds.md#recorded-examples). On a target's **first build** — no result branch yet, over an existing specification — every decision and contract the change list leaves alone is kept too. On any build, editing a definition also keeps every untouched decision, and judges each kept requirement scenario by scenario. Editing a recorded example does neither. A later build keeps no contract.
 
 ### The build and its verification
 

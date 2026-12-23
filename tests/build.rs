@@ -761,9 +761,10 @@ async fn quoting(provider: &Provider, quote: fn(&str) -> String) -> String {
     id
 }
 
-// A retirement over an existing result, with no contract edited, keeps
-// nothing: the retirement alone is judged as a whole, by a check of its old
-// record, and the JSON receipt names where the result branch now stands.
+// A retirement over an existing result, with no contract edited, keeps the
+// untouched requirement and no decision: the retirement is judged as a
+// whole, by a check of its old record, the kept requirement as a whole, and
+// the JSON receipt names where the result branch now stands.
 #[tokio::test]
 async fn published_over_result() {
     let provider = over_result(PROPOSED_SPEC, PROPOSED_DESIGN);
@@ -782,7 +783,7 @@ async fn published_over_result() {
 
     let (_, assignment, _) = &provider.target.calls()[0];
     assert_eq!(operations(assignment), [(Action::Retire, "REQ-003", true)]);
-    assert_eq!(assignment.keep, [] as [String; 0], "a later build keeps nothing");
+    assert_eq!(assignment.keep, ["REQ-002"], "a later build keeps each untouched requirement");
     assert_eq!(assignment.base, PUBLISHED);
     provider.vcs.assert_subsequence(
         &[format!("add . {TREE} {PUBLISHED}"), format!("remove {TREE}")],
@@ -796,21 +797,23 @@ async fn published_over_result() {
     assert_eq!(envelope["change"], 1, "{envelope}");
     assert_eq!(envelope["outcome"], "published", "{envelope}");
     assert_eq!(envelope["changes"], json!([{"operation": "retire", "id": "REQ-003"}]));
-    assert!(envelope.get("keep").is_none(), "{envelope}");
-    assert_eq!(envelope["covered"], json!(["REQ-003"]), "{envelope}");
+    assert_eq!(envelope["keep"], json!(["REQ-002"]), "{envelope}");
+    assert_eq!(envelope["covered"], json!(["REQ-003", "REQ-002"]), "{envelope}");
     let checks = envelope["checks"].as_array().expect("checks");
-    assert_eq!(checks.len(), 1, "{envelope}");
+    assert_eq!(checks.len(), 2, "{envelope}");
     assert_eq!(checks[0]["obligation"], "REQ-003");
     assert!(checks[0].get("scenario").is_none(), "a retirement is judged whole: {envelope}");
+    assert_eq!(checks[1]["obligation"], "REQ-002");
+    assert!(checks[1].get("scenario").is_none(), "a kept requirement is judged whole: {envelope}");
     assert_eq!(
         calls_with(&provider, "label "),
         [format!("label {TREE} {BRANCH} {CANDIDATE} matches({PUBLISHED})")]
     );
 }
 
-// A proposal that changes one decision alone assigns that change, every
-// proposed requirement beside it as reference, and the verification judges
-// the decision.
+// A proposal that changes one decision alone assigns that change, keeps
+// every requirement, and the verification judges the decision, then each
+// kept requirement as a whole.
 #[tokio::test]
 async fn decision_only() {
     let provider = over_result(CURRENT_SPEC, CURRENT_DESIGN);
@@ -828,7 +831,13 @@ async fn decision_only() {
     let (_, assignment, _) = &provider.target.calls()[0];
     assert_eq!(operations(assignment), [(Action::Change, "ADR-001", true)]);
     assert_eq!(assignment.specification.requirements.len(), 3, "the proposed specification whole");
-    assert_eq!(assignment.judged().len(), 1, "the decision alone is judged");
+    assert_eq!(assignment.keep, ["REQ-001", "REQ-002", "REQ-003"], "no decision is kept");
+    let judged: Vec<String> = assignment.judged().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        judged,
+        ["`ADR-001`", "`REQ-001`", "`REQ-002`", "`REQ-003`"],
+        "the decision, then each kept requirement whole"
+    );
 }
 
 // A new target is built like any other, in a working copy of its repository
@@ -1133,6 +1142,143 @@ async fn first_build_kept_broken() {
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no result branch is created");
 }
 
+// The JSON export changed alone over a published result, with the same
+// design and the contracts `examples` on both sides: the permission is
+// untouched, and no definition is edited. Returns the proposal's id.
+async fn export_changed(examples: &[Value]) -> (Provider, String) {
+    let published = without(CURRENT_SPEC, "requirements", |record| record["id"] != "REQ-001");
+    exported([&published, CURRENT_DESIGN], examples, [PROPOSED_SPEC, CURRENT_DESIGN], examples)
+        .await
+}
+
+// A passing check of each scenario of the changed JSON export.
+fn export_checks() -> Vec<Check> {
+    ["SCN-001", "SCN-002", "SCN-003"]
+        .map(|scenario| check("REQ-002", Some(scenario), Status::Passed, "ok"))
+        .into()
+}
+
+// Over a result, the permission the change leaves untouched is kept and
+// judged as a whole: a broken one fails the verdict though every check of
+// the change passes, in the build and its repair, the line naming it kept,
+// and nothing publishes or completes.
+#[tokio::test]
+async fn later_build_kept_broken() {
+    let (provider, id) = export_changed(&[]).await;
+    let broken = check("REQ-003", None, Status::Failed, "a denied operator received orders");
+    let mut checks = export_checks();
+    checks.push(broken.clone());
+
+    let (envelope, handed) = refused_twice(&provider, &id, checks).await;
+
+    let (_, assignment, _) = &provider.target.calls()[0];
+    assert_eq!(operations(assignment), [(Action::Change, "REQ-002", true)]);
+    assert_eq!(assignment.keep, ["REQ-003"], "the untouched requirement, no decision");
+    let judged: Vec<String> = assignment.judged().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        judged,
+        [
+            "`REQ-002` scenario `SCN-001`",
+            "`REQ-002` scenario `SCN-002`",
+            "`REQ-002` scenario `SCN-003`",
+            "`REQ-003`",
+        ]
+    );
+    assert_text(
+        &envelope,
+        "message",
+        "- `REQ-003` (kept): `count` failed: a denied operator received orders",
+    );
+    assert_eq!(handed, [Failure::Check(broken)], "the repair is handed the kept failure");
+    let detail = &envelope["detail"];
+    assert_eq!(detail["failed"], json!([3]), "{detail}");
+    assert_eq!(detail["checks"][3]["obligation"], "REQ-003", "{detail}");
+    assert_eq!(detail["unjudged"], json!([]), "{detail}");
+    assert_eq!(saved_change(&provider.storage, 1).await["state"], json!("Open"));
+}
+
+// Over a result, a verdict with no check of the untouched permission fails
+// naming it as having none, though every check of the change passes.
+#[tokio::test]
+async fn later_build_kept_unjudged() {
+    let (provider, id) = export_changed(&[]).await;
+
+    let (envelope, handed) = refused_twice(&provider, &id, export_checks()).await;
+
+    assert_text(&envelope, "message", "- `REQ-003` (kept) has no check");
+    assert_eq!(
+        handed,
+        [Failure::Unjudged {
+            obligation: "REQ-003".to_owned(),
+            scenario: None,
+            contract: None,
+            example: None,
+        }]
+    );
+    assert_eq!(envelope["detail"]["unjudged"], json!([{"obligation": "REQ-003"}]));
+    assert_eq!(envelope["detail"]["failed"], json!([]), "{envelope}");
+    assert_eq!(saved_change(&provider.storage, 1).await["state"], json!("Open"));
+}
+
+// Over a result, the permission's recorded example, unchanged on both
+// sides, is replayed through the kept requirement, read from the proposed
+// specification; its contract is not kept, and no ordinary check cites it.
+// With every ordinary check passing, a failed or missing replay fails the
+// run, and nothing publishes.
+#[tokio::test]
+async fn later_build_kept_replay() {
+    let (provider, id) = export_changed(&[denied()]).await;
+    let mut checks = export_checks();
+    checks.push(check("REQ-003", None, Status::Passed, "403, no orders"));
+    let failed = replay("REQ-003", "CON-001", Status::Failed, "expected 403, got 200");
+    let mut replayed = checks.clone();
+    replayed.push(failed.clone());
+
+    let (envelope, handed) = refused_twice(&provider, &id, replayed).await;
+
+    let (_, assignment, _) = &provider.target.calls()[0];
+    assert_eq!(assignment.keep, ["REQ-003"], "the example's contract is not kept");
+    let judged: Vec<String> = assignment.judged().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        judged,
+        [
+            "`REQ-002` scenario `SCN-001`",
+            "`REQ-002` scenario `SCN-002`",
+            "`REQ-002` scenario `SCN-003`",
+            "`REQ-003`",
+            "`REQ-003` example `CON-001`",
+        ],
+        "no contract citation is asked"
+    );
+    assert_text(
+        &envelope,
+        "message",
+        "- `REQ-003` example `CON-001` (kept): `two orders` failed: expected 403, got 200",
+    );
+    assert_eq!(handed, [Failure::Check(failed)], "the repair is handed the replay");
+    assert_eq!(envelope["detail"]["failed"], json!([4]), "the replay alone failed");
+
+    // no replay at all
+    let (provider, id) = export_changed(&[denied()]).await;
+
+    let (envelope, handed) = refused_twice(&provider, &id, checks).await;
+
+    assert_text(&envelope, "message", "- `REQ-003` example `CON-001` (kept) has no check");
+    assert_eq!(
+        handed,
+        [Failure::Unjudged {
+            obligation: "REQ-003".to_owned(),
+            scenario: None,
+            contract: None,
+            example: Some("CON-001".to_owned()),
+        }]
+    );
+    assert_eq!(
+        envelope["detail"]["unjudged"],
+        json!([{"obligation": "REQ-003", "example": "CON-001"}])
+    );
+}
+
 // --- refusals ---
 
 // A verification that changed a file the candidate tracks, the build's or
@@ -1350,9 +1496,9 @@ async fn repair_refused() {
 // A proposal that changes a contract assigns the change with the contract
 // as the base held it, the proposed definition verbatim beside it, and the
 // verification must judge the contract as it judges a decision. Over a
-// result, the requirement the contract applies to is kept, though no
-// operation names it, and each of its scenarios is judged against the
-// contract; the standing decision is kept and judged too.
+// result, every requirement is kept, though no operation names it, and
+// judged scenario by scenario, against the contract only where it applies;
+// the standing decision is kept and judged too.
 #[tokio::test]
 async fn changed_contract() {
     let provider = over_result(CURRENT_SPEC, CURRENT_DESIGN);
@@ -1381,11 +1527,21 @@ async fn changed_contract() {
         assignment.specification.contracts[0].content,
         "| Field | Type |\n| --- | --- |\n| orderCount | integer, never null |\n"
     );
-    assert_eq!(assignment.keep, ["REQ-002", "ADR-001"], "the consumer and the decision are kept");
+    assert_eq!(
+        assignment.keep,
+        ["REQ-001", "REQ-002", "REQ-003", "ADR-001"],
+        "every requirement and the decision are kept"
+    );
     let judged: Vec<String> = assignment.judged().iter().map(ToString::to_string).collect();
     assert_eq!(
         judged,
-        ["`CON-001`", "`REQ-002` scenario `SCN-001` against `CON-001`", "`ADR-001`"]
+        [
+            "`CON-001`",
+            "`REQ-001` scenario `SCN-001`",
+            "`REQ-002` scenario `SCN-001` against `CON-001`",
+            "`REQ-003` scenario `SCN-001`",
+            "`ADR-001`",
+        ]
     );
 }
 
@@ -1761,10 +1917,10 @@ async fn contract_misnamed() {
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0]);
 }
 
-// Whatever a contract edit does to its scope, a requirement in the edited
-// contract's proposed scope is judged scenario by scenario against it, and
-// one only in its old scope, or under a retired contract, scenario by
-// scenario alone, against the specification the proposal makes current.
+// Whatever a contract edit does to its scope, every requirement is kept and
+// judged scenario by scenario: one in the edited contract's proposed scope
+// against it, and any other, in its old scope, under a retired contract or
+// in neither, alone, against the specification the proposal makes current.
 // The standing decision is kept and judged on each.
 #[tokio::test]
 async fn contract_scope() {
@@ -1781,12 +1937,13 @@ async fn contract_scope() {
         ("added", vec![], vec![tariff(525, &["REQ-001"])], {
             let mut judged = vec!["`CON-001`".to_owned()];
             judged.extend(quote(against));
+            judged.extend([charge.to_owned(), refund.to_owned()]);
             judged
         }),
         ("moved", vec![tariff(500, &["REQ-001"])], vec![tariff(500, &["REQ-002"])], {
             let mut judged = vec!["`CON-001`".to_owned()];
             judged.extend(quote(""));
-            judged.push(format!("{charge}{against}"));
+            judged.extend([format!("{charge}{against}"), refund.to_owned()]);
             judged
         }),
         (
@@ -1796,14 +1953,14 @@ async fn contract_scope() {
             {
                 let mut judged = vec!["`CON-001`".to_owned()];
                 judged.extend(quote(against));
-                judged.push(charge.to_owned());
+                judged.extend([charge.to_owned(), refund.to_owned()]);
                 judged
             },
         ),
         ("widened", vec![tariff(500, &["REQ-001"])], vec![tariff(500, &["REQ-001", "REQ-003"])], {
             let mut judged = vec!["`CON-001`".to_owned()];
             judged.extend(quote(against));
-            judged.push(format!("{refund}{against}"));
+            judged.extend([charge.to_owned(), format!("{refund}{against}")]);
             judged
         }),
         ("system-wide", vec![tariff(500, &[])], vec![tariff(525, &[])], {
@@ -1814,7 +1971,7 @@ async fn contract_scope() {
         }),
         ("retired", vec![tariff(500, &["REQ-001", "REQ-003"])], vec![], {
             let mut judged: Vec<String> = quote("").into();
-            judged.push(refund.to_owned());
+            judged.extend([charge.to_owned(), refund.to_owned()]);
             judged
         }),
     ];
@@ -1827,7 +1984,7 @@ async fn contract_scope() {
         expected.push("`ADR-001`".to_owned());
         let judged: Vec<String> = assignment.judged().iter().map(ToString::to_string).collect();
         assert_eq!(judged, expected, "{case}");
-        assert_eq!(assignment.keep.last().map(String::as_str), Some("ADR-001"), "{case}");
+        assert_eq!(assignment.keep, ["REQ-001", "REQ-002", "REQ-003", "ADR-001"], "{case}");
         delivered(&provider, &id, CANDIDATE).await;
     }
 }
@@ -2505,7 +2662,7 @@ fn replay(obligation: &str, example: &str, status: Status, output: &str) -> Chec
 }
 
 // A passing ordinary check of each record and scenario the amendment with
-// its unchanged example is judged on.
+// its unchanged example is judged on, the kept permission last.
 fn amended_checks() -> Vec<Check> {
     let passed = Status::Passed;
     vec![
@@ -2514,7 +2671,20 @@ fn amended_checks() -> Vec<Check> {
         check("REQ-002", Some("SCN-002"), passed, "ok"),
         check("REQ-002", Some("SCN-003"), passed, "ok"),
         check("ADR-001", None, passed, "an integer `orderCount`"),
+        check("REQ-003", None, passed, "403, no orders"),
     ]
+}
+
+// Asserts that every build and verification the run dispatched keeps
+// exactly `kept`.
+fn keeps(provider: &Provider, kept: &[&str]) {
+    let builds = provider.target.calls();
+    assert!(!builds.is_empty(), "a build was dispatched");
+    let verifies = provider.target.verifies();
+    let assignments = builds.iter().map(|(_, assignment, _)| assignment);
+    for assignment in assignments.chain(verifies.iter().map(|(assignment, _)| assignment)) {
+        assert_eq!(assignment.keep, kept, "what each dispatch keeps");
+    }
 }
 
 // Builds and repairs a proposal, each verified as `checks`, and returns the
@@ -2544,7 +2714,6 @@ async fn example_failed() {
     let (envelope, handed) = refused_twice(&provider, &id, checks).await;
 
     let (_, assignment, _) = &provider.target.calls()[0];
-    assert!(assignment.keep.is_empty(), "the example is untouched: {:?}", assignment.keep);
     let judged: Vec<String> = assignment.judged().iter().map(ToString::to_string).collect();
     assert_eq!(
         judged,
@@ -2555,15 +2724,17 @@ async fn example_failed() {
             "`REQ-002` scenario `SCN-003`",
             "`REQ-002` example `CON-001`",
             "`ADR-001`",
+            "`REQ-003`",
         ]
     );
     let line = "- `REQ-002` example `CON-001`: `two orders` failed: expected 200, got 500";
     assert_text(&envelope, "message", line);
     assert_eq!(handed, [Failure::Check(failed)], "the repair is handed the replay");
     let reported = envelope["detail"]["checks"].as_array().expect("the checks");
-    assert_eq!(reported[5]["example"], "CON-001", "{envelope}");
-    assert_eq!(reported[5].get("scenario"), None, "{envelope}");
-    assert_eq!(envelope["detail"]["failed"], json!([5]), "the replay alone failed");
+    assert_eq!(reported[6]["example"], "CON-001", "{envelope}");
+    assert_eq!(reported[6].get("scenario"), None, "{envelope}");
+    assert_eq!(envelope["detail"]["failed"], json!([6]), "the replay alone failed");
+    keeps(&provider, &["REQ-003"]);
 }
 
 // A verdict with no replay of the example fails though every ordinary check
@@ -2589,6 +2760,7 @@ async fn example_unreplayed() {
         envelope["detail"]["unjudged"],
         json!([{"obligation": "REQ-002", "example": "CON-001"}])
     );
+    keeps(&provider, &["REQ-003"]);
 
     // an ordinary check citing the example
     let (provider, id) = amended_with_example().await;
@@ -2601,11 +2773,12 @@ async fn example_unreplayed() {
     assert_text(&envelope, "message", "returned an invalid verdict");
     assert_text(&envelope, "message", "names recorded example `CON-001` in `contracts`");
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0]);
+    keeps(&provider, &["REQ-003"]);
 }
 
-// Adding a recorded example of the untouched permission keeps that
-// requirement alone: it is judged whole and by one replay, no decision is
-// kept, and the replay is reported beside the build's checks.
+// Adding a recorded example of the untouched permission keeps every
+// requirement and no decision: each is judged whole, the permission by one
+// replay too, and the replay is reported beside the build's checks.
 #[tokio::test]
 async fn example_added() {
     let (provider, id) = denial_recorded(&[], &[denied()]).await;
@@ -2614,9 +2787,9 @@ async fn example_added() {
 
     let (_, assignment, _) = &provider.target.calls()[0];
     assert_eq!(operations(assignment), [(Action::Add, "CON-001", false)]);
-    assert_eq!(assignment.keep, ["REQ-003"], "the example's requirement alone, no decision");
+    assert_eq!(assignment.keep, ["REQ-002", "REQ-003"], "every requirement, no decision");
     let judged: Vec<String> = assignment.judged().iter().map(ToString::to_string).collect();
-    assert_eq!(judged, ["`REQ-003`", "`REQ-003` example `CON-001`"]);
+    assert_eq!(judged, ["`REQ-002`", "`REQ-003`", "`REQ-003` example `CON-001`"]);
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
     assert_eq!(envelope["result"], CANDIDATE, "{envelope}");
     let replays: Vec<&Value> = envelope["checks"]
@@ -2634,18 +2807,23 @@ async fn example_added() {
 #[tokio::test]
 async fn example_alone() {
     let (provider, id) = denial_recorded(&[], &[denied()]).await;
-    let alone = vec![Check {
-        name: "denied".to_owned(),
-        ..replay("REQ-003", "CON-001", Status::Passed, "403, no orders")
-    }];
+    let alone = vec![
+        check("REQ-002", None, Status::Passed, "two orders, counted"),
+        Check {
+            name: "denied".to_owned(),
+            ..replay("REQ-003", "CON-001", Status::Passed, "403, no orders")
+        },
+    ];
 
     let (envelope, handed) = refused_twice(&provider, &id, alone).await;
 
     assert_text(&envelope, "message", "- `REQ-003` (kept) has no check");
     assert_eq!(handed.len(), 1, "{handed:?}");
+    keeps(&provider, &["REQ-002", "REQ-003"]);
 }
 
-// A retired example is not replayed; its requirement is judged as a whole.
+// A retired example is not replayed; its requirement is judged as a whole,
+// as every kept requirement is.
 #[tokio::test]
 async fn example_retired() {
     let (provider, id) = denial_recorded(&[denied()], &[]).await;
@@ -2654,14 +2832,15 @@ async fn example_retired() {
 
     let (_, assignment, _) = &provider.target.calls()[0];
     assert_eq!(operations(assignment), [(Action::Retire, "CON-001", true)]);
-    assert_eq!(assignment.keep, ["REQ-003"]);
+    assert_eq!(assignment.keep, ["REQ-002", "REQ-003"]);
     let judged: Vec<String> = assignment.judged().iter().map(ToString::to_string).collect();
-    assert_eq!(judged, ["`REQ-003`"]);
+    assert_eq!(judged, ["`REQ-002`", "`REQ-003`"]);
     assert_eq!(provider.vcs.branch(".", BRANCH).as_deref(), Some(CANDIDATE));
 
     let (provider, id) = denial_recorded(&[denied()], &[]).await;
     provider.target.verdict(Ok(Verdict {
         checks: vec![
+            check("REQ-002", None, Status::Passed, "two orders"),
             check("REQ-003", None, Status::Passed, "403"),
             check("CON-001", None, Status::Passed, "retired"),
         ],
@@ -2693,6 +2872,7 @@ async fn example_order() {
         .filter_map(|check| check["example"].as_str())
         .collect();
     assert_eq!(replays, ["CON-999", "CON-1000"]);
+    keeps(&provider, &["REQ-003"]);
 }
 
 // A build that rewrites a recorded example under `spec/` is refused before
@@ -2710,6 +2890,7 @@ async fn example_altered() {
     assert_text(&envelope, "message", "- spec/contracts.json");
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0]);
     assert!(provider.target.verifies().is_empty(), "nothing is verified");
+    keeps(&provider, &["REQ-003"]);
 }
 
 // An `unsupported` replay fails the verdict: a replay is never a definition
@@ -2726,7 +2907,8 @@ async fn example_unsupported() {
     let line = "- `REQ-002` example `CON-001`: `two orders` is unsupported: no server starts";
     assert_text(&envelope, "message", line);
     assert_eq!(handed, [Failure::Check(unsupported)]);
-    assert_eq!(envelope["detail"]["failed"], json!([5]), "{envelope}");
+    assert_eq!(envelope["detail"]["failed"], json!([6]), "{envelope}");
+    keeps(&provider, &["REQ-003"]);
 }
 
 // A check that binds a replay to anything but its example and the
@@ -2767,6 +2949,7 @@ async fn replay_misbound() {
         assert_text(&envelope, "message", finding);
     }
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
+    keeps(&provider, &["REQ-003"]);
 }
 
 // A passing replay a model reported is no replay at all: the verdict fails
@@ -2788,8 +2971,9 @@ async fn example_read() {
                 code observed";
     assert_text(&envelope, "message", line);
     assert_eq!(handed, [Failure::Check(read)], "the repair is handed the reading");
-    assert_eq!(envelope["detail"]["failed"], json!([5]), "{envelope}");
-    assert_eq!(envelope["detail"]["checks"][5]["provenance"], "model", "{envelope}");
+    assert_eq!(envelope["detail"]["failed"], json!([6]), "{envelope}");
+    assert_eq!(envelope["detail"]["checks"][6]["provenance"], "model", "{envelope}");
+    keeps(&provider, &["REQ-003"]);
 }
 
 // --- verification in code ---
@@ -2798,7 +2982,8 @@ async fn example_read() {
 const VERIFIED_CONFIG: &str = "tests/build/verified.toml";
 
 // What code decides of each ordinary obligation the amendment with its
-// unchanged example is judged on, the `SCN-002` check ending `scn_002`.
+// unchanged example is judged on, the kept permission last, the `SCN-002`
+// check ending `scn_002`.
 fn decided(scn_002: Status, replay: Option<ReplaySpec>) -> DecidedSpec {
     let judgement = |obligation: &str, scenario: Option<&str>, status: Status| Judgement {
         name: format!("{obligation} by rule"),
@@ -2815,6 +3000,7 @@ fn decided(scn_002: Status, replay: Option<ReplaySpec>) -> DecidedSpec {
         judgement("REQ-002", Some("SCN-002"), scn_002),
         judgement("REQ-002", Some("SCN-003"), Status::Passed),
         judgement("ADR-001", None, Status::Passed),
+        judgement("REQ-003", None, Status::Passed),
     ]);
     match replay {
         Some(replay) => checks.replay("CON-001", replay),
@@ -2844,15 +3030,16 @@ async fn decided_match() {
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
     assert_eq!(envelope["result"], CANDIDATE, "{envelope}");
     let checks = envelope["checks"].as_array().expect("the checks");
-    assert_eq!(checks.len(), 6, "{envelope}");
+    assert_eq!(checks.len(), 7, "{envelope}");
     assert!(checks.iter().all(|check| check["provenance"] == "code"), "{envelope}");
     assert_eq!(
-        checks[5],
+        checks[6],
         json!({"name": "Two orders exported", "obligation": "REQ-002", "example": "CON-001",
             "command": "scripted replay", "status": "passed", "provenance": "code",
             "output": "observed as recorded"})
     );
     delivered(&provider, &id, CANDIDATE).await;
+    keeps(&provider, &["REQ-003"]);
 }
 
 // A fully decided verdict that fails is refused and repaired with no model
@@ -2876,7 +3063,7 @@ async fn decided_mismatch() {
     ] {
         assert_text(&envelope, "message", line);
     }
-    assert_eq!(envelope["detail"]["failed"], json!([2, 5]), "{envelope}");
+    assert_eq!(envelope["detail"]["failed"], json!([2, 6]), "{envelope}");
     let checks = envelope["detail"]["checks"].as_array().expect("the checks");
     assert!(checks.iter().all(|check| check["provenance"] == "code"), "{envelope}");
     let handed = provider.target.handed().pop().expect("the repair").0;
@@ -2888,6 +3075,7 @@ async fn decided_mismatch() {
     );
     assert_eq!(provider.target.verifies().len(), 2, "both candidates verified");
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
+    keeps(&provider, &["REQ-003"]);
 }
 
 // A replay the SDK-backed target's code did not observe is a skipped check
@@ -2908,21 +3096,33 @@ async fn decided_unreplayed() {
         "- `REQ-002` example `CON-001`: `Two orders exported` was skipped",
     );
     assert_eq!(
-        envelope["detail"]["checks"][5]["output"],
+        envelope["detail"]["checks"][6]["output"],
         "the adapter's code observed no replay of `CON-001`",
         "{envelope}"
     );
+    keeps(&provider, &["REQ-003"]);
 }
 
 // A kept requirement whose example code replays still needs its own check:
-// the replay leaves it to a model's reading, the one request made, whose
-// brief lists it alone and whose check is reported as the model's.
+// beside the other kept requirement, which code decides, the replay leaves
+// it to a model's reading, the one request made, whose brief lists it alone
+// and whose check is reported as the model's.
 #[tokio::test]
 async fn residual_read() {
     let (mut provider, id) = denial_recorded(&[], &[denied()]).await;
     provider.model = ScriptedModel::answering([r#"{"checks": [{"name": "denied",
         "obligation": "REQ-003", "command": "npm test", "status": "passed", "output": "403"}]}"#]);
-    provider.target.decided = vec![DecidedSpec::default().replay("CON-001", responded(403))];
+    let counted = Judgement {
+        name: "counted".to_owned(),
+        obligation: "REQ-002".to_owned(),
+        scenario: None,
+        contracts: Vec::new(),
+        command: "npm test".to_owned(),
+        status: Status::Passed,
+        output: "ok".to_owned(),
+    };
+    provider.target.decided =
+        vec![DecidedSpec::checks([counted]).replay("CON-001", responded(403))];
 
     let resp = cli_ok(&provider, &building_json(&id, VERIFIED_CONFIG)).await;
 
@@ -2939,6 +3139,11 @@ async fn residual_read() {
             (check["name"].as_str().unwrap_or(""), check["provenance"].as_str().unwrap_or(""))
         })
         .collect();
-    assert_eq!(who, [("Denied export", "code"), ("denied", "model")], "{envelope}");
+    assert_eq!(
+        who,
+        [("counted", "code"), ("Denied export", "code"), ("denied", "model")],
+        "{envelope}"
+    );
     provider.model.assert_exhausted();
+    keeps(&provider, &["REQ-002", "REQ-003"]);
 }

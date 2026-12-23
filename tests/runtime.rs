@@ -1736,11 +1736,28 @@ async fn resume_after_later_delivery() {
         &format!("published `{first}` to `{BRANCH}`, but change 1 was not completed"),
     );
 
-    // change 2 delivered over it
+    // change 2 delivered over it, the welcome it leaves untouched kept and
+    // judged beside the reworded greeting
     let later = approve(&roots, &backends, "2").await;
-    let model = ScriptedModel::answering([REPORT_REWORD, VERDICT_REWORD]);
-    assert_ok(&roots.run(&building("2", &later), &backends, &model).await);
+    let report = r#"{"covered": ["REQ-001", "REQ-002"], "written": []}"#;
+    let verdict = r#"{"checks": [
+        {"name": "greeting answers", "obligation": "REQ-001", "scenario": "SCN-001",
+         "command": "test -f spec/spec.json", "status": "passed", "output": ""},
+        {"name": "welcome stands", "obligation": "REQ-002",
+         "command": "grep -q welcome build/REQ-002.md", "status": "passed", "output": ""}]}"#;
+    let model = ScriptedModel::answering([report, verdict]);
+    let run = roots.run(&building("2", &later), &backends, &model).await;
+    assert_ok(&run);
     model.assert_exhausted();
+    let delivery: Value = serde_json::from_str(&run.stdout).expect("one JSON receipt");
+    assert_eq!(delivery["keep"], serde_json::json!(["REQ-002"]), "{delivery}");
+    let judged: Vec<&str> = delivery["checks"]
+        .as_array()
+        .expect("the checks")
+        .iter()
+        .filter_map(|check| check["obligation"].as_str())
+        .collect();
+    assert_eq!(judged, ["REQ-001", "REQ-002"], "{delivery}");
     let second = roots.git.result(&repo);
     assert_eq!(roots.git.run(&repo, &["rev-parse", &format!("{second}^")]), first);
 

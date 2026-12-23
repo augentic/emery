@@ -53,6 +53,7 @@ const CSV_STILL_LIVE: &str = "GET /orders/export/csv still answers 200 with text
 const HANDLER: &str = include_str!("journey/build/exports.mjs");
 const HANDLER_CSV_LIVE: &str = include_str!("journey/build/exports-csv-live.mjs");
 const HANDLER_WRONG_COUNT: &str = include_str!("journey/build/exports-wrong-count.mjs");
+const HANDLER_DENIAL_OPEN: &str = include_str!("journey/build/exports-denial-open.mjs");
 const TESTS: &str = include_str!("journey/build/exports.test.mjs");
 
 // The harness each verification runs every replay through, over the
@@ -73,15 +74,28 @@ const FIRST_ORDINARY: [(&str, Option<&str>); 6] = [
     ("ADR-001", None),
     ("REQ-003", None),
 ];
-// The ordinary obligations a build of change 2 is judged on, beside the
-// replays of its two revised examples: the decision it revises and each
-// scenario of the requirement the examples are of.
-const RENAME_ORDINARY: [(&str, Option<&str>); 4] = [
+// The records change 1 keeps: the permission it leaves untouched.
+const FIRST_KEPT: [&str; 1] = ["REQ-003"];
+// The ordinary readings a build of change 2 is answered with, beside the
+// replays of all three recorded examples. The assignment asks for the
+// decision it revises and each requirement it keeps as a whole, since
+// editing an example cites no scenario. This reading answers the JSON
+// export scenario by scenario, which a whole obligation accepts, and the
+// permission whole.
+const RENAME_ORDINARY: [(&str, Option<&str>); 5] = [
     ("REQ-002", Some("SCN-001")),
     ("REQ-002", Some("SCN-002")),
     ("REQ-002", Some("SCN-003")),
     ("ADR-001", None),
+    ("REQ-003", None),
 ];
+// The records change 2 keeps: every requirement, neither named by an
+// operation.
+const RENAME_KEPT: [&str; 2] = ["REQ-002", "REQ-003"];
+
+// A change's number, the proposal its review approved, and the records each
+// build of it keeps.
+type Approved<'a> = (&'a str, &'a str, &'a [&'a str]);
 
 impl Journey {
     // Opens change 2 from the inline intent alone and reviews it; returns the
@@ -147,7 +161,7 @@ impl Journey {
     // the confined toolchain host and observed the count of one; the zero
     // and denial replays observed as recorded. The ordinary obligations are
     // a model's scripted reading, which the verdict reports as such.
-    async fn wrong_count(&self, change: (&str, &str), baseline: &Refs) {
+    async fn wrong_count(&self, change: Approved<'_>, baseline: &Refs) {
         let read = reading(&FIRST_ORDINARY, None);
         let wrong = self
             .build(
@@ -198,7 +212,9 @@ impl Journey {
     // C2: a candidate renaming the field in its tests alone is refused by
     // the model's scripted reading of the decision and by both revised
     // examples' replays, which observe the old field over the candidate.
-    async fn broken_rename(&self, rename: (&str, &str)) {
+    // The unchanged denial example of the kept permission is replayed too,
+    // and observes as recorded.
+    async fn broken_rename(&self, rename: Approved<'_>) {
         let read = reading(&RENAME_ORDINARY, Some(("ADR-001", "rename", BAD_RENAME)));
         let broken = self
             .build(
@@ -216,24 +232,77 @@ impl Journey {
             [
                 ("REQ-002", Some("CON-001"), "failed", "code"),
                 ("REQ-002", Some("CON-002"), "failed", "code"),
+                ("REQ-003", Some("CON-003"), "passed", "code"),
                 ("REQ-002", Some("SCN-001"), "passed", "model"),
                 ("REQ-002", Some("SCN-002"), "passed", "model"),
                 ("REQ-002", Some("SCN-003"), "passed", "model"),
                 ("ADR-001", None, "failed", "model"),
+                ("REQ-003", None, "passed", "model"),
             ],
             "C2: the model's reading of the decision, and both revised examples observed \
              under the old field: {envelope}"
         );
         let failure = format!("- `ADR-001`: `rename` failed: {BAD_RENAME}");
         assert!(unmet(&envelope).contains(&failure.as_str()), "C2: {envelope}");
-        for check in replays(&envelope) {
+        for check in replays(&envelope).filter(|check| check["obligation"] == "REQ-002") {
             let output = check["output"].as_str().unwrap_or_default();
             assert!(output.contains(&format!("observed {{\"{FIRST}\"")), "C2: {check}");
         }
     }
 
+    // C2b: a candidate that renames the count correctly but answers a
+    // caller with no permission is refused by the replay of the unchanged
+    // denial example alone, decided by code, though every ordinary reading
+    // passes. The change leaves the permission untouched; it is kept, so
+    // its example is replayed. Nothing publishes.
+    async fn denial_open(&self, rename: Approved<'_>, baseline: &Refs) {
+        let read = reading(&RENAME_ORDINARY, None);
+        let open = self
+            .build(
+                "C2b denial left open",
+                rename,
+                HANDLER_DENIAL_OPEN.replace(FIRST, SECOND),
+                TESTS.replace(FIRST, SECOND),
+                &[read.clone(), read],
+            )
+            .await;
+        let envelope = refusal(&open);
+        assert_eq!(envelope["error"], "verify-failed", "C2b: {envelope}");
+        let unmet = unmet(&envelope);
+        assert_eq!(unmet.len(), 1, "C2b: the denial replay is the sole reason: {envelope}");
+        assert!(
+            unmet[0].starts_with("- `REQ-003` example `CON-003` (kept): ")
+                && unmet[0].ends_with("failed: response status: expected 403, observed 200"),
+            "C2b: {envelope}"
+        );
+        assert_eq!(
+            judged(&envelope),
+            [
+                ("REQ-002", Some("CON-001"), "passed", "code"),
+                ("REQ-002", Some("CON-002"), "passed", "code"),
+                ("REQ-003", Some("CON-003"), "failed", "code"),
+                ("REQ-002", Some("SCN-001"), "passed", "model"),
+                ("REQ-002", Some("SCN-002"), "passed", "model"),
+                ("REQ-002", Some("SCN-003"), "passed", "model"),
+                ("ADR-001", None, "passed", "model"),
+                ("REQ-003", None, "passed", "model"),
+            ],
+            "C2b: the replay is the code's, not a model's reading: {envelope}"
+        );
+        let replay = &checks(&envelope)[2];
+        assert_eq!(replay.get("scenario"), None, "C2b: {replay}");
+        assert_eq!(replay.get("contracts"), None, "C2b: {replay}");
+        assert_eq!(replay["command"], REPLAYED, "C2b: {replay}");
+        let message = envelope["message"].as_str().expect("the refusal's message");
+        let refused = self.repo.candidate(message);
+        self.repo.denial_open(&refused, SECOND);
+        assert_eq!(&self.repo.refs(), baseline, "C2b: a refused candidate publishes nothing");
+        recorded("C2b denial left open", &refused, message);
+    }
+
     // A build of change `number` at the approved `proposal`, writing
-    // `handler` and `tests`, verified by the SDK-backed target: it runs
+    // `handler` and `tests`, every build and verification dispatched
+    // keeping `kept`, verified by the SDK-backed target: it runs
     // each replay over the candidate through the confined toolchain host,
     // and leaves the ordinary obligations to a model, which answers
     // `readings`, one per verification. A build read twice is refused, as
@@ -242,7 +311,7 @@ impl Journey {
     // handed, read back from the adapter's dispatch log, are exactly the
     // checks that refusal reports failed.
     async fn build(
-        &self, step: &str, (number, proposal): (&str, &str), handler: String, tests: String,
+        &self, step: &str, (number, proposal, kept): Approved<'_>, handler: String, tests: String,
         readings: &[String],
     ) -> Run {
         let refused = readings.len() > 1;
@@ -260,6 +329,11 @@ impl Journey {
             [TargetInit { .. }, after @ ..] => after,
             all => all,
         };
+        for task in tasks {
+            if let TargetBuild { assignment, .. } | TargetVerify { assignment, .. } = task {
+                assert_eq!(assignment.keep, kept, "{step}: what each dispatch keeps");
+            }
+        }
         match (refused, tasks) {
             (false, [TargetBuild { failures, .. }, TargetVerify { .. }]) => {
                 assert!(failures.is_empty(), "{step}: a first build is handed no failures");
@@ -399,7 +473,7 @@ async fn order_export() {
 
     let baseline = repo.refs();
     let approved = journey.first_proposal().await;
-    let first_change = ("1", approved.as_str());
+    let first_change = ("1", approved.as_str(), FIRST_KEPT.as_slice());
 
     // the negative control: a candidate that leaves CSV live is refused by
     // the model's reading of the retirement alone
@@ -451,9 +525,10 @@ async fn order_export() {
 
     let published = repo.refs();
     let approved = journey.rename_proposal(&first).await;
-    let rename = ("2", approved.as_str());
+    let rename = ("2", approved.as_str(), RENAME_KEPT.as_slice());
     journey.broken_rename(rename).await;
     assert_eq!(repo.refs(), published, "failed verification must not publish, even temporarily");
+    journey.denial_open(rename, &published).await;
     let design = journey
         .invoke(
             "C2 current design",
@@ -478,7 +553,7 @@ async fn order_export() {
             &[reading(&RENAME_ORDINARY, None)],
         )
         .await;
-    assert!(run.stdout.contains("verified: 6 checks passed"), "C3: {}", run.stdout);
+    assert!(run.stdout.contains("verified: 8 checks passed"), "C3: {}", run.stdout);
     let (_, second) = repo.published(&published, &first, Some(&name));
     repo.receipt(&run.stdout, &name, &first, &second);
     repo.result(&first, &second, SECOND, true);
