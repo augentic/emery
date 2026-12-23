@@ -224,9 +224,11 @@ struct Reading {
 /// only the obligations left to it, and asks for one [`Judgement`] per
 /// check, a check that did not run reported as [`Status::Skipped`]. Each
 /// answer is held to [`Verdict::findings`], and refused where a check
-/// judges an obligation code decided, even in part, or none left to the
-/// model; the findings go back for correction until an answer passes or the
-/// round limit is reached. A missing, failed, or skipped result is no
+/// judges an obligation code decided, even in part, or a record every
+/// obligation of which code decided; the findings go back for correction
+/// until an answer passes or the round limit is reached. A further check of
+/// one of the assignment's records, such as one it retires and lists no
+/// obligation of, is kept as answered. A missing, failed, or skipped result is no
 /// finding, and is the caller's to judge with [`Verdict::unmet`], since a
 /// model asked for a result it did not report would be pushed to invent one.
 ///
@@ -409,7 +411,10 @@ fn replayed(
 }
 
 // Why the model's answer is refused: the verdict gate, and each check that
-// judges an obligation code decided, even in part, or none left to it.
+// judges an obligation code decided, even in part, or names a record every
+// obligation of which code decided. A check of a record with no obligation
+// listed, such as a retired decision, stands as the gate alone would have
+// it, so a failed one still fails the verdict.
 fn reading_findings(
     assignment: &Assignment, answer: &Reading, left: &[Judged<'_>], settled: &[Judged<'_>],
 ) -> Vec<String> {
@@ -439,11 +444,13 @@ fn reading_findings(
                 "- {label} judges {required}, which the adapter's code decided; answer only the \
                  records listed"
             ));
-        } else if !left.iter().any(|required| check.judges(required)) {
-            let listed: Vec<String> = left.iter().map(ToString::to_string).collect();
+        } else if settled.iter().any(|required| required.id == check.obligation)
+            && !left.iter().any(|required| required.id == check.obligation)
+        {
             findings.push(format!(
-                "- {label} judges none of the records listed; they are {}",
-                listed.join(", ")
+                "- {label} judges `{}`, which the adapter's code decided; answer only the \
+                 records listed",
+                check.obligation
             ));
         }
     }

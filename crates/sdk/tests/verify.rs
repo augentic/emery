@@ -4,7 +4,7 @@
 
 mod support;
 
-use emery_sdk::spec::{Contract, Observed};
+use emery_sdk::spec::{Contract, Decision, Observed};
 use emery_sdk::target::{
     Assignment, Command, Grant, Item, Judgement, Operation, Provenance, Status,
 };
@@ -833,7 +833,8 @@ async fn residual_read() {
 }
 
 // A reading never overrules code: a check of an obligation code decided,
-// failed or not, is a finding, as is one judging nothing left to the model.
+// failed or not, is a finding, as is a check of a record every obligation
+// of which code decided.
 #[tokio::test]
 async fn attempted_override() {
     let project = scratch();
@@ -862,7 +863,7 @@ async fn attempted_override() {
     let correction = model.exchanges()[0].outcome.clone().expect_err("the override is refused");
     for finding in [
         "- check `create` judges `REQ-001` scenario `SCN-001`, which the adapter's code decided",
-        "- check `whole` judges none of the records listed; they are `REQ-002` scenario `SCN-001`",
+        "- check `whole` judges `REQ-001`, which the adapter's code decided",
     ] {
         assert!(correction.contains(finding), "{finding}: {correction}");
     }
@@ -929,6 +930,35 @@ async fn contract_overlap() {
         ),
         "{correction}"
     );
+    model.assert_exhausted();
+}
+
+// A reading may check a record the assignment holds but lists no
+// obligation of, such as a decision it retires: the check is kept as
+// answered, with no correction, and a failed one fails the verdict.
+#[tokio::test]
+async fn reading_extra() {
+    let project = scratch();
+    let mut assignment = assignment();
+    assignment.operations.push(Operation::Retire {
+        old: Item::Decision(Decision {
+            id: "ADR-009".to_owned(),
+            title: "CSV export".to_owned(),
+            context: "Orders were exported as CSV.".to_owned(),
+            decision: "Serve a CSV export.".to_owned(),
+            consequences: Vec::new(),
+        }),
+    });
+    let model = ScriptedModel::answering([r#"{"checks":[
+        {"name":"create","obligation":"REQ-001","scenario":"SCN-001","command":"cargo test create","status":"passed","output":"ok"},
+        {"name":"list","obligation":"REQ-002","scenario":"SCN-001","command":"cargo test list","status":"passed","output":"ok"},
+        {"name":"csv gone","obligation":"ADR-009","command":"grep -rn csv src","status":"failed","output":"src/csv.rs"}]}"#]);
+    let scenario = VerifyScenario::new(assignment.clone());
+
+    let verdict = verify(&project, &scenario, model.clone()).await.verdict();
+
+    assert_eq!(model.exchanges().len(), 1, "no correction is put");
+    assert_eq!(verdict.unmet(&assignment), ["- `ADR-009`: `csv gone` failed: src/csv.rs"]);
     model.assert_exhausted();
 }
 
