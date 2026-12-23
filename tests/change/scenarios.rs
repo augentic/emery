@@ -179,6 +179,9 @@ async fn scenario_joined_targets() {
             "one withdrawal names one record",
         ),
         ("Withdraw REQ-002 per review and SCN-002 of REQ-002.", "names `SCN-002`"),
+        ("Withdraw REQ-002 per ADR-001 and SCN-002 of REQ-002.", "names `SCN-002`"),
+        ("Withdraw REQ-002 per ADR-001 and REQ-002 / SCN-002.", "names `SCN-002`"),
+        ("Withdraw ADR-001; see REQ-001 and SCN-002.", "names `SCN-002`"),
         (
             "Withdraw ADR-001; see REQ-002/SCN-001 and REQ-003/SCN-001 is withdrawn.",
             "one withdrawal names one decision",

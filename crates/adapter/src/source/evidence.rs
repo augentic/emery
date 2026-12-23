@@ -67,15 +67,22 @@ fn passive(pair: Option<&[&str]>) -> bool {
 
 // Whether a record or scenario joined to an explanation is only cited. It may
 // be a second withdrawal when the claim withdraws a scenario, when it is a
-// scenario of a requirement the claim withdraws, when it is a scenario and
-// the explanation cited nothing before it, or when `next` withdraws it.
-fn joined_citation(word: &str, named: &[String], cited: bool, next: Option<&[&str]>) -> bool {
+// scenario of a requirement the claim withdraws, when it is a scenario that
+// continues no list of cited scenarios, or when `next` withdraws it.
+fn joined_citation(word: &str, named: &[String], listed: bool, next: Option<&[&str]>) -> bool {
     let parent = word.split_once('/').map(|(requirement, _)| requirement);
-    let scenario = parent.is_some() || scenario_id(word);
-    (addressed(word) || scenario_id(word))
-        && (cited || !scenario)
+    citable(word)
+        && (listed || !scenario_like(word))
         && !passive(next)
         && !named.iter().any(|id| id.contains('/') || parent == Some(id.as_str()))
+}
+
+fn citable(word: &str) -> bool {
+    addressed(word) || scenario_id(word)
+}
+
+fn scenario_like(word: &str) -> bool {
+    word.contains('/') || scenario_id(word)
 }
 
 fn conjunction(word: &str) -> bool {
@@ -118,10 +125,10 @@ enum Object {
     Direct,
     Described,
     Reference,
-    // Explaining an explicit withdrawal, and whether it has cited a record yet.
-    Explanation { cited: bool },
+    // Explaining an explicit withdrawal, and whether it has cited a scenario.
+    Explanation { listed: bool },
     // After a conjunction joins more to an explanation (see `joined_citation`).
-    Joined { cited: bool },
+    Joined { listed: bool },
 }
 
 impl Object {
@@ -129,7 +136,7 @@ impl Object {
     // without targeting it. A keep or exception can contradict the withdrawal.
     fn reference(self, explicit: bool) -> Self {
         if explicit && self != Self::Reference {
-            Self::Explanation { cited: false }
+            Self::Explanation { listed: false }
         } else {
             Self::Reference
         }
@@ -139,9 +146,16 @@ impl Object {
         matches!(self, Self::Explanation { .. })
     }
 
+    fn cite(self, word: &str) -> Self {
+        let listed = self == Self::Explanation { listed: true };
+        Self::Explanation {
+            listed: listed || scenario_like(word),
+        }
+    }
+
     const fn join(self) -> Self {
         match self {
-            Self::Explanation { cited } => Self::Joined { cited },
+            Self::Explanation { listed } => Self::Joined { listed },
             other => other,
         }
     }
@@ -804,11 +818,9 @@ impl Claim {
                             open.named = true;
                         }
                     }
-                    _ if object.explains() && (addressed(word) || scenario_id(word)) => {
-                        object = Object::Explanation { cited: true };
-                    }
-                    _ if matches!(object, Object::Joined { cited }
-                        if joined_citation(word, &named, cited, words.get(i + 1..i + 3))) => {}
+                    _ if object.explains() && citable(word) => object = object.cite(word),
+                    _ if matches!(object, Object::Joined { listed }
+                        if joined_citation(word, &named, listed, words.get(i + 1..i + 3))) => {}
                     _ if malformed_reference(word) => {
                         return Err(UnclearWithdrawal::Malformed(word.to_owned()));
                     }
