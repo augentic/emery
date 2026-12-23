@@ -243,10 +243,10 @@ const BUILD_DESC: &str = "Build a change at the proposal a reviewer approved thr
     changed contract each need a fresh review. Each refusal comes before any adapter loads. \
     The build assigns the adapter the change list: each requirement, decision, and contract \
     the proposal adds, changes, or retires, the record as the base held it beside each change \
-    and retirement, and the proposed specification whole as reference. The verification \
-    also judges each untouched requirement an edited contract applies to, and, on a target's \
-    first build over an existing specification, every record the change list leaves \
-    alone.\n\n\
+    and retirement, and the proposed specification whole as reference. The build keeps \
+    standing each requirement the change list leaves alone, and, on a target's first build \
+    over an existing specification, every record it leaves alone. The verification judges \
+    each kept requirement too, and each kept decision where the change edits a definition.\n\n\
     Each run claims a tree of its own under `.emery/vcs/worktrees/<name>.<n>`, never \
     removing one another run holds. The adapter builds there in a working copy cut at \
     that commit, which for a new target is the first commit `emery change` made and \

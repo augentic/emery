@@ -6,7 +6,7 @@ This page explains how `emery build` turns the proposal a review of a numbered [
 
 - [From proposal to assignment](#from-proposal-to-assignment)
   - [Operations carry the old record](#operations-carry-the-old-record)
-  - [Kept records on first use](#kept-records-on-first-use)
+  - [Kept records](#kept-records)
   - [Contract edits reach their consumers](#contract-edits-reach-their-consumers)
 - [Build, commit, then verify the commit](#build-commit-then-verify-the-commit)
   - [Where the build runs](#where-the-build-runs)
@@ -36,24 +36,26 @@ An operation names a record by ID. A change or a retirement also carries the rec
 
 The old record matters most for a retirement. A retired requirement is absent from the proposed specification. Its old statement and scenarios are the only place an adapter can learn what to remove — for example, the CSV download of an export the proposal withdraws. A verification judges a retirement by those same old scenarios.
 
-### Kept records on first use
+### Kept records
 
-The first build of a target that already holds a specification has never been verified against it. On that build, every record the change list leaves alone is **kept**: the build is told to keep it standing, and the verification judges it too. Once a result exists, a build keeps nothing else, and only what the proposal touches is judged, except where a contract changes.
+A change can break a requirement it does not touch. So every build **keeps** each requirement the change list leaves alone: the build is told to keep it standing, and the verification judges it too, with a replay of each of its [recorded examples](#recorded-examples). Without a definition edit, a kept requirement is judged once as a whole, and checks of its scenarios answer that as well.
+
+The first build of a target that already holds a specification has never been verified against it, so it also keeps every decision and contract the change list leaves alone. A later build keeps a decision only where a definition contract changes, as below, and keeps no contract: an example is replayed through the requirement it names.
 
 ### Contract edits reach their consumers
 
 A contract names the requirements it applies to; they never name it. Raising a delivery tariff from 500 to 525 pence edits one contract and no requirement, yet quotation, charge and refund must all use the new price.
 
-So on any build whose proposal adds, changes, or retires a definition contract, two more kinds of record are kept and judged, though no operation names them:
+So on any build whose proposal adds, changes, or retires a definition contract, the verification judges more, though no operation names it:
 
-- each requirement the contract applies to before or after the change, a system-wide contract applying to every requirement on its side. The verification judges every scenario of each, by its `SCN-NNN`.
-- every decision. A decision names no requirement, so Emery cannot tell which ones a contract touches, and judges them all.
+- every kept requirement, scenario by scenario, by its `SCN-NNN`.
+- every decision, kept and judged. A decision names no requirement, so Emery cannot tell which ones a contract touches, and judges them all.
 
 A scenario of a requirement in the proposed scope of an added or changed contract is judged **against** that contract: its check must name the contract. A requirement that left the contract's scope, or one under a retired contract, is judged on its own scenarios, as the proposal now states them, never against the withdrawn definition.
 
-These judgements apply to a first build too. Without a contract edit, a first build judges each kept requirement once as a whole and its kept decisions not at all.
+These judgements apply to a first build too. Without a definition edit, a build judges each kept requirement once as a whole, and a first build judges its kept decisions not at all.
 
-A [recorded example](#recorded-examples) is a contract too, but no definition. Adding, changing, or retiring one keeps the one requirement it names, judged as a whole, and nothing else: no decision, and no scenario judged against it.
+A [recorded example](#recorded-examples) is a contract too, but no definition. Adding, changing, or retiring one keeps no decision, judges no scenario against it, and does not change what its requirement's ordinary checks are: an untouched requirement is judged as every kept one is, and one the proposal adds or changes scenario by scenario.
 
 ---
 
@@ -171,7 +173,7 @@ Each example of a requirement the assignment adds, changes, or keeps is replayed
 
 The SDK compares what a replay observed with its example in code (`Example::mismatches`): the status, each header the example names (names case-insensitively, values exactly), the JSON body where the example names one, an explicit `null` included, each record it names, and the exact ordered list of messages where it lists them. Each mismatch is named in the check's output, such as `response body: expected {"orderCount":2}, observed {"orderCount":1}`. A replay the adapter could not run is `skipped` with its reason, and one it did not observe at all is `skipped` too, never a guessed pass.
 
-An untouched example is replayed only where its requirement is judged. A retired example is not replayed; a requirement the proposal retires is judged as a whole, as before.
+An untouched example is replayed on every build, through its requirement, which every build judges. A retired example is not replayed; a requirement the proposal retires is judged as a whole, as before.
 
 So a verdict's checks rest on three kinds of evidence:
 

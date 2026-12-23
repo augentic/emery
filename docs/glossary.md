@@ -99,7 +99,7 @@ Adapters are loaded from `~/.emery/adapters/` under a strict W^X (Write XOR Exec
 
 ### Assignment
 
-What a build and its verification are held to: the [proposal](#proposal)'s changes as operations (each requirement, decision, or contract added, changed, or retired, with the record as the base held it beside each change and retirement), the records the build keeps standing (each kept requirement judged too): on a target's first build, every untouched record; on any build, each requirement an edited contract applies to, a recorded example's one requirement among them; and on a build that adds, changes, or retires a definition, every decision, judged too; and the proposed [system specification](#system-specification) whole as reference. [`emery build`](reference/cli/build.md) derives it from the approved proposal and the specification at the commit it was resolved against.
+What a build and its verification are held to: the [proposal](#proposal)'s changes as operations (each requirement, decision, or contract added, changed, or retired, with the record as the base held it beside each change and retirement), the records the build keeps standing (each kept requirement judged too): on any build, every untouched requirement; on a target's first build, every untouched record; and on a build that adds, changes, or retires a definition, every decision, judged too; and the proposed [system specification](#system-specification) whole as reference. [`emery build`](reference/cli/build.md) derives it from the approved proposal and the specification at the commit it was resolved against.
 
 ### Verdict
 
