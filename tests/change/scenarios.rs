@@ -51,6 +51,7 @@ async fn scenario_address_malformed() {
         ),
         ("Withdraw REQ-002 / SCN-002.", "names `SCN-002`"),
         ("Withdraw SCN-002 of REQ-002.", "names `SCN-002`"),
+        ("Withdraw the scenario REQ-002.", "mentions REQ-002 without identifying"),
         ("Withdraw req-002/scn-002.", "names `req-002/scn-002`"),
         ("Withdraw REQ-001/REQ-002.", "names `REQ-001/REQ-002`"),
         ("Withdraw REQ-002/SCN-2.", "names `REQ-002/SCN-2`, which is not a scenario address"),
@@ -94,7 +95,7 @@ async fn scenario_address_malformed() {
 
     // verbs sharing the address withdraw it once
     let mut provider = holding(&[], held.as_bytes(), CURRENT_DESIGN);
-    let shared = retire("orders.export-json", "Withdraw and remove REQ-002/SCN-002.");
+    let shared = retire("orders.export-json", "Withdraw and remove the scenario REQ-002/SCN-002.");
     source(&mut provider, "intent", vec![shared]);
     cli_ok(&provider, &argv(&over_current(&["intent"]))).await;
     assert_eq!(

@@ -23,6 +23,14 @@ use crate::{BadMessage, BadPath, BadRoute, BadTrigger, Trigger, beneath, is_keba
 /// claim gate enforces it again in code.
 pub const CLAIM_ID_REGEX: &str = "^[a-z0-9]+(-[a-z0-9]+)*(\\.[a-z0-9]+(-[a-z0-9]+)*)*$";
 
+// Keep a slash inside the word so a malformed address cannot name its parent.
+fn withdrawal_words(clause: &str) -> Vec<&str> {
+    clause
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '/' | '\'' | '’')))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
 // A numbered id (`REQ-001`) or a change request's placeholder (`REQ-NEW-1`).
 // The engine decides whether a record holds it.
 fn record_id(word: &str) -> bool {
@@ -37,12 +45,13 @@ fn record_id(word: &str) -> bool {
 // placeholder. The engine decides whether a record holds it.
 fn scenario_address(word: &str) -> bool {
     word.split_once('/').is_some_and(|(requirement, scenario)| {
-        requirement.starts_with("REQ-")
-            && record_id(requirement)
-            && scenario.strip_prefix("SCN-").is_some_and(|digits| {
-                !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
-            })
+        requirement.starts_with("REQ-") && record_id(requirement) && scenario_id(scenario)
     })
+}
+
+fn scenario_id(word: &str) -> bool {
+    word.strip_prefix("SCN-")
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
 // Whether the two words after a record withdraw it (`is retired`).
@@ -92,6 +101,15 @@ enum Object {
     Direct,
     Described,
     Reference,
+    Explanation,
+}
+
+impl Object {
+    // Only a clause explaining an explicit withdrawal can cite a scenario
+    // without targeting it. A keep or exception can contradict the withdrawal.
+    fn reference(self, explicit: bool) -> Self {
+        if explicit && self != Self::Reference { Self::Explanation } else { Self::Reference }
+    }
 }
 
 /// A parsed `path` anchor: the file a claim cites and the lines within it.
@@ -699,12 +717,7 @@ impl Claim {
         let (mut unnamed, mut loose) = (false, false);
         for clause in statement.split([';', ',', '.', '!', '?']) {
             let mut open: Option<Directive> = None;
-            let words = clause
-                .split(|c: char| {
-                    !(c.is_ascii_alphanumeric() || matches!(c, '-' | '/' | '\'' | '’'))
-                })
-                .filter(|word| !word.is_empty())
-                .collect::<Vec<_>>();
+            let words = withdrawal_words(clause);
             let mut object = Object::Unknown;
             for (i, &word) in words.iter().enumerate() {
                 match word.to_ascii_lowercase().as_str() {
@@ -733,27 +746,32 @@ impl Claim {
                             _ => Object::Unknown,
                         };
                     }
-                    "retain" | "keep" | "preserve" | "except" | "per" | "under" | "see" | "by"
-                    | "not" | "without" | "in" | "to" => {
+                    "per" | "under" | "see" | "by" | "in" | "to" => {
+                        let explicit = open.map_or(!named.is_empty(), |d| d.named);
+                        object = object.reference(explicit);
+                    }
+                    "retain" | "keep" | "preserve" | "except" | "not" | "without" => {
                         object = Object::Reference;
                     }
+                    "scenario" | "scenarios"
+                        if words.get(i + 1).is_some_and(|w| scenario_address(w)) => {}
                     "decision" | "decisions" | "requirement" | "requirements" | "contract"
-                    | "contracts"
-                        if object == Object::Described =>
-                    {
-                        object = Object::Direct;
+                    | "contracts" => {
+                        if object == Object::Described {
+                            object = Object::Direct;
+                        }
                     }
-                    "the" | "decision" | "decisions" | "requirement" | "requirements"
-                    | "contract" | "contracts" | "and" | "or" => {}
+                    "the" | "and" | "or" => {}
                     "it" | "them" if object == Object::Direct && !named.is_empty() => {
                         if let Some(open) = &mut open {
                             open.named = true;
                         }
                     }
+                    _ if object == Object::Explanation
+                        && (addressed(word) || scenario_id(word)) => {}
                     _ if malformed_reference(word) => {
                         return Err(UnclearWithdrawal::Malformed(word.to_owned()));
                     }
-                    // a scenario is only ever named to be withdrawn
                     _ if scenario_address(word) && object == Object::Reference => {
                         return Err(UnclearWithdrawal::Mention(word.to_owned()));
                     }

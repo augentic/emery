@@ -1960,6 +1960,8 @@ async fn decision_withdrawn() {
         "Deprecate and remove ADR-001.",
         "Withdraw ADR-001, the choice to archive or remove stale orders.",
         "Withdraw ADR-001; drop it from the design.",
+        "Withdraw ADR-001; see REQ-002/SCN-001.",
+        "Withdraw ADR-001, superseded by SCN-001 in REQ-002.",
     ] {
         let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
         let claim = retire("orders.export-response", statement);
