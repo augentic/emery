@@ -1,6 +1,6 @@
 # RFC 0004: Directed analysis and house-stack builds with a small language model
 
-**The engine supports independent checks. The Omnia pilot still has to demonstrate them.** [Goal #520](https://github.com/augentic/emery/issues/520) carries the experiments and their exit criteria.
+**An idea on the whiteboard, not a delivery plan.** [Goal #520](https://github.com/augentic/emery/issues/520) and its sub-issues carry the experiments, evidence and exit criteria.
 
 ## What a working delivery model looks like
 
@@ -32,9 +32,9 @@ The fourth layer matters most when the builder writes a test that agrees with it
 
 ## What the evidence says
 
-The [Omnia order-export pilot](https://github.com/augentic/emery-adapters/blob/77445484d556ce5e0263051e6251c0efd74e22bc/evals/cards/omnia-order-export.md) separated two failures. One build passed all 12 of its own checks but only two of six independent checks: it denied even authorised callers. A later first build passed all six. Review then caught an amendment that retired the CSV layout but kept the download. Neither the amendment nor the deliberately wrong build was tested in that round.
+The [Omnia order-export pilot](https://github.com/augentic/emery-adapters/issues/262) asks two different questions. Does the proposal describe the change the engineer asked for? Does the service behave as the proposal says? Replaying approved examples can catch a wrong implementation, but it cannot correct a proposal that still allows CSV downloads.
 
-The [express-orders benchmark](https://github.com/augentic/emery-adapters/issues/269#issuecomment-7969221105) initially stopped three times before a build. A [later candidate](https://github.com/augentic/emery-adapters/issues/269#issuecomment-7983788932) reached the independent check, but its test harness could not start. Neither failure is a score of zero out of 57. Report whether the service was built and whether the caller ran before comparing scores.
+The [express-orders benchmark](https://github.com/augentic/emery-adapters/issues/269) needs a separate measure for each step. If [authoring stops before a build](https://github.com/augentic/emery-adapters/issues/269#issuecomment-7969221105) or [the independent caller cannot start](https://github.com/augentic/emery-adapters/issues/269#issuecomment-7983788932), the service has no behavioural score. A score of zero means the caller ran and every check failed.
 
 Earlier [evaluation cards](https://github.com/augentic/emery-adapters/tree/3162c0321a6813015adfa448d261196b68d05144/evals/cards) explain why the distinction matters:
 
