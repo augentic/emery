@@ -140,7 +140,7 @@ The SDK builds the verdict in three steps, and marks who decided each check:
 
 1. **The adapter's code decides what it can.** It runs its toolchain through the host, as a build can, in the clean copy the verification is lent, and records each result from the command's real exit status and output. A rule over the tree can decide a check too. These checks are marked `code`.
 2. **Code replays each recorded example** the assignment needs: the adapter starts the candidate from the example's state and sends its request or message, and the SDK compares what followed with the example ([Recorded examples](#recorded-examples)). Replays are marked `code`.
-3. **A model reads what is left.** Each record or scenario no code check judges goes to one verify turn, whose brief lists those alone. Its checks are marked `model`. A model never answers a replay, and never answers what code decided: a reading that judges a decided record, even through one of several contracts, is sent back. Where code decides everything, no turn runs.
+3. **A model reads what is left.** Each record or scenario no code check judges goes to one verify turn, whose brief lists those alone. Its checks are marked `model`. A model never answers a replay, and never answers what code decided: a reading that judges a decided record, even through one of several contracts, is sent back. Nor does it answer anything else: a check that judges nothing the brief lists is sent back too, even of a record the assignment holds, such as a decision it retires. Where code decides everything, no turn runs.
 
 A failed check code decided stands. The model is never asked for a second opinion, and the failure goes to the bounded [repair](#repairing-a-failed-verdict).
 

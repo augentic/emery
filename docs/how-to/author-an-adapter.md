@@ -133,7 +133,7 @@ A target adapter handles three tasks for `emery build`:
 
 ### 1. Write `prose/build.md` and `prose/verify.md`
 
-Every target adapter embeds `prose/build.md` (with a `## Worked example` JSON fence parsing as `Report`) and `prose/verify.md`, the prompt of the model's reading of whatever your code leaves undecided. Its answer holds `checks`, each a `Judgement`: no `provenance`, which the SDK records, and no `example`, since a model never answers a replay. See [`examples/target/prose/`](../../examples/target/prose/build.md) for minimal templates.
+Every target adapter embeds `prose/build.md` (with a `## Worked example` JSON fence parsing as `Report`) and `prose/verify.md`, the prompt of the model's reading of whatever your code leaves undecided. Its answer holds `checks`, each a `Judgement`: no `provenance`, which the SDK records, and no `example`, since a model never answers a replay. Ask it for exactly the checks the brief lists. A check of anything else, a record the assignment holds included, such as a decision it retires, is sent back for correction, and a prompt that keeps asking for one ends the verification `bad_request` once the rounds are spent. A prompt written for the earlier verify turn that asks for checks of retired decisions or definitions, or for one check per obligation whatever the brief lists, must drop them. See [`examples/target/prose/`](../../examples/target/prose/build.md) for minimal templates.
 
 ### 2. Implement `TargetAdapter` in `src/lib.rs`
 

@@ -833,8 +833,7 @@ async fn residual_read() {
 }
 
 // A reading never overrules code: a check of an obligation code decided,
-// failed or not, is a finding, as is a check of a record every obligation
-// of which code decided.
+// failed or not, is a finding, as is one judging nothing left to the model.
 #[tokio::test]
 async fn attempted_override() {
     let project = scratch();
@@ -863,7 +862,7 @@ async fn attempted_override() {
     let correction = model.exchanges()[0].outcome.clone().expect_err("the override is refused");
     for finding in [
         "- check `create` judges `REQ-001` scenario `SCN-001`, which the adapter's code decided",
-        "- check `whole` judges `REQ-001`, which the adapter's code decided",
+        "- check `whole` judges none of the records listed; they are `REQ-002` scenario `SCN-001`",
     ] {
         assert!(correction.contains(finding), "{finding}: {correction}");
     }
@@ -873,7 +872,8 @@ async fn attempted_override() {
 
 // A scenario judged against two changed contracts, one pairing decided by
 // code, leaves the other to the model; a reading naming both contracts
-// overlaps code's in part and is refused, while one naming the other alone
+// overlaps code's in part and is refused, as is one of the scenario naming
+// neither, which judges no pairing left, while one naming the other alone
 // is accepted.
 #[tokio::test]
 async fn contract_overlap() {
@@ -904,6 +904,7 @@ async fn contract_overlap() {
     let model = ScriptedModel::answering([
         r#"{"checks":[
             {"name":"both","obligation":"REQ-002","scenario":"SCN-001","contracts":["CON-001","CON-002"],"command":"cargo test","status":"passed","output":"ok"},
+            {"name":"bare","obligation":"REQ-002","scenario":"SCN-001","command":"cargo test","status":"failed","output":"no contract named"},
             {"name":"total","obligation":"CON-002","command":"cargo test","status":"passed","output":"ok"}]}"#,
         r#"{"checks":[
             {"name":"total only","obligation":"REQ-002","scenario":"SCN-001","contracts":["CON-002"],"command":"cargo test","status":"passed","output":"ok"},
@@ -923,21 +924,23 @@ async fn contract_overlap() {
         "{user}"
     );
     let correction = model.exchanges()[0].outcome.clone().expect_err("the overlap is refused");
-    assert!(
-        correction.contains(
-            "- check `both` judges `REQ-002` scenario `SCN-001` against `CON-001`, which the \
-             adapter's code decided"
-        ),
-        "{correction}"
-    );
+    for finding in [
+        "- check `both` judges `REQ-002` scenario `SCN-001` against `CON-001`, which the \
+         adapter's code decided",
+        "- check `bare` judges none of the records listed; they are `REQ-002` scenario `SCN-001` \
+         against `CON-002`, `CON-002`",
+    ] {
+        assert!(correction.contains(finding), "{finding}: {correction}");
+    }
     model.assert_exhausted();
 }
 
-// A reading may check a record the assignment holds but lists no
-// obligation of, such as a decision it retires: the check is kept as
-// answered, with no correction, and a failed one fails the verdict.
+// A reading answers only the records the brief lists: a check of one the
+// assignment holds but lists no obligation of, such as a decision it
+// retires, is sent back like any other unlisted check, a failed one
+// included, and the corrected reading stands.
 #[tokio::test]
-async fn reading_extra() {
+async fn reading_unlisted() {
     let project = scratch();
     let mut assignment = assignment();
     assignment.operations.push(Operation::Retire {
@@ -949,16 +952,27 @@ async fn reading_extra() {
             consequences: Vec::new(),
         }),
     });
-    let model = ScriptedModel::answering([r#"{"checks":[
+    let model = ScriptedModel::answering([
+        r#"{"checks":[
         {"name":"create","obligation":"REQ-001","scenario":"SCN-001","command":"cargo test create","status":"passed","output":"ok"},
         {"name":"list","obligation":"REQ-002","scenario":"SCN-001","command":"cargo test list","status":"passed","output":"ok"},
-        {"name":"csv gone","obligation":"ADR-009","command":"grep -rn csv src","status":"failed","output":"src/csv.rs"}]}"#]);
+        {"name":"csv gone","obligation":"ADR-009","command":"grep -rn csv src","status":"failed","output":"src/csv.rs"}]}"#,
+        PASSED,
+    ]);
     let scenario = VerifyScenario::new(assignment.clone());
 
     let verdict = verify(&project, &scenario, model.clone()).await.verdict();
 
-    assert_eq!(model.exchanges().len(), 1, "no correction is put");
-    assert_eq!(verdict.unmet(&assignment), ["- `ADR-009`: `csv gone` failed: src/csv.rs"]);
+    assert!(verdict.unmet(&assignment).is_empty(), "{:?}", verdict.unmet(&assignment));
+    let correction =
+        model.exchanges()[0].outcome.clone().expect_err("the unlisted check is refused");
+    assert!(
+        correction.contains(
+            "- check `csv gone` judges none of the records listed; they are `REQ-001` scenario \
+             `SCN-001`, `REQ-002` scenario `SCN-001`"
+        ),
+        "{correction}"
+    );
     model.assert_exhausted();
 }
 
