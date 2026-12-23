@@ -5,7 +5,7 @@ You draft the observable scenarios of the requirements a request lists, as a JSO
 ## Inputs
 
 1. **Claims** — the claims under the listed requirements' stems, from every bound source, each under its source's name and kind, and the detail anchored beside them.
-2. **Requirements** — one entry per requirement to draft: its id, subject, `Status:`, the `Sources:` it came from, whether an acceptance criterion evidences it, every contributing claim with its role, and each standing scenario under its `SCN-NNN` id.
+2. **Requirements** — one entry per requirement to draft: its id, subject, `Status:`, the `Sources:` it came from, the `Criteria:` that cover it (`source:claim`, or `none`), every contributing claim with its role, and each standing scenario under its `SCN-NNN` id.
 
 ## What you draft
 
@@ -13,7 +13,19 @@ One entry per listed requirement, keyed by its `subject` exactly as listed, with
 
 For a standing requirement the standing scenarios are obligations, not examples to rewrite. Draft the change alone. If a source supersedes a scenario, give `replaces` with its standing `scenario` id (`SCN-002`) and the `source` and `claim` stating the replacement; the scenario keeps its id. Do not replace a scenario merely because the source doesn't repeat it. The engine keeps all remaining standing scenarios.
 
-Draft from the `criterion` claims covering the requirement. For a requirement no criterion evidences, a scenario states what is checked, with each `then` the outcome the requirement's own statements name — the response, the status, the record, the value a behaviour source observed (`a 400 response with error invalid-email`), or the rejection, validation failure, or skipped publication the statement itself states (`the update is rejected with reason no-update`) — and `[unknown]` when they name none. Never write an outcome no statement or criterion evidences. An outcome of `[unknown]` is a gap: the engine stages nothing and asks the operator to bind a source that states the outcome.
+A requirement's status says whether its sources agree; its `Criteria:` say which criteria back examples of it. They are separate facts, and an agreed requirement with `Criteria: none` still states what it states. Take each outcome from the first of these that gives one:
+
+1. The `criterion` claims listed under `Criteria:`.
+2. What the winning statement itself states: the response, the status, the record, the value a behaviour source observed (`a 400 response with error invalid-email`), or the rejection, validation failure, or skipped publication it states (`the update is rejected with reason no-update`).
+3. Otherwise `[unknown]`.
+
+A statement that sets a limit or rules something out states an outcome: show it with the input that crosses the limit or the case it rules out, and nothing more.
+
+- `The service accepts request bodies up to 256 KB.` — when a caller sends a body larger than 256 KB, then the body is not accepted. It names no status, error body, or success for a smaller body, so neither does the scenario.
+- `The service needs no setting beyond the operator header.` — given the operator header is supplied and no other setting is, when the service starts, then no further setting is demanded. It does not promise that every request then succeeds.
+- `The service handles the export efficiently.` — names no response, record, or bound a check could observe, and no criterion covers it, so its `then` is `[unknown]`.
+
+Silence is no exclusion, and neither a framework's default nor a configuration value alone, with no claim stating its effect, is an outcome. Never write an outcome no statement or criterion evidences. An outcome of `[unknown]` is a gap: the engine stages nothing and asks the operator to bind a source that states the outcome.
 
 The engine refuses a draft that omits a listed requirement, drafts a subject that is not listed or drafts one twice, omits a scenario, leaves a line blank or spreads it over two, names a technology in a scenario line — a vendor, a product, a protocol, a framework, a host, or a package the `call` claims spell, however the line spells it (`Kafka`, `KEYVAULT_HOST`, `useConfluentKafkaConfig`) — or drafts boilerplate: a `when` or an outcome that is the requirement's statement (case and punctuation aside), or an `[unknown]` outcome for a requirement a criterion covers. A large change is drafted in chunks, each its own call: the requirements listed are this call's.
 

@@ -658,10 +658,9 @@ impl Group {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, strum::Display)]
 #[strum(serialize_all = "kebab-case")]
 pub enum Status {
-    // All contributors agree and acceptance criteria provide coverage.
+    // All contributors agree, whether or not a criterion covers the
+    // requirement.
     Agreed,
-    // All contributors agree but no acceptance criterion provides coverage.
-    Unknown,
     // Highest-authority contributors disagree and require reconciliation.
     Conflict,
     // A higher-authority contributor resolves the disagreement.
@@ -710,7 +709,7 @@ impl<'a> Basis<'a> {
             .map(|criterion| criterion.cited.clone())
             .collect();
 
-        let status = Self::settle(&classes, !criteria.is_empty());
+        let status = Self::settle(&classes);
         Ok(Self {
             id,
             subject: classes[0][0].id,
@@ -726,14 +725,11 @@ impl<'a> Basis<'a> {
         !self.criteria.is_empty()
     }
 
-    // The status sorted, non-empty `classes` settle to: one class agreed or
-    // unknown by coverage, a class alone at the top rank a divergence, two
-    // tied there a conflict.
-    fn settle(classes: &[Vec<Contributor<'a>>], covered: bool) -> Status {
+    // Classes are non-empty and sorted by authority.
+    fn settle(classes: &[Vec<Contributor<'a>>]) -> Status {
         let top = classes[0][0].authority();
         match classes.len() {
-            1 if covered => Status::Agreed,
-            1 => Status::Unknown,
+            1 => Status::Agreed,
             _ if classes.iter().skip(1).all(|class| class[0].authority() != top) => {
                 Status::Divergence
             }
@@ -761,7 +757,7 @@ impl<'a> Basis<'a> {
         Some(Self {
             id,
             subject: self.subject,
-            status: Self::settle(&self.classes, self.covered()),
+            status: Self::settle(&self.classes),
             criteria: self.criteria,
             classes: self.classes,
             scenarios,
@@ -815,7 +811,7 @@ impl<'a> Basis<'a> {
         }
         self.classes.retain(|class| !class.is_empty());
         self.subject = self.classes[0][0].id;
-        self.status = Self::settle(&self.classes, self.covered());
+        self.status = Self::settle(&self.classes);
         true
     }
 
@@ -838,7 +834,7 @@ impl<'a> Basis<'a> {
     pub fn statement(&self) -> Option<&str> {
         match self.status {
             Status::Conflict => None,
-            Status::Agreed | Status::Unknown | Status::Divergence => {
+            Status::Agreed | Status::Divergence => {
                 let lead = &self.classes[0][0];
                 (!lead.withdraws).then_some(lead.statement.as_str())
             }
