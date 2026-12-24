@@ -471,7 +471,7 @@ async fn scenario_addition_applied() {
     let provider = holding(&[], current.to_string().as_bytes(), CURRENT_DESIGN);
     provider.vcs.commit_with_parents(".", &entry(HEAD, "an unrelated edit"), &[ANCESTOR]);
     provider.vcs.commit_with_parents(".", &entry(ANCESTOR, "the addition"), &[]);
-    provider.files.holds_bytes(HISTORY, &format!("{SPECIFICATION}/spec.json"), &laid_out(&current));
+    provider.files.checkout_files(ANCESTOR, vec![("spec/spec.json".into(), laid_out(&current))]);
     let mut original = current["requirements"][1].clone();
     original["scenarios"].as_array_mut().expect("scenarios").pop();
     let request = json!({
@@ -560,7 +560,7 @@ async fn scenario_refinement_numbers() {
     let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
     provider.vcs.commit_with_parents(".", &entry(HEAD, "the target"), &[ANCESTOR]);
     provider.vcs.commit_with_parents(".", &entry(ANCESTOR, "the withdrawn example"), &[]);
-    provider.files.holds_bytes(HISTORY, &format!("{SPECIFICATION}/spec.json"), &laid_out(&history));
+    provider.files.checkout_files(ANCESTOR, vec![("spec/spec.json".into(), laid_out(&history))]);
     let earlier = json!({
         "target": TARGET, "authored-at": HEAD, "title": "Count", "intent": "Count.",
         "base": {"requirements": [original], "decisions": [], "contracts": []},

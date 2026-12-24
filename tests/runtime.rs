@@ -844,12 +844,54 @@ async fn change_target_required() {
     assert_hint(&envelope, "add a `[target]` table");
 }
 
+#[tokio::test]
+async fn contract_id_not_reused_from_merged_side() {
+    let roots = Roots::new();
+    roots.stored(SOURCE, MOCK_SOURCE);
+    let backends = roots.backends().await;
+    roots.checkout_targeted();
+    let project = roots.project.path();
+    roots.project.write(".gitignore", ".emery/\n");
+    let spec = spec_of(&[(1, "greeting.behaviour")]);
+    roots.project.write("docs/greeting.md", "Welcome.\n");
+    roots.project.write("spec/spec.json", &spec);
+    roots.project.write("spec/design.json", EMPTY_DESIGN);
+    roots.project.write("spec/contracts.json", EMPTY_CONTRACTS);
+    roots.git.seal(project, "the specification");
+    let contract = json!({"contracts": [{"id": "CON-007", "name": "Old greeting",
+        "description": "The original response.", "content": "Hello.\n", "requirements": []}]});
+    roots.git.run(project, &["switch", "--quiet", "--create", "side"]);
+    roots.project.write("spec/contracts.json", laid_out(&contract));
+    roots.git.seal(project, "a contract, later dropped");
+    roots.git.run(project, &["switch", "--quiet", "main"]);
+    roots.project.write("notes.md", "notes\n");
+    roots.git.seal(project, "notes");
+    roots.git.run(project, &["merge", "--quiet", "--strategy", "ours", "--no-edit", "side"]);
+    let head = roots.git.head(project);
+
+    let extract = r#"{"claims": [{"kind": "contract", "id": "greeting.response",
+        "path": "docs/greeting.md#L1", "content": "Welcome.\n", "requirements": []}]}"#;
+    let name = r#"{"contracts": [{"claims": [{"claim": 0, "name": "Greeting",
+        "description": "The greeting response."}]}]}"#;
+    let model = ScriptedModel::answering([extract, name]);
+    let run = roots.run(&["change", SOURCE, "--config"], &backends, &model).await;
+    assert_ok(&run);
+    model.assert_exhausted();
+    let review = reviewed(&roots, &backends, "1").await;
+    let document = &review["document"];
+    assert_eq!(document["numbered"], json!({"CON-NEW-1": "CON-008"}));
+    assert_eq!(document["contracts"]["contracts"][0]["id"], "CON-008");
+    assert_eq!(laid_out(&document["spec"]), spec.as_bytes());
+    assert_eq!(roots.git.head(project), head);
+    assert_eq!(roots.git.branches(project), ["main", "side"]);
+    assert_eq!(roots.git.run(project, &["status", "--porcelain"]), "");
+}
+
 // A specification on the project checkout, read on first use, is changed with
 // what no claim touches carried through byte for byte. Reviewed, a new
 // requirement takes an id above every id the history reachable from the
 // base held, through every parent: here one a side line held and the merge
-// dropped. Nothing is committed, and the working copies the history was
-// read in are gone.
+// dropped. Nothing is committed, and no read copy remains.
 #[tokio::test]
 async fn propose_over_current() {
     let roots = Roots::new();

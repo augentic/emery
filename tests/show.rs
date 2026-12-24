@@ -4,9 +4,9 @@
 
 mod support;
 
-use omnia_wasi_vcs::Error;
+use omnia_wasi_vcs::{Entry, Error};
 use serde_json::{Value, json};
-use support::files::{HISTORY, REVISION};
+use support::files::REVISION;
 use support::layout::laid_out;
 use support::provider::Provider;
 use support::store::{
@@ -628,6 +628,82 @@ async fn reviewed(provider: &Provider, id: u64) -> (Value, String) {
     (envelope["document"].clone(), text)
 }
 
+#[tokio::test]
+async fn history_read_bounded() {
+    let current = orders(&[csv_export(), json_export(), permission(REFUSED)]);
+    let mut earlier = current.clone();
+    earlier["contracts.json"]["contracts"][0]["id"] = json!("CON-009");
+    let ancestors: Vec<_> = (1..200).map(|n| format!("{n:040x}")).collect();
+    let mut commits: Vec<_> = ancestors
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), if i < 100 { &earlier } else { &current }))
+        .collect();
+    commits.push((HEAD, &current));
+    let provider = history(&commits);
+    let id = save_change(&provider.storage, &timed(HEAD)).await;
+    let before = provider.storage.snapshot().await;
+
+    let (document, _) = reviewed(&provider, id).await;
+
+    assert_eq!(document["numbered"]["CON-NEW-1"], "CON-010");
+    assert_eq!(provider.storage.snapshot().await, before);
+    assert!(provider.files.writes().is_empty(), "no checkout writes remain");
+
+    // current and authored revisions for each of JSON and text
+    let calls = provider.vcs.calls();
+    let copies: Vec<_> = calls
+        .iter()
+        .filter(|call| call.starts_with("add ") || call.starts_with("remove "))
+        .collect();
+    let add = format!("add . {REVISION} {HEAD}");
+    let remove = format!("remove {REVISION}");
+    assert_eq!(copies, [&add, &remove].repeat(4));
+
+    // every historical path once per review
+    let reads = calls.iter().filter(|call| call.starts_with("read "));
+    let expected = ancestors.iter().rev().flat_map(|id| {
+        ["spec", "design", "contracts"].map(|name| format!("read . {id} spec/{name}.json"))
+    });
+    assert!(reads.map(String::as_str).eq(expected.clone().chain(expected)));
+}
+
+#[tokio::test]
+async fn history_read_failure() {
+    let current = orders(&[csv_export(), json_export(), permission(REFUSED)]);
+    let provider = history(&[(PRINTED, &current), (HEAD, &current)]);
+    let id = save_change(&provider.storage, &timed(HEAD)).await;
+    let before = provider.storage.snapshot().await;
+    let path = format!("{PRINTED} spec/contracts.json");
+
+    // a malformed document, a missing one and the bytes of a link itself
+    provider.files.checkout_files(PRINTED, vec![("spec/spec.json".into(), b"{".to_vec())]);
+    let target = r#"{"contracts":[{"id":"CON-009"}]}"#;
+    provider.vcs.reads.script(&path, Ok(Some(Entry::Link(target.into()))));
+    let review = ["emery", "--format", "json", "show", "change", "1", "--config", PROJECT_CONFIG];
+    let document = parsed(&cli_ok(&provider, &review).await.stdout);
+    assert_eq!(document["document"]["numbered"]["CON-NEW-1"], "CON-010");
+
+    // the same path absent, then unreadable
+    let (document, _) = reviewed(&provider, id).await;
+    assert_eq!(document["numbered"]["CON-NEW-1"], "CON-004");
+    provider.vcs.reads.script(&path, Err(Error::Other("blob unavailable".into())));
+    let review = ["emery", "show", "change", "1", "--config", PROJECT_CONFIG];
+    let error = fail(&provider, &review, 3, "server_error").await;
+    for fragment in [PRINTED, "spec/contracts.json", "blob unavailable"] {
+        assert!(error["message"].as_str().unwrap().contains(fragment), "{error}");
+    }
+    provider.vcs.assert_exhausted();
+    assert_eq!(provider.storage.snapshot().await, before);
+    assert!(provider.files.writes().is_empty(), "a failed read leaves no writes");
+    for call in provider.vcs.calls() {
+        assert!(!call.starts_with("label ") && !call.starts_with("commit "), "{call}");
+        if call.starts_with("add ") {
+            assert_eq!(call, format!("add . {REVISION} {HEAD}"));
+        }
+    }
+}
+
 // What `show spec` and `show change` print for change 142 over a history of
 // two commits, with another run's copy standing at each name in `left`.
 async fn shown_beside(left: &[&str]) -> (Vec<u8>, Value, Provider) {
@@ -643,23 +719,20 @@ async fn shown_beside(left: &[&str]) -> (Vec<u8>, Value, Provider) {
     (spec.stdout, review, provider)
 }
 
-// Copies other runs hold stand where `show spec` and `show change` would
-// claim first: what is current, and an earlier commit of the history. Each
-// reads beside them, leaves them as they stood, and shows what it shows with
-// none there.
+// Another run holds the first revision copy and a former history copy.
 #[tokio::test]
 async fn read_beside_left() {
-    const LEFT: [&str; 2] = [REVISION, HISTORY];
+    const LEFT: [&str; 2] = [REVISION, "./.emery/vcs/reads/history.1"];
     let (spec_alone, review_alone, _) = shown_beside(&[]).await;
 
     let (spec, review, provider) = shown_beside(&LEFT).await;
 
     assert_eq!((spec, review), (spec_alone, review_alone));
     let calls = provider.vcs.calls();
-    for (left, beside) in LEFT.iter().zip(["revision.2", "history.2"]) {
-        let beside = format!("./.emery/vcs/reads/{beside}");
-        assert!(calls.iter().any(|call| call.contains(&format!(" {beside} "))), "{calls:?}");
-        assert!(calls.contains(&format!("remove {beside}")), "{calls:?}");
+    let beside = "./.emery/vcs/reads/revision.2";
+    assert!(calls.iter().any(|call| call.contains(&format!(" {beside} "))), "{calls:?}");
+    assert!(calls.contains(&format!("remove {beside}")), "{calls:?}");
+    for left in LEFT {
         assert!(!calls.iter().any(|call| call.contains(left)), "{left} untouched: {calls:?}");
         assert_eq!(provider.files.read_at(left, "notes.md"), b"another run's copy\n");
     }

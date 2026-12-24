@@ -15,9 +15,6 @@ const READS_DIR: &str = ".emery/vcs/reads";
 // The copy the first read of what is current claims.
 pub const REVISION: &str = "./.emery/vcs/reads/revision.1";
 
-// The copy the first read of an earlier commit claims.
-pub const HISTORY: &str = "./.emery/vcs/reads/history.1";
-
 // The fixture a read copy is staged under: its stem, whatever `n` the run
 // claims, so a fixture is laid where the run reads and never occupies a
 // claim itself.
@@ -40,8 +37,6 @@ pub struct Files {
     before_revision: Arc<Mutex<BytesSnapshot>>,
     before_project: Arc<Mutex<BytesSnapshot>>,
     preserved: Arc<Mutex<Preserved>>,
-    // directories a staged read copy holds, by stem
-    directories: Arc<Mutex<BTreeMap<String, Vec<String>>>>,
     committed: Arc<Mutex<BTreeMap<String, BytesSnapshot>>>,
 }
 
@@ -79,31 +74,6 @@ impl Files {
                 })
             })
             .collect()
-    }
-
-    // Lays a directory at `path` so a credential read answers as neither file nor link.
-    pub fn unreadable(&self, at: &str, path: &str) {
-        self.remove(at, path);
-        if let Some(stem) = staged(at) {
-            self.directories
-                .lock()
-                .expect("directories")
-                .entry(stem)
-                .or_default()
-                .push(path.to_owned());
-            return;
-        }
-        self.ensure_working_copy(at);
-        let dir = self.resolve(at, path);
-        std::fs::create_dir_all(&dir).expect("unreadable directory");
-    }
-
-    pub fn remove(&self, at: &str, path: &str) {
-        if let Some(paths) = self.preserved.lock().expect("preserved").get_mut(&key(at)) {
-            paths.remove(path);
-        }
-        let file = self.resolve(at, path);
-        let _ = std::fs::remove_file(&file);
     }
 
     pub fn purge(&self, at: &str) {
@@ -162,6 +132,10 @@ impl Files {
         self.committed.lock().expect("committed").contains_key(revision)
     }
 
+    pub fn committed_file(&self, revision: &str, path: &str) -> Option<Vec<u8>> {
+        self.committed.lock().expect("committed").get(revision)?.get(path).cloned()
+    }
+
     pub fn checkout(&self, at: &str, revision: &str) {
         let key = key(at);
         let paths = self
@@ -171,15 +145,9 @@ impl Files {
             .get(revision)
             .cloned()
             .or_else(|| self.preserved.lock().expect("preserved").get(&key).cloned());
-        let directories = self.directories.lock().expect("directories").get(&key).cloned();
-        if paths.is_none() && directories.is_none() {
-            return;
-        }
+        let Some(paths) = paths else { return };
         self.ensure_working_copy(at);
-        for path in directories.unwrap_or_default() {
-            std::fs::create_dir_all(self.resolve(at, &path)).expect("unreadable directory");
-        }
-        for (path, content) in paths.unwrap_or_default() {
+        for (path, content) in paths {
             let file = self.resolve(at, &path);
             if let Some(parent) = file.parent() {
                 std::fs::create_dir_all(parent).expect("mkdir working copy path");

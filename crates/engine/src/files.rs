@@ -44,10 +44,6 @@ pub fn read(at: &str, path: &str) -> Result<Vec<u8>, Error> {
         .map_err(|error| server_error!("reading `{path}` under `{at}`: {error}"))
 }
 
-pub(crate) fn read_optional(at: &str, path: &str) -> Result<Option<Vec<u8>>, Error> {
-    Ok(read_entry(at, path)?.map(|(_, bytes)| bytes))
-}
-
 // What a commit carries at one path: a file's bytes, or the target a link
 // names.
 #[derive(Clone, Debug, PartialEq, Eq)]

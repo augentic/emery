@@ -92,7 +92,7 @@ All local state created by Emery inside your project directory sits under `.emer
 | `.emery/storage/` | Persistent state | Deleting it loses all locally saved changes, including completed and abandoned ones. What is current in Git is unchanged. |
 | `.emery/vcs/repos/<key>` | Persistent cache | Bare/cached Git clones for remote `[[source]] repository` URLs (keyed by normalized URL hash). |
 | `.emery/vcs/repos/<name>` | Persistent repo | Target Git repository when `[target] repository` is a URL clone or omitted (engine-managed repo). When omitted, this directory holds the target's specification and its result branch—do not delete it unless you want to discard them. |
-| `.emery/vcs/reads/<stem>.<n>` | Per-read worktree | Each read claims the lowest free `n`. `revision` reads the current specification, `history` reads earlier commits for the highest IDs when resolving a change, and `source-<name>` reads a repository source at its configured `revision`. Only the run that claimed the worktree attempts to remove it, on success or error. |
+| `.emery/vcs/reads/<stem>.<n>` | Per-read worktree | Each copy claims the lowest free `n`. `revision` reads a specification at a selected commit and `source-<name>` reads a repository source at its configured `revision`. Only the run that claimed the worktree attempts to remove it, on success or error. [Historical ID discovery](../explanation/revision-lifecycle.md#record-identity) reads Git directly and creates no worktree. |
 | `.emery/vcs/worktrees/<target>.<n>` | Ephemeral worktree | The tree one build claims for itself, `n` the lowest free: a Git worktree of the target's repository cut at the proposal's base. Removed by its own run when the verification passes; kept on disk for inspection when anything fails, and never removed or reused by another run. |
 
 An interrupted run can leave a read worktree and its Git registration behind.
@@ -125,7 +125,7 @@ Three consequences follow:
 
 Every model completion worker (`cursor-sdk-bridge` under the default `omnia-cursor` backend, or `sh -c` under `--features genai`) runs inside an OS kernel sandbox (`omnia-confine`: Seatbelt on macOS, Landlock + seccomp on Linux).
 
-1. **Compiled-in shell roots:** `src/main.rs` compiles in `shell_roots: [".emery/vcs/worktrees"]` (`CURSOR_SHELL_ROOTS` in the environment is ignored). Only `Task::Build` and `Task::Verify` turns run inside this directory and receive the `shell` tool; source extraction and survey turns have no shell or file-write tools. Reads claim their trees under `.emery/vcs/reads/`, outside the shell root, so no build or verify shell reaches them.
+1. **Compiled-in shell roots:** `src/main.rs` compiles in `shell_roots: [".emery/vcs/worktrees"]` (`CURSOR_SHELL_ROOTS` in the environment is ignored). Only `Task::Build` and `Task::Verify` turns run inside this directory and receive the `shell` tool; source extraction and survey turns have no shell or file-write tools. Read worktrees stand under `.emery/vcs/reads/`, outside the shell root, so no build or verify shell reaches them.
 2. **Writable scope:** A worker can write only to its lent worktree and a private per-turn scratch directory that replaces `HOME` and `TMPDIR`. A verify turn carries no write tool, and what its shell changes in the tree refuses its verdict.
 3. **Target adapter worker grants (`TargetAdapter::metadata().grants`):** Each target adapter declares the exact registry hosts, read-only `~/` toolchain paths, and environment variables its toolchain requires:
 

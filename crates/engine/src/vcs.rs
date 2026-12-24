@@ -3,15 +3,15 @@
 //! [`SourceClone`] manages cached source clones beneath [`ROOT`],
 //! [`BuildRepo`] resolves the target repository a specification lives in and a
 //! build lands in, and [`WorkingCopy`] manages isolated worktrees. A build
-//! claims its tree beneath [`WORKTREES`] for itself alone, and every read of
-//! a commit claims its copy the same way beneath a directory of its own.
+//! claims its tree beneath [`WORKTREES`] for itself alone. Historical ID
+//! discovery needs no working copy.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 pub use emery_adapter::SPECIFICATION;
 use emery_adapter::{SKIP_DIRS, is_kebab};
-use omnia_sdk::vcs::{self, Change, LogEntry, Workspace};
+use omnia_sdk::vcs::{self, Change, Entry, LogEntry, Workspace};
 use omnia_sdk::{Error, ErrorKind, bad_gateway, bad_request, server_error};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -24,9 +24,8 @@ use crate::id::{AdrId, ConId, ReqId, ScnId};
 /// The directory beneath the project root that holds every clone and working copy.
 pub const ROOT: &str = ".emery/vcs";
 
-// The directory each read of a commit claims its copy beneath, as a build
-// claims beneath `WORKTREES`. It lies outside `WORKTREES`, the build worker's
-// shell root, so no worker's shell reaches another read's tree.
+// Read copies lie outside `WORKTREES`, the build worker's shell root,
+// so no worker's shell reaches another read's tree.
 const READS: &str = "./.emery/vcs/reads";
 
 /// The directory each build claims the tree it builds and verifies in beneath, one of its own per run.
@@ -87,18 +86,26 @@ pub struct Used {
 }
 
 impl Used {
-    // Folds the ids the documents at `at` hold, read leniently: history is
-    // not held to the rules a current specification keeps, and an id is all
-    // this reads.
-    fn read(&mut self, at: &str, commit: &str) -> Result<(), Error> {
+    // Historical documents need not satisfy the current specification's rules.
+    async fn read(&mut self, workspace: &Workspace, commit: &str) -> Result<(), Error> {
         let documents = [
             ("spec.json", "requirements"),
             ("design.json", "decisions"),
             ("contracts.json", "contracts"),
         ];
         for (name, records) in documents {
-            let Some(bytes) = files::read_optional(at, &format!("{SPECIFICATION}/{name}"))? else {
-                continue;
+            let subject = Subject::Historical { commit, name };
+            let entry = workspace
+                .read(commit.to_owned(), format!("{SPECIFICATION}/{name}"), u64::MAX)
+                .await
+                .map_err(|error| subject.refusal(error))?;
+            let bytes = match entry {
+                None => continue,
+                Some(Entry::File(bytes)) => bytes,
+                Some(Entry::Link(target)) => target.into_bytes(),
+                Some(Entry::Other) => {
+                    return Err(server_error!("{subject} is neither a file nor a link"));
+                }
             };
             let Ok(document) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
                 tracing::warn!(
@@ -275,6 +282,7 @@ enum Subject<'a> {
     Repository(&'a str),
     Target(&'a str),
     WorkingCopy(&'a str),
+    Historical { commit: &'a str, name: &'a str },
 }
 
 impl Subject<'_> {
@@ -308,7 +316,9 @@ impl Subject<'_> {
                     "repository-required",
                     "the project directory is not a repository",
                 ),
-                Self::Repository(_) => server_error!("{self} was refused: {}", error.description()),
+                Self::Repository(_) | Self::Historical { .. } => {
+                    server_error!("{self} was refused: {}", error.description())
+                }
                 Self::Target(_) | Self::WorkingCopy(_) => {
                     server_error!("{self} is not a repository")
                 }
@@ -318,7 +328,10 @@ impl Subject<'_> {
                     "repository-required",
                     "the project directory is not a repository",
                 ),
-                Self::Repository(_) | Self::Target(_) | Self::WorkingCopy(_) => Error::not_found(
+                Self::Repository(_)
+                | Self::Target(_)
+                | Self::WorkingCopy(_)
+                | Self::Historical { .. } => Error::not_found(
                     "revision-not-found",
                     format!("{self}: {}", error.description()),
                 ),
@@ -335,6 +348,9 @@ impl fmt::Display for Subject<'_> {
             Self::Repository(url) => write!(f, "repository `{url}`"),
             Self::Target(name) => write!(f, "the target repository `{}`", target_path(name)),
             Self::WorkingCopy(at) => write!(f, "working copy `{at}`"),
+            Self::Historical { commit, name } => {
+                write!(f, "`{SPECIFICATION}/{name}` at historical commit `{commit}`")
+            }
         }
     }
 }
@@ -649,44 +665,40 @@ impl BuildRepo {
 
     /// The highest ids `spec/` held at any commit `tip` reaches through any parent, `tip` itself excepted.
     ///
-    /// The caller reads `tip`, which it resolved already. Each other commit
-    /// is read in a working copy claimed for it alone, removed once read.
+    /// The caller reads `tip`. Earlier documents are read as committed,
+    /// without checkouts. Absent documents and malformed JSON contribute no IDs.
     ///
     /// # Errors
     ///
     /// Returns [`omnia_sdk::ErrorKind::NotFound`] with code `revision-not-found` when the
-    /// repository holds no `tip`, and [`omnia_sdk::ErrorKind::ServerError`] when the
-    /// capability fails otherwise.
+    /// repository lacks a revision, [`omnia_sdk::ErrorKind::BadGateway`] when
+    /// the backend is unavailable, and [`omnia_sdk::ErrorKind::ServerError`]
+    /// when a document cannot otherwise be read.
     pub async fn used(&self, tip: &str) -> Result<Used, Error> {
-        let (logged, roots) = self.walk(tip).await?;
-        let mut commits: Vec<String> = logged.into_iter().map(|entry| entry.id).collect();
-        commits.extend(roots);
-        commits.retain(|commit| commit != tip);
-
-        // what each held
+        let workspace = self.open().await?;
+        let (logged, roots) = self.walk(&workspace, tip).await?;
+        let commits = logged.into_iter().map(|entry| entry.id).chain(roots);
         let mut used = Used::default();
-        for commit in &commits {
-            let copy = WorkingCopy::read(&self.path(), "history", commit).await?;
-            let read = used
-                .read(copy.path(), commit)
-                .map_err(|e| server_error!("at historical commit `{commit}`: {}", e.description()));
-            settled(read, copy.remove().await)?;
+        let mut count = 0;
+        for commit in commits.filter(|id| id != tip) {
+            used.read(&workspace, &commit).await?;
+            count += 1;
         }
-        tracing::debug!(commits = commits.len(), ?used, "history read for the ids it held");
+        tracing::debug!(commits = count, ?used, "history read for the ids it held");
         Ok(used)
     }
 
     // Each commit `tip` reaches through any parent, `tip` included, with its
     // message. A commit with no parent is left out: no log reads its message.
     pub(crate) async fn history(&self, tip: &str) -> Result<Vec<LogEntry>, Error> {
-        Ok(self.walk(tip).await?.0)
+        Ok(self.walk(&self.open().await?, tip).await?.0)
     }
 
     // Every commit `tip` reaches through any parent: each with a parent as
     // its log entry, then each root, which no log reads.
-    async fn walk(&self, tip: &str) -> Result<(Vec<LogEntry>, Vec<String>), Error> {
-        let workspace = self.open().await?;
-
+    async fn walk(
+        &self, workspace: &Workspace, tip: &str,
+    ) -> Result<(Vec<LogEntry>, Vec<String>), Error> {
         // a first-parent stride at a time; a line stops at a commit another
         // logged, and a root, which no stride logs, is taken alone
         let mut seen = BTreeSet::new();
@@ -696,7 +708,7 @@ impl BuildRepo {
             if seen.contains(&at) {
                 continue;
             }
-            let Some(below) = self.beneath(&workspace, &at).await? else {
+            let Some(below) = self.beneath(workspace, &at).await? else {
                 seen.insert(at.clone());
                 roots.push(at);
                 continue;

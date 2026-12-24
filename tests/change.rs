@@ -21,7 +21,7 @@ use omnia_sdk::{bad_gateway, bad_request};
 use omnia_test::host::Backends;
 use omnia_wasi_vcs::Error;
 use serde_json::{Value, json};
-use support::files::{HISTORY, REVISION};
+use support::files::REVISION;
 use support::layout::laid_out;
 use support::provider::{Provider, Rendezvous, claim, digest, evidence, requirement, retire};
 use support::store::{
@@ -811,7 +811,7 @@ async fn compact_document() {
         provider.model.assert_exhausted();
         let calls = provider.vcs.calls();
         assert!(calls.contains(&format!("add . {REVISION} {HEAD}")), "{calls:?}");
-        assert!(!calls.iter().any(|call| call.contains(HISTORY)), "no history is read");
+        assert!(!calls.iter().any(|call| call.starts_with("read ")), "no history is read");
         assert!(provider.vcs.messages().is_empty(), "nothing is committed");
     }
 }
@@ -1370,14 +1370,14 @@ async fn definition_authority() {
     provider.vcs.commit_with_parents(".", &entry(HEAD, "the specification"), &[earlier]);
     provider.vcs.commit_with_parents(".", &entry(earlier, "an earlier specification"), &[]);
     let history = br#"{"contracts": [{"id": "CON-005"}]}"#;
-    provider.files.holds_bytes(HISTORY, &format!("{SPECIFICATION}/contracts.json"), history);
+    provider.files.checkout_files(earlier, vec![("spec/contracts.json".into(), history.to_vec())]);
     let resp = cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
     assert_changes(&resp.stdout, "1 change: add CON-NEW-1");
     let contracts = parsed(&resolved_contracts(&provider).await);
     assert_eq!(contracts["contracts"][2]["id"], "CON-006", "numbered at review: {contracts}");
     assert_eq!(contracts["contracts"][2]["requirements"], json!([]), "system-wide: {contracts}");
-    let read = [format!("add . {HISTORY} {earlier}"), format!("remove {HISTORY}")];
-    provider.vcs.assert_subsequence(&read, "the earlier commit is read in its own copy");
+    let read = [format!("read . {earlier} spec/contracts.json")];
+    provider.vcs.assert_subsequence(&read, "the earlier contract is read");
     provider.model.assert_exhausted();
 
     // a contract moved to another requirement keeps its id
@@ -2978,15 +2978,12 @@ async fn retired_ids_held() {
     let mut provider = holding(&[grouping, &draft, decided], CURRENT_SPEC, CURRENT_DESIGN);
     provider.vcs.commit_with_parents(".", &entry(HEAD, "the specification"), &[EARLIER]);
     provider.vcs.commit_with_parents(".", &entry(EARLIER, "an earlier specification"), &[]);
-    provider.files.holds_bytes(
-        HISTORY,
-        &format!("{SPECIFICATION}/spec.json"),
-        br#"{"requirements": [{"id": "REQ-007"}]}"#,
-    );
-    provider.files.holds_bytes(
-        HISTORY,
-        &format!("{SPECIFICATION}/design.json"),
-        br#"{"decisions": [{"id": "ADR-004"}]}"#,
+    provider.files.checkout_files(
+        EARLIER,
+        vec![
+            ("spec/spec.json".into(), br#"{"requirements": [{"id": "REQ-007"}]}"#.to_vec()),
+            ("spec/design.json".into(), br#"{"decisions": [{"id": "ADR-004"}]}"#.to_vec()),
+        ],
     );
     provider.source.evidence.insert(
         "intent".to_owned(),
@@ -3008,8 +3005,8 @@ async fn retired_ids_held() {
     assert_eq!(design["decisions"][1]["id"], "ADR-005", "above ADR-004, retired since: {design}");
     assert_eq!(design["decisions"][1]["consequences"], json!([]), "a new decision states none");
     provider.vcs.assert_subsequence(
-        &[format!("add . {HISTORY} {EARLIER}"), format!("remove {HISTORY}")],
-        "the earlier commit is read in a working copy of its own",
+        &[format!("read . {EARLIER} spec/spec.json"), format!("read . {EARLIER} spec/design.json")],
+        "the earlier requirement and decision are read",
     );
     provider.model.assert_exhausted();
 }
@@ -3081,22 +3078,23 @@ async fn malformed_current() {
     assert_eq!(saved_change(&provider.storage, 1).await["request"], request);
 }
 
-// A past commit the review cannot check out refuses the review, naming the
-// copy it claimed, and changes nothing saved.
 #[tokio::test]
-async fn ancestor_checkout_failed() {
+async fn missing_ancestor() {
     const ANCESTOR: &str = "c0ffee0000000000000000000000000000000000";
     let provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
     provider.vcs.commit_with_parents(".", &entry(HEAD, "the specification"), &[ANCESTOR]);
     let request = order_request(TARGET);
     save_change(&provider.storage, &request).await;
-    provider.vcs.adds.script(HISTORY, Err(Error::NotFound(ANCESTOR.to_owned())));
+    provider
+        .vcs
+        .reads
+        .script(&format!("{ANCESTOR} spec/spec.json"), Err(Error::NotFound(ANCESTOR.to_owned())));
 
     let review = ["emery", "show", "change", "1", "--config", PROJECT_CONFIG];
     let envelope = refuse(&provider, &review, 2, "revision-not-found").await;
 
-    assert_message(&envelope, HISTORY);
-    provider.vcs.assert_subsequence(&[format!("add . {HISTORY} {ANCESTOR}")], "ancestor checkout");
+    assert_message(&envelope, ANCESTOR);
+    provider.vcs.assert_exhausted();
     assert_eq!(saved_change(&provider.storage, 1).await["request"], request);
 }
 
