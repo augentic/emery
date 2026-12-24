@@ -49,7 +49,7 @@ Each original record the request holds is compared byte for byte with the record
 
 The Markdown opens with front matter naming the change number, its state (`open`, `completed` or `abandoned`), the proposal ID, the target, the commit the request was authored at (`authored-at`) and the commit it was resolved against (`base`). For a completed change it also names the commit that delivered it (`commit`). Then come:
 
-1. **`# Change <number>: <title>`:** the request's intent and notes, and `## Work items`, each naming the records it groups. A placeholder shows the ID it took, as in `REQ-006 (REQ-NEW-1)`.
+1. **`# Change <number>: <title>`:** the request's intent and `## Work items`, each naming the records it groups. A placeholder shows the ID it took, as in `REQ-006 (REQ-NEW-1)`.
 2. **`## Delivered`**, for a completed change alone, in place of the next two sections: the commit that delivered the proposal and the `base` it was built over.
 3. **`## The base moved`**, only when `base` differs from `authored-at`. The proposal ID binds the new base, so the change needs a fresh review. The section says whether every operation still applies, or names those that change nothing because what is current holds them already.
 4. **`## Additions to compare`**, only when Git added records after `authored-at`. Those records are listed beside the request's own additions, and are never matched to them, even when they describe the same behaviour under another ID. If one overlaps, author the change again over the current specification.

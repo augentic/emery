@@ -44,8 +44,6 @@ interface types {
     description: string,
     /// The records the item groups, each in `base` or `proposed`.
     records: list<record-id>,
-    /// The items of the request that must be done first.
-    depends-on: list<work-item-id>,
   }
 
   /// A request to change one target's system specification.
@@ -75,8 +73,6 @@ interface types {
     title: string,
     /// What the author asked for, in their words.
     intent: string,
-    /// Explanation for a person to read; may be empty.
-    notes: list<string>,
     /// The affected records as Git held them when each first entered the request.
     ///
     /// A refinement reads a newly affected original at the commit it

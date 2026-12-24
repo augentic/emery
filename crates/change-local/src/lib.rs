@@ -24,6 +24,7 @@ struct Record {
     id: Id,
     previous: Option<String>,
     state: State,
+    #[serde(deserialize_with = "emery_change_host::StoredRequest::deserialize")]
     request: Request,
     digest: String,
 }

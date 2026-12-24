@@ -21,9 +21,45 @@ mod bindings {
 use std::sync::Arc;
 
 pub use bindings::emery::change::store;
+use bindings::emery::change::types::{Citation, WorkItem};
 pub use bindings::emery::spec::types as spec;
 use omnia::futures::future::BoxFuture;
+use serde::{Deserialize, Deserializer};
 use store::{Delivery, Entry, Failure, Id, Page, Request};
+
+// Wasmtime's generated derives ignore unknown fields. Serde's remote
+// derives check both records against the bindings without a second copy.
+#[derive(Deserialize)]
+#[serde(remote = "WorkItem", deny_unknown_fields)]
+struct StoredItem {
+    id: String,
+    title: String,
+    description: String,
+    records: Vec<String>,
+}
+
+fn items<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<WorkItem>, D::Error> {
+    #[derive(Deserialize)]
+    struct Item(#[serde(deserialize_with = "StoredItem::deserialize")] WorkItem);
+
+    let items = Vec::<Item>::deserialize(input)?;
+    Ok(items.into_iter().map(|item| item.0).collect())
+}
+
+/// Decodes a stored [`Request`], refusing unknown request and work item fields.
+#[derive(Deserialize)]
+#[serde(remote = "Request", deny_unknown_fields)]
+pub struct StoredRequest {
+    target: String,
+    authored_at: String,
+    title: String,
+    intent: String,
+    base: spec::Specification,
+    proposed: spec::Specification,
+    #[serde(deserialize_with = "items")]
+    work_items: Vec<WorkItem>,
+    citations: Vec<Citation>,
+}
 
 /// What a store answers, once its operation finishes.
 pub type Answer<'a, T> = BoxFuture<'a, Result<T, Failure>>;

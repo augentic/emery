@@ -42,12 +42,12 @@ Rust bindings of a data-only interface need `generate_unused_types: true`, since
 
 `change/change.wit` defines a request to change one target's system specification (`types`) and the host interface that saves it (`store`). The `imports` world brings both into the engine guest. `types` imports `specification` from `emery:spec/types@0.1.0`, so it resolves beside `spec/spec.wit`. Neither adapter world imports the change store.
 
-- **`request`:** The target, the commit the request was first reconciled against (`authored-at`), a title, the author's intent, notes, two affected sets, work items and citations.
+- **`request`:** The target, the commit the request was first reconciled against (`authored-at`), a title, the author's intent, two affected sets, work items and citations.
 - **The two affected sets:** `base` holds the original of each record the request changes or retires, under its permanent ID, as Git held it when the record first entered the request. `proposed` holds each replacement under the same ID, and each addition under a placeholder (`REQ-NEW-1`, `ADR-NEW-1`, `CON-NEW-1`), numbered from 1 to 4294967295 with no leading zero. Every record travels whole. A record outside both sets is untouched. Additions, changes and retirements are derived by kind and ID, never stored.
-- **`work-item`:** A part of the work that names records of the request by ID, with the items it depends on. Several items may name one record.
+- **`work-item`:** An ID, title, description and the IDs of the records the item groups. Several items may name one record.
 - **`citation`:** A claim behind one record. It explains and binds nothing.
 
-The engine binds the package once as `emery_engine::change`, natively and on `wasm32`, mapping `emery:spec/types` onto `emery_adapter::spec` (`with:`). JSON fields carry the WIT names, and an unknown field is refused. The engine checks what WIT cannot express, such as permanent originals, placeholder kinds, references and work item dependencies. It reports the operations no work item names.
+The engine binds the package once as `emery_engine::change`, natively and on `wasm32`, mapping `emery:spec/types` onto `emery_adapter::spec` (`with:`). JSON fields carry the WIT names, and an unknown field is refused. The engine checks what WIT cannot express, such as permanent originals, placeholder kinds and record references. It reports the operations no work item names.
 
 A request has a digest, encoded as the `request` docs in `change.wit` state. The engine computes it from the typed request, so it is the same whatever stored the request. It is not the proposal ID, which binds a target, a base commit and a complete specification. The engine resolves a request against what is current for its target into that complete specification; [the specification lifecycle](../docs/explanation/revision-lifecycle.md#resolving-a-change-request) explains how.
 

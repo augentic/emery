@@ -2939,11 +2939,7 @@ async fn shared_spec_records() {
 
 // The digest of `change_142`, recomputed outside the engine: SHA-256 over
 // `emery change\n` and its compact JSON with fields in WIT order.
-const CHANGE_DIGEST: &str = "be0250047d2e9cb074dc8001d13b24d98212e3a30c2e9db55158dd71d62cd9cf";
-
-// How many work items `chained` links into one cycle: enough to exhaust the
-// guest's stack were the dependency search recursive.
-const CHAIN: usize = 20_000;
+const CHANGE_DIGEST: &str = "06f7296143b9f141e73c3104856cc93ad492589192877a033659d346dd4255bf";
 
 // Order-export change 142 from RFC 0005: retire CSV export, and count the
 // orders a JSON export returns under `CON-003`, as two work items.
@@ -2973,14 +2969,13 @@ fn change_142() -> Value {
     serde_json::json!({
         "work-items": [
             {"id": "csv", "title": "Retire CSV export", "description": "Withdraw the CSV download.",
-             "records": ["REQ-001"], "depends-on": []},
+             "records": ["REQ-001"]},
             {"id": "count", "title": "Count exported orders", "description": "Report the count.",
-             "records": ["REQ-002", "CON-003"], "depends-on": []}],
+             "records": ["REQ-002", "CON-003"]}],
         "target": "orders",
         "authored-at": "0123456789abcdef0123456789abcdef01234567",
         "title": "Retire CSV and count exported orders",
         "intent": "Retire CSV export. Keep JSON export and its permission check. Show how many orders the JSON export returned, including zero.",
-        "notes": ["Permissions stay as they are."],
         "base": {
             "requirements": [
                 {"id": "REQ-001", "subject": "orders.export-csv",
@@ -3025,7 +3020,7 @@ fn scheduled() -> Value {
         &mut request["work-items"],
         serde_json::json!(
         {"id": "schedule", "title": "Schedule exports", "description": "Export every day.",
-         "records": ["REQ-NEW-1"], "depends-on": ["count"]}),
+         "records": ["REQ-NEW-1"]}),
     );
     push(
         &mut request["proposed"]["requirements"],
@@ -3054,19 +3049,6 @@ fn edited(edits: &[(&str, Value)]) -> Value {
     request
 }
 
-// `scheduled` with `CHAIN` more work items, each depending on the next and
-// the last on the first.
-fn chained() -> Value {
-    let mut request = scheduled();
-    let items = request["work-items"].as_array_mut().expect("work items");
-    for link in 0..CHAIN {
-        items.push(serde_json::json!(
-            {"id": format!("link-{link:05}"), "title": "Link", "description": "One link of a chain.",
-             "records": ["REQ-001"], "depends-on": [format!("link-{:05}", (link + 1) % CHAIN)]}));
-    }
-    request
-}
-
 // Requests the check refuses, each `scheduled` with one rule broken, in the
 // order `change_round_trip` expects their refusals.
 fn broken_requests() -> Vec<Value> {
@@ -3074,16 +3056,15 @@ fn broken_requests() -> Vec<Value> {
 
     let mut stamped = scheduled();
     stamped["emery"] = json!(1);
+    let mut noted = scheduled();
+    noted["notes"] = json!([]);
+    let mut dependent = scheduled();
+    dependent["work-items"][0]["depends-on"] = json!([]);
     vec![
         edited(&[("/work-items/1/records/1", json!("REQ-009"))]),
         edited(&[("/citations/0/record-id", json!("ADR-001"))]),
-        edited(&[("/work-items/2/depends-on", json!(["later"]))]),
-        edited(&[("/work-items/2/depends-on", json!(["schedule"]))]),
-        edited(&[
-            ("/work-items/0/depends-on", json!(["schedule"])),
-            ("/work-items/1/depends-on", json!(["csv"])),
-        ]),
-        chained(),
+        noted,
+        dependent,
         edited(&[("/work-items/2/id", json!("count"))]),
         edited(&[("/work-items", json!([]))]),
         edited(&[("/base/requirements/0/id", json!("REQ-NEW-2"))]),
@@ -3206,10 +3187,8 @@ async fn change_round_trip() {
         [
             "work item `count` names `REQ-009`, which the request does not hold",
             "claim `intent:orders.export-json` is cited for `ADR-001`, which the request does not hold",
-            "work item `schedule` depends on unknown work item `later`",
-            "work item `schedule` depends on itself",
-            "work item `count` depends on itself",
-            "work item `link-00000` depends on itself",
+            "unknown field `notes`, expected one of `target`, `authored-at`, `title`, `intent`, `base`, `proposed`, `work-items`, `citations`",
+            "unknown field `depends-on`, expected one of `id`, `title`, `description`, `records`",
             "work item `count` occurs more than once",
             "the request holds no work item",
             "`base` holds `REQ-NEW-2`, which is no permanent ID of its kind",
@@ -3228,9 +3207,102 @@ async fn change_round_trip() {
             "`authored-at` `HEAD` is not a full commit ID",
             "target `Orders` is not kebab-case",
             "unknown field `trigger`, expected one of `id`, `name`, `given`, `when`, `then`",
-            "unknown field `emery`, expected one of `target`, `authored-at`, `title`, `intent`, `notes`, `base`, `proposed`, `work-items`, `citations`",
+            "unknown field `emery`, expected one of `target`, `authored-at`, `title`, `intent`, `base`, `proposed`, `work-items`, `citations`",
         ]
     );
+}
+
+// Withdrawing the addition would leave only a retirement no item names.
+#[tokio::test]
+async fn uncovered_refinement_refusal() {
+    let store = changes::Changes::new();
+    let roots = &store.roots;
+    roots.targeted();
+    roots.stored(SOURCE, MOCK_SOURCE);
+    let repo = roots.repo();
+    fs::create_dir_all(repo.join("spec")).unwrap();
+    let spec = spec_of(&[(1, "greeting.behaviour"), (2, "farewell.behaviour")]);
+    fs::write(repo.join("spec/spec.json"), &spec).unwrap();
+    fs::write(repo.join("spec/design.json"), EMPTY_DESIGN).unwrap();
+    fs::write(repo.join("spec/contracts.json"), EMPTY_CONTRACTS).unwrap();
+    let base = roots.git.seal(&repo, "the specification");
+    let current: Value = serde_json::from_str(&spec).unwrap();
+    let schedule = scheduled();
+    let request = json!({
+        "target": "target", "authored-at": base,
+        "title": "Replace greeting", "intent": "Retire the greeting and schedule exports.",
+        "base": {"requirements": [current["requirements"][0]], "decisions": [], "contracts": []},
+        "proposed": {"requirements": [schedule["proposed"]["requirements"][1]],
+            "decisions": [], "contracts": []},
+        "work-items": [schedule["work-items"][2]], "citations": [],
+    });
+    let created = store.run(json!([{"Create":request}])).await;
+    assert_eq!(created[0]["Ok"]["entry"]["id"], 1);
+
+    let withdraw = r#"{"claims": [{"kind": "retire", "id": "orders.export-addition",
+        "statement": "Withdraw REQ-NEW-1."}]}"#;
+    let model = ScriptedModel::answering([withdraw]);
+    let backends = roots
+        .backends()
+        .await
+        .keyvalue(store.storage.clone())
+        .blobstore(store.storage.clone())
+        .model(model.clone());
+    let run = roots
+        .deployment(&["--format", "json", "change", "1", SOURCE, "--config"])
+        .captured()
+        .run(backends, link)
+        .await
+        .unwrap();
+    model.assert_exhausted();
+    let envelope = refused(&run, 1, "bad_request");
+    assert_eq!(
+        envelope["message"],
+        "the sources leave no work item naming `REQ-001`, so nothing was saved; open a new \
+         change with `emery change` and sources describing the edits to keep"
+    );
+    assert_eq!(store.run(json!([{"Read":1}])).await, created);
+}
+
+// The digest still matches if a decoder silently drops the extra field.
+#[tokio::test]
+async fn local_removed_request_fields() {
+    use omnia_wasi_keyvalue::{KeyValueClient as _, Lifetime};
+
+    let store = changes::Changes::new();
+    let created = store.run(json!([{"Create":change_142()}])).await;
+    let blobs = store.storage.get_container("changes".into()).await.unwrap();
+    let keys = store.storage.open_bucket("default".into()).await.unwrap();
+    let original = blobs.list_objects("1/".into(), None).await.unwrap().objects.remove(0);
+    let bytes = blobs.get_data(original.name, 0..u64::MAX).await.unwrap().unwrap();
+    let record: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(record["digest"], CHANGE_DIGEST);
+    assert_eq!(store.run(json!([{"Read":1}])).await, created);
+
+    for (path, field, value) in [
+        ("/request", "notes", json!([])),
+        ("/request", "notes", json!(["Keep permissions."])),
+        ("/request/work_items/1", "depends_on", json!([])),
+        ("/request/work_items/1", "depends_on", json!(["csv"])),
+    ] {
+        let mut changed = record.clone();
+        changed.pointer_mut(path).unwrap()[field] = value;
+        let bytes = serde_json::to_vec(&changed).unwrap();
+        let hash = Digest::of(&bytes).to_string();
+        let name = format!("1/{}", hash.replace(':', "-"));
+        blobs.write_data(name.clone(), bytes.clone().into(), None).await.unwrap().unwrap();
+        let version = keys
+            .set("change.1".into(), hash.as_bytes().to_vec(), Lifetime::Keep(None), None)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(store.run(json!([{"Read":1}])).await, json!([{"Err":"Incomplete"}]), "{field}");
+        let pointer = keys.get("change.1".into()).await.unwrap().unwrap();
+        assert_eq!(pointer.revision, version);
+        assert_eq!(pointer.value, hash.as_bytes());
+        assert_eq!(blobs.get_data(name, 0..u64::MAX).await.unwrap().unwrap(), bytes);
+    }
 }
 
 // Reading a store that holds no change writes nothing, not even the

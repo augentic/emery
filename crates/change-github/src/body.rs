@@ -25,6 +25,7 @@ pub struct Payload {
     // the version this one replaced, so a write always changes the body
     pub previous: Option<String>,
     pub state: State,
+    #[serde(deserialize_with = "emery_change_host::StoredRequest::deserialize")]
     pub request: Request,
     pub digest: String,
 }
@@ -104,12 +105,6 @@ fn summary(request: &Request, state: &State) -> String {
         "\n**Target:** `{}` · **State:** {state}\n\n## Intent\n\n{}\n",
         request.target, request.intent
     );
-    if !request.notes.is_empty() {
-        text.push_str("\n## Notes\n\n");
-        for note in &request.notes {
-            let _ = writeln!(text, "- {note}");
-        }
-    }
     text.push_str("\n## Work items\n\n");
     for item in &request.work_items {
         if item.title == request.intent {
@@ -117,11 +112,7 @@ fn summary(request: &Request, state: &State) -> String {
         } else {
             let _ = write!(text, "- **{}: {}**", item.id, item.title);
         }
-        let _ = write!(text, " Records: {}.", ids(&item.records));
-        if !item.depends_on.is_empty() {
-            let _ = write!(text, " After: {}.", ids(&item.depends_on));
-        }
-        text.push('\n');
+        let _ = writeln!(text, " Records: {}.", ids(&item.records));
     }
     text.push_str("\n## Records\n\n");
     for (id, what, label) in records(&request.base, &request.proposed) {
