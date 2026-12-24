@@ -311,21 +311,23 @@ async fn historical_document_read() {
         source(&mut provider, "docs", vec![retire("orders.export-csv", "Withdraw CSV export.")]);
         run(&provider, &["docs"]).await;
         assert!(
-            !provider.vcs.calls().iter().any(|call| call.starts_with(&format!("add . {HISTORY}"))),
+            !provider.vcs.calls().iter().any(|call| call.starts_with("read ")),
             "authoring reads no history"
         );
         let review = ["emery", "show", "change", "1", "--config", PROJECT_CONFIG];
         if let Some(path) = path {
-            provider.files.unreadable(HISTORY, path);
+            provider
+                .vcs
+                .reads
+                .script(&format!("{ANCESTOR} {path}"), Ok(Some(omnia_wasi_vcs::Entry::Other)));
             let error = fail(&provider, &review, 3, "server_error").await;
             assert_message(&error, path);
             assert_message(&error, ANCESTOR);
         } else {
             cli_ok(&provider, &review).await;
         }
-        provider.vcs.assert_subsequence(
-            &[format!("add . {HISTORY} {ANCESTOR}"), format!("remove {HISTORY}")],
-            "historical read",
-        );
+        provider.vcs.assert_exhausted();
+        let last = path.unwrap_or("spec/contracts.json");
+        provider.vcs.assert_subsequence(&[format!("read . {ANCESTOR} {last}")], "historical read");
     }
 }

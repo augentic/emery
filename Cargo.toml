@@ -149,23 +149,53 @@ emery-sdk = { path = "crates/sdk" }
 emery-toolchain-host = { path = "crates/toolchain-host" }
 test-programs = { path = "crates/test-programs" }
 
-omnia = { version = "0.40.0", default-features = false, features = ["jit", "link", "loader"] }
-omnia-compile = "0.40.0"
-omnia-core = { version = "0.40.0", default-features = false }
-omnia-sdk = { version = "0.40.0", default-features = false, features = ["command"] }
-omnia-test = { version = "0.40.0", default-features = false }
-omnia-wasi-blobstore = "0.40.0"
-omnia-wasi-keyvalue = "0.40.0"
-omnia-wasi-model = "0.40.0"
-omnia-wasi-mounts = "0.40.0"
-omnia-wasi-otel = "0.40.0"
-omnia-wasi-vcs = "0.40.0"
+omnia = { version = "0.41.0", default-features = false, features = ["jit", "link", "loader"] }
+omnia-compile = "0.41.0"
+omnia-core = { version = "0.41.0", default-features = false }
+omnia-sdk = { version = "0.41.0", default-features = false, features = ["command"] }
+omnia-test = { version = "0.41.0", default-features = false }
+omnia-wasi-blobstore = "0.41.0"
+omnia-wasi-keyvalue = "0.41.0"
+omnia-wasi-model = "0.41.0"
+omnia-wasi-mounts = "0.41.0"
+omnia-wasi-otel = "0.41.0"
+omnia-wasi-vcs = "0.41.0"
 
-omnia-cursor = "0.34.0"
-omnia-filesystem = "0.34.0"
-omnia-genai = "0.34.0"
-omnia-git = "0.34.0"
-omnia-sandbox = "0.34.0"
+omnia-cursor = "0.35.0"
+omnia-filesystem = "0.35.0"
+omnia-genai = "0.35.0"
+omnia-git = "0.35.0"
+omnia-sandbox = "0.35.0"
+
+[patch.crates-io]
+omnia = { git = "https://github.com/augentic/omnia" }
+omnia-compile = { git = "https://github.com/augentic/omnia" }
+omnia-core = { git = "https://github.com/augentic/omnia" }
+omnia-guest-macros = { git = "https://github.com/augentic/omnia" }
+omnia-host-macros = { git = "https://github.com/augentic/omnia" }
+omnia-plugin = { git = "https://github.com/augentic/omnia" }
+omnia-sdk = { git = "https://github.com/augentic/omnia" }
+omnia-test = { git = "https://github.com/augentic/omnia" }
+omnia-wasi-blobstore = { git = "https://github.com/augentic/omnia" }
+omnia-wasi-config = { git = "https://github.com/augentic/omnia" }
+omnia-wasi-docstore = { git = "https://github.com/augentic/omnia" }
+omnia-wasi-http = { git = "https://github.com/augentic/omnia" }
+omnia-wasi-identity = { git = "https://github.com/augentic/omnia" }
+omnia-wasi-keyvalue = { git = "https://github.com/augentic/omnia" }
+omnia-wasi-messaging = { git = "https://github.com/augentic/omnia" }
+omnia-wasi-model = { git = "https://github.com/augentic/omnia" }
+omnia-wasi-mounts = { git = "https://github.com/augentic/omnia" }
+omnia-wasi-otel = { git = "https://github.com/augentic/omnia" }
+omnia-wasi-sql = { git = "https://github.com/augentic/omnia" }
+omnia-wasi-types = { git = "https://github.com/augentic/omnia" }
+omnia-wasi-vault = { git = "https://github.com/augentic/omnia" }
+omnia-wasi-vcs = { git = "https://github.com/augentic/omnia" }
+omnia-wasi-websocket = { git = "https://github.com/augentic/omnia" }
+omnia-cursor = { git = "https://github.com/augentic/omnia-backends" }
+omnia-filesystem = { git = "https://github.com/augentic/omnia-backends" }
+omnia-genai = { git = "https://github.com/augentic/omnia-backends" }
+omnia-git = { git = "https://github.com/augentic/omnia-backends" }
+omnia-sandbox = { git = "https://github.com/augentic/omnia-backends" }
 
 [profile.release]
 lto = true

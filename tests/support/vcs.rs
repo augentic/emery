@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use omnia::Grants;
 use omnia::futures::FutureExt;
 use omnia_wasi_vcs::{
-    Change, CloneOptions, Conflict, Error, FutureResult, LogEntry, Merged, Place, Precondition,
-    Rule, VcsClient,
+    Change, CloneOptions, Conflict, Entry, Error, FutureResult, LogEntry, Merged, Place,
+    Precondition, Rule, VcsClient,
 };
 
 use super::files::Files;
@@ -116,6 +116,7 @@ pub struct VcsScript {
     pub labelleds: Queue<String>,
     pub descends: Queue<bool>,
     pub logs: Queue<Vec<LogEntry>>,
+    pub reads: Queue<Option<Entry>>,
     pub commits: Queue<Option<String>>,
     pub fetches: Queue<()>,
     pub inits: Queue<()>,
@@ -265,6 +266,7 @@ impl VcsScript {
             ("labelled", self.labelleds.drained()),
             ("descends", self.descends.drained()),
             ("log", self.logs.drained()),
+            ("read", self.reads.drained()),
             ("commit", self.commits.drained()),
             ("fetch", self.fetches.drained()),
             ("init", self.inits.drained()),
@@ -289,6 +291,24 @@ impl VcsScript {
 }
 
 impl VcsClient for VcsScript {
+    fn read(
+        &self, repo: Place, revision: String, path: String, _limit: u64,
+    ) -> FutureResult<Option<Entry>> {
+        let key = self.place_key(&repo);
+        self.record(format!("read {key} {revision} {path}"));
+        let answer = self.reads.take(&format!("{revision} {path}")).unwrap_or_else(|| {
+            let bytes = self
+                .files
+                .lock()
+                .expect("files")
+                .as_ref()
+                .expect("bound")
+                .committed_file(&revision, &path);
+            Ok(bytes.map(Entry::File))
+        });
+        async move { answer.map_err(Into::into) }.boxed()
+    }
+
     fn resolve(&self, repo: Place, revision: String) -> FutureResult<String> {
         let key = self.place_key(&repo);
         self.record(format!("resolve {key} {revision}"));

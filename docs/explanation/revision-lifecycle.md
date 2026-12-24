@@ -138,6 +138,10 @@ Requirements (`REQ-NNN`), their scenarios (`SCN-NNN`), decisions (`ADR-NNN`) and
 - keeps a matched record's ID, whatever else changes about it, and a replaced scenario's ID; a new scenario takes the next ID above the highest its requirement holds;
 - names each new record by a placeholder (`REQ-NEW-1`). Resolution allocates its permanent ID per kind above the highest that kind held in `spec/` anywhere in the history reachable from the current commit, through every parent, so an ID a retired record held is never given to another. A new target's history is its first commit, which holds no ID.
 
+To find those IDs, Emery reads the three specification paths directly from Git at each ancestor. Even a commit that changed no document is visited, but none needs a checkout. A scenario ID stays reserved within its requirement, even if only a merged branch held it.
+
+Unlike the current specification, a historical document need not be complete. An absent file contributes no IDs. Emery warns and skips a document it cannot parse as JSON. It reads a symbolic link's target text, never the file it points to. If Git cannot read a path or it holds another kind of entry, the run stops rather than risk reusing an ID.
+
 ---
 
 ## Resolving a change request
