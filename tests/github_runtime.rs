@@ -824,6 +824,41 @@ async fn secret_never_written() {
     github.model(|model| assert!(model.issues.is_empty(), "no issue is created"));
 }
 
+#[tokio::test]
+async fn github_reconciliation_preflight() {
+    let github = Scripted::new(&[]);
+    let harness = Harness::new(&github).await;
+    let change = request("orders", "Count exported orders", "A note.");
+    github.expect_served(&["Resolve", "Resolve", "Resolve", "Create", "Issue"]);
+    let created = harness.store(json!([{"Open": CONFIRMATION}, {"Create": change}])).await;
+    let original = &created[1]["Ok"]["entry"];
+    assert_eq!(original["request"], change);
+    let body = github.model(|model| model.issues[&1].body.clone());
+
+    github.expect_served(&["Resolve"]);
+    let run = harness
+        .cli(&[
+            "emery",
+            "--format",
+            "json",
+            "change",
+            "1",
+            "--reconcile",
+            "acme:intent@1.0.0",
+            "--confirm",
+            CONFIRMATION,
+        ])
+        .await;
+    let refusal = refused(&run, 1, "change-reconcile-unsupported");
+    assert!(refusal["hint"].as_str().unwrap().contains("conditional updates"));
+    github.assert_exhausted();
+    github.model(|model| assert_eq!(model.issues[&1].body, body));
+    github.expect_served(&["Resolve", "Issue"]);
+    let read = harness.store(json!([{"Read": 1}])).await;
+    assert_eq!(&read[0]["Ok"]["entry"], original);
+    github.assert_exhausted();
+}
+
 // Another edit or event lands between the store's last read and its write:
 // the store finds it in the history and names it, and a history that
 // leaves the write ambiguous is uncertain.

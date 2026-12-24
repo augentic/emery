@@ -164,6 +164,9 @@ fn saved_change(w: &mut dyn fmt::Write, saved: &Saved, action: &str, config: &st
     writeln!(w, "{action} change {} for target {}", saved.change, saved.target)?;
     writeln!(w, "  authored at {}", short_commit(&saved.authored_at))?;
     writeln!(w, "  {}", saved.changes)?;
+    if !saved.dropped.is_empty() {
+        writeln!(w, "  dropped conflicting edits: {}", saved.dropped.join(", "))?;
+    }
     if !saved.uncovered.is_empty() {
         writeln!(w, "  no work item names: {}", saved.uncovered)?;
     }

@@ -302,7 +302,9 @@ async fn cutover_grammar() {
     let help = cli_ok(&provider, &["emery", "change", "--help"]).await;
     let help = String::from_utf8_lossy(&help.stdout);
     assert!(help.contains("proposal-unresolved") && !help.contains("--apply"), "{help}");
-    for flag in ["--list", "--abandon", "--description", "--config", "[NUMBER|SOURCE]..."] {
+    for flag in
+        ["--list", "--abandon", "--reconcile", "--description", "--config", "[NUMBER|SOURCE]..."]
+    {
         assert!(help.contains(flag), "{flag}: {help}");
     }
     let help = cli_ok(&provider, &["emery", "build", "--help"]).await;
@@ -649,9 +651,13 @@ async fn change_lifecycle() {
         &["emery", "change", "--list", "1"][..],
         &["emery", "change", "1", "--abandon", "-d", "intent=x"][..],
         &["emery", "change", "--list", "--abandon"][..],
+        &["emery", "change", "--list", "--reconcile"][..],
+        &["emery", "change", "1", "--abandon", "--reconcile"][..],
     ] {
         assert_eq!(cli(&provider, argv).await.exit, USAGE_EXIT, "{argv:?}");
     }
     fail(&provider, &["emery", "change", "--abandon"], 1, "bad_request").await;
+    fail(&provider, &["emery", "change", "--reconcile", "intent"], 1, "bad_request").await;
+    fail(&provider, &["emery", "change", "1", "--reconcile"], 1, "bad_request").await;
     fail(&provider, &["emery", "change", "1", "intent", "--abandon"], 1, "bad_request").await;
 }

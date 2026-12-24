@@ -52,7 +52,7 @@ use std::fmt::{self, Display, Formatter};
 use emery_adapter::is_kebab;
 pub use emery_adapter::source::SourceContent;
 use emery_adapter::source::{
-    self as source_adapter, Evidence, SourceInput, SourceKind, SourceMetadata,
+    self as source_adapter, ClaimKind, Evidence, SourceInput, SourceKind, SourceMetadata,
 };
 use emery_adapter::spec::{Contract, Requirement, Specification};
 use futures::future;
@@ -73,6 +73,7 @@ use self::spec::Redraft;
 pub use self::spec::SPEC_CHUNK;
 pub(crate) use self::spec::SpecBrief;
 use crate::adapter::{AdapterRef, Loaded, SourceAdapters};
+use crate::blueprint::Record;
 pub use crate::blueprint::{Change, Operation, Summary};
 use crate::brief::Brief;
 use crate::id::Key;
@@ -109,13 +110,19 @@ pub(crate) struct Drafted {
     pub(crate) citations: Citations,
 }
 
-// Drafts the records `extracts` propose over `base`, adding requirements,
+/// Opens a `proposal-unresolved` refusal of edits outside the records being reconciled.
+pub const OUTSIDE_CONFLICTS: &str = "reconciliation only changes conflicting records";
+
+// Drafts the records `extracts` propose over `all`, adding requirements,
 // decisions and contracts under placeholders. The scenario, decision and
 // contract turns run together; a refusal names everything unresolved at
 // once.
 pub(crate) async fn draft(
-    base: &Specification, bootstrap: bool, extracts: &[Extract],
+    all: &Specification, bootstrap: bool, extracts: &[Extract],
+    conflicts: Option<&BTreeSet<String>>,
 ) -> Result<Drafted, Error> {
+    let selected = conflicts.map(|ids| conflicting(all, extracts, ids)).transpose()?;
+    let base = selected.as_ref().unwrap_or(all);
     let mut intents = Intents::of(extracts, &base.decisions)?;
     let mut definitions = Definitions::of(extracts, &base.contracts)?;
 
@@ -126,7 +133,19 @@ pub(crate) async fn draft(
     let bases = grouping.derive().await?;
     let mut change_set = ChangeSet::derive(&base.requirements, bases)?;
     change_set.touch(withdrawn.parents());
-    change_set.retire_by_scope(extracts);
+    if conflicts.is_none() {
+        change_set.retire_by_scope(extracts);
+    } else {
+        let added: Vec<_> = change_set
+            .changes
+            .iter()
+            .filter(|change| change.class == Class::Added)
+            .flat_map(|change| change.stated.iter().copied())
+            .collect();
+        if !added.is_empty() {
+            return Err(outside(&added));
+        }
+    }
     let ChangeSet {
         changes,
         drafted,
@@ -162,6 +181,7 @@ pub(crate) async fn draft(
     // the design, then the contracts, none naming a requirement the change
     // retires
     let decisions = intents.assemble(&base.decisions, edits, &mut citations, &mut unresolved)?;
+    let proposed = combined(&all.requirements, proposed, conflicts)?;
     let coverage = Coverage::of(&changes, &proposed)?;
     let contracts = definitions.assemble(
         &base.contracts,
@@ -170,6 +190,8 @@ pub(crate) async fn draft(
         &mut citations,
         &mut unresolved,
     )?;
+    let contracts = combined(&all.contracts, contracts, conflicts)?;
+    let decisions = combined(&all.decisions, decisions, conflicts)?;
     unresolved.extend(orphaned(&contracts, &retired)?);
     if !unresolved.is_empty() {
         return Err(unresolved_refusal(&unresolved));
@@ -183,6 +205,87 @@ pub(crate) async fn draft(
         },
         citations,
     })
+}
+
+// Only the conflicting records may enter a model turn. An explicit
+// withdrawal or a known subject outside that set is not a new claim.
+fn conflicting(
+    all: &Specification, extracts: &[Extract], ids: &BTreeSet<String>,
+) -> Result<Specification, Error> {
+    let mut selected = all.clone();
+    selected.requirements.retain(|r| ids.contains(&r.id));
+    selected.decisions.retain(|r| ids.contains(&r.id));
+    selected.contracts.retain(|r| ids.contains(&r.id));
+    let mut other = BTreeSet::new();
+    for claim in extracts.iter().flat_map(|extract| &extract.evidence.claims) {
+        let Ok(addressed) = claim.withdrawn_records() else { continue };
+        if !addressed.is_empty() {
+            for name in addressed {
+                let id = name.split_once('/').map_or(name.as_str(), |(id, _)| id);
+                if !ids.contains(id) {
+                    other.insert(id.to_owned());
+                }
+            }
+            continue;
+        }
+        let no_target = match claim.kind {
+            ClaimKind::Decision => selected.decisions.is_empty(),
+            ClaimKind::Contract => selected.contracts.is_empty(),
+            ClaimKind::Requirement => selected.requirements.is_empty(),
+            _ => false,
+        };
+        let subject = match claim.kind {
+            ClaimKind::Requirement | ClaimKind::Retire => claim.id.as_deref(),
+            ClaimKind::Criterion => claim.id.as_deref().and_then(|id| {
+                basis::owner(id, all.requirements.iter().map(|r| r.subject.as_str()))
+            }),
+            _ => None,
+        };
+        let mut known = false;
+        for record in &all.requirements {
+            if Some(record.subject.as_str()) == subject && !ids.contains(&record.id) {
+                other.insert(record.id.clone());
+                known = true;
+            }
+        }
+        if no_target && !known {
+            other.insert(claim.id.clone().unwrap_or_else(|| claim.kind.to_string()));
+        }
+    }
+    if !other.is_empty() {
+        return Err(outside(&other.iter().map(String::as_str).collect::<Vec<_>>()));
+    }
+    Ok(selected)
+}
+
+// Put untouched records back in document order before checking links and
+// resolving contract coverage. A draft cannot add work in reconciliation.
+fn combined<R: Record>(
+    all: &[R], drafted: Vec<R>, conflicts: Option<&BTreeSet<String>>,
+) -> Result<Vec<R>, Error> {
+    let Some(ids) = conflicts else { return Ok(drafted) };
+    let extras: Vec<_> = drafted.iter().filter(|r| !ids.contains(r.id())).map(Record::id).collect();
+    if !extras.is_empty() {
+        return Err(outside(&extras));
+    }
+    Ok(all
+        .iter()
+        .filter_map(|record| {
+            if ids.contains(record.id()) {
+                drafted.iter().find(|r| r.id() == record.id())
+            } else {
+                Some(record)
+            }
+        })
+        .cloned()
+        .collect())
+}
+
+fn outside(records: &[&str]) -> Error {
+    Error::bad_request(
+        "proposal-unresolved",
+        format!("{OUTSIDE_CONFLICTS}; outside this set: {}", records.join(", ")),
+    )
 }
 
 async fn judged<B: Brief>(brief: Option<B>) -> Result<B::Output, Error>

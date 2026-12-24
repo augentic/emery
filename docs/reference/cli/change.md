@@ -27,6 +27,7 @@ emery change -d intent="Retire CSV order export."   # open a change from one con
 emery change <source>... [--description <source>=<text>]
 emery change --config [<path>]
 emery change <number> -d intent="Keep the JSON count."  # refine open change <number>
+emery change <number> --reconcile <source>...        # restate only conflicting edits
 emery change --list                                 # the target's open changes
 emery change <number>                               # read one saved change, in any state
 emery change <number> --abandon                     # abandon it; Git is unchanged
@@ -66,7 +67,8 @@ emery build --change 1 --proposal <the ID the review printed>
 Each change has its own number, which stays the same through every edit, and an opaque version that each write checks and advances.
 
 - **Open:** a run naming no number opens a new change. Several open changes for one target stand side by side; opening one never reads, edits, or invalidates another, and two overlapping runs each open their own.
-- **Refine:** a run naming an open change's number authors over that change, with its earlier edits applied, and saves the result over the version it read. The change keeps the commit it was first authored at.
+- **Refine:** a run naming an open change's number authors over that change, with its earlier edits applied, and saves the result over the version it read. Ordinary refinement keeps `authored-at` and refuses a changed original before reading sources.
+- **Reconcile:** `--reconcile` matches claims only to records whose originals no longer match Git. It keeps unaffected edits byte for byte without asking the model about them. Each restated edit takes the current original. An omitted conflict drops the edit, not the record, even for a source with `scope = "whole"`. Work items and citations retain only links to surviving edits. A successful save advances `authored-at` to the current commit. [Review again](../../how-to/resolve-conflicts.md#resolve-a-saved-change-that-no-longer-applies) before building.
 - **Read:** `emery change <number>` prints the saved change in any state, without resolving it against Git, so a change whose originals no longer match what is current can still be read. Text output summarises it: its state, title, commit, version, operations and work items, and for a completed change the proposal and commit that delivered it. `emery --format json change <number>` prints the whole request.
 - **List:** `emery change --list` prints the target's open changes in number order.
 - **Abandon:** `emery change <number> --abandon` abandons the open change at the version the run reads. Git is unchanged.
@@ -124,7 +126,9 @@ The run is refused and nothing is saved when the sources leave the change unreso
 
 Correct the named sources or their ranks, then run `emery change` again. A withdrawal that matches no standing requirement, decision or contract is `retire-unmatched`.
 
-Sources that change nothing save nothing: a new change is not opened, and a refined change stands as it was. A failed or interrupted run saves nothing, and every other change stands as it was.
+Sources that change nothing save nothing unless reconciliation drops a conflicting edit. Reconciliation refuses ambiguous instructions and edits outside the conflicting records. If no edit would remain, abandon the change instead. No refusal advances `authored-at`.
+
+A failed or interrupted run saves nothing to the local store. Every other change stands as it was. For GitHub writes, see `change-uncertain` and `change-overwritten` below.
 
 This is the CLI command invoked by the [`/emery:change`](../../../plugins/emery/skills/change/SKILL.md) agent skill.
 
@@ -170,6 +174,7 @@ description = "Retire CSV order export."
 | `--description <source>=<text>` | `-d` | Inline text source (`<source>=<text>`), the source being an adapter reference or a configured name. Repeatable. Layers over `--config` by name just like positional sources. |
 | `--list` | — | Print the target's open changes. Takes no number or source. |
 | `--abandon` | — | Abandon the numbered change at the version this run reads. Takes no source. |
+| `--reconcile` | — | Reconcile an open change. Requires its number and a positional or inline source. Incompatible with `--list` and `--abandon`. |
 | `--config [<path>]` | `-c` | Path to configuration file (defaults to `emery.toml` when `<path>` is omitted). |
 | `--confirm <destination>` | — | Confirm writing to the `github` store's repository, as a `destination-unconfirmed` refusal names it: `owner/repository:visibility:id`. Takes no `--list`. Reading needs none. |
 | `--format <text\|json>` | — | Output format (`text` or `json`; env `EMERY_FORMAT`). |
@@ -182,7 +187,7 @@ When `--format json` is passed, `emery change` writes a single JSON object to `s
 
 | `outcome` | Fields |
 | --- | --- |
-| `opened`, `refined` | `change`, `version`, `target`, `authored-at`, `changes` (each `{ operation, id }`, an addition by its placeholder), `uncovered` (operations no work item names), and `repositories` when a source used `repository`. |
+| `opened`, `refined` | `change`, `version`, `target`, `authored-at`, `changes` (each `{ operation, id }`, an addition by its placeholder), `dropped` (record IDs, only when reconciliation drops conflicting edits), `uncovered` (operations no work item names), and `repositories` when a source used `repository`. |
 | `unchanged` | `target`, the `change` a refinement named, and `repositories`. |
 | `read` | `change`, `version`, `state` (`open`, `completed`, or `abandoned`), `delivery` (`{ id, digest, proposal, commit }`) for a completed change, `digest`, and the whole `request`. |
 | `listed` | `target`, and `changes`, each open change's `{ id, version, title }`. |
@@ -191,6 +196,8 @@ When `--format json` is passed, `emery change` writes a single JSON object to `s
 ---
 
 ## Text output
+
+When reconciliation drops an edit, `dropped conflicting edits: REQ-002` follows the changes line, even when that line says `0 changes`.
 
 ```text
 opened change 3 for target shop
@@ -210,7 +217,8 @@ A refinement opens `refined change <number>`. A read opens `change <number> (<st
 | --- | --- | --- | --- |
 | `change-source-required` | `1` | No sources passed on the CLI and no `emery.toml` found at the project root. | Pass `<source>...` or create `emery.toml`. |
 | `build-target-required` | `1` | No `[target]` table in the file the run read or the project-root `emery.toml`. | Add a `[target]` table to `emery.toml`, or pass `--config <path>` naming one. |
-| `proposal-unresolved` | `1` | The sources conflict, cover a requirement no record or several records match, leave a gap, or retire a requirement a contract names. | Review the named claims and ranks. To retire a requirement a contract names, state the contract without it or withdraw the contract in the same run. |
+| `proposal-unresolved` | `1` | A saved original changed, reconciliation attempts an unrelated edit, or sources conflict, leave a gap or break a link. | Reconcile overlapping edits with `--reconcile`; make unrelated edits separately with ordinary refinement. For source conflicts check claims and ranks. To retire a requirement a contract names, state the contract without it or withdraw the contract in the same run. |
+| `change-reconcile-unsupported` | `1` | The opened store cannot prevent overwriting another edit. Even a confirmed GitHub destination cannot do this. The shipped runtime already refuses GitHub writes at open. | Read the request and author a new change over the current specification on a writable store. |
 | `retire-unmatched` | `1` | A `retire` withdraws a requirement, scenario, decision or contract the target does not hold. | Compare the claim against `emery show spec` and `emery show design`, then reword or drop the withdrawal. |
 | `change-closed` | `1` | The numbered change is completed or abandoned. | Open a new change. |
 | `secret-detected` | `1` | The request the run would save carries a credential the [secret gate](../../explanation/security-and-sandbox.md#the-secret-gate-secret-detected) recognises, in its title, intent, records, work items or citations. The message names each part (`intent`, a record as `proposed CON-001`, or a work item or citation by position) and never the credential. Nothing was saved, so a refined change keeps its version. When only records as the target's committed `spec/` holds them carry it (each named `base`), the message says `the target's specification already carries a credential`. | Remove the credential from the sources and run again. When the specification carries it, no source or change can clear it: remove it from the named record in `spec/` on a branch you own, then run again. If the change you refine already holds it, in any part the message names (a refinement keeps its words, earlier work items and citations, and records the run leaves alone), abandon it with `emery change <number> --abandon` and open a new one. |
@@ -224,7 +232,7 @@ A refinement opens `refined change <number>`. A read opens `change <number> (<st
 | `repository-required` | `1` | `[target] repository = "."` is set, but the project directory is not a Git repository. | For a new specification, omit `repository` from `[target]`. |
 | `base-not-sealed` | `1` | `[target] repository = "."` has no commits. | Omit `repository` from `[target]` so Emery keeps a repository of its own. |
 | `not_found` | `2` | The change store holds no change of that number. | List the open changes with `emery change --list`. |
-| `revision-not-found` | `2` | A source `repository` / `revision` or target `repository` URL could not be found. | Verify the URL and branch/tag/commit in `emery.toml`. |
+| `revision-not-found` | `2` | A source `repository` / `revision` or target `repository` URL could not be found, or the current commit no longer descends from `authored-at`. | Verify the URL and revision. For rewritten history, abandon the request and author it again. |
 | `server_error` | `3` | A source adapter emitted claims the claim gate rejected, a local I/O or change-store failure, or a new target's first commit failed, held nothing, or would have held anything but the three documents, naming the repository and each path. | Check `-v` logs; nothing was saved. For a first commit, nothing was committed: fix the ignore rule or remove the file each path names, then run again. |
 | `bad_gateway` / `unavailable` | `4` | Upstream model backend error, Git remote failure, or adapter registry unreachable. | Check network connectivity and model credentials, then retry. |
 | `change-moved` | `5` | Another run saved or abandoned the change after this run read it. Nothing was saved over it. | Read the change again with `emery change <number>`, then decide. |

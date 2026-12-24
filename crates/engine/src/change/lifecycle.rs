@@ -34,6 +34,13 @@ pub enum Action {
         /// The sources, in declaration order.
         sources: Vec<SourceConfig>,
     },
+    /// Reconciles only the edits of an open change that no longer apply.
+    Reconcile {
+        /// The open change.
+        change: Id,
+        /// The sources restating the conflicting edits to keep.
+        sources: Vec<SourceConfig>,
+    },
     /// Reads one change whole, in any state, without resolving it.
     Read(Id),
     /// Lists the target's open changes.
@@ -104,10 +111,13 @@ pub struct Saved {
     pub version: String,
     /// The target.
     pub target: String,
-    /// The commit the change was first reconciled against.
+    /// The commit the change was opened or last reconciled against.
     pub authored_at: String,
     /// Each record the run added, changed or retired against what it refined.
     pub changes: blueprint::Summary,
+    /// Conflicting edits dropped by reconciliation, by record ID.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dropped: Vec<String>,
     /// Each operation of the change no work item names.
     pub uncovered: blueprint::Summary,
     /// The sources read from a repository.
@@ -141,6 +151,11 @@ pub struct Saved {
 /// current, and claims are matched to the result as
 /// [`sources`](crate::sources) describes.
 ///
+/// [`Action::Reconcile`] applies only the earlier edits whose originals
+/// still match. Sources may change only the conflicting records. Omission
+/// drops a conflicting edit. Only a successful conditional save moves
+/// `authored-at` to the current commit.
+///
 /// A source read from a repository is checked out at its revision after the
 /// adapters load, each repository fetched or cloned once however many
 /// sources name it, and its working copy is removed once every source has
@@ -164,7 +179,7 @@ pub struct Saved {
 /// - Citations explain the records the request holds, each run adding its
 ///   own.
 ///
-/// A refined request keeps its `authored-at`, title and intent.
+/// An ordinary refinement keeps `authored-at`. Both kinds keep the title and intent.
 /// Reordering records alone is no change.
 ///
 /// # Errors
@@ -179,6 +194,8 @@ pub struct Saved {
 ///   when the change is for another target, or the store refuses the
 ///   request. An authoring run is also refused:
 ///   - an empty source list, with code `change-source-required`;
+///   - reconciliation on a store without conditional updates, with code
+///     `change-reconcile-unsupported`;
 ///   - a project checkout with no commit, with code `base-not-sealed`;
 ///   - the repository's head holding commits the result branch lacks, with
 ///     code `checkout-ahead`, or neither holding the other, with code
@@ -246,7 +263,10 @@ pub async fn run(command: Command) -> Result<ChangeOutput, Error> {
     } = command;
     let required = |target: Option<TargetRef>| target.ok_or_else(target_required);
     match action {
-        Action::Author { change, sources } => saved(&store, target, change, sources).await,
+        Action::Author { change, sources } => saved(&store, target, change, sources, false).await,
+        Action::Reconcile { change, sources } => {
+            saved(&store, target, Some(change), sources, true).await
+        }
         Action::Read(id) => read(&store, required(target)?, id).await,
         Action::List => {
             let target = required(target)?;
@@ -292,12 +312,16 @@ async fn abandoned(store: &StoreRef, target: TargetRef, id: Id) -> Result<Change
 // any store keeps it: a remote store's history cannot forget a write.
 async fn saved(
     store: &StoreRef, target: Option<TargetRef>, change: Option<Id>, sources: Vec<SourceConfig>,
+    reconcile: bool,
 ) -> Result<ChangeOutput, Error> {
     let opened = match (change, &target) {
         (Some(_), None) => return Err(target_required()),
         (None, None) => None,
         (change, Some(target)) => {
             let store = Named::open(store, editing(store)).await?;
+            if reconcile {
+                store.require_conditional_update()?;
+            }
             let refined = match change {
                 Some(id) => {
                     let entry = store.read(id).await?;
@@ -313,10 +337,12 @@ async fn saved(
     let AuthorOutput {
         request,
         changes,
+        dropped,
         uncovered,
         repositories,
     } = author(AuthorInput {
         sources,
+        reconcile,
         target: target.clone(),
         request: opened
             .as_ref()
@@ -348,6 +374,7 @@ async fn saved(
         target: target.name,
         authored_at,
         changes,
+        dropped,
         uncovered,
         repositories,
     };

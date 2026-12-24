@@ -45,9 +45,11 @@ The seed is `current/` with one inline contract, `CON-003`, defining the JSON re
 | S4–S5: refine and review | Refining change 1 adds the JSON counts and the counted `CON-003`. Its review lists `retire REQ-001`, `change REQ-002` (adding `SCN-002` and `SCN-003`) and `change CON-003` with its content diff. `REQ-003` and `ADR-001` stand as the seed holds them. Change 2's proposal is unchanged. |
 | S6: earlier approval | Building change 1 at the proposal approved before the refinement is `proposal-stale`, naming the new ID, with no dispatch and no ref moved. |
 | S7: interrupted completion | The build at the fresh approval publishes, but its completion is interrupted (exit 3, naming the published commit). The commit holds the reviewed `spec.json` byte for byte, the seed's `design.json`, and the counted contract; its tests pass and the HTTP probe holds. Change 1 is still open. |
-| S8: competing edit | Change 2's original `CON-003` no longer matches. Its old approval, its review and its refinement are each `proposal-unresolved`, the refinement telling the operator to abandon and author again. It is abandoned. |
-| S9: reconcile | Change 3 states the sort over the delivered contract. Its review is based on the published commit and diffs `CON-003` from the counted definition. A fresh approval builds and publishes a child of the first delivery. |
-| S10–S11: recover | Change 1's original build command reports `already published` with the first commit, dispatches nothing and moves no ref. Change 1 is completed by that commit, change 2 stays abandoned, change 3 stays completed, and no change is left open. |
+| S8: competing edit | Change 2's original `CON-003` no longer matches. Its old approval, review and ordinary refinement each fail with `proposal-unresolved`. The hint names `--reconcile`. |
+| S9: reconcile | Change 2 restates the sort over the delivered contract with `--reconcile`. Its review diffs `CON-003` from the counted definition. The old approval is `proposal-stale` with no dispatch or ref move. A fresh approval builds and publishes a child of the first delivery. |
+| S10–S11: recover | Change 1's original build command reports `already published` with the first commit, dispatches nothing and moves no ref. Change 1 is completed by that commit, change 2 stays completed, and no change is left open. |
+
+Separately, `abandoned_after_delivery` delivers the refined change 1 without interruption. Reading and abandoning change 2 leaves the delivery, specification, refs and checkout untouched.
 
 ### A delivery tariff (`T`)
 

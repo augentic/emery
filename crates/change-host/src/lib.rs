@@ -69,6 +69,9 @@ pub type Answer<'a, T> = BoxFuture<'a, Result<T, Failure>>;
 /// The host checks nothing on a backend's behalf: each operation keeps the
 /// rules its WIT docs state.
 pub trait Backend: Send + Sync {
+    /// Whether [`Self::update`] atomically checks the expected version before publishing.
+    fn conditional_update(&self) -> bool;
+
     /// Saves `request` under a new number.
     fn create(&self, request: Request, digest: String) -> Answer<'_, Entry>;
 

@@ -155,9 +155,11 @@ Every record the request does not hold stands as it is current. Additions take I
 Resolution refuses rather than guess:
 
 - Conflicts and broken links fail with `proposal-unresolved`, naming each one. The author reconciles the request.
-- An `authored-at` commit the repository no longer holds, or one the current commit does not descend from, fails with `revision-not-found`. Refining keeps `authored-at`, so the request is abandoned and authored again over the current specification.
+- An `authored-at` commit the repository no longer holds, or one the current commit does not descend from, fails with `revision-not-found`. Even reconciliation requires that history. Abandon the request and author it again over the current specification.
 
-Resolution writes nothing and never moves `authored-at`, and neither does refining the request. The proposal ID covers the target, the current commit and the three documents. A new base or changed contract content therefore needs a new approval, even when the edits are identical. Regrouping the request's work items alone does not. Records Git added since `authored-at` are listed beside the request's additions for review, never matched to them automatically. [`emery show change <number>`](../reference/cli/show.md#reviewing-a-saved-change-emery-show-change) shows a saved request resolved this way.
+Resolution writes nothing. Ordinary refinement also keeps `authored-at` and refuses a changed original before reading sources. Explicit [reconciliation](../how-to/resolve-conflicts.md#resolve-a-saved-change-that-no-longer-applies) sets those edits aside and matches new claims to the conflicting records alone. Git's current version becomes the original for each restated edit. Silence drops the conflicting edit, not the current record. Unaffected edits stay out of model turns. Only saving the new version advances `authored-at`, so reconciliation requires a store that can prevent overwriting another version.
+
+The proposal ID covers the target, the current commit and the three documents. A new base or changed contract content therefore needs a new approval, even when the edits are identical. Regrouping the request's work items alone does not. Records Git added since `authored-at` are listed beside the request's additions for review, never matched to them automatically. [`emery show change <number>`](../reference/cli/show.md#reviewing-a-saved-change-emery-show-change) shows a saved request resolved this way.
 
 ---
 

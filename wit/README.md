@@ -42,7 +42,7 @@ Rust bindings of a data-only interface need `generate_unused_types: true`, since
 
 `change/change.wit` defines a request to change one target's system specification (`types`) and the host interface that saves it (`store`). The `imports` world brings both into the engine guest. `types` imports `specification` from `emery:spec/types@0.1.0`, so it resolves beside `spec/spec.wit`. Neither adapter world imports the change store.
 
-- **`request`:** The target, the commit the request was first reconciled against (`authored-at`), a title, the author's intent, two affected sets, work items and citations.
+- **`request`:** The target, the commit the request was opened or last reconciled against (`authored-at`), a title, the author's intent, two affected sets, work items and citations.
 - **The two affected sets:** `base` holds the original of each record the request changes or retires, under its permanent ID, as Git held it when the record first entered the request. `proposed` holds each replacement under the same ID, and each addition under a placeholder (`REQ-NEW-1`, `ADR-NEW-1`, `CON-NEW-1`), numbered from 1 to 4294967295 with no leading zero. Every record travels whole. A record outside both sets is untouched. Additions, changes and retirements are derived by kind and ID, never stored.
 - **`work-item`:** An ID, title, description and the IDs of the records the item groups. Several items may name one record.
 - **`citation`:** A claim behind one record. It explains and binds nothing.
@@ -54,6 +54,8 @@ A request has a digest, encoded as the `request` docs in `change.wit` state. The
 The engine opens a `store` resource by name, with a remote store's destination and an `access`: `read`, `edit` or `deliver`. `edit` and `deliver` carry the operator's confirmation of a remote destination. A remote store writes only to a destination whose resolved `confirmation` the run passed; otherwise it answers `unconfirmed`, naming the destination and who can see it. `create` assigns a positive number. `read` returns the whole request with its number, digest, state and opaque version. `list` pages through open requests for one target in number order. Pass the returned cursor with the same target for the next page.
 
 Editing, abandoning or completing an open request requires its current version. Each mutation advances the version, even an edit that restores earlier content. A completed or abandoned request stays readable but cannot be edited or built.
+
+Explicit reconciliation requires `conditional-update`: the store must prevent an update over a version that moved. Only a successful save replaces stale originals and advances `authored-at`. The local store supports this; GitHub does not.
 
 If the reply to `complete` is lost, repeat the call with the same change number, request digest, approved proposal ID and verified commit. Use either the version supplied to `complete` or the resulting version. Both retries succeed without another write. An older version or a different delivery returns `conflict`.
 

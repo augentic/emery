@@ -1093,6 +1093,42 @@ async fn compact_base() {
     assert_eq!((&document["authored-at"], &document["base"]), (&json!(AUTHORED), &json!(HEAD)));
 }
 
+#[tokio::test]
+async fn reconciled_review() {
+    let (mut provider, mut documents) = delivered_target();
+    let mut request = timed(AUTHORED);
+    request["base"]["requirements"].as_array_mut().unwrap().push(permission(REFUSED));
+    request["work-items"][0]["records"] = json!(["REQ-001", "REQ-003"]);
+    let id = save_change(&provider.storage, &request).await;
+    provider.source.evidence.insert("source".to_owned(), Ok(support::provider::evidence(vec![])));
+    let run = cli_ok(
+        &provider,
+        &["emery", "change", &id.to_string(), "--reconcile", SOURCE, "--config", PROJECT_CONFIG],
+    )
+    .await;
+    assert!(String::from_utf8_lossy(&run.stdout).contains("dropped conflicting edits: REQ-003"));
+    let (review, text) = reviewed(&provider, id).await;
+    assert_eq!(review["authored-at"], HEAD);
+    assert_eq!(review["moved"], false);
+    assert_eq!(review["intervening"], json!([]));
+    assert!(!text.contains("## The base moved"));
+    assert_eq!(review["spec"]["requirements"][1], permission(LOGGED));
+    let saved = saved_change(&provider.storage, id).await;
+    assert_eq!(saved["request"]["proposed"], request["proposed"]);
+
+    let mut later = documents["spec.json"]["requirements"][3].clone();
+    later["id"] = json!("REQ-006");
+    later["subject"] = json!("orders.export-monthly");
+    documents["spec.json"]["requirements"].as_array_mut().unwrap().push(later);
+    commit_to(&provider, LATER, Some(HEAD), "later addition", &documents);
+    provider.vcs.labelleds.script(".", Ok(LATER.to_owned()));
+    let (review, _) = reviewed(&provider, id).await;
+    assert_eq!(review["authored-at"], HEAD);
+    assert_eq!(review["moved"], true);
+    assert_eq!(review["intervening"], json!(["REQ-006"]));
+    assert!(provider.model.seen().is_empty(), "no model turn");
+}
+
 // The commit a build delivered change 142 in, over `HEAD`, and one a later
 // delivery made over it.
 const DELIVERED: &str = "d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0";

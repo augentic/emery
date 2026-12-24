@@ -205,6 +205,19 @@ impl Named {
         })
     }
 
+    pub fn require_conditional_update(&self) -> Result<(), Error> {
+        if !self.store.0.conditional_update() {
+            return Err(Error::bad_request(
+                "change-reconcile-unsupported",
+                format!(
+                    "the `{}` change store cannot prevent an overwrite during reconciliation",
+                    self.name
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn read(&self, id: Id) -> Result<Entry, Error> {
         self.store.read(id).await.map_err(|failure| self.refused(failure, id, "read"))
     }

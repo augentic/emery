@@ -77,6 +77,103 @@ fn says(provider: &mut Provider, claims: Vec<Claim>) {
     provider.source.evidence.insert("intent".to_owned(), Ok(evidence(claims)));
 }
 
+#[tokio::test]
+async fn reconciled_after_delivery() {
+    let csv = order_requirement(0);
+    let export = order_requirement(1);
+    let mut earlier = csv.clone();
+    earlier["statement"] = json!("Operators can download their visible orders as CSV.");
+    let mut counted = export.clone();
+    counted["statement"] = json!(COUNTED);
+    let mut request =
+        change(AUTHORED, &[csv, export], &[earlier.clone(), counted], &["REQ-001", "REQ-002"]);
+    let citation = cited("REQ-001", "orders.export-csv");
+    request["citations"] = json!([citation, cited("REQ-002", "orders.export-json")]);
+    let mut delivered = parsed(CURRENT_SPEC);
+    delivered["requirements"][1]["statement"] = json!("An operator downloads orders as JSON.");
+    let delivered = laid_out(&delivered);
+    let setup = |answers: &[&str]| {
+        let provider = holding(answers, &delivered, CURRENT_DESIGN);
+        provider.vcs.commit_with_parents(".", &entry(AUTHORED, "the target"), &[]);
+        provider.vcs.commit_with_parents(".", &entry(HEAD, "deliver change 2"), &[AUTHORED]);
+        provider
+    };
+    let ordinary = refining(1, COUNT);
+    let mut reconcile = argv(&ordinary);
+    reconcile.push("--reconcile");
+
+    // only the new claim and the conflicting original need judgment
+    let grouping = r#"{"groups":[{"claims":[0,1],"classes":[[0],[1]]}]}"#;
+    let mut provider = setup(&[grouping, SCENARIOS_COUNT]);
+    save_change(&provider.storage, &request).await;
+    let refusal = fail(&provider, &argv(&ordinary), 1, "proposal-unresolved").await;
+    assert_message(&refusal, "REQ-002");
+    assert!(refusal["hint"].as_str().unwrap().contains("--reconcile"));
+    assert!(provider.source.calls().is_empty(), "ordinary refinement stops before extraction");
+    says(&mut provider, vec![requirement("orders.export-json", COUNTED)]);
+    let response = cli_ok(&provider, &reconcile).await;
+    assert_changes(&response.stdout, "1 change: change REQ-002");
+    let saved = saved_change(&provider.storage, 1).await;
+    assert_eq!(saved["request"]["authored-at"], HEAD);
+    assert_eq!(saved["request"]["base"]["requirements"][1], parsed(&delivered)["requirements"][1]);
+    assert_eq!(saved["request"]["proposed"]["requirements"][0], earlier);
+    assert_eq!(saved["request"]["proposed"]["requirements"][1]["statement"], COUNTED);
+    assert_eq!(last_change(&provider.storage).await, 1);
+    provider.model.assert_exhausted();
+    for turn in provider.model.seen() {
+        let prompt = turn.messages.join("\n");
+        assert!(!prompt.contains("orders.export-csv"), "{prompt}");
+        assert!(!prompt.contains("orders.export-permission"), "{prompt}");
+    }
+
+    // omission alone changes the request
+    let mut provider = setup(&[]);
+    save_change(&provider.storage, &request).await;
+    says(&mut provider, vec![]);
+    let mut json_args = vec!["emery", "--format", "json"];
+    json_args.extend_from_slice(&reconcile[1..]);
+    let result = parsed(&cli_ok(&provider, &json_args).await.stdout);
+    assert_eq!(result["dropped"], json!(["REQ-002"]));
+    assert_eq!(result["authored-at"], HEAD);
+    let saved = saved_change(&provider.storage, 1).await;
+    assert_eq!(saved["request"]["proposed"]["requirements"], json!([earlier]));
+    assert_eq!(saved["request"]["base"]["requirements"], json!([order_requirement(0)]));
+    assert_eq!(saved["request"]["citations"], json!([citation]));
+    assert_eq!(saved["request"]["work-items"][0]["records"], json!(["REQ-001"]));
+    provider.model.assert_exhausted();
+
+    // the last edit cannot be dropped
+    let mut provider = setup(&[]);
+    let only = change(AUTHORED, &[order_requirement(1)], &[], &["REQ-002"]);
+    save_change(&provider.storage, &only).await;
+    says(&mut provider, vec![]);
+    let empty = fail(&provider, &reconcile, 1, "bad_request").await;
+    assert_message(&empty, "abandon");
+
+    // ambiguous and unrelated edits never change the request
+    let mut provider = setup(&[]);
+    save_change(&provider.storage, &request).await;
+    says(&mut provider, vec![retire("orders.export", "Withdraw REQ-002 and REQ-002/SCN-001.")]);
+    let ambiguous = fail(&provider, &reconcile, 1, "proposal-unresolved").await;
+    assert_message(&ambiguous, "REQ-002");
+    says(&mut provider, vec![retire("orders.export-csv", "Withdraw REQ-001.")]);
+    let other = fail(&provider, &reconcile, 1, "proposal-unresolved").await;
+    assert_message(&other, "REQ-001");
+    assert!(other["hint"].as_str().unwrap().contains("ordinary refinement"));
+    assert!(provider.model.seen().is_empty(), "no judgment of unrelated edits");
+
+    // a competing author wins the conditional update
+    let mut provider = setup(&[]);
+    save_change(&provider.storage, &request).await;
+    says(&mut provider, vec![]);
+    let mut winner = request;
+    winner["work-items"][0]["title"] = json!("A competing edit");
+    support::written_after_read(&provider, 1, &winner).await;
+    refuse(&provider, &reconcile, 5, "change-moved").await;
+    assert_eq!(saved_change(&provider.storage, 1).await["request"], winner);
+    provider.model.assert_exhausted();
+}
+
 // Refining change 1, which retires CSV export: the count extends `REQ-002`
 // beside the withdrawal, which stands, and `REQ-003` stays out of it. The
 // run's work item and citations join the change's, and what names the
@@ -363,6 +460,11 @@ async fn refine_stale() {
         let envelope = fail(&provider, &argv(&refining(id, AUDIT)), 2, "revision-not-found").await;
         assert_message(&envelope, why);
         assert_message(&envelope, "abandon the request and author it again");
+        let args = refining(id, AUDIT);
+        let mut reconcile = argv(&args);
+        reconcile.push("--reconcile");
+        let refused = fail(&provider, &reconcile, 2, "revision-not-found").await;
+        assert_eq!(refused, envelope);
     }
 
     // an original Git has since changed

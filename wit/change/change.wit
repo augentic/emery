@@ -65,15 +65,15 @@ interface types {
   record request {
     /// The kebab-case name of the target the request changes.
     target: string,
-    /// The full ID of the commit the request was first reconciled against.
+    /// The full ID of the commit the request was opened or last reconciled against.
     ///
-    /// Refining the request keeps it. It is no pin on the next build.
+    /// Only a successful explicit reconciliation advances it. It is no pin on the next build.
     authored-at: string,
     /// The request's title.
     title: string,
     /// What the author asked for, in their words.
     intent: string,
-    /// The affected records as Git held them when each first entered the request.
+    /// The affected records as Git held them on entry or at the last reconciliation.
     ///
     /// A refinement reads a newly affected original at the commit it
     /// reconciles against, which may follow `authored-at`.
@@ -194,6 +194,10 @@ interface store {
   }
 
   resource store {
+    /// Whether update prevents a write over a version that moved, rather
+    /// than detecting the overwrite afterwards.
+    conditional-update: func() -> bool;
+
     create: async func(request: request, digest: string) -> result<entry, failure>;
     read: async func(id: id) -> result<entry, failure>;
     /// Open requests in number order. Resume with the cursor for this target.

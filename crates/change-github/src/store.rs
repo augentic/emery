@@ -438,6 +438,10 @@ fn entry(issue: &Issue) -> Result<Entry, Failure> {
 }
 
 impl Backend for Store {
+    fn conditional_update(&self) -> bool {
+        false
+    }
+
     fn create(&self, request: Request, digest: String) -> Answer<'_, Entry> {
         Box::pin(self.create(request, digest))
     }

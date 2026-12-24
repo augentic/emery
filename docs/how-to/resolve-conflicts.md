@@ -118,7 +118,16 @@ If the change no longer applies, the review is refused, and nothing is written:
 - `proposal-unresolved` names each record whose edit conflicts with what is current: the current record matches neither the change's original nor its replacement, for example a requirement another change reworded, or a record the change edits is now retired. When no edit conflicts, it names a link the result breaks instead, such as an untouched contract naming a requirement the change retires. Compare a named requirement or decision with `emery show spec` and `emery show design`, and a named contract with `spec/contracts.json` at the current commit.
 - `revision-not-found` means the target repository no longer holds the commit the change was authored at, or what is current does not descend from it.
 
-In both cases, author the change again over the current specification. Emery never merges two edits to one record.
+For an open local change with overlapping edits, decide which conflicts to keep. **An omitted conflict drops that edit from the request.** It does not retire the current record. Restate only the conflicting edits you want, using the same number. For example, if another delivery added a count to `CON-003` and your change sorted that response, use your configured `intent` source:
+
+```bash
+emery change 142 --reconcile -d intent="Sort exported orders by id, keeping the orderCount."
+emery show change 142
+```
+
+Check `dropped conflicting edits` in the output and review the complete proposal. Use only the new review's build command after approval. Emery keeps unaffected edits byte for byte. Make unrelated edits separately with an ordinary refinement. If no edit would remain, run `emery change 142 --abandon` instead.
+
+For `revision-not-found`, abandon the request and author it again over the current specification. Reconciliation cannot restore missing history. If the store cannot prevent concurrent overwrites, author a new request rather than retrying reconciliation. The shipped runtime reads GitHub changes but does not write them.
 
 ---
 
