@@ -164,7 +164,7 @@ pub struct Saved {
 /// - Citations explain the records the request holds, each run adding its
 ///   own.
 ///
-/// A refined request keeps its `authored-at`, title, intent and notes.
+/// A refined request keeps its `authored-at`, title and intent.
 /// Reordering records alone is no change.
 ///
 /// # Errors
@@ -376,9 +376,6 @@ fn leak_free(request: &Request) -> Result<(), Error> {
     // the author's words
     scan("title".to_owned(), request.title.as_bytes());
     scan("intent".to_owned(), request.intent.as_bytes());
-    for (n, note) in (1..).zip(&request.notes) {
-        scan(format!("note {n}"), note.as_bytes());
-    }
 
     // the records, each whole, on both sides
     for (side, records) in [("base", &request.base), ("proposed", &request.proposed)] {

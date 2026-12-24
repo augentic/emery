@@ -89,7 +89,7 @@ emery show change 42                                      # review it
 emery change 42 --abandon --confirm <destination>         # closes the issue
 ```
 
-The issue holds a readable summary: the intent and notes, the work items, and each record the change adds, changes or retires. A work item shows its ID, its title unless that only repeats the intent, and the records it names. A record shows its ID and one label: a requirement's subject, a decision's title or a contract's name. Read the records whole with `emery show change <number>`. After it, an HTML comment GitHub does not render holds the typed request. Emery reads only the typed request back. Comments, and edits to the summary, are discussion: they never change the request. Refine the change with `emery change <number>`.
+The issue holds a readable summary: the intent, the work items and each record the change adds, changes or retires. A work item shows its ID, its title unless that only repeats the intent, and the records it names. A record shows its ID and one label: a requirement's subject, a decision's title or a contract's name. Read the records whole with `emery show change <number>`. After it, an HTML comment GitHub does not render holds the typed request. Emery reads only the typed request back. Comments, and edits to the summary, are discussion: they never change the request. Refine the change with `emery change <number>`.
 
 Abandoning a change closes its issue. Emery lists only changes whose issues are open, so reopen an issue someone closed by hand to see its change listed again.
 

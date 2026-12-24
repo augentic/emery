@@ -153,10 +153,10 @@ pub fn request_between(
     }
     json!({
         "target": target, "authored-at": authored_at, "title": "Apply the proposal",
-        "intent": "Apply the proposal.", "notes": [],
+        "intent": "Apply the proposal.",
         "base": base, "proposed": after,
         "work-items": [{"id": "item-1", "title": "Apply the proposal",
-            "description": "Apply the proposal.", "records": records, "depends-on": []}],
+            "description": "Apply the proposal.", "records": records}],
         "citations": [],
     })
 }

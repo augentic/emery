@@ -79,7 +79,7 @@ When a command fails with exit code `1`–`5`, the `error` field in the failure 
 | `repository-required` | `1` | `change`, `build`, `show` | `[target] repository = "."` is set, but the project directory is not a Git repository. |
 | `base-not-sealed` | `1` | `change`, `build` | `change` or `build` found a project checkout (`repository = "."`) with no commit, which Emery never starts; or `build` found uncommitted changes outside `.emery/`. |
 | `verify-failed` | `1` | `build` | The candidate copy lacks the exact proposed documents, verification changed a tracked file, or the repair's verdict, like the first, has failed, skipped, unsupported or missing checks, a missing one including a scenario check that names no contract it is judged against and a recorded example no check replays. The message names the document, path or checks at issue, the candidate and its repository (and, after a repair, the candidate it repaired), and any copy left for inspection. `detail` carries the same as data, with every check of the last verdict ([Failure detail](#failure-detail)). |
-| `secret-detected` | `1` | `change`, `build` | Secret gate caught a credential. For `change`, a token pattern in the request the run would save, in any part a store keeps: the message says the change request `carries a credential, so nothing was saved` and names each part (`title`, `intent`, `note N`, a record as `base REQ-001` or `proposed CON-NEW-1`, `work item N` or `citation N`). When only `base` records carry it, as Git holds them, the message instead says `the target's specification already carries a credential in the records this change edits`, since no source can clear it. No request is saved, and a refined change keeps its earlier version. For `build`, a credential filename or token pattern in what the build or the initialisation wrote, or in a document of the proposal. A proposed document is checked before any adapter loads, and the message then says the proposal `as proposed carries a credential`; only a refined change, reviewed again, clears it. A refused build commits nothing. |
+| `secret-detected` | `1` | `change`, `build` | Secret gate caught a credential. For `change`, a token pattern in the request the run would save, in any part a store keeps: the message says the change request `carries a credential, so nothing was saved` and names each part (`title`, `intent`, a record as `base REQ-001` or `proposed CON-NEW-1`, `work item N` or `citation N`). When only `base` records carry it, as Git holds them, the message instead says `the target's specification already carries a credential in the records this change edits`, since no source can clear it. No request is saved, and a refined change keeps its earlier version. For `build`, a credential filename or token pattern in what the build or the initialisation wrote, or in a document of the proposal. A proposed document is checked before any adapter loads, and the message then says the proposal `as proposed carries a credential`; only a refined change, reviewed again, clears it. A refused build commits nothing. |
 | `spec-rewritten` | `1` | `build` | What the build or the initialisation wrote touches root-level `spec/`. |
 | `spec-not-generated` | `2` | `show`, `build` | The target's repository is absent or has no commit, as before `emery change` first runs for a new target. |
 | `change-closed` | `1` | `change`, `build` | The numbered change is completed or abandoned, so it cannot be refined or abandoned. An abandoned change cannot be built; a completed one is refused by `build` only when the result branch does not hold its recorded commit, or that commit carries no receipt of that delivery or does not recompute to its proposal, which the message names. It stays readable. |
@@ -321,7 +321,6 @@ A retry that finds the change already published reports the delivery alone:
     "target": "shop",
     "title": "Retire CSV and count exported orders",
     "intent": "Retire CSV export. Show how many orders the JSON export returned, including zero.",
-    "notes": [],
     "authored-at": "1a2b3c4d…",
     "base": "9f8e7d6c…",
     "proposal": "19c30c59…",
@@ -338,7 +337,7 @@ A retry that finds the change already published reports the delivery alone:
     "affected": ["REQ-002"],
     "numbered": { "REQ-NEW-1": "REQ-006" },
     "intervening": ["REQ-005"],
-    "work-items": [{ "id": "csv", "title": "Retire CSV export", "description": "…", "records": ["REQ-001"], "depends-on": [] }],
+    "work-items": [{ "id": "csv", "title": "Retire CSV export", "description": "…", "records": ["REQ-001"] }],
     "citations": [],
     "spec": { "requirements": ["…"] },
     "design": { "decisions": ["…"] },
@@ -351,7 +350,7 @@ A retry that finds the change already published reports the delivery alone:
 | --- | --- | --- |
 | `change` | `number` | The change's number in the store. |
 | `state` | `string` | `open`, `completed` or `abandoned`. |
-| `target`, `title`, `intent`, `notes` | `string`, `string[]` | As the saved request holds them. |
+| `target`, `title`, `intent` | `string` | As the saved request holds them. |
 | `authored-at` | `string` | The commit the request was first reconciled against. The review never changes it. |
 | `base` | `string` | The commit the request was resolved against: what is current for the target, or, for a completed change, the first parent of the commit that delivered it. |
 | `commit` | `string` | A completed change alone: the commit that delivered it, which the result branch reaches. |

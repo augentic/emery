@@ -513,16 +513,15 @@ fn change_142(authored_at: &str) -> Value {
         "authored-at": authored_at,
         "title": "Retire CSV and count exported orders",
         "intent": "Retire CSV export. Show how many orders the JSON export returned, including zero.",
-        "notes": ["Permissions stay as they are."],
         "base": {"requirements": [csv_export(), json_export()], "decisions": [],
             "contracts": [response(RESPONSE)]},
         "proposed": {"requirements": [counted_export()], "decisions": [],
             "contracts": [response(COUNTED)]},
         "work-items": [
             {"id": "csv", "title": "Retire CSV export", "description": "Withdraw the CSV download.",
-             "records": ["REQ-001"], "depends-on": []},
+             "records": ["REQ-001"]},
             {"id": "count", "title": "Count exported orders", "description": "Report the count.",
-             "records": ["REQ-002", "CON-003"], "depends-on": []}],
+             "records": ["REQ-002", "CON-003"]}],
         "citations": [{"record-id": "CON-003", "source": "design-note", "claim": "orders.response",
             "path": "notes/export.md#L3"}],
     })
@@ -546,7 +545,7 @@ fn scheduled(authored_at: &str) -> Value {
     request["proposed"]["requirements"].as_array_mut().expect("requirements").push(schedule);
     request["work-items"].as_array_mut().expect("work items").push(json!(
         {"id": "schedule", "title": "Schedule exports", "description": "Export every day.",
-         "records": ["REQ-NEW-1"], "depends-on": []}));
+         "records": ["REQ-NEW-1"]}));
     request
 }
 
@@ -565,10 +564,10 @@ fn one_edit(authored_at: &str, from: &Value, to: &Value) -> Value {
     };
     json!({
         "target": TARGET, "authored-at": authored_at, "title": "Edit one record",
-        "intent": "Edit one record.", "notes": [],
+        "intent": "Edit one record.",
         "base": side(from), "proposed": side(to),
         "work-items": [{"id": "edit", "title": "Edit it", "description": "One edit.",
-            "records": [from["id"]], "depends-on": []}],
+            "records": [from["id"]]}],
         "citations": [],
     })
 }
@@ -728,6 +727,8 @@ async fn review_named_change() {
     assert_eq!(document["spec"], proposed["spec.json"], "REQ-003 stands untouched");
     assert_eq!(document["contracts"], proposed["contracts.json"]);
     assert_eq!(document["work-items"][1]["records"], json!(["REQ-002", "CON-003"]));
+    assert!(document.get("notes").is_none());
+    assert!(document["work-items"][1].get("depends-on").is_none());
 
     assert!(
         text.starts_with(&format!(
@@ -735,7 +736,6 @@ async fn review_named_change() {
              authored-at: {HEAD}\nbase: {HEAD}\n---\n\n\
              # Change {id}: Retire CSV and count exported orders\n\n\
              Retire CSV export. Show how many orders the JSON export returned, including zero.\n\n\
-             Permissions stay as they are.\n\n\
              ## Work items\n\n\
              - `csv` Retire CSV export: REQ-001\n\
              - `count` Count exported orders: REQ-002, CON-003\n\n\
@@ -823,11 +823,10 @@ async fn tariff_change() {
     let provider = history(&[(HEAD, &documents(500))]);
     let request = json!({
         "target": TARGET, "authored-at": HEAD, "title": "Raise zone A", "intent": "Zone A costs £5.25.",
-        "notes": [],
         "base": {"requirements": [], "decisions": [], "contracts": [tariff(500)]},
         "proposed": {"requirements": [], "decisions": [], "contracts": [tariff(525)]},
         "work-items": [{"id": "reprice", "title": "Reprice zone A", "description": "Raise one rate.",
-            "records": ["CON-001"], "depends-on": []}],
+            "records": ["CON-001"]}],
         "citations": [],
     });
     let id = save_change(&provider.storage, &request).await;
@@ -913,7 +912,7 @@ fn timed(authored_at: &str) -> Value {
          "requirements": ["REQ-NEW-1"], "content": "Daily at 02:00 UTC.\n"}));
     request["work-items"].as_array_mut().expect("work items").push(json!(
         {"id": "timing", "title": "Time exports", "description": "Fix when exports run.",
-         "records": ["CON-NEW-1"], "depends-on": []}));
+         "records": ["CON-NEW-1"]}));
     request
 }
 

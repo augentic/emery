@@ -266,14 +266,13 @@ fn project(target: &str, change: &str) -> String {
     format!("[target]\nname = \"{target}\"\nadapter = \"acme:target@0.1.0\"\n\n{change}")
 }
 
-// A request adding one requirement to `target`, with one note.
-fn request(target: &str, title: &str, note: &str) -> Value {
+// A request adding one requirement to `target`.
+fn request(target: &str, title: &str, intent: &str) -> Value {
     json!({
         "target": target,
         "authored-at": "0123456789abcdef0123456789abcdef01234567",
         "title": title,
-        "intent": "Show how many orders a JSON export returns, including zero.",
-        "notes": [note],
+        "intent": intent,
         "base": {"requirements": [], "decisions": [], "contracts": []},
         "proposed": {
             "requirements": [{
@@ -286,7 +285,7 @@ fn request(target: &str, title: &str, note: &str) -> Value {
             "decisions": [], "contracts": [],
         },
         "work-items": [{"id": "count", "title": "Count exported orders",
-            "description": "Report the count.", "records": ["REQ-NEW-1"], "depends-on": []}],
+            "description": "Report the count.", "records": ["REQ-NEW-1"]}],
         "citations": [],
     })
 }
@@ -327,11 +326,15 @@ async fn github_single_change() {
         ("Old roadmap card", "<!-- emery:roadmap REQ-001 -->\nPublish the export."),
     ]);
     let harness = Harness::new(&github).await;
-    let count = request("orders", "Count exported orders", "First note.");
+    let count = request(
+        "orders",
+        "Count exported orders",
+        "Show how many orders a JSON export returns, including zero.",
+    );
     let billing = request("billing", "Bill monthly", "Another target.");
 
     shipped(&harness).await;
-    let later = request("orders", "Schedule exports", "Second note.");
+    let later = request("orders", "Schedule exports", "Export every day.");
 
     // reading needs no confirmation, writing the destination as resolved
     github.expect_served(&["Resolve", "Resolve", "Resolve", "Resolve"]);
@@ -625,9 +628,9 @@ async fn sized(harness: &Harness, github: &Scripted) -> (Value, Value) {
     let length = github.model(|model| model.issues[&id].body.chars().count());
     let padded = |total: usize| {
         let gap = total - length;
-        let note =
+        let intent =
             format!("{}{}", "🌿".repeat(1 + (gap - 3 * (gap % 2)) / 2), "\"".repeat(gap % 2));
-        request("orders", "Measure", &note)
+        request("orders", "Measure", &intent)
     };
     // completing a new change by the longest delivery adds 414 characters:
     // the delivery for `Open` in the payload, and its commit and proposal in
@@ -672,16 +675,15 @@ async fn summary_repeats_nothing() {
         "authored-at": "0123456789abcdef0123456789abcdef01234567",
         "title": intent,
         "intent": intent,
-        "notes": [],
         "base": {"requirements": [requirement("An operator sees an export.")],
             "decisions": [], "contracts": [csv]},
         "proposed": {"requirements": [requirement("An operator sees how many orders.")],
             "decisions": [decision], "contracts": []},
         "work-items": [
             {"id": "item-1", "title": intent, "description": "Report the count, even zero.",
-                "records": ["REQ-001", "ADR-NEW-1"], "depends-on": []},
+                "records": ["REQ-001", "ADR-NEW-1"]},
             {"id": "item-2", "title": "Retire the CSV layout",
-                "description": "JSON replaces it.", "records": ["CON-001"], "depends-on": []},
+                "description": "JSON replaces it.", "records": ["CON-001"]},
         ],
         "citations": [],
     });
@@ -772,11 +774,10 @@ fn first_change() -> Value {
         "authored-at": "0123456789abcdef0123456789abcdef01234567",
         "title": title,
         "intent": intent,
-        "notes": [],
         "base": {"requirements": [], "decisions": [], "contracts": []},
         "proposed": {"requirements": requirements, "decisions": decisions, "contracts": []},
         "work-items": [{"id": "item-1", "title": title, "description": intent,
-            "records": ids, "depends-on": []}],
+            "records": ids}],
         "citations": citations,
     })
 }
@@ -1488,7 +1489,7 @@ async fn resumed_builds(harness: &Harness, github: &Scripted) {
         .as_array_mut()
         .unwrap()
         .push(json!({"id": "check", "title": "Check the count",
-        "description": "Check it.", "records": ["REQ-NEW-1"], "depends-on": []}));
+        "description": "Check it.", "records": ["REQ-NEW-1"]}));
     github.expect_served(&["Resolve", "Resolve", "Issue", "Update", "Issue"]);
     let edited = harness
         .store(json!([{"Open": CONFIRMATION}, {"Update": [id, "created/none", regrouped]}]))
@@ -1870,6 +1871,7 @@ impl Parity {
         let remote = self.remote.store(json!([{"Read": ids.1}])).await;
         self.github.assert_exhausted();
         let (local, remote) = (&local[0]["Ok"]["entry"], &remote[0]["Ok"]["entry"]);
+        assert_eq!(local["digest"], digest(&local["request"]));
         assert_eq!((&local["request"], &local["digest"]), (&remote["request"], &remote["digest"]));
         (local.clone(), remote.clone())
     }
@@ -2113,7 +2115,8 @@ async fn tariff_parity() {
     // a payload missing the replacement, under the whole request's digest,
     // cannot be read whole, and is never read as retiring the tariff
     let body = github.model(|model| model.issues[&raising.1].body.clone());
-    github.model(|model| model.edit(raising.1, "alice", &partial(&body)));
+    let partial = changed_request(&body, |request| request["proposed"]["contracts"] = json!([]));
+    github.model(|model| model.edit(raising.1, "alice", &partial));
     github.expect_served(&["Resolve", "Issue"]);
     let show = ["emery", "--format", "json", "show", "change", &raising.1.to_string()];
     let envelope = refused(&parity.remote.cli(&show).await, 3, "server_error");
@@ -2173,11 +2176,11 @@ fn edit(
         .zip(work)
         .map(|(n, records)| {
             json!({"id": format!("item-{n}"), "title": format!("Work item {n}"),
-                "description": "Edit the records it names.", "records": records, "depends-on": []})
+                "description": "Edit the records it names.", "records": records})
         })
         .collect();
     json!({
-        "target": target, "authored-at": base, "title": title, "intent": title, "notes": [],
+        "target": target, "authored-at": base, "title": title, "intent": title,
         "base": from, "proposed": to, "work-items": items, "citations": [],
     })
 }
@@ -2197,14 +2200,61 @@ fn served(operations: &[&'static str]) -> Vec<Exchange> {
     operations.iter().map(|&operation| Exchange::new(operation)).collect()
 }
 
-// `body` with the request it keeps missing its proposed contracts, under
-// the whole request's digest: a read that lost part of the request.
-fn partial(body: &str) -> String {
+// Edit only the stored request, leaving the digest and summary intact.
+fn changed_request(body: &str, edit: impl FnOnce(&mut Value)) -> String {
     const MARKER: &str = "<!-- emery-change ";
     let start = body.rfind(MARKER).unwrap() + MARKER.len();
     let end = start + body[start..].find(" -->").unwrap();
     let mut payload: Value = serde_json::from_str(&body[start..end]).unwrap();
-    payload["request"]["proposed"]["contracts"] = json!([]);
+    edit(&mut payload["request"]);
     let payload = payload.to_string().replace('<', "\\u003c").replace('>', "\\u003e");
     format!("{}{payload}{}", &body[..start], &body[end..])
+}
+
+#[tokio::test]
+async fn github_removed_request_fields() {
+    let github = Scripted::new(&[]);
+    let harness = Harness::new(&github).await;
+    let request = edit(
+        "orders",
+        "0123456789abcdef0123456789abcdef01234567",
+        "Retire the exports",
+        (
+            side(&[&record(ORDERS_SPEC, "REQ-001"), &record(ORDERS_SPEC, "REQ-002")], &[]),
+            side(&[], &[]),
+        ),
+        &[&["REQ-001"], &["REQ-002"]],
+    );
+    github.expect_served(&["Resolve", "Resolve", "Resolve", "Create", "Issue", "Issue"]);
+    let created =
+        harness.store(json!([{"Open": CONFIRMATION}, {"Create": request}, {"Read": 1}])).await;
+    assert_eq!(created[2], saved(1, &json!("created/none"), &request));
+    github.assert_exhausted();
+    let original = github.model(|model| model.issues[&1].body.clone());
+
+    for (path, field, value) in [
+        ("", "notes", json!([])),
+        ("", "notes", json!(["Keep permissions."])),
+        ("/work_items/1", "depends_on", json!([])),
+        ("/work_items/1", "depends_on", json!(["item-1"])),
+    ] {
+        let body = changed_request(&original, |request| {
+            request.pointer_mut(path).unwrap()[field] = value;
+        });
+        let version = github.model(|model| {
+            model.edit(1, "alice", &body);
+            model.issues[&1].edits.len()
+        });
+        github.expect_served(&["Resolve", "Issue"]);
+        assert_eq!(
+            harness.store(json!([{"Read":1}])).await,
+            json!([{"Err":"Incomplete"}]),
+            "{field}"
+        );
+        github.assert_exhausted();
+        github.model(|model| {
+            assert_eq!(model.issues[&1].body, body);
+            assert_eq!(model.issues[&1].edits.len(), version);
+        });
+    }
 }

@@ -433,11 +433,11 @@ async fn scenario_refinement_reserved() {
          "when": "the operator downloads the JSON export", "then": ["they receive no orders"]}]}]}"#;
     let mut provider = holding(&[answer], base.to_string().as_bytes(), CURRENT_DESIGN);
     let earlier = json!({
-        "target": TARGET, "authored-at": HEAD, "title": "Trim", "intent": "Trim.", "notes": [],
+        "target": TARGET, "authored-at": HEAD, "title": "Trim", "intent": "Trim.",
         "base": {"requirements": [original], "decisions": [], "contracts": []},
         "proposed": {"requirements": [trimmed], "decisions": [], "contracts": []},
         "work-items": [{"id": "item-1", "title": "Trim", "description": "Trim.",
-            "records": ["REQ-002"], "depends-on": []}],
+            "records": ["REQ-002"]}],
         "citations": [],
     });
     save_change(&provider.storage, &earlier).await;
@@ -475,11 +475,11 @@ async fn scenario_addition_applied() {
     let mut original = current["requirements"][1].clone();
     original["scenarios"].as_array_mut().expect("scenarios").pop();
     let request = json!({
-        "target": TARGET, "authored-at": HEAD, "title": "Again", "intent": "Again.", "notes": [],
+        "target": TARGET, "authored-at": HEAD, "title": "Again", "intent": "Again.",
         "base": {"requirements": [original], "decisions": [], "contracts": []},
         "proposed": {"requirements": [current["requirements"][1]], "decisions": [], "contracts": []},
         "work-items": [{"id": "item-1", "title": "Again", "description": "Again.",
-            "records": ["REQ-002"], "depends-on": []}],
+            "records": ["REQ-002"]}],
         "citations": [],
     });
     save_change(&provider.storage, &request).await;
@@ -501,11 +501,11 @@ async fn scenario_placeholder_withdrawal() {
         "scenarios": [example("SCN-001", "daily"), example("SCN-002", "weekly"), example("SCN-003", "monthly")]});
     let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
     let earlier = json!({
-        "target": TARGET, "authored-at": HEAD, "title": "Schedule", "intent": "Schedule.", "notes": [],
+        "target": TARGET, "authored-at": HEAD, "title": "Schedule", "intent": "Schedule.",
         "base": {"requirements": [], "decisions": [], "contracts": []},
         "proposed": {"requirements": [schedule], "decisions": [], "contracts": []},
         "work-items": [{"id": "item-1", "title": "Schedule", "description": "Schedule.",
-            "records": ["REQ-NEW-1"], "depends-on": []}],
+            "records": ["REQ-NEW-1"]}],
         "citations": [],
     });
     save_change(&provider.storage, &earlier).await;
@@ -562,11 +562,11 @@ async fn scenario_refinement_numbers() {
     provider.vcs.commit_with_parents(".", &entry(ANCESTOR, "the withdrawn example"), &[]);
     provider.files.holds_bytes(HISTORY, &format!("{SPECIFICATION}/spec.json"), &laid_out(&history));
     let earlier = json!({
-        "target": TARGET, "authored-at": HEAD, "title": "Count", "intent": "Count.", "notes": [],
+        "target": TARGET, "authored-at": HEAD, "title": "Count", "intent": "Count.",
         "base": {"requirements": [original], "decisions": [], "contracts": []},
         "proposed": {"requirements": [extended], "decisions": [], "contracts": []},
         "work-items": [{"id": "item-1", "title": "Count", "description": "Count.",
-            "records": ["REQ-002"], "depends-on": []}],
+            "records": ["REQ-002"]}],
         "citations": [],
     });
     save_change(&provider.storage, &earlier).await;

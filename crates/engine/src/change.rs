@@ -50,7 +50,7 @@ mod generated {
     });
 }
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::error::Error as StdError;
 use std::fmt::{self, Display, Formatter};
 
@@ -153,15 +153,6 @@ pub enum Refusal {
         /// The record it names.
         record: String,
     },
-    /// A work item depends on one the request lacks.
-    UnknownItem {
-        /// The work item.
-        item: String,
-        /// The dependency it names.
-        dependency: String,
-    },
-    /// A work item depends on itself, directly or through other items.
-    Cycle(String),
 }
 
 impl Display for Refusal {
@@ -200,10 +191,6 @@ impl Display for Refusal {
                     "claim `{claim}` is cited for `{record}`, which the request does not hold"
                 )
             }
-            Self::UnknownItem { item, dependency } => {
-                write!(f, "work item `{item}` depends on unknown work item `{dependency}`")
-            }
-            Self::Cycle(item) => write!(f, "work item `{item}` depends on itself"),
         }
     }
 }
@@ -224,8 +211,7 @@ impl Request {
     /// - a contract names permanent requirement IDs or additions in
     ///   `proposed`, and a contract in `proposed` names no requirement the
     ///   request retires;
-    /// - it has a work item, work item IDs are distinct, and every
-    ///   dependency names another item without a cycle;
+    /// - it has at least one work item and work item IDs are distinct;
     /// - each work item and citation names a record the request holds.
     ///
     /// Several work items may name one record. An operation no item names is
@@ -258,9 +244,9 @@ impl Request {
         if self.work_items.is_empty() {
             return Err(Refusal::NoWorkItem);
         }
-        let mut items = BTreeMap::new();
+        let mut items = BTreeSet::new();
         for item in &self.work_items {
-            if items.insert(item.id.as_str(), item.depends_on.as_slice()).is_some() {
+            if !items.insert(&item.id) {
                 return Err(Refusal::DuplicateItem(item.id.clone()));
             }
             if let Some(record) = item.records.iter().find(|id| !known(id)) {
@@ -269,19 +255,6 @@ impl Request {
                     record: record.clone(),
                 });
             }
-        }
-        for item in &self.work_items {
-            if let Some(dependency) =
-                item.depends_on.iter().find(|id| !items.contains_key(id.as_str()))
-            {
-                return Err(Refusal::UnknownItem {
-                    item: item.id.clone(),
-                    dependency: dependency.clone(),
-                });
-            }
-        }
-        if let Some(item) = cycle(&items) {
-            return Err(Refusal::Cycle(item.to_owned()));
         }
         if let Some(citation) = self.citations.iter().find(|citation| !known(&citation.record_id)) {
             return Err(Refusal::UnknownCitation {
@@ -401,36 +374,4 @@ fn originals<R: Record>(base: &[R], proposed: &[R]) -> Result<(), Refusal> {
         }
     }
     Ok(())
-}
-
-// An item on a dependency cycle, if any. Every dependency names an item. The
-// search keeps its own stack, so a long chain cannot exhaust the guest's.
-fn cycle<'a>(items: &BTreeMap<&'a str, &'a [String]>) -> Option<&'a str> {
-    let dependencies = |item: &str| items.get(item).copied().unwrap_or_default().iter();
-    let mut done = BTreeSet::new();
-    for &root in items.keys() {
-        if done.contains(root) {
-            continue;
-        }
-        // each item on the path beside the dependencies it has yet to visit
-        let mut path = vec![(root, dependencies(root))];
-        let mut on_path = BTreeSet::from([root]);
-        while let Some((item, next)) = path.last_mut() {
-            let item = *item;
-            match next.next().map(String::as_str) {
-                Some(dependency) if on_path.contains(dependency) => return Some(dependency),
-                Some(dependency) if done.contains(dependency) => {}
-                Some(dependency) => {
-                    on_path.insert(dependency);
-                    path.push((dependency, dependencies(dependency)));
-                }
-                None => {
-                    on_path.remove(item);
-                    done.insert(item);
-                    path.pop();
-                }
-            }
-        }
-    }
-    None
 }

@@ -529,7 +529,7 @@ async fn change_lifecycle() {
     );
     let refine = ["emery", "change", "1", "-d", "intent=Retire the export permission check."];
     let mut newer = first["request"].clone();
-    newer["notes"] = json!(["Edited elsewhere."]);
+    newer["intent"] = json!("Edited elsewhere.");
     written_after_read(&provider, 1, &newer).await;
     let stale = refuse(&provider, &refine, 5, "change-moved").await;
     assert!(stale["message"].as_str().is_some_and(|m| m.contains("change 1")), "{stale}");
@@ -563,7 +563,7 @@ async fn change_lifecycle() {
     assert_eq!(ids("proposed"), ["REQ-002"]);
     assert_eq!(refined["request"]["authored-at"], HEAD);
     assert_eq!(
-        refined["request"]["notes"], newer["notes"],
+        refined["request"]["intent"], newer["intent"],
         "the refinement read the newer version"
     );
     let decisions = &saved_change(&provider.storage, 2).await["request"]["proposed"]["decisions"];

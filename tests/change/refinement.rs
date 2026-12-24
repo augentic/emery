@@ -53,11 +53,11 @@ fn schedule(id: &str) -> Value {
 fn change(authored_at: &str, base: &[Value], proposed: &[Value], records: &[&str]) -> Value {
     json!({
         "target": TARGET, "authored-at": authored_at, "title": "Edit the export",
-        "intent": "Edit the export.", "notes": [],
+        "intent": "Edit the export.",
         "base": {"requirements": base, "decisions": [], "contracts": []},
         "proposed": {"requirements": proposed, "decisions": [], "contracts": []},
         "work-items": [{"id": "item-1", "title": "Edit the export",
-            "description": "Edit the export.", "records": records, "depends-on": []}],
+            "description": "Edit the export.", "records": records}],
         "citations": [],
     })
 }
@@ -136,14 +136,13 @@ async fn refine_kept() {
         request["proposed"],
         json!({"requirements": [counted], "decisions": [], "contracts": []})
     );
-    for field in ["target", "authored-at", "title", "intent", "notes"] {
+    for field in ["target", "authored-at", "title", "intent"] {
         assert_eq!(request[field], earlier[field], "{field}");
     }
     assert_eq!(
         request["work-items"],
         json!([earlier["work-items"][0],
-            {"id": "item-2", "title": COUNT, "description": COUNT, "records": ["REQ-002"],
-             "depends-on": []}])
+            {"id": "item-2", "title": COUNT, "description": COUNT, "records": ["REQ-002"]}])
     );
     assert_eq!(
         request["citations"],
@@ -248,10 +247,7 @@ async fn refine_additions() {
         request["proposed"],
         json!({"requirements": [revised], "decisions": [decided], "contracts": []})
     );
-    let item = |id: &str, words: &str, records: Value| {
-        json!({"id": id, "title": words, "description": words, "records": records,
-            "depends-on": []})
-    };
+    let item = |id: &str, words: &str, records: Value| json!({"id": id, "title": words, "description": words, "records": records});
     assert_eq!(
         request["work-items"],
         json!([

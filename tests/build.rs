@@ -236,7 +236,7 @@ fn regrouped(request: &Value) -> Value {
         .enumerate()
         .map(|(at, record)| {
             let id = format!("item-{}", at + 1);
-            json!({"id": id, "title": id, "description": id, "records": [record], "depends-on": []})
+            json!({"id": id, "title": id, "description": id, "records": [record]})
         })
         .collect();
     regrouped["work-items"] = json!(items);
@@ -485,7 +485,7 @@ async fn pending_delivery() {
     committing(&provider, TREE);
     let saved = saved_change(&provider.storage, 1).await;
     let (built, mut newer) = (saved["digest"].clone(), saved["request"].clone());
-    newer["notes"] = json!(["Edited during the build."]);
+    newer["intent"] = json!("Edited during the build.");
     written_after_read(&provider, 1, &newer).await;
 
     let envelope = refuse(&provider, &building(&id, PROJECT_CONFIG), 5, "change-moved").await;
@@ -525,7 +525,7 @@ async fn edited_while_publishing() {
         .removes
         .script(TREE, Err(omnia_wasi_vcs::Error::Other("cannot remove copy".into())));
     let mut newer = saved_change(&provider.storage, 1).await["request"].clone();
-    newer["notes"] = json!(["Edited during the build."]);
+    newer["intent"] = json!("Edited during the build.");
     written_after_nth_read(&provider, 1, 2, &newer).await;
 
     let envelope = refuse(&provider, &building(&id, PROJECT_CONFIG), 5, "change-moved").await;

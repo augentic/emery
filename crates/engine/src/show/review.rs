@@ -54,7 +54,6 @@ impl Review<'_> {
             "target": request.target,
             "title": request.title,
             "intent": request.intent,
-            "notes": request.notes,
             "authored-at": request.authored_at,
             "base": resolved.base,
             "proposal": resolved.proposal,
@@ -76,14 +75,11 @@ impl Review<'_> {
         Ok(document)
     }
 
-    // `# Change <n>: <title>`, the intent and notes, and each work item.
+    // `# Change <n>: <title>`, the intent and each work item.
     fn write_request(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let request = &self.entry.request;
         let numbered = &self.resolved.numbered;
         write!(f, "# Change {}: {}\n\n{}\n", self.entry.id, request.title, request.intent)?;
-        for note in &request.notes {
-            write!(f, "\n{note}\n")?;
-        }
         f.write_str("\n## Work items\n\n")?;
         for item in &request.work_items {
             let records = item.records.iter().map(|id| named(id, numbered));

@@ -110,7 +110,6 @@ pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
         authored_at: commit,
         title: words.lines().next().unwrap_or_default().to_owned(),
         intent: words.clone(),
-        notes: Vec::new(),
         base: Specification::default(),
         proposed: Specification::default(),
         work_items: Vec::new(),
@@ -129,8 +128,8 @@ pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
     if request.work_items.is_empty() {
         let records: Vec<String> = held.iter().map(|id| format!("`{id}`")).collect();
         return Err(bad_request!(
-            "the sources leave no work item naming {}, so nothing was saved; name them in a work \
-             item of the request first",
+            "the sources leave no work item naming {}, so nothing was saved; open a new change \
+             with `emery change` and sources describing the edits to keep",
             records.join(", ")
         ));
     }
@@ -374,15 +373,10 @@ fn cite(cited: &mut Vec<Citation>, held: &BTreeSet<String>, run: Citations) {
 // `item-N` above the highest such number, or the first free one when that
 // number would overflow.
 fn group(items: &mut Vec<WorkItem>, held: &BTreeSet<String>, changes: &Summary, words: &str) {
-    for item in items.iter_mut() {
+    items.retain_mut(|item| {
         item.records.retain(|id| held.contains(id));
-    }
-    let gone: BTreeSet<String> =
-        items.iter().filter(|item| item.records.is_empty()).map(|item| item.id.clone()).collect();
-    items.retain(|item| !item.records.is_empty());
-    for item in items.iter_mut() {
-        item.depends_on.retain(|id| !gone.contains(id));
-    }
+        !item.records.is_empty()
+    });
 
     let records: Vec<String> =
         changes.0.iter().map(|change| change.id.clone()).filter(|id| held.contains(id)).collect();
@@ -399,6 +393,5 @@ fn group(items: &mut Vec<WorkItem>, held: &BTreeSet<String>, changes: &Summary, 
         title: words.lines().next().unwrap_or_default().to_owned(),
         description: words.to_owned(),
         records,
-        depends_on: Vec::new(),
     });
 }

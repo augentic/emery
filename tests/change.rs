@@ -1116,16 +1116,18 @@ async fn secret_in_change() {
     refused(&envelope, &[&format!("work item 2: {aws}")]);
 
     // in what the change already holds, whatever the run's words
-    let mut noted = earlier;
-    noted["notes"] = json!([format!("Deploy with {AWS_KEY}.")]);
+    let mut stored = earlier;
+    stored["work-items"][0]["description"] = json!(format!("Deploy with {AWS_KEY}."));
     let mut provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
-    save_change(&provider.storage, &noted).await;
+    save_change(&provider.storage, &stored).await;
+    let before = saved_change(&provider.storage, 1).await;
     retiring(&mut provider, "orders.export-json");
     let clean = describing("intent", "Retire JSON export.");
     let refining = ["emery", "change", "1", "-d", &clean, "--config", PROJECT_CONFIG];
     let envelope = fail(&provider, &refining, 1, "secret-detected").await;
-    refused(&envelope, &[&format!("note 1: {aws}")]);
+    refused(&envelope, &[&format!("work item 1: {aws}")]);
     assert!(!envelope.to_string().contains(AWS_KEY), "{envelope}");
+    assert_eq!(saved_change(&provider.storage, 1).await, before);
 
     // in the target's specification alone, which no source can clear: even
     // the change withdrawing the record is refused, sent to `spec/`
