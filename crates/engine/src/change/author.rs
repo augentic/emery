@@ -7,14 +7,14 @@
 //! into the request's two affected sets, compared with the current
 //! specification by kind and ID.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use emery_adapter::source::SourceContent;
-use emery_adapter::spec::{Requirement, Specification};
+use emery_adapter::spec::{Contract, Decision, Requirement, Specification};
 use omnia_sdk::{Error, bad_request, server_error};
 
-use super::{Citation, NO_LONGER_APPLIES, Request, WorkItem};
-use crate::blueprint::{self, Record, Summary};
+use super::{Citation, NO_LONGER_APPLIES, Request, WorkItem, resolve};
+use crate::blueprint::{self, Blueprint, Record, Summary};
 use crate::current::Current;
 use crate::id::{self, ScnId};
 use crate::sources::{Bound, Citations, Drafted, Extracted, RepositorySource, SourceConfig, draft};
@@ -38,6 +38,7 @@ pub struct AuthorOutput {
     // Against the request it refined.
     pub changes: Summary,
     pub dropped: Vec<String>,
+    pub additions: Additions,
     // Each operation of the request no work item names.
     pub uncovered: Summary,
     // In declaration order, each at the commit its revision resolved to.
@@ -96,6 +97,7 @@ pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
             request: None,
             changes,
             dropped,
+            additions: Additions::default(),
             uncovered: Summary::default(),
             repositories,
         });
@@ -113,8 +115,11 @@ pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
         work_items: Vec::new(),
         citations: Vec::new(),
     });
+    let mut additions = Additions::default();
     if input.reconcile {
         check_links(&after, Vec::new())?;
+        let authored = request.authored(&repo).await?;
+        additions = Additions::between(blueprint, &authored, &request.proposed);
         request.authored_at = commit;
     }
     (request.base, request.proposed) = sides(&git, after);
@@ -142,31 +147,58 @@ pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
         request: Some(request),
         changes,
         dropped,
+        additions,
         uncovered,
         repositories,
     })
 }
 
-// Refuses a request whose `authored-at` the repository no longer holds, or
-// that `commit`, the current one, does not descend from. Reconciliation
-// must not hide a break in history.
-async fn reachable(repo: &BuildRepo, request: &Request, commit: &str) -> Result<(), Error> {
-    let authored = &request.authored_at;
-    let why = if !repo.holds(authored).await? {
-        format!("`{}` no longer holds", repo.path())
-    } else if !repo.descends(authored, commit).await? {
-        format!("the current commit `{commit}` does not descend from")
-    } else {
-        return Ok(());
-    };
-    Err(Error::not_found(
-        "revision-not-found",
-        format!(
-            "the change request for target `{}` was authored at commit `{authored}`, which {why}; \
-             abandon the request and author it again over the current specification",
-            request.target
-        ),
-    ))
+#[derive(Default)]
+pub struct Additions {
+    pub git: BTreeMap<String, String>,
+    pub change: BTreeMap<String, String>,
+}
+
+impl Additions {
+    fn between(current: &Blueprint, authored: &Blueprint, proposed: &Specification) -> Self {
+        let ids: BTreeSet<_> = resolve::intervening(current, authored).into_iter().collect();
+        if ids.is_empty() {
+            return Self::default();
+        }
+        Self {
+            git: headlines(
+                current.requirements(),
+                current.decisions(),
+                current.contracts(),
+                |id, _| ids.contains(id),
+            ),
+            change: headlines(
+                &proposed.requirements,
+                &proposed.decisions,
+                &proposed.contracts,
+                id::is_placeholder,
+            ),
+        }
+    }
+}
+
+fn headlines(
+    requirements: &[Requirement], decisions: &[Decision], contracts: &[Contract],
+    include: impl Fn(&str, &str) -> bool,
+) -> BTreeMap<String, String> {
+    let requirements = requirements
+        .iter()
+        .filter(|r| include(&r.id, Requirement::PREFIX))
+        .map(|r| (&r.id, &r.subject));
+    let decisions =
+        decisions.iter().filter(|d| include(&d.id, Decision::PREFIX)).map(|d| (&d.id, &d.title));
+    let contracts =
+        contracts.iter().filter(|c| include(&c.id, Contract::PREFIX)).map(|c| (&c.id, &c.name));
+    requirements
+        .chain(decisions)
+        .chain(contracts)
+        .map(|(id, title)| (id.clone(), title.clone()))
+        .collect()
 }
 
 // Gives each scenario the run adds under an id the request withdrew from
@@ -223,7 +255,7 @@ fn words(sources: &[SourceConfig]) -> String {
 async fn applied(
     request: &Request, repo: &BuildRepo, commit: &str, git: &Specification, reconcile: bool,
 ) -> Result<(Specification, Option<BTreeSet<String>>), Error> {
-    reachable(repo, request, commit).await?;
+    request.reachable(repo, commit).await?;
     let numbered;
     let proposed = if reconcile {
         &request.proposed.requirements
@@ -235,17 +267,25 @@ async fn applied(
     };
     let mut stale = Vec::new();
     let applied = Specification {
-        requirements: overlay(&git.requirements, &request.base.requirements, proposed, &mut stale),
+        requirements: overlay(
+            &git.requirements,
+            &request.base.requirements,
+            proposed,
+            reconcile,
+            &mut stale,
+        ),
         decisions: overlay(
             &git.decisions,
             &request.base.decisions,
             &request.proposed.decisions,
+            reconcile,
             &mut stale,
         ),
         contracts: overlay(
             &git.contracts,
             &request.base.contracts,
             &request.proposed.contracts,
+            reconcile,
             &mut stale,
         ),
     };
@@ -276,12 +316,17 @@ fn check_links(applied: &Specification, mut stale: Vec<String>) -> Result<(), Er
 }
 
 // One kind's records as a request's sets leave `git`'s, each original that
-// `git` no longer holds byte for byte added to `stale`.
+// `git` no longer holds byte for byte added to `stale`. In reconciliation
+// an edit Git already holds, including a retirement, needs no judgment.
 fn overlay<R: Record>(
-    git: &[R], base: &[R], proposed: &[R], stale: &mut Vec<(String, &'static str)>,
+    git: &[R], base: &[R], proposed: &[R], reconcile: bool, stale: &mut Vec<(String, &'static str)>,
 ) -> Vec<R> {
     for original in base {
-        let why = match git.iter().find(|r| r.id() == original.id()) {
+        let standing = git.iter().find(|r| r.id() == original.id());
+        if reconcile && standing == proposed.iter().find(|r| r.id() == original.id()) {
+            continue;
+        }
+        let why = match standing {
             Some(standing) if standing == original => continue,
             Some(_) => "changed in Git since the request was reconciled",
             None => "is no longer in Git",

@@ -125,7 +125,9 @@ emery change 142 --reconcile -d intent="Sort exported orders by id, keeping the 
 emery show change 142
 ```
 
-Check `dropped conflicting edits` in the output and review the complete proposal. Use only the new review's build command after approval. Emery keeps unaffected edits byte for byte. Make unrelated edits separately with an ordinary refinement. If no edit would remain, run `emery change 142 --abandon` instead.
+Check `dropped conflicting edits` in the reconciliation output. If it lists additions, compare those added in Git with those added by this change. **The next review lists only later Git additions.** If two additions describe the same behaviour, resolve the overlap before approval. Emery never merges them automatically.
+
+Review the complete proposal. Use only the new review's build command after approval. Emery keeps unaffected edits byte for byte. Make unrelated edits separately with an ordinary refinement. If no edit would remain, run `emery change 142 --abandon` instead.
 
 For `revision-not-found`, abandon the request and author it again over the current specification. Reconciliation cannot restore missing history. If the store cannot prevent concurrent overwrites, author a new request rather than retrying reconciliation. The shipped runtime reads GitHub changes but does not write them.
 

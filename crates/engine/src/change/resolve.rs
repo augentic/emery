@@ -86,7 +86,8 @@ impl Request {
     ) -> Result<Resolved, Error> {
         // what the request was authored over
         let base = &held;
-        let authored = self.authored(repo, commit).await?;
+        self.reachable(repo, commit).await?;
+        let authored = self.authored(repo).await?;
         let used = repo.used(commit).await?;
 
         // the edits, record by record, each added scenario numbered above
@@ -233,32 +234,37 @@ impl Request {
         Summary(requested.0.into_iter().filter(|change| !made(change)).collect())
     }
 
-    // The specification at `authored-at`, which `commit`, the current one,
-    // must descend from.
-    async fn authored(&self, repo: &BuildRepo, commit: &str) -> Result<Blueprint, Error> {
+    pub(crate) async fn reachable(&self, repo: &BuildRepo, commit: &str) -> Result<(), Error> {
         let authored = &self.authored_at;
-        let unavailable = |why: String| {
-            Error::not_found(
-                "revision-not-found",
-                format!(
-                    "{CHANGE_REQUEST} `{}` was authored at commit `{authored}`, which {why}; \
-                     abandon the request and author it again over the current specification",
-                    self.target
-                ),
-            )
-        };
         if !repo.holds(authored).await? {
-            return Err(unavailable(format!("`{}` no longer holds", repo.path())));
+            return Err(self.unavailable(format!("`{}` no longer holds", repo.path())));
         }
         if !repo.descends(authored, commit).await? {
-            return Err(unavailable(format!(
-                "the current commit `{commit}` does not descend from"
-            )));
+            return Err(
+                self.unavailable(format!("the current commit `{commit}` does not descend from"))
+            );
         }
-        match Base::at(repo, authored).await? {
+        Ok(())
+    }
+
+    // Both review and reconciliation compare additions against the same
+    // reachable specification, before reconciliation moves `authored-at`.
+    pub(crate) async fn authored(&self, repo: &BuildRepo) -> Result<Blueprint, Error> {
+        match Base::at(repo, &self.authored_at).await? {
             Base::Blueprint { blueprint, .. } => Ok(blueprint),
-            Base::New | Base::Unmanaged => Err(unavailable("holds no specification".to_owned())),
+            Base::New | Base::Unmanaged => Err(self.unavailable("holds no specification")),
         }
+    }
+
+    fn unavailable(&self, why: impl Display) -> Error {
+        Error::not_found(
+            "revision-not-found",
+            format!(
+                "{CHANGE_REQUEST} `{}` was authored at commit `{}`, which {why}; \
+                 abandon the request and author it again over the current specification",
+                self.target, self.authored_at
+            ),
+        )
     }
 }
 
@@ -343,7 +349,7 @@ fn held_ids<R: Record, T: FromStr<Err = BadId>>(records: &[R]) -> Result<Vec<T>,
 }
 
 // The IDs `base` holds and `authored` lacked, requirements first.
-fn intervening(base: &Blueprint, authored: &Blueprint) -> Vec<String> {
+pub fn intervening(base: &Blueprint, authored: &Blueprint) -> Vec<String> {
     fn added<R: Record>(base: &[R], authored: &[R]) -> Vec<String> {
         let before: BTreeSet<&str> = authored.iter().map(Record::id).collect();
         base.iter().map(Record::id).filter(|id| !before.contains(id)).map(str::to_owned).collect()

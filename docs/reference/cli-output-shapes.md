@@ -220,6 +220,8 @@ Every result is tagged by `outcome`. Opening or refining a change:
 | | `target` | `string` | The target. |
 | | `authored-at` | `string` | The commit the change was opened or last reconciled against. Ordinary refinement keeps it. |
 | | `dropped` | `string[]` | Only when reconciliation drops conflicting edits: their record IDs. `changes` can be empty in this case. |
+| | `added-in-git` | `object` | Only when reconciliation advances past additions in Git: permanent IDs mapped to requirement subjects, decision titles or contract names. |
+| | `added-by-change` | `object` | When `added-in-git` is present and the request keeps additions: placeholders mapped to subjects, titles or names for comparison. |
 | | `changes` | `{ operation, id }[]` | Each record the run added, changed, or retired against what it refined, compared by ID: `operation` is `add`, `change`, or `retire`, and `id` a permanent ID or, for an addition, its placeholder (`REQ-NEW-1`). Requirements come first, then decisions, then contracts. |
 | | `uncovered` | `{ operation, id }[]` | Each operation of the change no work item names. |
 | | `repositories` | `object[]` | Remote Git sources read (`{ source, repository, revision, commit }`). Omitted when empty. |

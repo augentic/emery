@@ -77,6 +77,21 @@ fn says(provider: &mut Provider, claims: Vec<Claim>) {
     provider.source.evidence.insert("intent".to_owned(), Ok(evidence(claims)));
 }
 
+fn after_delivery(answers: &[&str], delivered: &[u8]) -> Provider {
+    let provider = holding(answers, delivered, CURRENT_DESIGN);
+    provider.files.checkout_files(
+        AUTHORED,
+        vec![
+            ("spec/spec.json".to_owned(), laid_out(&parsed(CURRENT_SPEC))),
+            ("spec/design.json".to_owned(), laid_out(&parsed(CURRENT_DESIGN))),
+            ("spec/contracts.json".to_owned(), laid_out(&parsed(EMPTY_CONTRACTS))),
+        ],
+    );
+    provider.vcs.commit_with_parents(".", &entry(AUTHORED, "the target"), &[]);
+    provider.vcs.commit_with_parents(".", &entry(HEAD, "deliver change 2"), &[AUTHORED]);
+    provider
+}
+
 #[tokio::test]
 async fn reconciled_after_delivery() {
     let csv = order_requirement(0);
@@ -91,13 +106,11 @@ async fn reconciled_after_delivery() {
     request["citations"] = json!([citation, cited("REQ-002", "orders.export-json")]);
     let mut delivered = parsed(CURRENT_SPEC);
     delivered["requirements"][1]["statement"] = json!("An operator downloads orders as JSON.");
+    let mut permission = order_requirement(2);
+    permission["statement"] = json!("Exporting orders requires permission.");
+    delivered["requirements"][2] = permission.clone();
     let delivered = laid_out(&delivered);
-    let setup = |answers: &[&str]| {
-        let provider = holding(answers, &delivered, CURRENT_DESIGN);
-        provider.vcs.commit_with_parents(".", &entry(AUTHORED, "the target"), &[]);
-        provider.vcs.commit_with_parents(".", &entry(HEAD, "deliver change 2"), &[AUTHORED]);
-        provider
-    };
+    let setup = |answers: &[&str]| after_delivery(answers, &delivered);
     let ordinary = refining(1, COUNT);
     let mut reconcile = argv(&ordinary);
     reconcile.push("--reconcile");
@@ -105,7 +118,11 @@ async fn reconciled_after_delivery() {
     // only the new claim and the conflicting original need judgment
     let grouping = r#"{"groups":[{"claims":[0,1],"classes":[[0],[1]]}]}"#;
     let mut provider = setup(&[grouping, SCENARIOS_COUNT]);
-    save_change(&provider.storage, &request).await;
+    let mut applied = request.clone();
+    applied["base"]["requirements"].as_array_mut().unwrap().push(order_requirement(2));
+    applied["proposed"]["requirements"].as_array_mut().unwrap().push(permission);
+    applied["work-items"][0]["records"] = json!(["REQ-001", "REQ-002", "REQ-003"]);
+    save_change(&provider.storage, &applied).await;
     let refusal = fail(&provider, &argv(&ordinary), 1, "proposal-unresolved").await;
     assert_message(&refusal, "REQ-002");
     assert!(refusal["hint"].as_str().unwrap().contains("--reconcile"));
@@ -118,6 +135,7 @@ async fn reconciled_after_delivery() {
     assert_eq!(saved["request"]["base"]["requirements"][1], parsed(&delivered)["requirements"][1]);
     assert_eq!(saved["request"]["proposed"]["requirements"][0], earlier);
     assert_eq!(saved["request"]["proposed"]["requirements"][1]["statement"], COUNTED);
+    assert_eq!(saved["request"]["work-items"][0]["records"], json!(["REQ-001", "REQ-002"]));
     assert_eq!(last_change(&provider.storage).await, 1);
     provider.model.assert_exhausted();
     for turn in provider.model.seen() {

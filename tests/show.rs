@@ -1101,12 +1101,23 @@ async fn reconciled_review() {
     request["work-items"][0]["records"] = json!(["REQ-001", "REQ-003"]);
     let id = save_change(&provider.storage, &request).await;
     provider.source.evidence.insert("source".to_owned(), Ok(support::provider::evidence(vec![])));
+    let argv = ["emery", "show", "change", &id.to_string(), "--config", PROJECT_CONFIG];
+    let refusal = fail(&provider, &argv, 1, "proposal-unresolved").await;
+    assert!(refusal["message"].as_str().unwrap().contains("REQ-003"), "{refusal}");
     let run = cli_ok(
         &provider,
         &["emery", "change", &id.to_string(), "--reconcile", SOURCE, "--config", PROJECT_CONFIG],
     )
     .await;
-    assert!(String::from_utf8_lossy(&run.stdout).contains("dropped conflicting edits: REQ-003"));
+    let output = String::from_utf8_lossy(&run.stdout);
+    assert!(output.contains("dropped conflicting edits: REQ-003"), "{output}");
+    for addition in [
+        "added in Git: REQ-005: orders.export-daily",
+        "added by this change: REQ-NEW-1: orders.export-schedule",
+        "added by this change: CON-NEW-1: Export schedule",
+    ] {
+        assert!(output.contains(addition), "{output}");
+    }
     let (review, text) = reviewed(&provider, id).await;
     assert_eq!(review["authored-at"], HEAD);
     assert_eq!(review["moved"], false);
@@ -1127,6 +1138,47 @@ async fn reconciled_review() {
     assert_eq!(review["moved"], true);
     assert_eq!(review["intervening"], json!(["REQ-006"]));
     assert!(provider.model.seen().is_empty(), "no model turn");
+}
+
+#[tokio::test]
+async fn reconciled_applied() {
+    let authored = orders(&[csv_export(), json_export(), permission(REFUSED)]);
+    let mut delivered = orders(&[counted_export(), permission(LOGGED)]);
+    delivered["design.json"]["decisions"].as_array_mut().unwrap().push(json!({
+        "id": "ADR-002", "title": "Export clock", "context": "Operators use different time zones.",
+        "decision": "Schedule exports in UTC.", "consequences": []
+    }));
+    let mut provider = history(&[(AUTHORED, &authored), (HEAD, &delivered)]);
+    let mut request = timed(AUTHORED);
+    request["base"]["requirements"].as_array_mut().unwrap().push(permission(REFUSED));
+    request["work-items"][0]["records"] = json!(["REQ-001", "REQ-003"]);
+    let id = save_change(&provider.storage, &request).await;
+    provider.source.evidence.insert("source".to_owned(), Ok(support::provider::evidence(vec![])));
+    let run = cli_ok(
+        &provider,
+        &[
+            "emery",
+            "--format",
+            "json",
+            "change",
+            &id.to_string(),
+            "--reconcile",
+            SOURCE,
+            "--config",
+            PROJECT_CONFIG,
+        ],
+    )
+    .await;
+    let result = parsed(&run.stdout);
+    assert_eq!(result["dropped"], json!(["REQ-003"]), "{result}");
+    assert_eq!(result["added-in-git"], json!({"ADR-002": "Export clock"}));
+    assert_eq!(
+        result["added-by-change"],
+        json!({
+            "REQ-NEW-1": "orders.export-schedule", "CON-NEW-1": "Export schedule"
+        })
+    );
+    assert!(provider.model.seen().is_empty(), "no judgment of applied edits");
 }
 
 // The commit a build delivered change 142 in, over `HEAD`, and one a later

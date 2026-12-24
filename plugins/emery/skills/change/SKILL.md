@@ -51,7 +51,7 @@ emery change -d intent="<one-line change>"            # open a change from the c
 
 Opening or refining a change dispatches model judgment and can take a while on large workspaces.
 
-Never add `--reconcile` automatically. When another delivery changed a record the request edits, confirm which conflicting edits the operator wants to keep. Check `emery change --help` lists `--reconcile`. Restate only those edits with sources and the same change number. Omitted conflicts are dropped, even when the sources change nothing else. Relay the dropped IDs and obtain fresh approval after review. Make unrelated edits with an ordinary refinement. Reconciliation needs a store with conditional updates (`change-reconcile-unsupported`); the shipped GitHub store is read-only.
+Never add `--reconcile` automatically. When another delivery changed a record the request edits, confirm which conflicting edits the operator wants to keep. Check `emery change --help` lists `--reconcile`. Restate only those edits with sources and the same change number. Omitted conflicts are dropped, even when the sources change nothing else. Relay the dropped IDs and both lists of additions for comparison. The next review lists only later Git additions. Obtain fresh approval after review. Make unrelated edits with an ordinary refinement. Reconciliation needs a store with conditional updates (`change-reconcile-unsupported`); the shipped GitHub store is read-only.
 
 ## Relay
 

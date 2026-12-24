@@ -159,7 +159,9 @@ Resolution refuses rather than guess:
 
 Resolution writes nothing. Ordinary refinement also keeps `authored-at` and refuses a changed original before reading sources. Explicit [reconciliation](../how-to/resolve-conflicts.md#resolve-a-saved-change-that-no-longer-applies) sets those edits aside and matches new claims to the conflicting records alone. Git's current version becomes the original for each restated edit. Silence drops the conflicting edit, not the current record. Unaffected edits stay out of model turns. Only saving the new version advances `authored-at`, so reconciliation requires a store that can prevent overwriting another version.
 
-The proposal ID covers the target, the current commit and the three documents. A new base or changed contract content therefore needs a new approval, even when the edits are identical. Regrouping the request's work items alone does not. Records Git added since `authored-at` are listed beside the request's additions for review, never matched to them automatically. [`emery show change <number>`](../reference/cli/show.md#reviewing-a-saved-change-emery-show-change) shows a saved request resolved this way.
+The proposal ID covers the target, the current commit and the three documents. A new base or changed contract content therefore needs a new approval, even when the edits are identical. Regrouping the request's work items alone does not.
+
+Records Git added since `authored-at` are listed beside the request's additions for review, never matched to them automatically. Reconciliation reports those additions when it saves because a conflict may have prevented review. [`emery show change <number>`](../reference/cli/show.md#reviewing-a-saved-change-emery-show-change) then compares only additions since the new `authored-at`.
 
 ---
 

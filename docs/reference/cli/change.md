@@ -68,7 +68,7 @@ Each change has its own number, which stays the same through every edit, and an 
 
 - **Open:** a run naming no number opens a new change. Several open changes for one target stand side by side; opening one never reads, edits, or invalidates another, and two overlapping runs each open their own.
 - **Refine:** a run naming an open change's number authors over that change, with its earlier edits applied, and saves the result over the version it read. Ordinary refinement keeps `authored-at` and refuses a changed original before reading sources.
-- **Reconcile:** `--reconcile` matches claims only to records whose originals no longer match Git. It keeps unaffected edits byte for byte without asking the model about them. Each restated edit takes the current original. An omitted conflict drops the edit, not the record, even for a source with `scope = "whole"`. Work items and citations retain only links to surviving edits. A successful save advances `authored-at` to the current commit. [Review again](../../how-to/resolve-conflicts.md#resolve-a-saved-change-that-no-longer-applies) before building.
+- **Reconcile:** `--reconcile` matches claims only to conflicting records. A replacement or retirement Git already holds is not a conflict. It needs no model judgment and is not reported as dropped. Other edits that still apply stay byte for byte. Each restated edit takes the current original. An omitted conflict drops the edit, not the record, even for a source with `scope = "whole"`. Work items and citations retain only links to surviving edits. A successful save advances `authored-at` to the current commit. [Review again](../../how-to/resolve-conflicts.md#resolve-a-saved-change-that-no-longer-applies) before building.
 - **Read:** `emery change <number>` prints the saved change in any state, without resolving it against Git, so a change whose originals no longer match what is current can still be read. Text output summarises it: its state, title, commit, version, operations and work items, and for a completed change the proposal and commit that delivered it. `emery --format json change <number>` prints the whole request.
 - **List:** `emery change --list` prints the target's open changes in number order.
 - **Abandon:** `emery change <number> --abandon` abandons the open change at the version the run reads. Git is unchanged.
@@ -187,7 +187,7 @@ When `--format json` is passed, `emery change` writes a single JSON object to `s
 
 | `outcome` | Fields |
 | --- | --- |
-| `opened`, `refined` | `change`, `version`, `target`, `authored-at`, `changes` (each `{ operation, id }`, an addition by its placeholder), `dropped` (record IDs, only when reconciliation drops conflicting edits), `uncovered` (operations no work item names), and `repositories` when a source used `repository`. |
+| `opened`, `refined` | `change`, `version`, `target`, `authored-at`, `changes` (each `{ operation, id }`, an addition by its placeholder), `dropped` (record IDs, only when reconciliation drops conflicting edits), `added-in-git` and `added-by-change` (additions to compare on reconciliation, when present), `uncovered` (operations no work item names), and `repositories` when a source used `repository`. |
 | `unchanged` | `target`, the `change` a refinement named, and `repositories`. |
 | `read` | `change`, `version`, `state` (`open`, `completed`, or `abandoned`), `delivery` (`{ id, digest, proposal, commit }`) for a completed change, `digest`, and the whole `request`. |
 | `listed` | `target`, and `changes`, each open change's `{ id, version, title }`. |
@@ -198,6 +198,8 @@ When `--format json` is passed, `emery change` writes a single JSON object to `s
 ## Text output
 
 When reconciliation drops an edit, `dropped conflicting edits: REQ-002` follows the changes line, even when that line says `0 changes`.
+
+If Git added records since the previous `authored-at`, a successful reconciliation lists them beside the change's additions under `compare additions before approval`. The next `show change` lists only Git additions after the new `authored-at`.
 
 ```text
 opened change 3 for target shop

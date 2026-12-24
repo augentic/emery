@@ -1,5 +1,7 @@
 //! Opens, refines, reads, lists and abandons one target's change requests in a change store.
 
+use std::collections::BTreeMap;
+
 use omnia_sdk::Error;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
@@ -118,6 +120,12 @@ pub struct Saved {
     /// Conflicting edits dropped by reconciliation, by record ID.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dropped: Vec<String>,
+    /// Additions in Git since the previous authoring commit, by ID, on reconciliation.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub added_in_git: BTreeMap<String, String>,
+    /// The request's additions to compare with those in Git, by placeholder.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub added_by_change: BTreeMap<String, String>,
     /// Each operation of the change no work item names.
     pub uncovered: blueprint::Summary,
     /// The sources read from a repository.
@@ -152,9 +160,10 @@ pub struct Saved {
 /// [`sources`](crate::sources) describes.
 ///
 /// [`Action::Reconcile`] applies only the earlier edits whose originals
-/// still match. Sources may change only the conflicting records. Omission
-/// drops a conflicting edit. Only a successful conditional save moves
-/// `authored-at` to the current commit.
+/// still match. An edit Git already holds is not a conflict. Sources may
+/// change only the conflicting records. Omission drops a conflicting edit.
+/// A successful conditional save lists intervening additions beside the
+/// request's own and moves `authored-at` to the current commit.
 ///
 /// A source read from a repository is checked out at its revision after the
 /// adapters load, each repository fetched or cloned once however many
@@ -338,6 +347,7 @@ async fn saved(
         request,
         changes,
         dropped,
+        additions,
         uncovered,
         repositories,
     } = author(AuthorInput {
@@ -375,6 +385,8 @@ async fn saved(
         authored_at,
         changes,
         dropped,
+        added_in_git: additions.git,
+        added_by_change: additions.change,
         uncovered,
         repositories,
     };
