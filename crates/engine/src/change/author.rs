@@ -7,14 +7,14 @@
 //! into the request's two affected sets, compared with the current
 //! specification by kind and ID.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use emery_adapter::source::SourceContent;
-use emery_adapter::spec::{Requirement, Specification};
+use emery_adapter::spec::{Contract, Decision, Requirement, Specification};
 use omnia_sdk::{Error, bad_request, server_error};
 
-use super::{Citation, NO_LONGER_APPLIES, Request, WorkItem};
-use crate::blueprint::{self, Summary};
+use super::{Citation, NO_LONGER_APPLIES, Request, WorkItem, resolve};
+use crate::blueprint::{self, Blueprint, Record, Summary};
 use crate::current::Current;
 use crate::id::{self, ScnId};
 use crate::sources::{Bound, Citations, Drafted, Extracted, RepositorySource, SourceConfig, draft};
@@ -28,6 +28,7 @@ pub struct AuthorInput {
     pub target: Option<TargetRef>,
     // `None` drafts a new request.
     pub request: Option<Request>,
+    pub reconcile: bool,
 }
 
 // What one authoring run proposes.
@@ -36,6 +37,8 @@ pub struct AuthorOutput {
     pub request: Option<Request>,
     // Against the request it refined.
     pub changes: Summary,
+    pub dropped: Vec<String>,
+    pub additions: Additions,
     // Each operation of the request no work item names.
     pub uncovered: Summary,
     // In declaration order, each at the commit its revision resolved to.
@@ -70,15 +73,9 @@ pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
         return Err(server_error!("`{}` has no commit after it was started", repo.path()));
     };
     let git = blueprint.clone().into_specification();
-    let before = match &input.request {
-        Some(request) => {
-            reachable(&repo, request, &commit).await?;
-            let used =
-                if request.adds_scenarios() { repo.used(&commit).await? } else { Used::default() };
-            let proposed = request.numbered_scenarios(&used, &git.requirements)?;
-            applied(request, &proposed, &git)?
-        }
-        None => git.clone(),
+    let (before, conflicts) = match &input.request {
+        Some(request) => applied(request, &repo, &commit, &git, input.reconcile).await?,
+        None => (git.clone(), None),
     };
 
     // the records the claims propose over what the request leaves
@@ -90,14 +87,17 @@ pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
     let Drafted {
         proposed: mut after,
         mut citations,
-    } = draft(&before, bootstrap, &extracts).await?;
+    } = draft(&before, bootstrap, &extracts, conflicts.as_ref()).await?;
     reserve(&mut after.requirements, &before.requirements, &git.requirements)?;
     let changes = Summary::between(&before, &after);
-    if changes.is_empty() {
+    let dropped: Vec<_> = conflicts.into_iter().flatten().filter(|id| !changes.names(id)).collect();
+    if changes.is_empty() && dropped.is_empty() {
         tracing::info!(target = %target.name, "the sources change nothing; nothing is saved");
         return Ok(AuthorOutput {
             request: None,
             changes,
+            dropped,
+            additions: Additions::default(),
             uncovered: Summary::default(),
             repositories,
         });
@@ -107,7 +107,7 @@ pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
     // the request as the run leaves it
     let mut request = input.request.unwrap_or_else(|| Request {
         target: target.name,
-        authored_at: commit,
+        authored_at: commit.clone(),
         title: words.lines().next().unwrap_or_default().to_owned(),
         intent: words.clone(),
         base: Specification::default(),
@@ -115,6 +115,13 @@ pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
         work_items: Vec::new(),
         citations: Vec::new(),
     });
+    let mut additions = Additions::default();
+    if input.reconcile {
+        check_links(&after, Vec::new())?;
+        let authored = request.authored(&repo).await?;
+        additions = Additions::between(blueprint, &authored, &request.proposed);
+        request.authored_at = commit;
+    }
     (request.base, request.proposed) = sides(&git, after);
     let held = held(&request);
     if held.is_empty() {
@@ -139,31 +146,59 @@ pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
     Ok(AuthorOutput {
         request: Some(request),
         changes,
+        dropped,
+        additions,
         uncovered,
         repositories,
     })
 }
 
-// Refuses a request whose `authored-at` the repository no longer holds, or
-// that `commit`, the current one, does not descend from. Refining keeps
-// `authored-at`, so no later refinement could resolve it.
-async fn reachable(repo: &BuildRepo, request: &Request, commit: &str) -> Result<(), Error> {
-    let authored = &request.authored_at;
-    let why = if !repo.holds(authored).await? {
-        format!("`{}` no longer holds", repo.path())
-    } else if !repo.descends(authored, commit).await? {
-        format!("the current commit `{commit}` does not descend from")
-    } else {
-        return Ok(());
-    };
-    Err(Error::not_found(
-        "revision-not-found",
-        format!(
-            "the change request for target `{}` was authored at commit `{authored}`, which {why}; \
-             abandon the request and author it again over the current specification",
-            request.target
-        ),
-    ))
+#[derive(Default)]
+pub struct Additions {
+    pub git: BTreeMap<String, String>,
+    pub change: BTreeMap<String, String>,
+}
+
+impl Additions {
+    fn between(current: &Blueprint, authored: &Blueprint, proposed: &Specification) -> Self {
+        let ids: BTreeSet<_> = resolve::intervening(current, authored).into_iter().collect();
+        if ids.is_empty() {
+            return Self::default();
+        }
+        Self {
+            git: headlines(
+                current.requirements(),
+                current.decisions(),
+                current.contracts(),
+                |id, _| ids.contains(id),
+            ),
+            change: headlines(
+                &proposed.requirements,
+                &proposed.decisions,
+                &proposed.contracts,
+                id::is_placeholder,
+            ),
+        }
+    }
+}
+
+fn headlines(
+    requirements: &[Requirement], decisions: &[Decision], contracts: &[Contract],
+    include: impl Fn(&str, &str) -> bool,
+) -> BTreeMap<String, String> {
+    let requirements = requirements
+        .iter()
+        .filter(|r| include(&r.id, Requirement::PREFIX))
+        .map(|r| (&r.id, &r.subject));
+    let decisions =
+        decisions.iter().filter(|d| include(&d.id, Decision::PREFIX)).map(|d| (&d.id, &d.title));
+    let contracts =
+        contracts.iter().filter(|c| include(&c.id, Contract::PREFIX)).map(|c| (&c.id, &c.name));
+    requirements
+        .chain(decisions)
+        .chain(contracts)
+        .map(|(id, title)| (id.clone(), title.clone()))
+        .collect()
 }
 
 // Gives each scenario the run adds under an id the request withdrew from
@@ -214,38 +249,56 @@ fn words(sources: &[SourceConfig]) -> String {
     words.join("\n\n")
 }
 
-// The specification as `request` leaves `git`: each original replaced or
-// withdrawn in place, then each addition, its requirements as `proposed`
-// numbers their scenarios. Each original must stand in `git` byte for byte;
-// one that does not is stale, and so is a contract naming a requirement the
-// result lacks. Either refuses the run, each named.
-fn applied(
-    request: &Request, proposed: &[Requirement], git: &Specification,
-) -> Result<Specification, Error> {
+// Reconciliation sets conflicting edits aside for the sources. It keeps
+// the other edits' scenario IDs as stored: only resolution numbers them
+// against history, since these edits cannot be redrafted in this run.
+async fn applied(
+    request: &Request, repo: &BuildRepo, commit: &str, git: &Specification, reconcile: bool,
+) -> Result<(Specification, Option<BTreeSet<String>>), Error> {
+    request.reachable(repo, commit).await?;
+    let numbered;
+    let proposed = if reconcile {
+        &request.proposed.requirements
+    } else {
+        let used =
+            if request.adds_scenarios() { repo.used(commit).await? } else { Used::default() };
+        numbered = request.numbered_scenarios(&used, &git.requirements)?;
+        &numbered
+    };
     let mut stale = Vec::new();
     let applied = Specification {
         requirements: overlay(
             &git.requirements,
             &request.base.requirements,
             proposed,
-            |r| &r.id,
+            reconcile,
             &mut stale,
         ),
         decisions: overlay(
             &git.decisions,
             &request.base.decisions,
             &request.proposed.decisions,
-            |d| &d.id,
+            reconcile,
             &mut stale,
         ),
         contracts: overlay(
             &git.contracts,
             &request.base.contracts,
             &request.proposed.contracts,
-            |c| &c.id,
+            reconcile,
             &mut stale,
         ),
     };
+    if reconcile {
+        Ok((applied, Some(stale.into_iter().map(|(id, _)| id).collect())))
+    } else {
+        let reasons = stale.into_iter().map(|(id, why)| format!("`{id}` {why}")).collect();
+        check_links(&applied, reasons)?;
+        Ok((applied, None))
+    }
+}
+
+fn check_links(applied: &Specification, mut stale: Vec<String>) -> Result<(), Error> {
     for contract in &applied.contracts {
         let known = |id: &str| applied.requirements.iter().any(|r| r.id == id);
         if let Err(refusal) = blueprint::validate_contract(contract, known) {
@@ -259,39 +312,36 @@ fn applied(
             format!("{NO_LONGER_APPLIES}, so nothing was saved:\n{}", listed.join("\n")),
         ));
     }
-    Ok(applied)
+    Ok(())
 }
 
 // One kind's records as a request's sets leave `git`'s, each original that
-// `git` no longer holds byte for byte added to `stale`.
-fn overlay<R: Clone + PartialEq>(
-    git: &[R], base: &[R], proposed: &[R], id: impl Fn(&R) -> &String, stale: &mut Vec<String>,
+// `git` no longer holds byte for byte added to `stale`. In reconciliation
+// an edit Git already holds, including a retirement, needs no judgment.
+fn overlay<R: Record>(
+    git: &[R], base: &[R], proposed: &[R], reconcile: bool, stale: &mut Vec<(String, &'static str)>,
 ) -> Vec<R> {
-    let find = |records: &'_ [R], key: &String| records.iter().find(|r| id(r) == key).cloned();
     for original in base {
-        let key = id(original);
-        match find(git, key) {
-            Some(standing) if standing == *original => {}
-            Some(_) => stale.push(format!(
-                "`{key}` changed in Git since the request was reconciled; abandon the request and \
-                 author it again over the current specification"
-            )),
-            None => stale.push(format!(
-                "`{key}` is no longer in Git; abandon the request and author it again over the \
-                 current specification"
-            )),
+        let standing = git.iter().find(|r| r.id() == original.id());
+        if reconcile && standing == proposed.iter().find(|r| r.id() == original.id()) {
+            continue;
         }
+        let why = match standing {
+            Some(standing) if standing == original => continue,
+            Some(_) => "changed in Git since the request was reconciled",
+            None => "is no longer in Git",
+        };
+        stale.push((original.id().to_owned(), why));
     }
     let mut records = Vec::with_capacity(git.len());
     for record in git {
-        let key = id(record);
-        if base.iter().all(|original| id(original) != key) {
-            records.push(record.clone());
+        if base.contains(record) {
+            records.extend(proposed.iter().find(|r| r.id() == record.id()).cloned());
         } else {
-            records.extend(find(proposed, key));
+            records.push(record.clone());
         }
     }
-    records.extend(proposed.iter().filter(|r| base.iter().all(|o| id(o) != id(r))).cloned());
+    records.extend(proposed.iter().filter(|r| base.iter().all(|o| o.id() != r.id())).cloned());
     records
 }
 

@@ -118,6 +118,10 @@ impl<B: Provides<Self>> Host<B> for WasiChange {
 impl store::Host for View<'_> {}
 
 impl store::HostStore for View<'_> {
+    fn conditional_update(&mut self, handle: Resource<Handle>) -> bool {
+        self.table.get(&handle).is_ok_and(|store| store.backend().conditional_update())
+    }
+
     fn drop(&mut self, handle: Resource<Handle>) -> omnia::wasmtime::Result<()> {
         self.table.delete(handle)?;
         Ok(())

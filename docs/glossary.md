@@ -39,7 +39,9 @@ A document carries no version: one that holds any other field is malformed (`spe
 
 ### Change request
 
-A numbered request to change one target's system specification, which [`emery change`](reference/cli/change.md) saves in the change store `[change] store` names, outside the target's repository. It holds only the records it edits: each original whole, as it stood at the commit the request was first authored at (`authored-at`), beside its replacement, and each addition under a placeholder (`REQ-NEW-1`). A record outside the request is untouched. Work items group its records, and citations name the source claims behind them. Each request has its own number and a version that every write checks and advances, so requests for one target stand side by side. An open request can be refined or abandoned; a completed or abandoned one stays readable and never changes again.
+A numbered request to change one target's system specification, which [`emery change`](reference/cli/change.md) saves in the change store `[change] store` names, outside the target's repository. It holds only the records it edits: each original whole beside its replacement, and each addition under a placeholder (`REQ-NEW-1`). A record outside the request is untouched. Work items group its records, and citations name the source claims behind them. Each request has its own number and a version that every write checks and advances, so requests for one target stand side by side. An open request can be refined, reconciled or abandoned; a completed or abandoned one stays readable and never changes again.
+
+`authored-at` names the commit the request was opened or last reconciled against. Ordinary refinement keeps it, reading each newly affected original from the current commit. [Reconciliation](how-to/resolve-conflicts.md#resolve-a-saved-change-that-no-longer-applies) replaces conflicting originals with their current versions and advances `authored-at` only when the save succeeds.
 
 ### Proposal
 

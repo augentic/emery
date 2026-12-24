@@ -11,7 +11,7 @@ description: Open, refine, list, read, or abandon a numbered change to a target'
 - a matched record keeps its ID, and a new one is named by a placeholder (`REQ-NEW-1`) until review numbers it above every ID the target ever held;
 - a `retire` claim withdraws the requirement it matches, or the decision its statement names (`ADR-NNN`).
 
-A change is saved outside the target's repository, and nothing is committed. Sources that change nothing save nothing. A failed run saves nothing and leaves every other change as it stood.
+A change is saved outside the target's repository, and nothing is committed. Sources that change nothing save nothing unless reconciliation drops conflicting edits. A failed run saves nothing and leaves every other change as it stood.
 
 What is current for a target is the tip of its local result branch, `emery/<target>`, once the branch exists; before then it is `HEAD` for a project or managed repository and `origin/HEAD` for a clone. A checkout holding commits the tip lacks is refused before anything changes.
 
@@ -42,6 +42,7 @@ emery change -d intent="<one-line change>"            # open a change from the c
 # or: emery change <source>... [--description <source>=<text>]
 # or: emery change --config [<path>]
 # or: emery change <number> -d intent="<refinement>"  # refine an open change
+# or: emery change <number> --reconcile -d intent="<conflicting edits to keep>"
 # or: emery change --list                             # the target's open changes
 # or: emery change <number>                           # read one saved change, whatever its state
 # or: emery change <number> --abandon                 # abandon it; Git is unchanged
@@ -49,6 +50,8 @@ emery change -d intent="<one-line change>"            # open a change from the c
 ```
 
 Opening or refining a change dispatches model judgment and can take a while on large workspaces.
+
+Never add `--reconcile` automatically. When another delivery changed a record the request edits, confirm which conflicting edits the operator wants to keep. Check `emery change --help` lists `--reconcile`. Restate only those edits with sources and the same change number. Omitted conflicts are dropped, even when the sources change nothing else. Relay the dropped IDs and both lists of additions for comparison. The next review lists only later Git additions. Obtain fresh approval after review. Make unrelated edits with an ordinary refinement. Reconciliation needs a store with conditional updates (`change-reconcile-unsupported`); the shipped GitHub store is read-only.
 
 ## Relay
 

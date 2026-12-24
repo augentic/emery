@@ -25,6 +25,7 @@ use emery_engine::change::{
     self, Action, CHANGE_REQUEST, Id, NO_LONGER_APPLIES, SPECIFICATION_LEAK, StoreRef,
 };
 use emery_engine::show::{Artifact, DELIVERY_LOST, review, show};
+use emery_engine::sources::OUTSIDE_CONFLICTS;
 use emery_engine::vcs::{NO_DEFAULT_BRANCH, NO_PROJECT_COMMIT};
 use emery_engine::{ADAPTER_FAILURE, is_retryable};
 use omnia_sdk::command::{Format, Render, Response, Shell, Verbosity, completions};
@@ -175,7 +176,10 @@ const CHANGE_DESC: &str = "Open, refine, read, list, or abandon a numbered chang
     `local`). Several changes can stay open for one target at once.\n\n\
     With no number, the run opens a new change from its sources. With a number first and \
     sources after it, the run refines that open change, keeping its earlier edits until a \
-    claim touches them. With a number alone, it prints that change whole, in any state, \
+    claim touches them. With `--reconcile`, restate only conflicting edits: an omitted \
+    conflict is dropped and reported, even if nothing else changes. Only a successful \
+    reconciliation advances the authoring commit. Review the change again before building. \
+    With a number alone, it prints that change whole, in any state, \
     without resolving it against Git. `--list` prints the target's open changes. A number \
     with `--abandon` abandons that open change at the version the run reads: nothing is \
     built and Git is unchanged. A completed or abandoned change stays readable but cannot \
@@ -214,9 +218,9 @@ const CHANGE_DESC: &str = "Open, refine, read, list, or abandon a numbered chang
     behaviour source with `scope = \"whole\"`. Sources tied at the top rank that disagree, a \
     claim that could revise two records, a scenario no source evidences, or a retirement of \
     a requirement a contract names refuse the run (`proposal-unresolved`), naming each; a \
-    withdrawal matching nothing is `retire-unmatched`. A refused run, or one whose sources \
-    change nothing, saves nothing. Review the complete proposal with `emery show change \
-    <number>`.";
+    withdrawal matching nothing is `retire-unmatched`. A refused run saves nothing. \
+    Sources that change nothing save nothing unless reconciliation drops a conflicting edit. \
+    Review the complete proposal with `emery show change <number>`.";
 
 const BUILD_DESC: &str = "Build a change at the proposal a reviewer approved through a target adapter, and verify it.\n\n\
     Name the change with `--change <number>` and the proposal ID its review showed with \
@@ -332,6 +336,9 @@ struct ChangeArgs {
     /// Abandon the numbered change at the version this run reads; nothing is built and Git is unchanged.
     #[arg(long, conflicts_with = "descriptions")]
     abandon: bool,
+    /// Restate conflicting edits of a numbered change from sources, dropping omitted conflicts.
+    #[arg(long, conflicts_with_all = ["list", "abandon"])]
+    reconcile: bool,
     /// Operator-owned config naming the sources, target and change store; the omitted value
     /// selects emery.toml.
     #[arg(long, short = 'c', num_args = 0..=1, default_missing_value = config::CONFIG_FILE)]
@@ -351,6 +358,7 @@ impl ChangeArgs {
             descriptions,
             list,
             abandon,
+            reconcile,
             config,
             confirm,
         } = self;
@@ -381,8 +389,13 @@ impl ChangeArgs {
             (_, false, true) => Err(bad_request!(
                 "`--abandon` takes the change's number alone, as `emery change <number> --abandon`"
             )),
-            (Some(id), false, false) if !names_sources => named(Action::Read(id)),
+            (Some(id), false, false) if !names_sources && !reconcile => named(Action::Read(id)),
             (change, _, _) => {
+                if reconcile && (change.is_none() || !names_sources) {
+                    return Err(bad_request!(
+                        "`--reconcile` needs a change number and sources: `emery change <number> --reconcile <source>...`"
+                    ));
+                }
                 let (sources, target) = config::SourceCarriers {
                     positional: selectors,
                     descriptions,
@@ -390,7 +403,10 @@ impl ChangeArgs {
                 }
                 .resolve()?;
                 Ok(change::Command {
-                    action: Action::Author { change, sources },
+                    action: match change {
+                        Some(change) if reconcile => Action::Reconcile { change, sources },
+                        _ => Action::Author { change, sources },
+                    },
                     store,
                     target,
                 })
@@ -527,11 +543,17 @@ impl Invoked {
             "change-closed" => {
                 "a completed or abandoned change stays readable but never changes again; open a new change with `emery change`"
             }
+            "change-reconcile-unsupported" => {
+                "read the change with `emery change <number>` and author a new change over the current specification; reconciliation requires a store with conditional updates"
+            }
+            "proposal-unresolved" if error.description().starts_with(OUTSIDE_CONFLICTS) => {
+                "reconcile any conflicting edits first, then make these edits separately with an ordinary refinement: `emery change <number> <source>...`"
+            }
             "proposal-unresolved"
                 if error.description().starts_with(CHANGE_REQUEST)
                     || error.description().starts_with(NO_LONGER_APPLIES) =>
             {
-                "the saved change no longer applies to what is current; compare each named requirement or decision with `emery show spec` and `emery show design`, and each named contract with `spec/contracts.json` at the current commit, then author the change again over the current specification"
+                "the saved change no longer applies to what is current; compare each named requirement or decision with `emery show spec` and `emery show design`, and each named contract with `spec/contracts.json` at the current commit. For an open change with overlapping edits, run `emery change <number> --reconcile <source>...` to restate the conflicts to keep; omitted conflicts are dropped. Review the change again"
             }
             "proposal-unresolved" => {
                 "correct the named sources or change a source's `rank` in `emery.toml`, then re-run `emery change`"

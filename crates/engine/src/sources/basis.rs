@@ -498,15 +498,15 @@ struct Criterion<'a> {
 }
 
 impl<'a> Criterion<'a> {
-    // The closest requirement owns the criterion, not every ancestor sharing its prefix.
     fn bind(cited: Cited, contributors: &[Contributor<'a>]) -> Option<Self> {
-        let subject = contributors
-            .iter()
-            .map(|c| c.id)
-            .filter(|id| id::leads(id, &cited.claim))
-            .max_by_key(|id| id.len())?;
+        let subject = owner(&cited.claim, contributors.iter().map(|c| c.id))?;
         Some(Self { subject, cited })
     }
+}
+
+// The closest requirement owns the criterion, not every ancestor sharing its prefix.
+pub fn owner<'a>(criterion: &str, subjects: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    subjects.filter(|id| id::leads(id, criterion)).max_by_key(|id| id.len())
 }
 
 /// A partition of requirement claims into requirements and agreement classes.

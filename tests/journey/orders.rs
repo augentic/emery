@@ -24,8 +24,7 @@ const SORT_NOTE: &str = "Sort exported orders by id.";
 const RESORT_NOTE: &str = "Sort exported orders by id, keeping the orderCount.";
 
 // The response contract's definition beside the seed's and change 1's
-// counted one: sorted by change 2 over the seed, and sorted by change 3
-// over change 1's delivery.
+// counted one: sorted by change 2 before and after reconciliation.
 const SORTED: &str = "A JSON object with an `orders` array sorted by `id`.\n";
 const SORTED_COUNTED: &str = "A JSON object with an `orders` array sorted by `id` and an integer \
                               `orderCount` equal to its length.\n";
@@ -76,24 +75,54 @@ struct Delivered {
     first: String,
 }
 
-pub async fn journey() {
+async fn orders() -> Orders {
     let journey = Journey::over(Repo::seeded(
         TARGET,
         &order_export(&[("spec/contracts.json", response(RESPONSE))]),
     ))
     .await;
     let seed = journey.repo.seed.clone();
-    let orders = Orders {
+    Orders {
         seed_spec: journey.repo.file(&seed, "spec/spec.json"),
         seed_design: journey.repo.file(&seed, "spec/design.json"),
         seed,
         journey,
-    };
+    }
+}
+
+pub async fn journey() {
+    let orders = orders().await;
     let (early, sorted) = orders.open_side_by_side().await;
     let approved = orders.refine(&early, &sorted).await;
     let delivered = orders.interrupted(approved).await;
     let second = orders.reconcile(&sorted, &delivered).await;
     orders.recover(&delivered, &second).await;
+}
+
+#[tokio::test]
+async fn abandoned_after_delivery() {
+    let orders = orders().await;
+    let (early, sorted) = orders.open_side_by_side().await;
+    let approved = orders.refine(&early, &sorted).await;
+    let journey = &orders.journey;
+    let before = journey.read("read change 2", &["change", "2"]).await;
+    let writes = [("exports.mjs", HANDLER), ("exports.test.mjs", TESTS)];
+    journey.dispatch("deliver change 1", ("1", &approved), &writes, Vec::new(), 1, 0).await;
+    let repo = &journey.repo;
+    let delivered = repo.tip(BRANCH).expect("delivery");
+    let first = journey.read("completed change 1", &["change", "1"]).await;
+    assert_eq!(first["delivery"]["proposal"], approved);
+    assert_eq!(first["delivery"]["commit"], delivered);
+    assert_eq!(journey.read("still open", &["change", "2"]).await, before);
+    journey.idle("abandon change 2", &["change", "2", "--abandon"], 0).await;
+    let abandoned = journey.read("abandoned change", &["change", "2"]).await;
+    assert_eq!(abandoned["state"], "abandoned");
+    assert_eq!(abandoned["request"], before["request"]);
+    assert_eq!(journey.read("delivery stands", &["change", "1"]).await, first);
+    assert_eq!(repo.tip(BRANCH), Some(delivered.clone()));
+    assert_eq!(repo.file(&delivered, "spec/spec.json"), FIRST_SPEC);
+    assert_eq!(repo.file(&delivered, "spec/design.json"), orders.seed_design);
+    assert_eq!(repo.file(&delivered, "spec/contracts.json"), response(COUNTED));
 }
 
 impl Orders {
@@ -238,9 +267,8 @@ impl Orders {
     }
 
     // Change 2 no longer applies over the delivery: its `sorted` approval,
-    // its review and its refinement are each refused. It is abandoned,
-    // authored again as change 3 over the delivery, approved afresh and
-    // built; returns the commit published.
+    // its review and its ordinary refinement are each refused. Only the
+    // fresh approval of the reconciled change may build.
     async fn reconcile(&self, sorted: &str, delivered: &Delivered) -> String {
         let (journey, repo) = (&self.journey, &self.journey.repo);
         let Delivered { name, first, .. } = delivered;
@@ -255,36 +283,35 @@ impl Orders {
         let argv = ["change", "2", "-d", &note_arg];
         let refused = journey.idle("S8 refine change 2", &argv, 1).await;
         assert!(refused.stderr.contains("error[proposal-unresolved]"), "S8: {}", refused.stderr);
-        assert!(refused.stderr.contains("abandon the request"), "S8: {}", refused.stderr);
-        journey.idle("S8 abandon change 2", &["change", "2", "--abandon"], 0).await;
+        assert!(refused.stderr.contains("--reconcile"), "S8: {}", refused.stderr);
         assert_eq!(repo.refs(), published, "S8: nothing published");
 
         journey.stage(&sourcing(&[("design-note", vec![response_claim(SORTED_COUNTED)])]));
-        let opened = journey
+        let refined = journey
             .propose(
-                "S9 author the sort again",
-                &["change", "-d", &note_arg],
+                "S9 reconcile change 2",
+                &["change", "2", "--reconcile", "-d", &note_arg],
                 &ScriptedModel::answering([placing("CON-003")]),
                 &[note(RESORT_NOTE)],
                 first,
             )
             .await;
-        assert!(opened.stdout.starts_with("opened change 3 "), "S9: {}", opened.stdout);
-        let (resorted, review) = journey.approve("S9 review change 3", "3").await;
+        assert!(refined.stdout.starts_with("refined change 2 "), "S9: {}", refined.stdout);
+        let (resorted, review) = journey.approve("S9 review change 2", "2").await;
         let doc = &json(review.stdout.as_bytes())["document"];
         assert_eq!(doc["base"], first.as_str(), "S9: reconciled over the delivery");
         assert_eq!(listed(doc), [("change", "CON-003")]);
         assert_eq!(doc["changes"][0]["diff"], format!("-{COUNTED}+{SORTED_COUNTED}"));
         assert_ne!(resorted, sorted);
-        let argv = ["build", "--change", "3", "--proposal", sorted];
-        let stale = journey.idle("S9 build change 3 at change 2's approval", &argv, 1).await;
+        let argv = ["build", "--change", "2", "--proposal", sorted];
+        let stale = journey.idle("S9 build change 2 at its old approval", &argv, 1).await;
         assert!(stale.stderr.contains("error[proposal-stale]"), "S9: {}", stale.stderr);
         assert!(stale.stderr.contains(&resorted), "S9: names the fresh one: {}", stale.stderr);
         assert!(HANDLER.contains(VISIBLE), "the handler reads the visible orders once");
         let sorting = HANDLER.replace(VISIBLE, SORTING);
         let writes = [("exports.mjs", sorting.as_str()), ("exports.test.mjs", TESTS)];
         let run = journey
-            .dispatch("S9 build change 3", ("3", &resorted), &writes, Vec::new(), 1, 0)
+            .dispatch("S9 build change 2", ("2", &resorted), &writes, Vec::new(), 1, 0)
             .await;
         let (_, second) = repo.published(&published, first, Some(name));
         repo.receipt(&run.stdout, name, first, &second);
@@ -299,15 +326,14 @@ impl Orders {
         second
     }
 
-    // Retries change 1's build after change 3's delivery at `second`: Git
+    // Retries change 1's build after change 2's delivery at `second`: Git
     // proves the first delivery, so the change completes with no build and
-    // no ref move, and the abandoned and completed changes stay as they were.
+    // no ref move, and the completed change stays as it was.
     async fn recover(&self, delivered: &Delivered, second: &str) {
         let (journey, repo) = (&self.journey, &self.journey.repo);
         let Delivered { approved, first, .. } = delivered;
         let refs = repo.refs();
-        let abandoned = journey.read("S10 read change 2", &["change", "2"]).await;
-        let completed = journey.read("S10 read change 3", &["change", "3"]).await;
+        let completed = journey.read("S10 read change 2", &["change", "2"]).await;
         let argv = ["build", "--change", "1", "--proposal", approved];
         let retry = journey.idle("S10 retry change 1", &argv, 0).await;
         let opening =
@@ -322,9 +348,7 @@ impl Orders {
         assert_eq!(read["state"], "completed");
         assert_eq!(read["delivery"]["proposal"], approved.as_str());
         assert_eq!(read["delivery"]["commit"], first.as_str());
-        assert_eq!(journey.read("S11 read change 2", &["change", "2"]).await, abandoned);
-        assert_eq!(abandoned["state"], "abandoned");
-        assert_eq!(journey.read("S11 read change 3", &["change", "3"]).await, completed);
+        assert_eq!(journey.read("S11 read change 2", &["change", "2"]).await, completed);
         assert_eq!(completed["state"], "completed");
         assert_eq!(completed["delivery"]["commit"], second);
         let open = journey.read("S11 list open changes", &["change", "--list"]).await;

@@ -342,6 +342,10 @@ impl Store {
 }
 
 impl Backend for Store {
+    fn conditional_update(&self) -> bool {
+        true
+    }
+
     fn create(&self, request: Request, digest: String) -> Answer<'_, Entry> {
         Box::pin(self.create(request, digest))
     }
