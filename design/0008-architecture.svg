@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="712" viewBox="0 0 940 712" role="img" aria-labelledby="title desc">
+  <title id="title">One engine guest on Omnia, and two kinds of turn · RFC 0008</title>
+  <desc id="desc">The engine guest runs on Omnia and calls source and target adapters through typed interfaces. It reaches Git, storage, the change store and the confined toolchain through host capabilities. Every turn, from the engine or an adapter, goes through omnia:model, which routes it by the model it names. Judgment turns go to a small local model, or to the agent host when hosted. Build turns go to a small model in steps or a coding agent, or to the host's isolated worker when hosted.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto">
+      <path d="M0 0 7 3.5 0 7Z" fill="#586c86"/>
+    </marker>
+  </defs>
+  <rect width="940" height="712" rx="14" fill="#f3f5f8"/>
+  <g fill="#fbfcfe" stroke="#c6d3e4" stroke-width="1.4">
+    <rect x="20" y="20" width="900" height="278" rx="14"/>
+    <rect x="20" y="318" width="900" height="374" rx="14"/>
+  </g>
+  <g font-family="Menlo, Consolas, monospace" font-size="15" font-weight="bold" fill="#475972">
+    <text x="44" y="50">01 / One engine guest on Omnia</text>
+    <text x="44" y="348">02 / Each turn routed by the model it names</text>
+  </g>
+
+  <g stroke-width="1.6">
+    <rect x="44" y="68" width="404" height="92" rx="11" fill="#e5f5fc" stroke="#2685a7"/>
+    <rect x="492" y="68" width="404" height="92" rx="11" fill="#eef1f6" stroke="#71839d"/>
+    <rect x="44" y="186" width="404" height="92" rx="11" fill="#e1f6ef" stroke="#168161"/>
+    <rect x="492" y="186" width="404" height="92" rx="11" fill="#eeeafe" stroke="#7453bb"/>
+  </g>
+  <g fill="none" stroke="#586c86" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M448 104H490"/>
+    <path d="M246 160V184"/>
+    <path d="M694 160V184"/>
+    <path d="M448 136H460Q470 136 470 146V222Q470 232 480 232H490"/>
+    <path d="M694 278V354Q694 364 684 364H262Q252 364 252 374V380"/>
+    <path d="M694 354V380"/>
+  </g>
+  <g font-family="Helvetica, Arial, sans-serif" fill="#394b62" font-size="14.5">
+    <text x="62" y="96" font-size="18" font-weight="bold" fill="#227a99">Engine guest</text>
+    <text x="62" y="121">Changes, proposals, gates, commits and verdicts.</text>
+    <text x="62" y="143">One component: a command today, a service next.</text>
+
+    <text x="510" y="96" font-size="18" font-weight="bold" fill="#394b62">Source and target adapters</text>
+    <text x="510" y="121">Loaded by exact reference and digest.</text>
+    <text x="510" y="143">Called with types; Omnia lends each call its tree.</text>
+
+    <text x="62" y="214" font-size="18" font-weight="bold" fill="#10654c">Host capabilities</text>
+    <text x="62" y="239">Git, storage, change store and confined toolchain.</text>
+    <text x="62" y="261">Each is a backend a deployment can swap.</text>
+
+    <text x="510" y="214" font-size="18" font-weight="bold" fill="#6140a4" font-family="Menlo, Consolas, monospace">omnia:model</text>
+    <text x="510" y="239">One interface for every turn, from the engine</text>
+    <text x="510" y="261">or an adapter. The turn names its model.</text>
+  </g>
+
+  <g stroke-width="1.6">
+    <rect x="44" y="382" width="416" height="290" rx="11" fill="#eeeafe" stroke="#7453bb"/>
+    <rect x="480" y="382" width="416" height="290" rx="11" fill="#eeeafe" stroke="#7453bb"/>
+    <rect x="60" y="518" width="384" height="66" rx="8" fill="#fff" stroke="#7453bb"/>
+    <rect x="60" y="594" width="384" height="66" rx="8" fill="#fff" stroke="#7453bb"/>
+    <rect x="496" y="518" width="384" height="66" rx="8" fill="#fff" stroke="#7453bb"/>
+    <rect x="496" y="594" width="384" height="66" rx="8" fill="#fff" stroke="#7453bb"/>
+  </g>
+
+  <g font-family="Helvetica, Arial, sans-serif" fill="#394b62" font-size="14">
+    <text x="62" y="410" font-size="18" font-weight="bold" fill="#6140a4">Judgment turns</text>
+    <text x="62" y="432" font-family="Menlo, Consolas, monospace" font-size="12.5" fill="#6140a4">model: judge</text>
+    <text x="62" y="460">• One seam or one brief, cut by code beforehand.</text>
+    <text x="62" y="482">• No shell and no write tool.</text>
+    <text x="62" y="504">• A schema and findings in code, each round.</text>
+
+    <text x="74" y="541" font-weight="bold" fill="#162339">Standalone: a small local model</text>
+    <text x="74" y="564">Seams run side by side, with no coding agent.</text>
+
+    <text x="74" y="617" font-weight="bold" fill="#162339">Hosted: the agent host's model</text>
+    <text x="74" y="640">An isolated worker answers each pending turn.</text>
+
+    <text x="498" y="410" font-size="18" font-weight="bold" fill="#6140a4">Build turns</text>
+    <text x="498" y="432" font-family="Menlo, Consolas, monospace" font-size="12.5" fill="#6140a4">model: build</text>
+    <text x="498" y="460">• One assignment, or one marker, in a lent tree.</text>
+    <text x="498" y="482">• Gates over the tree after the turn.</text>
+    <text x="498" y="504">• Only a verdict on a clean copy publishes.</text>
+
+    <text x="510" y="541" font-weight="bold" fill="#162339">Standalone: a small model or an ACP agent</text>
+    <text x="510" y="564">Toolchain checked per step, or one agent session.</text>
+
+    <text x="510" y="617" font-weight="bold" fill="#162339">Hosted: the host's isolated worker</text>
+    <text x="510" y="640">Edits the tree between prepare and finish.</text>
+  </g>
+</svg>
