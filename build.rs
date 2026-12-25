@@ -157,15 +157,18 @@ fn nested_dir(out_dir: &Path) -> PathBuf {
         .map_or_else(|| out_dir.join("engine"), |target| target.join("engine"))
 }
 
+// Miri sets `RUSTC_WRAPPER=miri` with its own host sysroot, whereas outside
+// Miri `RUSTC_WRAPPER` carries compiler caches such as `sccache`.
 fn sanitize(child: &mut Command) {
+    let miri = std::env::var_os("CARGO_CFG_MIRI").is_some();
     for (key, _) in std::env::vars_os() {
         let Some(key) = key.to_str() else { continue };
 
-        let cargo = key.starts_with("CARGO_") && !matches!(key, "CARGO_HOME" | "CARGO_NET_OFFLINE");
-        let rustc = matches!(
-            key,
-            "RUSTFLAGS" | "RUSTDOCFLAGS" | "RUSTC" | "RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER"
-        );
+        let cargo = key.starts_with("CARGO_")
+            && !matches!(key, "CARGO_HOME" | "CARGO_NET_OFFLINE" | "CARGO_BUILD_WARNINGS");
+        let rustc =
+            matches!(key, "RUSTFLAGS" | "RUSTDOCFLAGS" | "RUSTC" | "RUSTC_WORKSPACE_WRAPPER")
+                || (miri && key == "RUSTC_WRAPPER");
 
         if cargo || rustc {
             child.env_remove(key);

@@ -136,8 +136,9 @@ make lint # clippy natively and per feature, then the wasm32-wasip3 guest pass
 make fmt # cargo +nightly fmt --all
 make vet-regen # regenerate cargo-vet inputs, then vet
 make cov # coverage summary
-make sweep # drop target/ artifacts untouched for a week
 ```
+
+Only `.env` is linked across Delta checkouts. Each checkout builds into its own `target/`, with incremental compilation and debug info off by default (`CARGO_PROFILE_DEV_DEBUG=2` restores full debug info for one command). Never pass `CARGO_TARGET_DIR` or `--target-dir` a path outside the checkout, and never create a build directory inside another checkout. A checkout's own `target/` may be deleted at any time, and nothing that must survive may live under `target/`.
 
 The [order-export acceptance journey](design/order-export/README.md) runs in `make test` and the required `ci / Test` check; run it alone with `cargo test --locked --test journey -- --nocapture`. It needs Git and Node 22+ on `PATH`, and fails at the first unmet expectation.
 
