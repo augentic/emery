@@ -84,9 +84,7 @@ workspace = true
 members = ["crates/*"]
 
 [workspace.package]
-authors = ["Augentic"]
 edition = "2024"
-homepage = "https://augentic.io"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/augentic/emery"
 rust-version = "1.100"
@@ -202,11 +200,13 @@ lto = true
 opt-level = 2
 strip = true
 
-# Set for the whole profile, never as a per-package `debug` key. The nested
-# wasm32 builds set `CARGO_PROFILE_DEV_DEBUG=0`, which any per-package key
-# outranks, and every test component would carry megabytes of DWARF.
+# Set for the whole profile, never as a per-package `debug` key. Any per-package
+# key outranks `CARGO_PROFILE_DEV_DEBUG`, breaking both a session's `=2`
+# override and the nested wasm32 builds' `=0`, which keeps megabytes of DWARF
+# out of every test component.
 [profile.dev]
-debug = "line-tables-only"
+incremental = false
+debug = false
 
 # Optimise Cranelift and the component digests (`sha2`) in debug builds: every
 # test compiles and digests components, and unoptimised Cranelift alone is
