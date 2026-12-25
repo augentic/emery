@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="612" viewBox="0 0 940 612" role="img" aria-labelledby="title desc">
+  <title id="title">From sources and captured examples to a verified commit · RFC 0008</title>
+  <desc id="desc">Five stages of code surround the model's turns: extract claims and import recorded examples; reconcile by authority rank and partition into a milestone plan; approve one proposal ID and build it in a lent tree, in steps or by a coding agent; hold the tree to the scaffold, specification and secret gates, then verify a clean copy against recorded examples; and conditionally publish to the local result branch.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto">
+      <path d="M0 0 7 3.5 0 7Z" fill="#586c86"/>
+    </marker>
+  </defs>
+  <rect width="940" height="612" rx="14" fill="#f3f5f8"/>
+  <rect x="20" y="20" width="900" height="572" rx="14" fill="#fbfcfe" stroke="#c6d3e4" stroke-width="1.4"/>
+  <text x="44" y="50" font-family="Menlo, Consolas, monospace" font-size="15" font-weight="bold" fill="#475972">Code before, around, and after judgment · End-to-end delivery pipeline</text>
+
+  <g stroke-width="1.6">
+    <rect x="44" y="68" width="852" height="84" rx="11" fill="#eef1f6" stroke="#71839d"/>
+    <rect x="44" y="172" width="852" height="88" rx="11" fill="#e5f5fc" stroke="#2685a7"/>
+    <rect x="44" y="280" width="852" height="92" rx="11" fill="#eeeafe" stroke="#7453bb"/>
+    <rect x="44" y="392" width="852" height="92" rx="11" fill="#fff0f3" stroke="#c84365"/>
+    <rect x="44" y="504" width="852" height="68" rx="11" fill="#e1f6ef" stroke="#168161"/>
+  </g>
+
+  <g fill="none" stroke="#586c86" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M470 152V170"/>
+    <path d="M470 260V278"/>
+    <path d="M470 372V390"/>
+    <path d="M470 484V502"/>
+  </g>
+
+  <g font-family="Helvetica, Arial, sans-serif" fill="#394b62" font-size="14.5">
+    <text x="64" y="96" font-size="17.5" font-weight="bold" fill="#394b62">1. Survey sources and capture examples</text>
+    <text x="64" y="120">Wasm source adapters parse code into bounded seams; recorded emery-example/1 traces import directly.</text>
+    <text x="64" y="140">Judgment turns extract claims, held to cited lines, stems and Lexicon (with a project vocabulary).</text>
+
+    <text x="64" y="200" font-size="17.5" font-weight="bold" fill="#227a99">2. Reconcile by authority and organise into a Milestone Plan</text>
+    <text x="64" y="224">Match claims to REQ / SCN / ADR / CON by ID; top-rank ties stop as proposal-unresolved; direct edits pass the same gate.</text>
+    <text x="64" y="244">Large specs partition into ordered milestones, materialising each next change after the prior commit lands.</text>
+
+    <text x="64" y="308" font-size="17.5" font-weight="bold" fill="#6140a4">3. Approve one proposal ID and build it in a lent tree</text>
+    <text x="64" y="332">emery show change prints the proposal ID to approve. The target adapter lays a skeleton with its markers written in the files.</text>
+    <text x="64" y="352">Build turns run in steps on a small model, or as one coding-agent or hosted worker session.</text>
+
+    <text x="64" y="420" font-size="17.5" font-weight="bold" fill="#ba3055">4. Enforce post-hoc build gates and verify a clean checkout</text>
+    <text x="64" y="444">Check the scaffold's guards, spec-rewritten and secret-detected. Commit the candidate with spec/ and its receipt trailers.</text>
+    <text x="64" y="464">The adapter verifies a fresh copy: checks in code, replays compared in code, and a model's reading of the rest.</text>
+
+    <text x="64" y="531" font-size="17.5" font-weight="bold" fill="#10654c">5. Publish locally on a passing verdict (one repair attempt from base on failure)</text>
+    <text x="64" y="553">Verdict::unmet decides in code. Conditionally advance emery/&lt;target&gt; and complete the change request.</text>
+  </g>
+</svg>
