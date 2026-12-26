@@ -67,6 +67,15 @@ enum Target {
     Host,
 }
 
+impl Target {
+    fn triple(self) -> String {
+        match self {
+            Self::Wasm32 => "wasm32-wasip3".to_owned(),
+            Self::Host => std::env::var("HOST").expect("cargo env"),
+        }
+    }
+}
+
 impl Build {
     fn from_env() -> Self {
         let manifest_dir =
@@ -82,21 +91,32 @@ impl Build {
         }
     }
 
-    fn wasm_out_dir(&self) -> PathBuf {
-        self.target_dir.join("wasm32-wasip3").join(if self.release { "release" } else { "debug" })
+    // `emery-precompile` is a build tool, so only the guests follow a release build
+    const fn profile(&self, target: Target) -> &'static str {
+        if self.release && matches!(target, Target::Wasm32) { "release" } else { "dev" }
+    }
+
+    // Named in full on every nested build, since a `build.target` or
+    // `build.profile` in a Cargo configuration file would otherwise move it.
+    fn artifacts_dir(&self, target: Target) -> PathBuf {
+        let profile = match self.profile(target) {
+            "dev" => "debug",
+            profile => profile,
+        };
+        self.target_dir.join(target.triple()).join(profile)
     }
 
     // Builds the engine lib as a `cdylib`, which the manifest's `rlib` is not,
     // and precompiles it in release builds.
     fn engine_guest(&self) -> PathBuf {
         self.cargo(Target::Wasm32, &["rustc", "--lib", "--crate-type", "cdylib"]);
-        let wasm = self.wasm_out_dir().join("emery.wasm");
+        let wasm = self.artifacts_dir(Target::Wasm32).join("emery.wasm");
         if self.release { self.precompile(&wasm) } else { wasm }
     }
 
     fn mock_adapters(&self) -> PathBuf {
         self.cargo(Target::Wasm32, &["build", "--example", "source", "--example", "target"]);
-        self.wasm_out_dir().join("examples")
+        self.artifacts_dir(Target::Wasm32).join("examples")
     }
 
     // Compiles the engine guest for the binary's own target through
@@ -108,7 +128,7 @@ impl Build {
         let compiled = self.out_dir.join("emery.cwasm");
 
         self.cargo(Target::Host, &["build", "-p", "emery-precompile"]);
-        let tool = self.target_dir.join("debug").join("emery-precompile");
+        let tool = self.artifacts_dir(Target::Host).join("emery-precompile");
         let status = Command::new(&tool)
             .arg(wasm)
             .arg(&compiled)
@@ -128,13 +148,12 @@ impl Build {
         let cargo = std::env::var_os("CARGO").expect("cargo env");
 
         let mut child = Command::new(cargo);
-        child.current_dir(&self.manifest_dir).args(args).arg("--locked");
-        if matches!(target, Target::Wasm32) {
-            child.args(["--target", "wasm32-wasip3"]);
-            if self.release {
-                child.arg("--release");
-            }
-        }
+        child
+            .current_dir(&self.manifest_dir)
+            .args(args)
+            .arg("--locked")
+            .args(["--target", &target.triple()])
+            .args(["--profile", self.profile(target)]);
 
         // engine build environment
         sanitize(&mut child);
