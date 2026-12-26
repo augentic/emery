@@ -10,17 +10,25 @@ rules:
     findings:
       resolution:
         claude/code_review: [humans, "!pr/authors"]
-  - purpose: "A change to how changes are reviewed, built or published takes one person who is not an author."
+  - purpose: "A change to how changes are reviewed, approved, built or published takes one person who is not an author."
     paths:
-      - ".github/**"
+      - "**/.github/**"
       - "**/.claude/**"
       - ".agents/**"
-      - "AGENTS.md"
-      - "supply-chain/**"
+      - "**/AGENTS.md"
+      - "**/CLAUDE.md"
+      - "**/CLAUDE.local.md"
+      - "GOVERNANCE.md"
+      - "CONTRIBUTING.md"
+      - "**/supply-chain/**"
+      - "Cargo.toml"
       - "mise.toml"
-      - "deny.toml"
-      - "renovate.json"
       - "Makefile"
       - "rust-toolchain.toml"
+      - "**/deny.toml"
+      - "**/clippy.toml"
+      - "rustfmt.toml"
+      - "taplo.toml"
+      - "renovate.json"
     nested: inherit
     verdict: { claude: comments, seats: [{ count: 1, from: [humans, "!pr/authors"] }] }
