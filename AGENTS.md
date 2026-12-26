@@ -120,9 +120,11 @@ Comments follow the conventions `std`, `serde`, and `tokio` converge on: docs st
 
 ## Pull request checks
 
-During implementation, run `make ci` before handing off as ready. During `/merge`, report those results with the tested revision; do not require a second local suite for submission or repair. A blocked implementation stays blocked. The following checks must pass on the actual PR head: `ci / Format`, `ci / Clippy`, `ci / Test`, `ci / Docs`, `ci / Deny` and `ci / Vet`.
+During implementation, run `make ci` before handing off as ready. During `/merge`, report those results with the tested revision; do not require a second local suite for submission or repair. A blocked implementation stays blocked. The following checks must pass on the actual PR head: `ci / Format`, `ci / Clippy`, `ci / Test`, `ci / Docs`, `ci / Deny` and `ci / Vet`, and `Claude Approvals` on a pull request to `main`.
 
-CodeQL and automated reviews (Claude Code Review, Cursor Bugbot and Codex) are informational. Read their findings even when the check is neutral. Wait for reviews in progress and address actionable findings before reporting green. Green checks do not replace maintainer approval.
+[Claude Approvals](.claude/approvals.yml) runs in enforce mode. A change normally needs two people. When Claude Code Review passes, one is enough and Claude can submit the approving review. A change to the policy, the skills or other review, build or publishing rules always needs approval from a maintainer who is not an author. Report a missing human approval to the maintainer rather than trying to fix it with a push.
+
+CodeQL and automated reviews (Claude Code Review, Cursor Bugbot and Codex) are informational. A neutral result does not block on its own, but only a passing Claude Code Review lowers the approval requirement. Read their findings even when the check is neutral. Wait for reviews in progress and address actionable findings before reporting green. Green checks do not replace an approving review.
 
 ## Commands
 
