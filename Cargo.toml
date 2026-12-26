@@ -87,7 +87,7 @@ members = ["crates/*"]
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/augentic/emery"
-rust-version = "1.100"
+rust-version = "1.101"
 version = "0.39.0"
 
 [workspace.lints.rust]
@@ -199,6 +199,7 @@ omnia-sandbox = { git = "https://github.com/augentic/omnia-backends" }
 lto = true
 opt-level = 2
 strip = true
+trim-paths = "object"
 
 # Set for the whole profile, never as a per-package `debug` key. Any per-package
 # key outranks `CARGO_PROFILE_DEV_DEBUG`, breaking both a session's `=2`

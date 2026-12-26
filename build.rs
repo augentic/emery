@@ -129,12 +129,14 @@ impl Build {
 
         let mut child = Command::new(cargo);
         child.current_dir(&self.manifest_dir).args(args).arg("--locked");
-        if matches!(target, Target::Wasm32) {
+        let wasm32 = matches!(target, Target::Wasm32);
+        if wasm32 {
             child.args(["--target", "wasm32-wasip3"]);
-            if self.release {
-                child.arg("--release");
-            }
         }
+
+        // the profile whose output directory is read back
+        let profile = if wasm32 && self.release { "release" } else { "dev" };
+        child.args(["--profile", profile]);
 
         // engine build environment
         sanitize(&mut child);

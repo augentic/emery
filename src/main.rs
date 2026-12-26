@@ -76,6 +76,8 @@ cfg_select! {
         omnia::runtime!({
             mode: command,
             guests: [{
+                // named, so the guest's build path is not kept in the binary
+                name: "emery",
                 path: env!("EMERY_GUEST"),
                 command: true,
                 grants: {
