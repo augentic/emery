@@ -102,7 +102,9 @@ Target all pull requests at the `main` branch:
 3. [Rebase](https://git-scm.com/book/en/Git-Branching-Rebasing) the unpublished branch onto the latest `main`. In the PR, say which revision each result covers. Submission and repair rely on the [checks on the published head](AGENTS.md#pull-request-checks), not a repeat of the local suite.
 4. Sign off all commits with `Signed-off-by:` (DCO).
 
-Every pull request requires at least one maintainer review and passing CI before merge. Include tests at the public boundary for any behavioral change:
+Every pull request needs passing CI and an approval under the [PR approval rules](GOVERNANCE.md#approving-and-merging-prs) before merge. On eligible PRs to `main`, Claude can submit the approving review. If the PR touches any sensitive file, ask a maintainer who did not author the change to approve it.
+
+Include tests at the public boundary for any behavioral change:
 
 - **End-to-end CLI scenarios** live in `tests/` (driving `tests/support::Provider` over a precompiled engine guest and scripted adapter components, or `tests/runtime.rs` over the shipped runtime).
 - **`emery-sdk` integration tests** live in `crates/sdk/tests/` and run through `crates/test-programs` guest drivers on the same host rung.

@@ -1,0 +1,44 @@
+# .claude/approvals.yml
+version: 1
+mode: enforce
+rules:
+  - purpose: "A change takes two people. When code review passes, one is enough and Claude can approve."
+    paths: ["**"]
+    verdict: { claude: comments, seats: 2 }
+    override:
+      - { if: "claude/code_review = pass", verdict: { claude: approves, seats: 1 } }
+    findings:
+      resolution:
+        claude/code_review: [humans, "!pr/authors"]
+  - purpose: "A change to how changes are reviewed, approved, built or published takes one person who is not an author."
+    paths:
+      - "**/.github/**"
+      - "**/.claude/**"
+      - ".agents/**"
+      - "**/AGENTS.md"
+      - "**/CLAUDE.md"
+      - "**/CLAUDE.local.md"
+      - "**/REVIEW.md"
+      - "**/AGENTS.override.md"
+      - "**/.cursor/**"
+      - "GOVERNANCE.md"
+      - "CONTRIBUTING.md"
+      - "**/supply-chain/**"
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "**/build.rs"
+      - "**/.cargo/**"
+      - "mise.toml"
+      - "Makefile"
+      - "**/rust-toolchain"
+      - "**/rust-toolchain.toml"
+      - "**/deny.toml"
+      - "**/clippy.toml"
+      - "**/.clippy.toml"
+      - "**/rustfmt.toml"
+      - "**/.rustfmt.toml"
+      - "**/taplo.toml"
+      - "**/.taplo.toml"
+      - "renovate.json"
+    nested: inherit
+    verdict: { claude: comments, seats: [{ count: 1, from: [humans, "!pr/authors"] }] }
