@@ -23,6 +23,8 @@ Leave `RELEASES.md` to the release workflows. Describe user-visible changes, bre
 
 Use [`/define`](.agents/skills/define/SKILL.md) and the [Emery glossary](https://github.com/augentic/emery/blob/main/docs/glossary.md). Name any shared conflict files the change touches in Scope: `wit/emery.wit` and `Cargo.lock`.
 
+Pages that state behaviour: the pages under `docs/reference/`, `README.md`, the WIT packages under `wit/` and their README, the agent plugin's skills under `plugins/emery/skills/`, and the `emery-sdk` README with the public docs of its API.
+
 - Plan breaking, cross-repository, security and multi-area changes with the maintainer, whether labelled or not. No label is required to request a local plan.
 - Follow the [Augentic security policy](https://github.com/augentic/.github/blob/main/SECURITY.md). Report suspected vulnerabilities privately; do not put advisory details in an issue.
 - If evidence changes the agreed fix or an acceptance criterion, stop and ask the maintainer. If the decision must wait, record the blocker on the issue (in the private advisory for an embargoed finding). For incidental drift that changes neither, note it in the handoff and continue.
