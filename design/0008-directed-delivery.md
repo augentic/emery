@@ -256,11 +256,18 @@ Review the Omnia cost issues at each stage against [when to leave](#when-to-leav
 
 Report routes found, behaviour observed, regressions missed, steps passed from a small model to an agent, hands-on engineer minutes and metered watt-hours per accepted change. Include failed attempts in the cost. Record unmetered remote inference as `[unknown]`.
 
-The roadmap is in Outcome issues, in this order:
+The roadmap is in Outcome issues. The [Emery board](https://github.com/orgs/augentic/projects/3/views/4) sets the order they are taken up in, which this RFC does not repeat:
 
-- **Now.** [#520](https://github.com/augentic/emery/issues/520), deliver Omnia changes verified against recorded examples.
-- **Next.** [#432](https://github.com/augentic/emery/issues/432), find the largest change a small local model can deliver. [#709](https://github.com/augentic/emery/issues/709), build an approved proposal with a coding agent. [#710](https://github.com/augentic/emery/issues/710), author a change inside a coding agent. [#564](https://github.com/augentic/emery/issues/564), manage changes through GitHub Issues.
-- **Later.** [#711](https://github.com/augentic/emery/issues/711), deliver a change to Emery with Emery. [#712](https://github.com/augentic/emery/issues/712), deliver a mined specification as milestones. [#538](https://github.com/augentic/emery/issues/538), on-premises delivery. [#713](https://github.com/augentic/emery/issues/713), serve the engine as a web service. [#433](https://github.com/augentic/emery/issues/433), B2B web workflow.
+- [#432](https://github.com/augentic/emery/issues/432), find the largest change a small local model can deliver.
+- [#433](https://github.com/augentic/emery/issues/433), B2B web workflow.
+- [#520](https://github.com/augentic/emery/issues/520), deliver Omnia changes verified against recorded examples.
+- [#538](https://github.com/augentic/emery/issues/538), on-premises delivery.
+- [#564](https://github.com/augentic/emery/issues/564), manage changes through GitHub Issues.
+- [#709](https://github.com/augentic/emery/issues/709), build an approved proposal with a coding agent.
+- [#710](https://github.com/augentic/emery/issues/710), author a change inside a coding agent.
+- [#711](https://github.com/augentic/emery/issues/711), deliver a change to Emery with Emery.
+- [#712](https://github.com/augentic/emery/issues/712), deliver a mined specification as milestones.
+- [#713](https://github.com/augentic/emery/issues/713), serve the engine as a web service.
 
 The limits that would reopen the choice of runtime are agreed in [#708](https://github.com/augentic/emery/issues/708).
 
