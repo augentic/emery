@@ -128,7 +128,7 @@ The first line gives the change its number. For a new target, `change` creates t
 "$emery" show change 1
 ```
 
-The review resolves the change against what is current. It opens with a `# Changes` section showing each added record in full, now numbered (`REQ-001`), followed by the complete proposed specification and design. Check that the proposed greeting matches `docs/greeting.md`: requesting `/greeting` should return `hello`. The last line is the command that builds exactly this proposal:
+The review resolves the change against what is current. It opens with a `# Changes` section showing each added record in full, now numbered (`REQ-001`), followed by the complete proposed specification and design. Between them, `Unproven requirements, with no recorded example: REQ-001` says that no [recorded example](../explanation/builds.md#recorded-examples) fixes what the greeting must answer, so the build's checks of it rest on its own tests or a model's reading. Check that the proposed greeting matches `docs/greeting.md`: requesting `/greeting` should return `hello`. The last line is the command that builds exactly this proposal:
 
 ```text
 Build exactly this proposal with `emery build --change 1 --proposal <proposal-id>`.
@@ -171,7 +171,7 @@ In a real project, a one-sentence change needs no change file. Configure an inte
 
 ## 5. Build, publish, and inspect the result
 
-Run the build command the latest review printed. A change file with no `[target]` builds the project's target, so the build selects the same target and change store. On a pass, the receipt names the local result branch at the verified commit and says change 1 is completed. Run the `git -C … diff …` command printed in your receipt to inspect exactly what changed.
+Run the build command the latest review printed. A change file with no `[target]` builds the project's target, so the build selects the same target and change store. On a pass, the receipt names the local result branch at the verified commit and says change 1 is completed. Its `unproven: REQ-001, REQ-002` line names the requirements no recorded example proved; this tutorial records none, and the list blocks nothing. Run the `git -C … diff …` command printed in your receipt to inspect exactly what changed.
 
 ```bash
 "$emery" build --change 1 --proposal <proposal-id> --config changes/farewell.toml

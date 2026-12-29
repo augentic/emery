@@ -250,6 +250,7 @@ Every result is tagged by `outcome`. Opening or refining a change:
     { "operation": "change", "id": "ADR-001" }
   ],
   "keep": ["REQ-003"],
+  "unproven": ["REQ-002", "REQ-003"],
   "covered": ["REQ-001", "REQ-002", "ADR-001", "REQ-003"],
   "written": ["src/exports.mjs", "src/exports.test.mjs"],
   "checks": [
@@ -286,6 +287,7 @@ Every result is tagged by `outcome`. Opening or refining a change:
 | `outcome` | `string` | Always | `published` when this run built, verified and published `result`; `already-published` when the result branch already delivered the change, proven from Git, so this run built nothing and only completed the change if it was open. The fields below are present only for `published`. |
 | `changes` | `{ operation, id }[]` | `published` | Each record the proposal adds, changes, or retires, by permanent ID. |
 | `keep` | `string[]` | Optional | The records the proposal leaves as they were that the build kept standing: on any build, every requirement; on a target's first build over an existing specification, every one; and on a build that adds, changes, or retires a definition contract, every decision. The checks judged each kept requirement, with a replay of each of its recorded examples, and each kept decision where a definition changed. |
+| `unproven` | `string[]` | Optional | For `published`, every added, changed or kept requirement without a passing replay decided by code, in ID order: its checks rest on the build's own tests or a model's reading. Omitted when empty. Publication does not depend on it. |
 | `initialised` | `string[]` | Optional | For a new target, the paths the initialisation scaffolded, sorted. |
 | `covered` | `string[]` | `published` | The record IDs the build reported satisfied. A report is never a verdict. |
 | `uncovered` | `string[]` | Optional | The assignment's record IDs the build did not report satisfied. |
@@ -339,6 +341,7 @@ A retry that finds the change already published reports the delivery alone:
         "diff": "-A JSON object with an `orders` array.\n+A JSON object with an `orders` array and an integer `orderCount` equal to its length.\n" }
     ],
     "affected": ["REQ-002"],
+    "unproven": ["REQ-002", "REQ-006"],
     "numbered": { "REQ-NEW-1": "REQ-006" },
     "intervening": ["REQ-005"],
     "work-items": [{ "id": "csv", "title": "Retire CSV export", "description": "…", "records": ["REQ-001"] }],
@@ -363,6 +366,7 @@ A retry that finds the change already published reports the delivery alone:
 | `already-applied` | `object[]` | The request's operations that change nothing at `base`, because what is current holds them already, each `{ operation, id }` as the request names it. Empty when every operation still applies. |
 | `changes` | `object[]` | One entry per record added, changed, or retired: `operation` (`add`, `change`, `retire`), `id`, `old` (the record as `base` holds it; absent for `add`), and `new` (the proposed record; absent for `retire`). Requirements come first, then decisions, then contracts, each in ID order. A requirement `change` also carries `scenarios`: the `SCN-NNN` IDs `added`, `revised` and `withdrawn`, which a reordering alone leaves empty. A contract `change` whose `content` differs also carries `diff`, a line diff of it in which each line opens with a space, `-` or `+`. Lines compare with their endings, and a line with no final newline is followed by `\ No newline at end of file`. |
 | `affected` | `string[]` | Every requirement a contract edit applies to, before or after the change, edited or not, in ID order. |
+| `unproven` | `string[]` | Every requirement in the proposed specification that no recorded example names, in ID order. Empty when every requirement has an example. A retired requirement is never listed. |
 | `numbered` | `object` | The permanent ID each placeholder addition took, by placeholder. |
 | `intervening` | `string[]` | The records `base` holds that `authored-at` lacked: requirements, then decisions, then contracts. They are listed beside the request's additions for review and never matched to them. |
 | `work-items`, `citations` | `object[]` | As the saved request holds them. Work items divide the work. They do not divide the review. |

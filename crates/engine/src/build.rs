@@ -22,7 +22,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Context as _;
 use emery_adapter::target::{
-    self as target_adapter, Assignment, Check, Failure, Outcome, Report, Task, Verdict,
+    self as target_adapter, Assignment, Check, Failure, Outcome, Provenance, Report, Status, Task,
+    Verdict,
 };
 use emery_adapter::{BadPath, SPECIFICATION, beneath};
 use omnia_sdk::vcs::{Change, ChangeKind};
@@ -263,7 +264,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         base: resolved.base.clone(),
         operations: resolved.changes.operations(),
         keep,
-        specification: resolved.proposed.into_specification(),
+        specification: resolved.proposed.clone().into_specification(),
     };
     tracing::info!(
         change = entry.id,
@@ -313,6 +314,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         .await
         .map_err(|error| naming(error, &at, Some(commit.as_str()), repaired))?;
 
+    let unproven = unproven(&resolved.proposed, &passed.verdict);
     let report = passed.report;
     let uncovered = report.uncovered(&assignment).into_iter().map(str::to_owned).collect();
     Ok(BuildOutput {
@@ -326,6 +328,7 @@ pub async fn build(input: BuildInput) -> Result<BuildOutput, Error> {
         publication: Publication::Published(Work {
             changes: summary,
             keep: assignment.keep,
+            unproven,
             initialised: passed.scaffolded.paths(),
             covered: report.covered,
             uncovered,
@@ -455,6 +458,12 @@ pub struct Work {
     /// where a definition changed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keep: Vec<String>,
+    /// The requirements the build judged with no passing replay of a
+    /// recorded example that the adapter's code decided, in id order.
+    ///
+    /// Their checks rest on the build's own tests or a model's reading.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unproven: Vec<String>,
     /// The paths a new target's initialisation scaffolded, sorted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub initialised: Vec<String>,
@@ -1237,6 +1246,18 @@ impl Snapshot {
             self.0.keys().chain(later.0.keys()).map(String::as_str).collect();
         paths.into_iter().filter(|path| self.0.get(*path) != later.0.get(*path))
     }
+}
+
+// The requirements of `proposed` no passing replay the adapter's code decided
+// proves. A build judges each requirement the proposal holds: added, changed
+// or kept.
+fn unproven(proposed: &Blueprint, verdict: &Verdict) -> Vec<String> {
+    let replayed = verdict.checks.iter().filter(|check| {
+        check.example.is_some()
+            && check.status == Status::Passed
+            && check.provenance == Provenance::Code
+    });
+    proposed.unproven(replayed.map(|check| check.obligation.as_str()))
 }
 
 // The records of `proposed` no operation names that a build keeps, in record

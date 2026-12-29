@@ -115,6 +115,9 @@ impl Render for BuildReport {
         if !work.keep.is_empty() {
             writeln!(w, "  kept: {}", comma_separated(&work.keep))?;
         }
+        if !work.unproven.is_empty() {
+            writeln!(w, "  unproven: {}", comma_separated(&work.unproven))?;
+        }
         if !work.initialised.is_empty() {
             writeln!(w, "  initialised {}", counted(work.initialised.len(), "file"))?;
         }

@@ -823,7 +823,8 @@ async fn review_named_change() {
             "## Change CON-003\n\nContent:\n\n```diff\n-{RESPONSE}+{COUNTED}```\n\n**Before**"
         ),
         "# Affected behaviours\n\nA contract edit reaches these requirements, edited or not. \
-         Verify each against the proposed contracts.\n\n- REQ-002: orders.export-json\n\n# Specification",
+         Verify each against the proposed contracts.\n\n- REQ-002: orders.export-json\n\n\
+         Unproven requirements, with no recorded example: REQ-002, REQ-003\n\n# Specification",
         "ID: REQ-003",
     ] {
         assert!(text.contains(shown), "{shown}\n---\n{text}");
@@ -855,6 +856,74 @@ async fn review_named_change() {
 
     assert_eq!(provider.storage.snapshot().await, before, "the review writes nothing");
     assert!(provider.model.seen().is_empty(), "no model turn");
+    read_only(&provider);
+}
+
+// A recorded example of `requirement` under `id`: a denied export.
+fn example(id: &str, requirement: &str) -> Value {
+    let body = json!({
+        "when": {"request": {"method": "GET", "path": "/orders/export/json"}},
+        "then": {"response": {"status": 403}},
+    });
+    json!({"id": id, "name": format!("Example of {requirement}"),
+        "description": "As the service answered it.", "requirements": [requirement],
+        "content": format!("```emery-example/1\n{body}\n```\n")})
+}
+
+// A request authored at `HEAD` that retires the requirements `retired` and
+// adds the contracts `added`.
+fn examples_added(retired: &[Value], added: &[Value]) -> Value {
+    let ids: Vec<&Value> = retired.iter().chain(added).map(|record| &record["id"]).collect();
+    json!({
+        "target": TARGET, "authored-at": HEAD, "title": "Record examples",
+        "intent": "Record what the service answered.",
+        "base": {"requirements": retired, "decisions": [], "contracts": []},
+        "proposed": {"requirements": [], "decisions": [], "contracts": added},
+        "work-items": [{"id": "record", "title": "Record examples",
+            "description": "Add the examples.", "records": ids}],
+        "citations": [],
+    })
+}
+
+// The review lists, in ID order, each requirement no recorded example names:
+// the JSON export's definition contract is no example, and a retired
+// requirement is not listed.
+#[tokio::test]
+async fn review_examples() {
+    let current = orders(&[json_export(), permission(REFUSED), csv_export()]);
+    let provider = history(&[(HEAD, &current)]);
+
+    // the permission alone recorded
+    let id =
+        save_change(&provider.storage, &examples_added(&[], &[example("CON-NEW-1", "REQ-003")]))
+            .await;
+    let (document, text) = reviewed(&provider, id).await;
+    assert_eq!(document["unproven"], json!(["REQ-001", "REQ-002"]), "{document}");
+    assert!(
+        text.contains(
+            "\nUnproven requirements, with no recorded example: REQ-001, REQ-002\n\n# Specification"
+        ),
+        "{text}"
+    );
+
+    // CSV retired, and the permission alone recorded
+    let added = [example("CON-NEW-1", "REQ-003")];
+    let id = save_change(&provider.storage, &examples_added(&[csv_export()], &added)).await;
+    let (document, text) = reviewed(&provider, id).await;
+    assert_eq!(document["unproven"], json!(["REQ-002"]), "{document}");
+    assert!(
+        text.contains(
+            "\nUnproven requirements, with no recorded example: REQ-002\n\n# Specification"
+        ),
+        "{text}"
+    );
+
+    // CSV retired, and both remaining requirements recorded
+    let added = [example("CON-NEW-1", "REQ-003"), example("CON-NEW-2", "REQ-002")];
+    let id = save_change(&provider.storage, &examples_added(&[csv_export()], &added)).await;
+    let (document, text) = reviewed(&provider, id).await;
+    assert_eq!(document["unproven"], json!([]), "{document}");
+    assert!(!text.contains("Unproven"), "{text}");
     read_only(&provider);
 }
 

@@ -518,7 +518,7 @@ type Sides<'a, R> = (Option<&'a R>, Option<&'a R>);
 
 // Canonical ids of one kind sort by number when compared by length first:
 // `REQ-1000` follows `REQ-999`.
-const fn key(id: &str) -> (usize, &str) {
+pub const fn key(id: &str) -> (usize, &str) {
     (id.len(), id)
 }
 

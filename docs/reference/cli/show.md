@@ -55,7 +55,8 @@ The Markdown opens with front matter naming the change number, its state (`open`
 4. **`## Additions to compare`**, only when Git added records after `authored-at`. Those records are listed beside the request's own additions, and are never matched to them, even when they describe the same behaviour under another ID. If one overlaps, author the change again over the current specification.
 5. **`# Changes`:** the summary line, then one `##` section per operation, matching requirements, decisions, and contracts by ID. `## Add <ID>` shows the new record, `## Retire <ID>` the old one, and `## Change <ID>` both, under **Before** and **After**. Each record sits one level below its section: a requirement as `emery show spec` renders it (`### Requirement:`), a decision as `### ADR-NNN:` with its context and decision under `####`, and a contract as `### CON-NNN:` with the requirements it applies to and its definition under `####`. A changed requirement opens with its scenarios added, revised and withdrawn, each by `SCN-NNN` (`Scenarios: add SCN-004; revise SCN-002; withdraw SCN-003`). Moving a scenario changes none of these. A changed contract whose definition differs opens with a line diff of it, in a `diff` code block. Lines compare with their endings: a changed line ending shows as a removed and an added line, and a line with no final newline is followed by `\ No newline at end of file`.
 6. **`# Affected behaviours`**, only when a contract changes: every requirement the contract applies to before or after the change, edited or not. Verify each against the proposed contracts.
-7. The complete proposed `# Specification`, `# Design` and `# Contracts`.
+7. **Unproven requirements**, after affected behaviours and before the proposed documents: one line naming each proposed requirement no [recorded example](../../explanation/builds.md#recorded-examples) names, as in `Unproven requirements, with no recorded example: REQ-002, REQ-006`. The line is omitted when there are none. An unproven requirement's checks rest on the build's own tests or a model's reading.
+8. The complete proposed `# Specification`, `# Design` and `# Contracts`.
 
 For an open change alone, the text output ends with the one command that builds exactly this proposal, carrying the run's `--config`:
 
@@ -116,7 +117,7 @@ For the current `spec` or `design`, `--format json` writes a single JSON object 
 | `body` | `string` | Complete Markdown projection (identical to `text` mode output). |
 | `document` | `object` | The selected requirements or design document as typed JSON. |
 
-For `change`, `revision` is the proposal ID, and `document` carries the change number and the proposal ID together, beside the change list, affected behaviours, intervening records and complete proposed documents. A completed change's `document` also carries `commit`, the commit that delivered it. [CLI output shapes](../cli-output-shapes.md#emery-show-change-number) lists every field.
+For `change`, `revision` is the proposal ID, and `document` carries the change number and the proposal ID together, beside the change list, affected behaviours, unproven requirements, intervening records and complete proposed documents. A completed change's `document` also carries `commit`, the commit that delivered it. [CLI output shapes](../cli-output-shapes.md#emery-show-change-number) lists every field.
 
 ---
 

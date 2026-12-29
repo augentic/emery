@@ -340,7 +340,7 @@ async fn published() {
         format!(
             "published change 1 (proposal {id}) for target {TARGET}\n  base {}\n  repository .\n  \
              3 changes: retire REQ-001, change REQ-002, change ADR-001\n  kept: REQ-003\n  \
-             covered 4/4, written 0 files\n  verified: 6 checks passed\n  result branch \
+             unproven: REQ-002, REQ-003\n  covered 4/4, written 0 files\n  verified: 6 checks passed\n  result branch \
              {BRANCH} at {CANDIDATE}\n  change 1 completed\n  git -C . diff {HEAD} {CANDIDATE}\n  \
              the checkout did not move\n",
             &HEAD[..8],
@@ -798,6 +798,7 @@ async fn published_over_result() {
     assert_eq!(envelope["outcome"], "published", "{envelope}");
     assert_eq!(envelope["changes"], json!([{"operation": "retire", "id": "REQ-003"}]));
     assert_eq!(envelope["keep"], json!(["REQ-002"]), "{envelope}");
+    assert_eq!(envelope["unproven"], json!(["REQ-002"]), "the retired one is not: {envelope}");
     assert_eq!(envelope["covered"], json!(["REQ-003", "REQ-002"]), "{envelope}");
     let checks = envelope["checks"].as_array().expect("checks");
     assert_eq!(checks.len(), 2, "{envelope}");
@@ -1645,6 +1646,18 @@ fn conforming() -> Vec<Check> {
     ]
 }
 
+// `checks`, each decided by the adapter's code, so only a missing replay
+// leaves a requirement unproven.
+fn in_code(checks: Vec<Check>) -> Vec<Check> {
+    checks
+        .into_iter()
+        .map(|check| Check {
+            provenance: Provenance::Code,
+            ..check
+        })
+        .collect()
+}
+
 // Builds the raised tariff over `spec`, its build and its repair each
 // verified as `checks`; asserts the run ends `verify-failed`, and the repair
 // is handed failures, naming each of `lines`, with the documents as proposed
@@ -1695,7 +1708,9 @@ async fn tariff_conformance() {
 
     // the assignment, and the conforming verdict published
     let (provider, id) = tariff_raised(&spec).await;
-    provider.target.verdict(Ok(Verdict { checks: conforming() }));
+    provider.target.verdict(Ok(Verdict {
+        checks: in_code(conforming()),
+    }));
 
     let resp = cli_ok(&provider, &building_json(&id, PROJECT_CONFIG)).await;
 
@@ -1716,6 +1731,8 @@ async fn tariff_conformance() {
     );
     let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
     assert_eq!(envelope["checks"][3]["contracts"], json!(["CON-001"]), "{envelope}");
+    let consumers = json!(["REQ-001", "REQ-002", "REQ-003"]);
+    assert_eq!(envelope["unproven"], consumers, "a definition is no replay: {envelope}");
     delivered(&provider, &id, CANDIDATE).await;
 
     // each piece of evidence missing or not passing
@@ -2781,7 +2798,13 @@ async fn example_unreplayed() {
 // replay too, and the replay is reported beside the build's checks.
 #[tokio::test]
 async fn example_added() {
+    let (reviewing, _) = denial_recorded(&[], &[denied()]).await;
+    let review =
+        ["emery", "--format", "json", "show", "change", CHANGE, "--config", PROJECT_CONFIG];
+    let review: Value = serde_json::from_slice(&cli_ok(&reviewing, &review).await.stdout)
+        .expect("one JSON envelope");
     let (provider, id) = denial_recorded(&[], &[denied()]).await;
+    assert_eq!(review["revision"], id, "the same proposal");
 
     let resp = cli_ok(&provider, &building_json(&id, PROJECT_CONFIG)).await;
 
@@ -2801,6 +2824,32 @@ async fn example_added() {
     assert_eq!(replays.len(), 1, "{envelope}");
     assert_eq!(replays[0]["obligation"], "REQ-003");
     assert_eq!(replays[0]["example"], "CON-001");
+    assert_eq!(envelope["unproven"], json!(["REQ-002"]), "{envelope}");
+    assert_eq!(review["document"]["unproven"], envelope["unproven"], "{review}");
+
+    let (provider, id) = denial_recorded(&[], &[denied()]).await;
+    let resp = cli_ok(&provider, &building(&id, PROJECT_CONFIG)).await;
+    let stdout = String::from_utf8_lossy(&resp.stdout);
+    assert!(stdout.contains("  kept: REQ-002, REQ-003\n  unproven: REQ-002\n"), "{stdout}");
+}
+
+#[tokio::test]
+async fn example_each_requirement() {
+    let counted = example("CON-002", "Two orders counted", "REQ-002", "alice", 200);
+    let (provider, id) = denial_recorded(&[], &[denied(), counted]).await;
+
+    let resp = cli_ok(&provider, &building_json(&id, PROJECT_CONFIG)).await;
+
+    let envelope: Value = serde_json::from_slice(&resp.stdout).expect("one JSON envelope");
+    assert_eq!(envelope["outcome"], "published", "{envelope}");
+    assert!(envelope.get("unproven").is_none(), "{envelope}");
+
+    let counted = example("CON-002", "Two orders counted", "REQ-002", "alice", 200);
+    let (provider, id) = denial_recorded(&[], &[denied(), counted]).await;
+    let resp = cli_ok(&provider, &building(&id, PROJECT_CONFIG)).await;
+    let stdout = String::from_utf8_lossy(&resp.stdout);
+    assert!(stdout.contains("  kept: REQ-002, REQ-003\n"), "{stdout}");
+    assert!(!stdout.contains("unproven"), "{stdout}");
 }
 
 // A kept requirement's passing replay does not stand for its own check.
