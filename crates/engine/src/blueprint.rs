@@ -215,6 +215,20 @@ impl Blueprint {
         &self.contracts.contracts
     }
 
+    // The ids of the requirements no id in `proven` names, in id order:
+    // those a report lists as unproven.
+    pub fn unproven<'a>(&self, proven: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+        let proven: BTreeSet<&str> = proven.into_iter().collect();
+        let mut ids: Vec<&str> = self
+            .requirements()
+            .iter()
+            .map(|requirement| requirement.id.as_str())
+            .filter(|id| !proven.contains(id))
+            .collect();
+        ids.sort_unstable_by_key(|id| change::key(id));
+        ids.into_iter().map(str::to_owned).collect()
+    }
+
     // The specification document, for its projection.
     pub const fn spec(&self) -> &Requirements {
         &self.requirements

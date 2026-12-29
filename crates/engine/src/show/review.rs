@@ -42,6 +42,14 @@ impl Review<'_> {
         }
     }
 
+    // The proposed requirements no recorded example names.
+    fn unproven(&self) -> Vec<String> {
+        let proposed = &self.resolved.proposed;
+        let examples = proposed.contracts().iter().filter(|contract| contract.is_example());
+        proposed
+            .unproven(examples.flat_map(|example| example.requirements.iter().map(String::as_str)))
+    }
+
     // The review as typed JSON: the request, the resolution, a completed
     // change's delivery commit, and the three proposed documents.
     fn document(&self) -> Result<Value, Error> {
@@ -61,6 +69,7 @@ impl Review<'_> {
             "already-applied": resolved.applied,
             "changes": serde_json::to_value(&changes).context("the change list does not serialise")?,
             "affected": resolved.changes.affected(),
+            "unproven": self.unproven(),
             "numbered": resolved.numbered,
             "intervening": resolved.intervening,
             "work-items": request.work_items,
@@ -163,6 +172,15 @@ impl Review<'_> {
         f.write_str("\n")
     }
 
+    // One line naming the unproven requirements, where there are any.
+    fn write_unproven(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let unproven = self.unproven();
+        if unproven.is_empty() {
+            return Ok(());
+        }
+        writeln!(f, "Unproven requirements, with no recorded example: {}\n", unproven.join(", "))
+    }
+
     // One list item: `label`, and what the record `id` is about, read from
     // the proposal or else from what is current.
     fn write_item(&self, f: &mut Formatter<'_>, label: &str, id: &str) -> fmt::Result {
@@ -203,6 +221,7 @@ impl Display for Review<'_> {
         }
         write!(f, "\n{}\n", resolved.changes.detailed())?;
         self.write_affected(f)?;
+        self.write_unproven(f)?;
         write!(f, "{}\n{}\n{}", proposed.spec(), proposed.design(), proposed.contract_document())
     }
 }

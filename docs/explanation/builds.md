@@ -183,6 +183,13 @@ So a verdict's checks rest on three kinds of evidence:
 
 Each check's `provenance` says which: `code` where the adapter's code decided it, `model` where a model read it.
 
+Only the first kind is an expectation the builder did not write, so both reports name the requirements that lack it, as [unproven](../glossary.md#unproven):
+
+- The review of a change (`emery show change`) lists each proposed requirement no recorded example names, read from the proposal before anything is built.
+- A published build (`emery build`) lists each requirement it judged with no passing replay the adapter's code decided, read from the checks of the verdict that published it. Since a verdict passes only when each example of a judged requirement has such a replay, the two lists agree for one proposal.
+
+A retired requirement is in neither list, and a scenario check naming a definition contract does not take a requirement off it: its expectation comes from the specification, but the build still wrote the test. The list refuses nothing. A service whose specification was read from its source code starts with no examples, so refusing would stop its first build.
+
 ---
 
 ## Publishing the verified commit

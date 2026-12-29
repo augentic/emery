@@ -154,6 +154,7 @@ published change 3 (proposal 5e1f9a0c…) for target shop
   repository ./.emery/vcs/repos/shop
   3 changes: retire REQ-001, change REQ-002, change ADR-001
   kept: REQ-003
+  unproven: REQ-002, REQ-003
   covered 4/4, written 2 files
   verified: 6 checks passed
   result branch emery/shop at 7c1d2e3f77777777777777777777777777777777
@@ -161,6 +162,8 @@ published change 3 (proposal 5e1f9a0c…) for target shop
   git -C ./.emery/vcs/repos/shop diff 1a2b3c4d11111111111111111111111111111111 7c1d2e3f77777777777777777777777777777777
   the checkout did not move
 ```
+
+A published build lists [unproven](../../glossary.md#unproven) requirements after any `kept:` line. It omits the line when there are none.
 
 A retry that finds the change already published reports the delivery Git proves:
 

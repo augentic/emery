@@ -1385,7 +1385,8 @@ async fn build_bootstrap() {
     assert!(
         run.stdout.starts_with(&format!(
             "published change 1 (proposal {proposal}) for target target\n  base {}\n  \
-             repository ./{TARGET_REPO}\n  1 change: add REQ-001\n  initialised 2 files\n  \
+             repository ./{TARGET_REPO}\n  1 change: add REQ-001\n  unproven: REQ-001\n  \
+             initialised 2 files\n  \
              covered 1/1, written 2 files\n  verified: 1 check passed\n  result branch ",
             &first[..8]
         )),
