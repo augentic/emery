@@ -98,7 +98,7 @@ Used by [`emery change`](cli/change.md):
 | Export | Purpose |
 | --- | --- |
 | `metadata() -> SourceMetadata` | Returns the adapter's name, version, `emery-version` compatibility pin, and source `kind` (`intent`, `documentation`, or `behaviour`), which sets its default authority rank (`1`, `2`, or `3`). |
-| `extract(input: SourceInput) -> result<Evidence, Error>` | Inspects the read-only workspace directory or inline description text and returns an `Evidence` document of typed claims (`requirement`, `criterion`, `retire`, `decision`, `contract`, `endpoint`, `type`, `call`, `excerpt`). |
+| `extract(input: SourceInput) -> result<Evidence, Error>` | Inspects the read-only workspace directory or inline description text and returns an `Evidence` document of [typed claims](../explanation/synthesis-and-authority.md#typed-claim-kinds). |
 
 An `endpoint` carries exactly one inbound `route` or `message`. It records what the source handles and binds nothing.
 

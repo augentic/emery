@@ -75,26 +75,19 @@ interface source {
     /// nothing of another kind's.
     retire,
     decision,
-    section,
-    diagram,
     /// An exact definition the source requires a replacement to honour.
     /// Carries the definition verbatim as a `content` extra and the
     /// requirement claim ids it applies to as a `requirements` extra,
     /// empty for a system-wide definition. A citation never stands in for
     /// the content.
     contract,
-    /// A runtime capture, carrying a `replay-digest` extra.
-    example,
     excerpt,
     %type,
     /// An inbound surface the source handles. Carries exactly one `route`
     /// or `message` extra. Evidence of what the source does, never an
     /// obligation on its replacement.
     endpoint,
-    call,
-    region,
-    container,
-    leaf
+    call
   }
 
   /// A claim extracted from the source.
@@ -103,8 +96,7 @@ interface source {
     kind: claim-kind,
     /// The stable claim identifier, a dotted kebab slug such as
     /// `password-reset.expiry`. Required when `kind` is `requirement`,
-    /// `criterion`, `retire`, `contract`, or `example`; optional on other
-    /// kinds.
+    /// `criterion`, `retire`, or `contract`; optional on other kinds.
     id: option<string>,
     /// The claim's anchor in the source: `<path>`, `<path>#L<n>`, or
     /// `<path>#L<start>-L<end>`.
@@ -113,7 +105,7 @@ interface source {
     /// related claims across sources by.
     synopsis: option<string>,
     /// The per-kind body fields the closed record does not model, such as
-    /// `statement`, `criterion`, and `replay-digest`. Each pair is the
+    /// `statement`, `criterion`, and `content`. Each pair is the
     /// field's name and its canonical JSON encoding. Synthesis reads them
     /// verbatim, so the contract conserves them.
     extras: list<tuple<string, string>>,

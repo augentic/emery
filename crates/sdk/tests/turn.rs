@@ -429,7 +429,7 @@ async fn stem_findings() {
         r#"{"claims":[
             {"kind":"requirement","id":"orders.create","statement":"Creates."},
             {"kind":"criterion","id":"order.created","criterion":"201."},
-            {"kind":"example","id":"users.create","replay-digest":"sha256:00"},
+            {"kind":"excerpt","id":"users.create"},
             {"kind":"requirement","statement":"Unnamed."}
         ]}"#,
         r#"{"claims":[{"kind":"requirement","id":"orders.create","statement":"Creates."}]}"#,
@@ -449,7 +449,7 @@ async fn stem_findings() {
         "{correction}"
     );
     let findings = correction.split("## Findings").nth(1).expect("a findings section");
-    assert!(!findings.contains("claim 2:"), "an example is not held: {findings}");
+    assert!(!findings.contains("claim 2:"), "an excerpt is not held: {findings}");
     assert!(findings.contains("claims require an id"), "the gate's findings ride too");
     model.assert_exhausted();
 }
@@ -912,7 +912,7 @@ async fn doc_refs() {
 async fn gate_findings() {
     let open: Evidence = serde_json::from_str(
         r#"{"claims":[
-            {"kind":"section","synopsis":{"headline":"structured"}},
+            {"kind":"excerpt","synopsis":{"headline":"structured"}},
             {"kind":"decision","synopsis":"kept"}
         ]}"#,
     )
@@ -937,6 +937,26 @@ async fn gate_findings() {
     assert!(correction.contains("missing extra `statement`"), "{correction}");
     assert_eq!(exchanges[1].outcome, Ok(String::new()));
     assert_eq!(model.seen().len(), 2, "one scripted answer per attempt");
+    model.assert_exhausted();
+}
+
+// A kind outside the closed taxonomy fails the answer's shape, so the model
+// is told the kind and answers again.
+#[tokio::test]
+async fn removed_kind() {
+    let model = ScriptedModel::answering([
+        r#"{"claims":[{"kind":"diagram","synopsis":"Reset flow."}]}"#,
+        VALID,
+    ]);
+
+    let accepted = ask(model.clone(), value("brief", "Ship it."), SeamSpec::Whole).await.evidence();
+    assert_eq!(accepted.claims.len(), 2);
+
+    let exchanges = model.exchanges();
+    assert_eq!(exchanges.len(), 2, "one rejection, one acceptance");
+    let correction = exchanges[0].outcome.as_ref().expect_err("the removed kind is rejected");
+    assert!(correction.contains("unknown variant `diagram`"), "{correction}");
+    assert_eq!(exchanges[1].outcome, Ok(String::new()));
     model.assert_exhausted();
 }
 

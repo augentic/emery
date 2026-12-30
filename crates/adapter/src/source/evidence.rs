@@ -490,8 +490,6 @@ impl Claim {
     pub const MESSAGE: &'static str = "message";
     /// The extra a `type` carries its declared identifier in.
     pub const NAME: &'static str = "name";
-    /// The extra an `example` carries the digest of its capture in.
-    pub const REPLAY_DIGEST: &'static str = "replay-digest";
     /// The extra a `contract` lists the requirement claim ids it applies to in.
     pub const REQUIREMENTS: &'static str = "requirements";
     /// The extra an `endpoint` carries its route in, as `METHOD /path`.
@@ -1131,14 +1129,8 @@ pub enum ClaimKind {
     Retire,
     /// Recorded decision.
     Decision,
-    /// Document section.
-    Section,
-    /// Diagram.
-    Diagram,
     /// Exact definition the source requires a replacement to honour.
     Contract,
-    /// Runtime capture.
-    Example,
     /// Verbatim excerpt.
     Excerpt,
     /// Type declaration.
@@ -1147,26 +1139,17 @@ pub enum ClaimKind {
     Endpoint,
     /// Call site.
     Call,
-    /// Code region.
-    Region,
-    /// Container such as a module or package.
-    Container,
-    /// Leaf item.
-    Leaf,
 }
 
 impl ClaimKind {
     /// Returns whether claims of this kind require an identifier.
     ///
-    /// Requirements, criteria, retirements, contracts, and examples require
-    /// one. Each names the subject it states, checks, or withdraws, the
-    /// definition it carries, or the capture it records.
+    /// Requirements, criteria, retirements, and contracts require one. Each
+    /// names the subject it states, checks, or withdraws, or the definition
+    /// it carries.
     #[must_use]
     pub const fn requires_id(self) -> bool {
-        matches!(
-            self,
-            Self::Requirement | Self::Criterion | Self::Retire | Self::Contract | Self::Example
-        )
+        matches!(self, Self::Requirement | Self::Criterion | Self::Retire | Self::Contract)
     }
 
     /// Returns whether claims of this kind state, check, or withdraw a subject's behaviour.
@@ -1181,17 +1164,16 @@ impl ClaimKind {
 
     /// Returns the extras a complete claim of this kind must carry.
     ///
-    /// Requirements and retirements need [`Claim::STATEMENT`], criteria
-    /// [`Claim::CRITERION`], contracts [`Claim::CONTENT`] and
-    /// [`Claim::REQUIREMENTS`], examples [`Claim::REPLAY_DIGEST`], and
-    /// other kinds none.
+    /// - Requirements and retirements need [`Claim::STATEMENT`].
+    /// - Criteria need [`Claim::CRITERION`].
+    /// - Contracts need [`Claim::CONTENT`] and [`Claim::REQUIREMENTS`].
+    /// - Other kinds need none.
     #[must_use]
     pub const fn required_extras(self) -> &'static [&'static str] {
         match self {
             Self::Requirement | Self::Retire => &[Claim::STATEMENT],
             Self::Criterion => &[Claim::CRITERION],
             Self::Contract => &[Claim::CONTENT, Claim::REQUIREMENTS],
-            Self::Example => &[Claim::REPLAY_DIGEST],
             _ => &[],
         }
     }

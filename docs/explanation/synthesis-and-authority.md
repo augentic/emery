@@ -42,17 +42,19 @@ For multi-file workspaces, an adapter first runs a **survey** pass to divide the
 
 ### Typed claim kinds
 
-Every source adapter returns an `Evidence` document containing a list of typed claims:
+Every source adapter returns an `Evidence` document containing a list of typed claims. The table lists every kind the adapter contract defines:
 
 | Claim kind | Emitted by | What it captures | Where it lands |
 | --- | --- | --- | --- |
+| `intent` | The intent adapter | The operator's statement of what the change is for. | Supporting evidence, not requirements |
 | `requirement` | All source adapters | Observable system behaviour, stated by role (`statement`) under a dotted subject ID (`orders.create`). | `spec.json` requirements |
 | `criterion` | All source adapters | Concrete acceptance condition (`criterion`) paired with a `statement` under a requirement subject. | `spec.json` scenarios |
 | `retire` | Prose adapters (`intent`, `documentation`) | Explicit withdrawal of an existing behaviour, of one scenario its statement addresses (`REQ-002/SCN-003`), or of a design decision (`ADR-001`) or contract (`CON-001`) its statement names (`statement` required). | Retires a requirement, withdraws a scenario, or withdraws a decision or contract |
 | `endpoint` | Code adapters (survey pass) | An observed inbound surface (`route` for HTTP or `message` for topic subscriptions), read by code at the registration. | Evidence for analysis; it binds nothing |
 | `contract` | Sources that state a required definition | An exact definition the source requires a replacement to honour (`content`, copied verbatim), and the requirement claims it applies to (`requirements`). | A contract in `contracts.json` (see [How definitions become contracts](#how-definitions-become-contracts)), or a [recorded example](builds.md#recorded-examples) where `content` is one `emery-example/1` fence |
 | `decision` | Prose adapters (`intent`, `documentation`) | A source-backed architectural or technology choice. | A decision in `design.json` |
-| `type`, `call`, `excerpt` | Code adapters | Observed data structures, outbound calls and implementation details. | Supporting evidence, not design decisions |
+| `type`, `call` | Code adapters | Observed data structures and outbound calls. | Supporting evidence, not design decisions |
+| `excerpt` | Source adapters | A verbatim passage of the source that no finer kind fits. | Supporting evidence, not design decisions |
 
 ---
 
