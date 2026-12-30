@@ -96,7 +96,7 @@ impl Git {
         self.root.path().join("git")
     }
 
-    pub fn seal(&self, at: &Path, message: &str) -> String {
+    pub fn commit(&self, at: &Path, message: &str) -> String {
         if !at.join(".git").exists() {
             self.run(at, &["init", "--quiet"]);
         }

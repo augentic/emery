@@ -64,7 +64,7 @@ A target's specification lives inside the Git repository the `[target]` table in
 
 | `[target] repository` | Where the specification lives | Base commit rules |
 | --- | --- | --- |
-| `"."` | Directly inside your current project's Git repository. | The directory must be a Git repository (`repository-required`). During `emery build`, the working tree outside `.emery/` must also have no uncommitted changes. A project of code is no new target (`target-unmanaged`), and a project with no commit is refused (`base-not-sealed`). |
+| `"."` | Directly inside your current project's Git repository. | The directory must be a Git repository (`repository-required`). During `emery build`, the working tree outside `.emery/` must also have no uncommitted changes. A project of code is no new target (`target-unmanaged`), and a project with no commit is refused (`checkout-uncommitted`). |
 | `"<url>"` | In a Git clone managed by Emery at `.emery/vcs/repos/<name>`. | Cloned on first use and fetched on subsequent runs. The head is the remote's default branch (`origin/HEAD`). |
 | Omitted | In a local Git repository Emery keeps at `.emery/vcs/repos/<name>`. | `emery change` creates it, with a first commit holding an empty specification, when it is absent or has no commit. While it has no result branch over that empty specification, the target is new. |
 
@@ -119,7 +119,7 @@ Emery reads the `spec/` directory of the commit that is current, and nothing els
 | --- | --- | --- |
 | No commit in an engine-managed repository | Not yet started | Creates the repository and its first commit, holding an empty specification, then authors over it. |
 | The empty specification of an engine-managed repository with no result branch | A new target | Authors additions alone, and refuses sources that state no requirement. |
-| No commit in the project checkout (`repository = "."`) | No base | Refuses `base-not-sealed`; omit `repository` to make the target new. |
+| No commit in the project checkout (`repository = "."`) | No base | Refuses `checkout-uncommitted`; omit `repository` to make the target new. |
 | No `spec/` entry | Code Emery does not manage | Refuses `target-unmanaged`. |
 | `spec.json`, `design.json` and `contracts.json`, nothing else | A [system specification](../glossary.md#system-specification) | Authors changes to it. |
 | One of the three documents missing | Incomplete | Refuses `spec-incomplete`. |

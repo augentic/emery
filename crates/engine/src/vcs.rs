@@ -49,7 +49,7 @@ pub const NO_DEFAULT_BRANCH: &str = "has no `origin/HEAD`";
 /// Describes the refusal to start a specification in the project repository, which has no commit.
 ///
 /// [`BuildRepo::init`] and [`build`](crate::build::build) raise it with code
-/// `base-not-sealed`, so a caller can key a recovery hint on it.
+/// `checkout-uncommitted`, so a caller can key a recovery hint on it.
 pub const NO_PROJECT_COMMIT: &str =
     "the project repository has no commit to hold the specification";
 
@@ -302,12 +302,12 @@ impl Subject<'_> {
                 },
             ),
             ErrorKind::BadRequest
-                if matches!(error.code(), "repository-required" | "base-not-sealed") =>
+                if matches!(error.code(), "repository-required" | "checkout-uncommitted") =>
             {
                 error
             }
             ErrorKind::Conflict if error.code() == "pending" => Error::bad_request(
-                "base-not-sealed",
+                "checkout-uncommitted",
                 format!("{self} holds pending changes: {}", error.description()),
             ),
             ErrorKind::BadGateway => bad_gateway!("{self}: {}", error.description()),
@@ -434,9 +434,9 @@ impl BuildRepo {
     pub(crate) fn kept(&self) -> Result<&str, Error> {
         match self {
             Self::Target { name, url: None } => Ok(name),
-            Self::Project => Err(Error::bad_request("base-not-sealed", NO_PROJECT_COMMIT)),
+            Self::Project => Err(Error::bad_request("checkout-uncommitted", NO_PROJECT_COMMIT)),
             Self::Target { url: Some(_), .. } => {
-                Err(server_error!("{} answered no commit to seal over", self.path()))
+                Err(server_error!("{} answered no commit to start from", self.path()))
             }
         }
     }
@@ -519,13 +519,13 @@ impl BuildRepo {
     /// Holds `head`, the commit the repository stands at, as the one a build starts from.
     ///
     /// The project's checkout must hold nothing pending outside the
-    /// engine's own [`SKIP_DIRS`], so a build starts from a sealed tree; a
+    /// engine's own [`SKIP_DIRS`], so a build starts from a committed tree; a
     /// clone's and a created repository's head is its base as it stands.
     ///
     /// # Errors
     ///
     /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code `repository-required` when
-    ///   the project is no repository, and with code `base-not-sealed` when
+    ///   the project is no repository, and with code `checkout-uncommitted` when
     ///   its checkout holds pending changes, listed.
     /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when the capability fails otherwise.
     pub async fn base(&self, head: &str) -> Result<String, Error> {
@@ -546,7 +546,7 @@ impl BuildRepo {
     ///
     /// # Errors
     ///
-    /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code `base-not-sealed` for
+    /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code `checkout-uncommitted` for
     ///   the project repository.
     /// - Returns [`omnia_sdk::ErrorKind::ServerError`] for a clone; when a link
     ///   or a file with other bytes stands where an empty document goes,
@@ -772,18 +772,18 @@ impl BuildRepo {
 }
 
 // Holds the project checkout to nothing pending outside the engine's own
-// directories, so a build starts from a sealed tree.
+// directories, so a build starts from a committed tree.
 async fn project_clean() -> Result<(), Error> {
-    let pending = pending(PROJECT).await?;
-    let unsealed: Vec<String> = pending
+    let paths: Vec<String> = pending(PROJECT)
+        .await?
         .into_iter()
         .map(|change| change.path)
         .filter(|path| !path.split('/').next().is_some_and(|first| SKIP_DIRS.contains(&first)))
         .collect();
-    if !unsealed.is_empty() {
+    if !paths.is_empty() {
         return Err(Error::bad_request(
-            "base-not-sealed",
-            format!("the project checkout holds pending changes: {}", unsealed.join(", ")),
+            "checkout-uncommitted",
+            format!("the project checkout holds pending changes: {}", paths.join(", ")),
         ));
     }
     Ok(())
@@ -866,7 +866,7 @@ impl WorkingCopy {
         pending(&self.at).await
     }
 
-    /// Seals every pending change as one commit under `message`; `None` when there is nothing to seal.
+    /// Commits every pending change under `message`; `None` when nothing is pending.
     ///
     /// # Errors
     ///
@@ -1069,7 +1069,7 @@ pub async fn pending(at: &str) -> Result<Vec<Change>, Error> {
     subject.open(at).await?.status_all().await.map_err(|error| subject.refusal(error))
 }
 
-/// Seals every pending change of the tree at `at`, a working copy or a repository's own checkout, as one commit under `message`.
+/// Commits every pending change of the tree at `at`, a working copy or a repository's own checkout, as one commit under `message`.
 ///
 /// The tree then sits on the new commit. A detached working copy moves no
 /// branch. A repository's own checkout advances the branch it is on.

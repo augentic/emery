@@ -180,7 +180,7 @@ impl Git {
             fs::create_dir_all(path.parent().expect("a parent")).expect("creating the tree");
             fs::write(path, contents).expect("writing the tree");
         }
-        self.seal(&at, "initial");
+        self.commit(&at, "initial");
         self.run(&at, &["tag", tag]);
         let url = format!("file://{}", at.display());
         (at, url)
@@ -199,7 +199,7 @@ impl Git {
 
     // A commit written behind the engine's back: `HEAD`'s tree under
     // `message`, over `parent`, or a root with none, so its history is
-    // whatever a scenario claims rather than what a build sealed.
+    // whatever a scenario claims rather than what a build committed.
     fn forged(&self, at: &Path, parent: Option<&str>, message: &str) -> String {
         let tree = self.run(at, &["rev-parse", "HEAD:"]);
         let mut args = vec!["commit-tree", tree.as_str(), "-m", message];
@@ -277,7 +277,7 @@ impl Roots {
         self.git.backends().await
     }
 
-    // The project configured to seal into a repository the engine creates:
+    // The project configured to build into a repository the engine creates:
     // an `emery.toml` whose `[target]` names the mock and no repository,
     // which a run naming no adapter reads.
     fn targeted(&self) {
@@ -292,7 +292,7 @@ impl Roots {
             .write("emery.toml", format!("[target]\nadapter = \"{TARGET}\"\nrepository = \".\"\n"));
     }
 
-    // The repository the target names, which the first seal creates.
+    // The repository the target names, which the first change creates.
     fn repo(&self) -> PathBuf {
         self.project.path().join(TARGET_REPO)
     }
@@ -539,7 +539,7 @@ async fn greeted() -> (Roots, Bundle, String) {
         .expect("writing the specification");
     fs::write(repo.join("spec/design.json"), EMPTY_DESIGN).expect("writing the design");
     fs::write(repo.join("spec/contracts.json"), EMPTY_CONTRACTS).expect("writing the contracts");
-    let base = roots.git.seal(&repo, "the specification");
+    let base = roots.git.commit(&repo, "the specification");
     (roots, backends, base)
 }
 
@@ -858,15 +858,15 @@ async fn contract_id_not_reused_from_merged_side() {
     roots.project.write("spec/spec.json", &spec);
     roots.project.write("spec/design.json", EMPTY_DESIGN);
     roots.project.write("spec/contracts.json", EMPTY_CONTRACTS);
-    roots.git.seal(project, "the specification");
+    roots.git.commit(project, "the specification");
     let contract = json!({"contracts": [{"id": "CON-007", "name": "Old greeting",
         "description": "The original response.", "content": "Hello.\n", "requirements": []}]});
     roots.git.run(project, &["switch", "--quiet", "--create", "side"]);
     roots.project.write("spec/contracts.json", laid_out(&contract));
-    roots.git.seal(project, "a contract, later dropped");
+    roots.git.commit(project, "a contract, later dropped");
     roots.git.run(project, &["switch", "--quiet", "main"]);
     roots.project.write("notes.md", "notes\n");
-    roots.git.seal(project, "notes");
+    roots.git.commit(project, "notes");
     roots.git.run(project, &["merge", "--quiet", "--strategy", "ours", "--no-edit", "side"]);
     let head = roots.git.head(project);
 
@@ -904,17 +904,17 @@ async fn propose_over_current() {
     roots.project.write("spec/spec.json", spec_of(&[(1, "greeting.behaviour")]));
     roots.project.write("spec/design.json", EMPTY_DESIGN);
     roots.project.write("spec/contracts.json", EMPTY_CONTRACTS);
-    let root = roots.git.seal(project, "the specification");
+    let root = roots.git.commit(project, "the specification");
 
     // a side line that held REQ-005, merged with the main line's tree kept
     roots.git.run(project, &["switch", "--quiet", "--create", "side"]);
     roots
         .project
         .write("spec/spec.json", spec_of(&[(1, "greeting.behaviour"), (5, "farewell.behaviour")]));
-    roots.git.seal(project, "a farewell, later dropped");
+    roots.git.commit(project, "a farewell, later dropped");
     roots.git.run(project, &["switch", "--quiet", "main"]);
     roots.project.write("notes.md", "notes\n");
-    roots.git.seal(project, "notes");
+    roots.git.commit(project, "notes");
     roots.git.run(project, &["merge", "--quiet", "--strategy", "ours", "--no-edit", "side"]);
     let head = roots.git.head(project);
     assert_ne!(head, root);
@@ -990,7 +990,7 @@ async fn scenario_id_not_reused() {
     fs::write(repo.join("spec/spec.json"), greeting_with(&["SCN-001", "SCN-002"])).expect("spec");
     fs::write(repo.join("spec/design.json"), EMPTY_DESIGN).expect("design");
     fs::write(repo.join("spec/contracts.json"), EMPTY_CONTRACTS).expect("contracts");
-    roots.git.seal(&repo, "the specification");
+    roots.git.commit(&repo, "the specification");
 
     // the withdrawal, delivered
     let withdraw = r#"{"claims": [{"kind": "retire", "id": "greeting.behaviour-repeat",
@@ -1038,13 +1038,13 @@ async fn scenario_id_not_reused() {
     roots.project.write("spec/spec.json", greeting_with(&["SCN-001"]));
     roots.project.write("spec/design.json", EMPTY_DESIGN);
     roots.project.write("spec/contracts.json", EMPTY_CONTRACTS);
-    roots.git.seal(project, "the specification");
+    roots.git.commit(project, "the specification");
     roots.git.run(project, &["switch", "--quiet", "--create", "side"]);
     roots.project.write("spec/spec.json", greeting_with(&["SCN-001", "SCN-004"]));
-    roots.git.seal(project, "an example, later dropped");
+    roots.git.commit(project, "an example, later dropped");
     roots.git.run(project, &["switch", "--quiet", "main"]);
     roots.project.write("notes.md", "notes\n");
-    roots.git.seal(project, "notes");
+    roots.git.commit(project, "notes");
     roots.git.run(project, &["merge", "--quiet", "--strategy", "ours", "--no-edit", "side"]);
     let model = ScriptedModel::answering([EXTRACT_AGAIN, SCENARIOS_AGAIN]);
     let run = roots.run(&["change", SOURCE, "--config"], &backends, &model).await;
@@ -1069,7 +1069,7 @@ async fn change_overlapping() {
         .expect("writing the specification");
     fs::write(repo.join("spec/design.json"), EMPTY_DESIGN).expect("writing the design");
     fs::write(repo.join("spec/contracts.json"), EMPTY_CONTRACTS).expect("writing the contracts");
-    roots.git.seal(&repo, "the specification");
+    roots.git.commit(&repo, "the specification");
 
     // hold the first run once it has read `spec/` and removed the working
     // copy it read it in, which every run claims at one path; the wrapper
@@ -1141,7 +1141,7 @@ async fn change_moved_base() {
         roots.project.write("spec/contracts.json", EMPTY_CONTRACTS);
     };
     specified(&[(1, "greeting.behaviour")]);
-    let base = roots.git.seal(project, "the specification");
+    let base = roots.git.commit(project, "the specification");
 
     let model = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
     let run =
@@ -1155,7 +1155,7 @@ async fn change_moved_base() {
 
     // the result branch moves onto a specification that also states a farewell
     specified(&[(1, "greeting.behaviour"), (3, "farewell.behaviour")]);
-    let moved = roots.git.seal(project, "a farewell");
+    let moved = roots.git.commit(project, "a farewell");
     roots.git.run(project, &["branch", BRANCH, &moved]);
     let review = reviewed(&roots, &backends, "1").await;
     let document = &review["document"];
@@ -1173,7 +1173,7 @@ async fn change_moved_base() {
     roots.git.run(project, &["switch", "--quiet", "--orphan", "rewritten"]);
     roots.checkout_targeted();
     specified(&[(1, "greeting.behaviour"), (3, "farewell.behaviour")]);
-    let tip = roots.git.seal(project, "rewritten");
+    let tip = roots.git.commit(project, "rewritten");
     roots.git.run(project, &["branch", "--force", BRANCH, &tip]);
     roots.git.run(project, &["branch", "--delete", "--force", "main"]);
     roots.git.run(project, &["reflog", "expire", "--expire=now", "--all"]);
@@ -1294,7 +1294,7 @@ async fn orphan_with_result() {
 }
 
 // An unborn project checkout is no target to propose for or to build: both
-// verbs are refused `base-not-sealed` before any adapter loads, hinted to a
+// verbs are refused `checkout-uncommitted` before any adapter loads, hinted to a
 // new target, and the checkout is left as it was.
 #[tokio::test]
 async fn checkout_unborn() {
@@ -1307,9 +1307,9 @@ async fn checkout_unborn() {
     let backends = roots.backends().await;
 
     let run = roots.run_idle(&["--format", "json", "change", SOURCE, "--config"], &backends).await;
-    assert_hint(&refused(&run, 1, "base-not-sealed"), "omit `repository` from `[target]`");
+    assert_hint(&refused(&run, 1, "checkout-uncommitted"), "omit `repository` from `[target]`");
     let run = roots.run_idle(&building("1", "p"), &backends).await;
-    assert_hint(&refused(&run, 1, "base-not-sealed"), "omit `repository` from `[target]`");
+    assert_hint(&refused(&run, 1, "checkout-uncommitted"), "omit `repository` from `[target]`");
 
     assert!(roots.git.branches(project).is_empty(), "the project still has no commit");
     assert_eq!(roots.git.run(project, &["diff", "--cached", "--name-only"]), "notes.txt");
@@ -1326,7 +1326,7 @@ async fn checkout_unmanaged() {
     roots.stored(SOURCE, MOCK_SOURCE);
     let backends = roots.backends().await;
     roots.checkout_targeted();
-    let base = roots.git.seal(roots.project.path(), "project");
+    let base = roots.git.commit(roots.project.path(), "project");
     let project = roots.project.path();
 
     let run = roots.run_idle(&["--format", "json", "change", SOURCE, "--config"], &backends).await;
@@ -1343,7 +1343,7 @@ async fn checkout_unmanaged() {
 
     // the operator's own `spec/`
     roots.project.write("spec/notes.md", "the operator's\n");
-    let base = roots.git.seal(project, "notes");
+    let base = roots.git.commit(project, "notes");
     let run = roots.run_idle(&["--format", "json", "change", SOURCE, "--config"], &backends).await;
     let envelope = refused(&run, 1, "spec-ambiguous");
     assert_message(
@@ -2282,7 +2282,7 @@ async fn build_unborn_named() {
     let argv = ["--format", "json", "build", "--change", "1", "--proposal", &proposal];
     let run = roots.run_idle(&[&argv[..], &["--repository", "."]].concat(), &backends).await;
 
-    assert_hint(&refused(&run, 1, "base-not-sealed"), "omit `repository` from `[target]`");
+    assert_hint(&refused(&run, 1, "checkout-uncommitted"), "omit `repository` from `[target]`");
     assert!(!project.join(TREE).exists(), "nothing is built");
     assert!(roots.git.branches(project).is_empty(), "the project still has no commit");
 }
@@ -2302,7 +2302,7 @@ async fn build_dirty_checkout() {
     roots.project.write("spec/spec.json", spec_of(&[(1, "greeting.behaviour")]));
     roots.project.write("spec/design.json", EMPTY_DESIGN);
     roots.project.write("spec/contracts.json", EMPTY_CONTRACTS);
-    roots.git.seal(project, "the specification");
+    roots.git.commit(project, "the specification");
     let model = ScriptedModel::answering([EXTRACT_WELCOME, GROUPING_WELCOME, SCENARIOS_WELCOME]);
     assert_ok(&roots.run(&["change", SOURCE, "--config"], &backends, &model).await);
     roots.project.write("notes.md", "later\n");
@@ -2311,7 +2311,7 @@ async fn build_dirty_checkout() {
     let proposal = approve(&roots, &backends, "1").await;
     let run = roots.run_idle(&building("1", &proposal), &backends).await;
 
-    let envelope = refused(&run, 1, "base-not-sealed");
+    let envelope = refused(&run, 1, "checkout-uncommitted");
     assert_message(&envelope, "the project checkout holds pending changes: notes.md");
     assert!(!envelope["message"].as_str().unwrap_or("").contains(".emery"), "{envelope}");
     assert_hint(&envelope, "commit or stash");
@@ -2478,7 +2478,7 @@ fn kept_targets(roots: &Roots, targets: &[(&str, &str)]) {
             fs::create_dir_all(repo.join("spec")).expect("creating `spec/`");
             fs::write(repo.join("spec").join(document), body).expect("writing a document");
         }
-        roots.git.seal(&repo, "specified");
+        roots.git.commit(&repo, "specified");
         roots.project.write(
             &format!("{name}.toml"),
             format!("[target]\nname = \"{name}\"\nadapter = \"{TARGET}\"\n"),
@@ -3324,7 +3324,7 @@ async fn uncovered_refinement_refusal() {
     fs::write(repo.join("spec/spec.json"), &spec).unwrap();
     fs::write(repo.join("spec/design.json"), EMPTY_DESIGN).unwrap();
     fs::write(repo.join("spec/contracts.json"), EMPTY_CONTRACTS).unwrap();
-    let base = roots.git.seal(&repo, "the specification");
+    let base = roots.git.commit(&repo, "the specification");
     let current: Value = serde_json::from_str(&spec).unwrap();
     let schedule = scheduled();
     let request = json!({

@@ -68,7 +68,7 @@ Never add `--reconcile` automatically. When another delivery changed a record th
   - `target-unmanaged`, `spec-incomplete`, `spec-malformed`, or `spec-ambiguous` means the target cannot be changed as it stands: relay the hint and let the operator decide, never editing, moving, or deleting `spec/` through this skill.
   - `checkout-ahead` or `checkout-diverged` means the target's checkout holds commits its result branch lacks: relay the hint, which names both commits and the conditional `git update-ref` the operator runs once they have verified the commit, and never run it for them.
   - `refused` means the loader rejected the adapter; relay the hint and let the operator decide. `unavailable` means the registry fetch for a release the store lacks failed: relay it and ask the operator to check connectivity and the exact version.
-  - `build-target-required`, `change-source-required`, `adapter-reference`, `repository-required`, `base-not-sealed`, or `revision-not-found`: relay the hint and ask for what it names.
+  - `build-target-required`, `change-source-required`, `adapter-reference`, `repository-required`, `checkout-uncommitted`, or `revision-not-found`: relay the hint and ask for what it names.
 
 ## Tracing and output
 

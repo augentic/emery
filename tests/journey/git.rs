@@ -61,7 +61,7 @@ impl Repo {
         let at = project.path();
         git.run(at, &["init", "--quiet"]);
         git.run(at, &["config", "core.logAllRefUpdates", "always"]);
-        let seed = git.seal(at, "Order export before either amendment");
+        let seed = git.commit(at, "Order export before either amendment");
         let head_log = git.run(at, &["reflog", "show", "HEAD"]);
 
         let origin = scratch();

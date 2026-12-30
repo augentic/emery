@@ -54,7 +54,7 @@ The one local Git branch `emery/<target>` in a target's repository. A passing bu
 
 ### Current
 
-What a verb reads for a target: the tip of its result branch where the branch exists, else the commit its repository stands at. A checkout holding commits the tip lacks is refused (`checkout-ahead`, `checkout-diverged`) until the operator moves the branch onto a commit they have verified. Nothing in the change store, no trailer, and no earlier seal decides it.
+What a verb reads for a target: the tip of its result branch where the branch exists, else the commit its repository stands at. A checkout holding commits the tip lacks is refused (`checkout-ahead`, `checkout-diverged`) until the operator moves the branch onto a commit they have verified. Nothing in the change store, no trailer, and no earlier proposal decides it.
 
 ### New target
 

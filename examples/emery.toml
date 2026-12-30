@@ -21,7 +21,7 @@
 # the target's repository is kept under, `.emery/vcs/repos/<name>`, the
 # package's name when omitted; `repository`, where the target lives: a URL
 # whose clone is read from its default branch; "." for the project's own
-# repository, from its sealed head; omitted, a repository the engine creates
+# repository, from its committed head; omitted, a repository the engine creates
 # under that name and keeps. The target's one result branch, `emery/<name>`,
 # stands in that repository. `change` saves numbered changes over the current
 # system specification, or starts empty for a new managed target. `build`

@@ -2290,6 +2290,7 @@ async fn secret_detected() {
 
     let envelope = fail(&provider, &building(&id, PROJECT_CONFIG), 1, "secret-detected").await;
 
+    assert_text(&envelope, "message", "carries a credential, so none of it is committed");
     assert_text(&envelope, "message", "config/key.pem");
     assert_eq!(calls_with(&provider, "label "), [] as [String; 0]);
     assert!(provider.target.verifies().is_empty(), "nothing is verified");
@@ -2586,7 +2587,7 @@ async fn dirty_checkout() {
     let (provider, id) = order_export().await;
     provider.vcs.pending.script(".", Ok(vec![change("src/lib.rs", ChangeKind::Modified)]));
 
-    fail(&provider, &building(&id, PROJECT_CONFIG), 1, "base-not-sealed").await;
+    fail(&provider, &building(&id, PROJECT_CONFIG), 1, "checkout-uncommitted").await;
     assert!(provider.target.calls().is_empty(), "nothing is built");
 }
 

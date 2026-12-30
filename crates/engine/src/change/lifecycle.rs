@@ -205,7 +205,7 @@ pub struct Saved {
 ///   - an empty source list, with code `change-source-required`;
 ///   - reconciliation on a store without conditional updates, with code
 ///     `change-reconcile-unsupported`;
-///   - a project checkout with no commit, with code `base-not-sealed`;
+///   - a project checkout with no commit, with code `checkout-uncommitted`;
 ///   - the repository's head holding commits the result branch lacks, with
 ///     code `checkout-ahead`, or neither holding the other, with code
 ///     `checkout-diverged`;

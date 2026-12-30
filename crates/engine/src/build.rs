@@ -83,12 +83,12 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 /// call alone: a build or a verification under the name `workspace`, an
 /// init under `init`. The adapter reaches the rest of the project read-only.
 /// After each task the tree must still stand on the commit it was cut at.
-/// What the build changed is held to the seal gates. The engine then writes
-/// the proposed specification under `spec/`, holds it to the secret gate, and
-/// commits everything pending as the candidate, a commit whose parent is
-/// the base and which no branch names. Its message is the delivery's
-/// receipt: trailers naming the proposal (`Emery-Proposal`), the store
-/// (`Emery-Store`), the change (`Emery-Change`) and the digest of the
+/// What the build changed may not touch `spec/` or carry a credential. The
+/// engine then writes the proposed specification under `spec/`, holds it to
+/// the secret gate, and commits everything pending as the candidate, a commit
+/// whose parent is the base and which no branch names. Its message is the
+/// delivery's receipt: trailers naming the proposal (`Emery-Proposal`), the
+/// store (`Emery-Store`), the change (`Emery-Change`) and the digest of the
 /// change's version built (`Emery-Request`). Only a candidate on the result
 /// branch is evidence that it was delivered.
 ///
@@ -185,7 +185,7 @@ use crate::{RETRIES, is_retryable, secrets, vcs};
 ///   - with code `repository-required`, when the target names the project
 ///     checkout as its repository ([`vcs::PROJECT`]) and the project is no
 ///     repository;
-///   - with code `base-not-sealed`, when the project checkout holds pending
+///   - with code `checkout-uncommitted`, when the project checkout holds pending
 ///     changes outside `.emery/`, listed, or has no commit, since only a
 ///     repository the engine keeps holds a new target;
 ///   - with code `spec-rewritten`, when a path the initialisation or the
@@ -839,11 +839,12 @@ impl Run<'_> {
         self.verify(&self.repo.path(), commit).await
     }
 
-    // What the build left, held to the seal gates, then committed beside the
-    // proposed specification, which the secret gate holds too since source text
-    // reaches it: what the build left pending, the paths it changed, and the
-    // commit. A repair's commit says it is the second attempt, so it never
-    // shares an id with the candidate it repairs.
+    // What the build left, held to the `spec/` and secret gates, then
+    // committed beside the proposed specification, which the secret gate
+    // holds too since source text reaches it: what the build left pending,
+    // the paths it changed, and the commit. A repair's commit says it is the
+    // second attempt, so it never shares an id with the candidate it
+    // repairs.
     async fn commit(
         &self, tree: &WorkingCopy, scaffolded: &Snapshot, repairing: bool,
     ) -> Result<(Vec<Change>, Vec<String>, String), Error> {
@@ -876,7 +877,7 @@ impl Run<'_> {
             request: self.entry.digest.clone(),
         };
         let commit = vcs::commit(at, &receipt.message(repairing)).await?.ok_or_else(|| {
-            server_error!("the candidate of proposal `{proposal}` sealed nothing")
+            server_error!("the candidate of proposal `{proposal}` committed nothing")
         })?;
         Ok((pending, written, commit))
     }
@@ -985,11 +986,11 @@ impl Run<'_> {
     }
 
     // Has the adapter scaffold its layout into a new target's tree and
-    // answers what the tree then holds, held to the seal gates. A new target
-    // is always a repository the engine keeps, so it is given a `.gitignore`
-    // of the engine's own directory where the layout holds none, and its
-    // first result ignores it too. Not put again on a failure upstream: an
-    // init puts no turn, so a failure is the adapter's.
+    // answers what the tree then holds, held to the `spec/` and secret
+    // gates. A new target is always a repository the engine keeps, so it is
+    // given a `.gitignore` of the engine's own directory where the layout
+    // holds none, and its first result ignores it too. Not put again on a
+    // failure upstream: an init puts no turn, so a failure is the adapter's.
     async fn initialised(&self, tree: &WorkingCopy) -> Result<Snapshot, Error> {
         let at = tree.path();
         tracing::info!(tree = at, "initialising");

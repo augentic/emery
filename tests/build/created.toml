@@ -1,4 +1,4 @@
-# The target a bootstrap seals into: no repository, so the engine creates
-# one under the target's name, `builder`, on the first seal.
+# The target of a bootstrap: no repository, so the engine creates one under
+# the target's name, `builder`, when the first change starts it.
 [target]
 adapter = "acme:builder@2.1.0"
