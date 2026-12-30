@@ -50,6 +50,16 @@ path = "programs/adapter/environment.rs"
 crate-type = ["cdylib"]
 
 [[example]]
+name = "adapter_newer_target"
+path = "programs/adapter/newer_target.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "adapter_outdated_target"
+path = "programs/adapter/outdated_target.rs"
+crate-type = ["cdylib"]
+
+[[example]]
 name = "adapter_script_source"
 path = "programs/adapter/script_source.rs"
 crate-type = ["cdylib"]

@@ -20,8 +20,9 @@ use omnia_wasi_otel::WasiOtel;
 use serde_json::{Value, json};
 use test_programs::boundary::{ADAPTER, ENGINE_VAR, HOST_VAR, MODEL_ANSWER};
 use test_programs::{
-    ADAPTER_CONFINED_SOURCE, ADAPTER_CONFINED_TARGET, ADAPTER_ENVIRONMENT,
-    ADAPTER_TOOLCHAIN_TARGET, RUNTIME_BOUNDARY, RUNTIME_CHANGE, RUNTIME_SPEC, confined,
+    ADAPTER_CONFINED_SOURCE, ADAPTER_CONFINED_TARGET, ADAPTER_ENVIRONMENT, ADAPTER_NEWER_TARGET,
+    ADAPTER_OUTDATED_TARGET, ADAPTER_TOOLCHAIN_TARGET, RUNTIME_BOUNDARY, RUNTIME_CHANGE,
+    RUNTIME_SPEC, confined,
 };
 
 #[path = "support/changes.rs"]
@@ -2842,6 +2843,61 @@ async fn build_source_only() {
     );
     assert!(!roots.project.path().join(TREE).exists(), "nothing is built");
     model.assert_exhausted();
+}
+
+#[tokio::test]
+async fn outdated_contract() {
+    let envelope = contract_refused("acme:outdated@1.0.0", ADAPTER_OUTDATED_TARGET).await;
+
+    assert_message(
+        &envelope,
+        "adapter `acme:outdated@1.0.0` exports `emery:adapter/target@0.0.1`, built for an older \
+         contract than the `emery:adapter/target@0.1.0` this emery binds",
+    );
+    assert_hint(&envelope, "update the adapter");
+    assert_hint(&envelope, "rebuild it against");
+}
+
+#[tokio::test]
+async fn newer_contract() {
+    let envelope = contract_refused("acme:newer@1.0.0", ADAPTER_NEWER_TARGET).await;
+
+    assert_message(
+        &envelope,
+        "adapter `acme:newer@1.0.0` exports `emery:adapter/target@99.0.0`, built for a newer \
+         contract than the `emery:adapter/target@0.1.0` this emery binds",
+    );
+    assert_hint(&envelope, "update emery");
+}
+
+// An approved change built through `reference`, a target adapter exporting
+// another contract version, refused on its exports before any task is put.
+async fn contract_refused(reference: &str, wasm: &str) -> Value {
+    let (roots, backends, proposal) = opened().await;
+    roots.stored(reference, wasm);
+
+    let model = ScriptedModel::default();
+    let run = emery(
+        roots.deployment(&[
+            "--format",
+            "json",
+            "build",
+            reference,
+            "--change",
+            "1",
+            "--proposal",
+            &proposal,
+            "--config",
+        ]),
+        &backends,
+        &model,
+    )
+    .await;
+
+    let envelope = refused(&run, 1, "unsupported-version");
+    assert!(!roots.project.path().join(TREE).exists(), "nothing is built");
+    model.assert_exhausted();
+    envelope
 }
 
 // A store beneath the writable project mount is refused at assembly, present

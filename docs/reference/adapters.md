@@ -89,7 +89,7 @@ cp target/wasm32-wasip3/release/emery_typescript.wasm \
 
 ## Source adapters vs. target adapters
 
-Every adapter is a `wasm32-wasip3` component implementing one of the two worlds in the `emery:adapter` WebAssembly Interface Types (WIT) package (`wit/emery.wit`). Before dispatching any call, Emery verifies that the loaded component exports the interface required by the command (`Axis::require`).
+Every adapter is a `wasm32-wasip3` component implementing one of the two worlds in the `emery:adapter` WebAssembly Interface Types (WIT) package (`wit/emery.wit`). Before dispatching any call, Emery verifies that the loaded component exports the interface required by the command (`Axis::require`), at the exact `emery:adapter` version this `emery` binds. A component exporting that interface at another version is refused with `unsupported-version`, naming both versions and which is older. [Which changes raise the version](https://github.com/augentic/emery/blob/main/wit/README.md#versions).
 
 ### Source adapter contract (`emery:adapter/source`)
 
@@ -181,6 +181,7 @@ See [Security, sandboxing, and gates](../explanation/security-and-sandbox.md#1-w
 | Stored or fetched bytes do not match `digest` in `emery.toml` | `refused` | `1` | Verify the `digest` value or replace the file in `~/.emery/adapters/`. |
 | Stored or fetched file is precompiled (`.cwasm`) or has a mismatched WIT signature | `invalid` | `3` | Replace with a raw `.wasm` component built against the current WIT contract. |
 | Two incompatible `digest` pins for the same package in one run | `conflict` | `5` | Align every `[[source]]` / `[target]` entry to one digest. |
+| Component exports its axis interface at another `emery:adapter` version than the installed `emery` binds | `unsupported-version` | `1` | For an adapter built for an older contract, name a release built for this `emery`'s contract, or rebuild it against the `emery-sdk` this `emery` ships. For a newer one, upgrade `emery`. |
 | Adapter's `emery-version` is newer than the installed `emery` binary | `unsupported-version` | `1` | Upgrade `emery` (`brew upgrade emery` or `cargo install`). |
 | Registry (`augentic.io`) is unreachable or version is unpublished | `unavailable` | `4` | Check network and version number, or place the `.wasm` file in `~/.emery/adapters/`. |
 

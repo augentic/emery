@@ -230,7 +230,7 @@ A refinement opens `refined change <number>`. A read opens `change <number> (<st
 | `checkout-ahead` / `checkout-diverged` | `1` | The repository's head holds commits the result branch lacks. | Verify the commit, then run the conditional `git update-ref` the hint names. |
 | `adapter-reference` | `1` | An adapter argument is not an exact `namespace:name@version` reference, or a source given by name matches no configured `[[source]]`. | Specify the full reference (for example, `emery:typescript@1.2.0`), or the `name` of a `[[source]]` in the config file. |
 | `refused` | `1` | Adapter missing from `~/.emery/adapters` under an unrouted namespace, digest mismatch, or invalid Wasm component. | Populate the store with `wkg get <reference> -o ~/.emery/adapters/` or fix the `digest` pin (see [Adapters](../adapters.md)). |
-| `unsupported-version` | `1` | The adapter requires a newer `emery` binary version. | Upgrade `emery`. |
+| `unsupported-version` | `1` | The adapter exports another `emery:adapter` contract version than this binary binds, or requires a newer `emery` binary. | For an adapter built for an older contract, name a release built for this binary's contract or rebuild it; otherwise upgrade `emery`. |
 | `repository-required` | `1` | `[target] repository = "."` is set, but the project directory is not a Git repository. | For a new specification, omit `repository` from `[target]`. |
 | `base-not-sealed` | `1` | `[target] repository = "."` has no commits. | Omit `repository` from `[target]` so Emery keeps a repository of its own. |
 | `not_found` | `2` | The change store holds no change of that number. | List the open changes with `emery change --list`. |

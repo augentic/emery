@@ -27,7 +27,7 @@ use emery_engine::change::{
 use emery_engine::show::{Artifact, DELIVERY_LOST, review, show};
 use emery_engine::sources::OUTSIDE_CONFLICTS;
 use emery_engine::vcs::{NO_DEFAULT_BRANCH, NO_PROJECT_COMMIT};
-use emery_engine::{ADAPTER_FAILURE, is_retryable};
+use emery_engine::{ADAPTER_FAILURE, Axis, is_retryable};
 use omnia_sdk::command::{Format, Render, Response, Shell, Verbosity, completions};
 use omnia_sdk::{Error, Handlers, Router, bad_request};
 use serde::Serialize;
@@ -509,6 +509,7 @@ impl Invoked {
         if let Some(hint) = Self::published_hint(error)
             .or_else(|| Self::adoption_hint(error.code()))
             .or_else(|| Self::store_hint(error.code()))
+            .or_else(|| Self::version_hint(error))
         {
             return Some(hint);
         }
@@ -517,9 +518,6 @@ impl Invoked {
                 if self == Self::Build && !is_adapter_error(error) && is_retryable(error) =>
             {
                 "re-run `emery build` with the same `--change` and `--proposal`, which builds the same proposal from its base again"
-            }
-            "unsupported-version" => {
-                "update emery: `brew upgrade emery`, or `cargo install --git https://github.com/augentic/emery --locked`"
             }
             "conflict" => {
                 "resolve the conflict and re-run, or name a different digest or adapter version"
@@ -697,6 +695,22 @@ impl Invoked {
             _ => return None,
         };
         Some(hint)
+    }
+
+    // An adapter built for an older contract than this emery's is the adapter's
+    // to update; any other version refusal is emery's.
+    fn version_hint(error: &Error) -> Option<&'static str> {
+        if error.code() != "unsupported-version" {
+            return None;
+        }
+        if error.description().contains(Axis::OUTDATED) {
+            return Some(
+                "update the adapter: name a release built for this emery's contract in `emery.toml`, or rebuild it against the `emery-sdk` this emery ships",
+            );
+        }
+        Some(
+            "update emery: `brew upgrade emery`, or `cargo install --git https://github.com/augentic/emery --locked`",
+        )
     }
 
     fn adoption_hint(code: &str) -> Option<&'static str> {
