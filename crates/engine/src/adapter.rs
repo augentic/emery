@@ -35,6 +35,11 @@ impl Axis {
     /// The interface each axis's component exports, source first.
     pub const INTERFACES: [&'static str; 2] =
         ["emery:adapter/source@0.1.0", "emery:adapter/target@0.1.0"];
+    /// The words an `unsupported-version` refusal holds when an adapter was built for an older contract.
+    ///
+    /// [`require`](Self::require) raises it, so a caller can key a recovery
+    /// hint on it.
+    pub const OUTDATED: &'static str = "built for an older contract than";
 
     /// Returns the interface a component of this axis exports.
     #[must_use]
@@ -49,18 +54,45 @@ impl Axis {
     ///
     /// # Errors
     ///
-    /// Returns [`omnia_sdk::ErrorKind::BadRequest`] when `exports` lacks the axis's
-    /// [`interface`](Self::interface), naming the reference and the
-    /// interface it lacks.
+    /// Returns [`omnia_sdk::ErrorKind::BadRequest`]:
+    ///
+    /// - with code `unsupported-version` when `exports` names the axis's
+    ///   interface at another version, naming the reference, both versions,
+    ///   and [`OUTDATED`](Self::OUTDATED) when the adapter's is the older;
+    /// - otherwise when `exports` lacks the axis's
+    ///   [`interface`](Self::interface), naming the reference and the
+    ///   interface it lacks.
     pub fn require(self, reference: &AdapterRef, exports: &[String]) -> Result<(), Error> {
         let interface = self.interface();
         if exports.iter().any(|export| export == interface) {
             return Ok(());
         }
+        if let Some((exported, older)) = other_version(interface, exports) {
+            let relation = if older { Self::OUTDATED } else { "built for a newer contract than" };
+            return Err(Error::bad_request(
+                "unsupported-version",
+                format!(
+                    "adapter `{reference}` exports `{exported}`, {relation} the `{interface}` this \
+                     emery binds"
+                ),
+            ));
+        }
         Err(bad_request!(
             "adapter `{reference}` is not a {self} adapter: it exports no `{interface}`"
         ))
     }
+}
+
+// The export naming `interface` at another version, and whether that version
+// is older than `interface`'s.
+fn other_version<'a>(interface: &str, exports: &'a [String]) -> Option<(&'a str, bool)> {
+    let (name, ours) = interface.rsplit_once('@')?;
+    let ours = semver::Version::parse(ours).ok()?;
+    exports.iter().find_map(|export| {
+        let version = export.strip_prefix(name)?.strip_prefix('@')?;
+        let version = semver::Version::parse(version).ok()?;
+        Some((export.as_str(), version < ours))
+    })
 }
 
 /// An adapter reference: an exact package, `namespace:name@version`.

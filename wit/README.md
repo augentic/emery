@@ -73,6 +73,17 @@ See [the storage boundary](../docs/reference/deployment-profiles.md#the-storage-
 
 The native host is `crates/toolchain-host`; [what an adapter's program may reach](../docs/reference/deployment-profiles.md#what-an-adapters-program-may-reach) lists its admission rules.
 
+## Versions
+
+`emery:adapter` and `emery:spec` each carry their own package version, independent of Emery's.
+
+- Raise a package's version with each change merged to `main` that alters a type or function an adapter binds, not once per release. Under 0.x a breaking change raises the minor version (`0.1.0` to `0.2.0`).
+- A change to `emery:spec` raises both packages, because the `target` interface imports its records.
+- An edit that changes only docs raises neither.
+- `emery:change` has no such rule: only the engine guest and the native host bind it, and both are built from one tree.
+
+Before any call, Emery reads the version from the axis interface a loaded adapter exports, such as `emery:adapter/target@0.1.0`, and requires it exactly. An adapter exporting another version is refused with `unsupported-version`. The message names both versions and says which is older. The hint says to update or rebuild an older adapter, or to update Emery for a newer one.
+
 ---
 
 ## Publishing

@@ -184,6 +184,7 @@ already published change 3 (proposal 5e1f9a0c…) for target shop
 | Error code | Exit | Cause | Recovery |
 | --- | --- | --- | --- |
 | `build-target-required` | `1` | No target adapter passed and no `[target]` table found in `emery.toml`. | Pass `<adapter>` or configure `[target]` in `emery.toml`. |
+| `unsupported-version` | `1` | The target adapter exports another `emery:adapter` contract version than this binary binds, or requires a newer `emery` binary. | For an adapter built for an older contract, name a release built for this binary's contract or rebuild it; otherwise upgrade `emery`. |
 | `proposal-stale` | `1` | The change no longer resolves to the approved proposal, because it was edited or what is current moved since the review, or the result branch moved before publication. Or the change was delivered as another proposal, which the message names. | Review the change again with `emery show change <number>`, then build the proposal ID that review prints. For a delivered change, build the proposal ID the message names. |
 | `change-closed` | `1` | The change is abandoned, or completed by a commit the result branch does not hold, that carries no receipt of that delivery, or that does not recompute to its proposal. | Open a new change with `emery change`. |
 | `bad_request` | `1` | The change store refuses to open for a build: the shipped runtime does not write to the `github` store yet, a completion included, so it refuses before any adapter loads. | Keep changes you build in the `local` store. |

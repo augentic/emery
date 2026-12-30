@@ -39,6 +39,8 @@ emery-sdk = { git = "https://github.com/augentic/emery.git" }
 
 An adapter crate needs no `wit-bindgen` setup or `build.rs`—`emery-sdk` re-exports the contract types, prompt embedding macro (`prose!`), and guest export macros (`export_source!` and `export_target!`).
 
+The component exports the `emery:adapter` contract version of the `emery-sdk` it is built against. Emery refuses an adapter built for another version before any call (`unsupported-version`), so rebuild against the `emery-sdk` of the Emery you run whenever that version moves. [Which changes raise the version](https://github.com/augentic/emery/blob/main/wit/README.md#versions).
+
 ---
 
 ## Author a source adapter (`SourceAdapter`)
