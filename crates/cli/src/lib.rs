@@ -35,7 +35,7 @@ use serde::Serialize;
 use self::text::{BuildReport, ChangeReport, ShowReport};
 
 const NAME: &str = "emery";
-const ABOUT: &str = "Deterministic primitives for spec-driven development";
+const ABOUT: &str = "A deterministic direction harness for software analysis and delivery";
 
 thread_local! {
     static INVOKED: Cell<Option<Invoked>> = const { Cell::new(None) };
@@ -563,7 +563,7 @@ impl Invoked {
             "repository-required" => {
                 "run `git init` and commit, set `[target] repository` to a URL, or drop the key"
             }
-            "base-not-sealed" => Self::unsealed_hint(error.description()),
+            "checkout-uncommitted" => Self::uncommitted_hint(error.description()),
             "revision-not-found" if error.description().ends_with(NO_DEFAULT_BRANCH) => {
                 "check that the remote has a default branch with a commit; for a new specification omit `repository` from `[target]`"
             }
@@ -623,7 +623,7 @@ impl Invoked {
         }
     }
 
-    fn unsealed_hint(description: &str) -> &'static str {
+    fn uncommitted_hint(description: &str) -> &'static str {
         if description.starts_with(NO_PROJECT_COMMIT) {
             Self::NEW_TARGET_HINT
         } else {

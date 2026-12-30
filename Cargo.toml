@@ -1,6 +1,6 @@
 [package]
 name = "emery"
-description = "A tool for specifying and running code generation workflows"
+description = "A deterministic direction harness for software analysis and delivery"
 categories = ["command-line-utilities", "development-tools"]
 keywords = ["emery", "cli", "spec", "workflow", "automation"]
 readme = "README.md"

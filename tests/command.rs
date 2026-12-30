@@ -19,7 +19,7 @@ use support::{cli_ok, fail, refuse, written_after_read};
 
 // The target naming the project checkout as the repository the revision lives in.
 const PROJECT_CONFIG: &str = "tests/build/project.toml";
-// A target naming no repository: absent, a new target, until the first seal.
+// A target naming no repository: absent, a new target, until the first change starts it.
 const CREATED_CONFIG: &str = "tests/build/created.toml";
 use verbs::verbs;
 
@@ -122,7 +122,7 @@ async fn bad_description() {
 }
 
 // Superseded spellings are gone from the grammar, not aliased: the
-// amendment and seal verbs and their flags, the slice build's `--budget` and
+// amendment verbs and their flags, the slice build's `--budget` and
 // `--jobs`, and the plan and schedule views among them; a `[target] budget`
 // is no key of the file.
 #[tokio::test]

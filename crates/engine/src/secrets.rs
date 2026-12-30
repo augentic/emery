@@ -63,13 +63,13 @@ pub fn carried_by(path: &str, bytes: &[u8]) -> Option<Credential> {
 }
 
 // The gate's refusal: what `wrote` left changed carries the credentials
-// listed, and none of it is sealed.
+// listed, and none of it is committed.
 pub fn refusal(wrote: &str, leaks: &[String]) -> Error {
     let listed: Vec<String> = leaks.iter().map(|leak| format!("- {leak}")).collect();
     Error::bad_request(
         "secret-detected",
         format!(
-            "what {wrote} wrote carries a credential, so none of it is sealed:\n{}",
+            "what {wrote} wrote carries a credential, so none of it is committed:\n{}",
             listed.join("\n")
         ),
     )

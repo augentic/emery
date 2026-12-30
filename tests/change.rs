@@ -2001,7 +2001,7 @@ async fn decision_withdrawn() {
 }
 
 // A change request's placeholder names a record as a numbered id does, and
-// a specification `specify` reads holds none, so no withdrawal naming one
+// a specification `change` reads holds none, so no withdrawal naming one
 // is put to the grouping turn.
 #[tokio::test]
 async fn placeholder_withdrawal() {
@@ -3899,7 +3899,7 @@ async fn config_rank() {
 }
 
 // A file's `scope` is `delta` or `whole`, `delta` when omitted, refused at
-// the field otherwise. A specify reads nothing of it, so acceptance is the
+// the field otherwise. This run reads nothing of it, so acceptance is the
 // one observable here: a stated or omitted scope runs as before. What a
 // source read whole retires is `whole_scope`'s.
 #[tokio::test]

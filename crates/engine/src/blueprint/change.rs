@@ -675,7 +675,7 @@ mod tests {
         assert_eq!(widened.affected, ["REQ-001", "REQ-003"]);
     }
 
-    // `specify` carries records in the baseline's order, so a reorder alone
+    // A proposal carries records in the base's order, so a reorder alone
     // never reaches the CLI; the comparison must still read it as no change.
     #[test]
     fn reordered() {

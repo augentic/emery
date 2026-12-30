@@ -2,7 +2,7 @@
 //!
 //! `at` is a working copy relative to the project root, as the engine names
 //! it to version control, and `path` a path relative to that copy. A build
-//! reads what it is about to seal through these functions alone, and writes
+//! reads what it is about to commit through these functions alone, and writes
 //! through them alone.
 
 use std::path::{Path, PathBuf};

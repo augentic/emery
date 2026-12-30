@@ -23,7 +23,7 @@ use crate::vcs::{self, BuildRepo, SPECIFICATION, WorkingCopy};
 // changes it.
 pub struct Current {
     pub target: String,
-    // `emery/<target>`, the branch a seal and a build move.
+    // `emery/<target>`, the branch a passing build moves.
     pub branch: String,
     // The branch's tip; `None` before the branch exists, on first use.
     pub result: Option<String>,
@@ -145,7 +145,7 @@ impl Current {
     // new target's repository has its first commit, an empty specification. Only a
     // repository the engine keeps is started. Refuses, for what it returns,
     // what `resolve`, `modifiable` and `unclaimed` refuse, and a project
-    // checkout with no commit (`base-not-sealed`).
+    // checkout with no commit (`checkout-uncommitted`).
     pub async fn start(repo: &BuildRepo, target: &str) -> Result<Self, Error> {
         let mut current = Self::resolve(repo, target).await?;
         if current.commit.is_none() {

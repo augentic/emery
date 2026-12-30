@@ -69,7 +69,7 @@ Each run claims a tree of its own under `.emery/vcs/worktrees/`, named `<target>
 
 The build runs in a working copy of the target's repository, cut there at the commit the proposal was drafted over. The operator's checkout is never touched.
 
-A new target is built the same way. `emery change` started its repository with a first commit holding an empty specification, and the build's working copy is cut at that commit. Before the build, the adapter initialises the copy with its layout. That happens only for a new target: a repository Emery keeps, with no result branch, whose specification holds no record. A first build over a specification already committed there is not initialised. A build never creates a repository; a project checkout with no commit is refused (`base-not-sealed`), as `emery change` refuses it.
+A new target is built the same way. `emery change` started its repository with a first commit holding an empty specification, and the build's working copy is cut at that commit. Before the build, the adapter initialises the copy with its layout. That happens only for a new target: a repository Emery keeps, with no result branch, whose specification holds no record. A first build over a specification already committed there is not initialised. A build never creates a repository; a project checkout with no commit is refused (`checkout-uncommitted`), as `emery change` refuses it.
 
 What the build changed is read as Git's pending changes against the commit the tree was cut at. So after every task the engine checks that the tree still stands on that commit. An adapter whose shell made or moved commits there is refused before its changes are read against another commit.
 
