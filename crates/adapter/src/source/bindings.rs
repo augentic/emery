@@ -151,17 +151,11 @@ impl From<ClaimKind> for wit::ClaimKind {
             ClaimKind::Criterion => Self::Criterion,
             ClaimKind::Retire => Self::Retire,
             ClaimKind::Decision => Self::Decision,
-            ClaimKind::Section => Self::Section,
-            ClaimKind::Diagram => Self::Diagram,
             ClaimKind::Contract => Self::Contract,
-            ClaimKind::Example => Self::Example,
             ClaimKind::Excerpt => Self::Excerpt,
             ClaimKind::Type => Self::Type,
             ClaimKind::Endpoint => Self::Endpoint,
             ClaimKind::Call => Self::Call,
-            ClaimKind::Region => Self::Region,
-            ClaimKind::Container => Self::Container,
-            ClaimKind::Leaf => Self::Leaf,
         }
     }
 }
@@ -174,17 +168,11 @@ impl From<wit::ClaimKind> for ClaimKind {
             wit::ClaimKind::Criterion => Self::Criterion,
             wit::ClaimKind::Retire => Self::Retire,
             wit::ClaimKind::Decision => Self::Decision,
-            wit::ClaimKind::Section => Self::Section,
-            wit::ClaimKind::Diagram => Self::Diagram,
             wit::ClaimKind::Contract => Self::Contract,
-            wit::ClaimKind::Example => Self::Example,
             wit::ClaimKind::Excerpt => Self::Excerpt,
             wit::ClaimKind::Type => Self::Type,
             wit::ClaimKind::Endpoint => Self::Endpoint,
             wit::ClaimKind::Call => Self::Call,
-            wit::ClaimKind::Region => Self::Region,
-            wit::ClaimKind::Container => Self::Container,
-            wit::ClaimKind::Leaf => Self::Leaf,
         }
     }
 }

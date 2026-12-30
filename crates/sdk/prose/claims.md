@@ -11,7 +11,7 @@ An `id` is dotted-kebab: one or more segments joined by `.`, each segment lowerc
 ```
 
 - `password-reset.expiry`, `session.timeout`, `user-list.search-filter` are valid; `Not.Valid`, `req-007`, `session_timeout`, and a trailing `.` are not.
-- `id` is **required** on `requirement`, `criterion`, `retire`, `contract`, and `example` claims — deterministic reconciliation keys off it. It is optional on every other kind; carry it there only when the claim backs a specific requirement.
+- `id` is **required** on `requirement`, `criterion`, `retire`, and `contract` claims — deterministic reconciliation keys off it. It is optional on every other kind; carry it there only when the claim backs a specific requirement.
 - Derive ids from the domain concept the claim describes, using the source's own noun phrases — never from file names, heading positions, line numbers, or invented counters. Byte-equal ids across sources always merge into one requirement ([reconciliation.md](reconciliation.md)). The first segment is the surface the requirement belongs to — `session` in `session.timeout` — and the build plan slices the specification by it: requirements sharing a first segment are always built together, so lead each id with the noun of the surface it is built under.
 - A `criterion` id must equal its requirement's id or extend it with a dotted suffix (`password-reset.expiry` or `password-reset.expiry.window`). A criterion with an unrelated id leaves its requirement uncovered. An uncovered requirement's scenarios come from what its statement itself states, a limit or an exclusion included, and are `[unknown]` only where it states no outcome; never add a criterion the source does not state to cover one.
 
@@ -66,7 +66,7 @@ A source that says a behaviour stays as it stands, and states nothing about what
 
 ## The fail-closed gate
 
-- Required body fields are a closed table: `requirement` → `statement`, `criterion` → `criterion`, `retire` → `statement`, `contract` → `content` and `requirements`, `example` → `replay-digest`. A claim missing its required field, carrying an `id` outside the grammar, or carrying a `path` outside the grammar or the tree, fails the **whole run** closed as a typed `bad_request` naming the source, claim, and key. There is no partial acceptance and no fallback to `synopsis`.
+- Required body fields are a closed table: `requirement` → `statement`, `criterion` → `criterion`, `retire` → `statement`, `contract` → `content` and `requirements`. A claim missing its required field, carrying an `id` outside the grammar, or carrying a `path` outside the grammar or the tree, fails the **whole run** closed as a typed `bad_request` naming the source, claim, and key. There is no partial acceptance and no fallback to `synopsis`.
 - A `keep-only` that is not `true` or `false`, or one on any kind but a `requirement`, is a finding ([Keeps](#keeps)).
 - A `retire` carrying a `criterion`, `callee`, `signature`, `route`, `message`, `content`, or `requirements` extra is a finding: those belong to other kinds ([Withdrawals](#withdrawals)).
 - When the call names the stem its `requirement`, `criterion`, and `retire` ids lead with, an id under another first segment is a finding too.
