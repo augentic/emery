@@ -12,6 +12,7 @@ This page is the reference for how Emery names, stores, resolves, and verifies W
   - [Source adapter contract (`emery:adapter/source`)](#source-adapter-contract-emeryadaptersource)
   - [Target adapter contract (`emery:adapter/target`)](#target-adapter-contract-emeryadaptertarget)
   - [Recorded examples](#recorded-examples)
+    - [Example files](#example-files)
 - [Shared specification records (`emery:spec`)](#shared-specification-records-emeryspec)
 - [W^X separation between store and project](#wx-separation-between-store-and-project)
 - [Refusals at a glance](#refusals-at-a-glance)
@@ -141,6 +142,30 @@ Values compare as JSON. A `body` of `null` means the JSON value `null`, not an o
 A target adapter answers each request the service sends to a recorded method and URL with its reply, as often as it is sent, and contacts no network. A request with no recorded reply leaves the replay `skipped`, with a reason naming the request.
 
 Version 1 describes only what crosses the service's boundary. Generated values such as fresh IDs or timestamps, bodies that are not JSON, and sequences of exchanges are outside it. A new kind of exchange is added only when a delivery is blocked without it.
+
+#### Example files
+
+[`emery change <number> --example <file>`](cli/change.md#numbered-changes) adds examples to an open change with no source adapter and no model turn. An example file is a nonempty JSON array. Each entry gives `requirement`, `name`, `description` and `example`, the version 1 object kept as written. An unknown field is refused.
+
+```json
+[
+  {
+    "requirement": "REQ-002",
+    "name": "Two orders exported",
+    "description": "The owner exports both visible orders.",
+    "example": {"when": {"request": {"method": "GET", "path": "/orders/export/json"}},
+                "then": {"response": {"status": 200, "body": {"orderCount": 2}}}}
+  }
+]
+```
+
+| Field | Holds |
+| --- | --- |
+| `requirement` | A requirement the current specification holds (`REQ-NNN`), or a placeholder the change adds (`REQ-NEW-1`). It must stand once the change applies, so one the change retires is refused. |
+| `name`, `description` | The contract's name and description. Neither may be blank. |
+| `example` | One version 1 example object. Its bytes become the fence's body unchanged, so its layout and key order are kept. |
+
+Each entry is added as a contract under a placeholder above the change's own (`CON-NEW-1`), naming its one requirement. Its content is one `emery-example/1` fence holding `example`. A file that is not such an array, a malformed example, or a requirement that does not stand refuses the run with `proposal-unresolved`. The message names every entry at fault, and nothing is saved.
 
 ---
 

@@ -302,9 +302,15 @@ async fn cutover_grammar() {
     let help = cli_ok(&provider, &["emery", "change", "--help"]).await;
     let help = String::from_utf8_lossy(&help.stdout);
     assert!(help.contains("proposal-unresolved") && !help.contains("--apply"), "{help}");
-    for flag in
-        ["--list", "--abandon", "--reconcile", "--description", "--config", "[NUMBER|SOURCE]..."]
-    {
+    for flag in [
+        "--list",
+        "--abandon",
+        "--reconcile",
+        "--example <FILE>",
+        "--description",
+        "--config",
+        "[NUMBER|SOURCE]...",
+    ] {
         assert!(help.contains(flag), "{flag}: {help}");
     }
     let help = cli_ok(&provider, &["emery", "build", "--help"]).await;

@@ -63,7 +63,9 @@ use sha2::{Digest as _, Sha256};
 pub use self::generated::emery::change::types::{
     Citation, RecordId, Request, WorkItem, WorkItemId,
 };
-pub use self::lifecycle::{Action, ChangeOutput, Command, SPECIFICATION_LEAK, Saved, run};
+pub use self::lifecycle::{
+    Action, ChangeOutput, Command, EXAMPLES_UNRESOLVED, ExampleFile, SPECIFICATION_LEAK, Saved, run,
+};
 pub use self::resolve::CHANGE_REQUEST;
 pub(crate) use self::resolve::{Resolved, identify};
 pub use self::store::{

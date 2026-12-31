@@ -927,6 +927,51 @@ async fn review_examples() {
     read_only(&provider);
 }
 
+// An example added from a file is reviewed as an added contract, numbered
+// above the history's highest, and its requirement leaves the unproven list.
+#[tokio::test]
+async fn review_example_file() {
+    let current = orders(&[json_export(), permission(REFUSED), csv_export()]);
+    let provider = history(&[(HEAD, &current)]);
+    let id = save_change(&provider.storage, &examples_added(&[csv_export()], &[])).await;
+    let denied = r#"{"when": {"request": {"method": "GET", "path": "/orders/export/json"}},
+        "then": {"response": {"status": 403}}}"#;
+    let file = provider.write_project(
+        "denied.json",
+        format!(
+            r#"[{{"requirement": "REQ-003", "name": "Export denied",
+                "description": "An operator without permission is refused.", "example": {denied}}}]"#
+        ),
+    );
+    let id = id.to_string();
+    cli_ok(&provider, &["emery", "change", &id, "--example", &file, "--config", PROJECT_CONFIG])
+        .await;
+
+    let (document, text) = reviewed(&provider, id.parse().expect("a number")).await;
+
+    assert_eq!(document["numbered"]["CON-NEW-1"], "CON-004", "{document}");
+    let operations: Vec<(&Value, &Value)> = document["changes"]
+        .as_array()
+        .expect("changes")
+        .iter()
+        .map(|change| (&change["operation"], &change["id"]))
+        .collect();
+    assert_eq!(
+        operations,
+        [(&json!("retire"), &json!("REQ-001")), (&json!("add"), &json!("CON-004"))]
+    );
+    let content = format!("```emery-example/1\n{denied}\n```\n");
+    assert_eq!(
+        document["contracts"]["contracts"][1],
+        json!({"id": "CON-004", "name": "Export denied",
+            "description": "An operator without permission is refused.",
+            "requirements": ["REQ-003"], "content": content}),
+        "{document}"
+    );
+    assert_eq!(document["unproven"], json!(["REQ-002"]), "{document}");
+    assert!(text.contains("CON-004") && text.contains("Export denied"), "{text}");
+}
+
 // A tariff change edits one row of one contract, and every requirement the
 // contract applies to is listed for verification, though none is edited.
 #[tokio::test]

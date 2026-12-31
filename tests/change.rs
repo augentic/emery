@@ -6,6 +6,8 @@ mod support;
 
 #[path = "change/drafting.rs"]
 mod drafting;
+#[path = "change/examples.rs"]
+mod examples;
 #[path = "change/reconciliation.rs"]
 mod reconciliation;
 #[path = "change/refinement.rs"]

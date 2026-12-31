@@ -43,13 +43,16 @@ emery change -d intent="<one-line change>"            # open a change from the c
 # or: emery change --config [<path>]
 # or: emery change <number> -d intent="<refinement>"  # refine an open change
 # or: emery change <number> --reconcile -d intent="<conflicting edits to keep>"
+# or: emery change <number> --example <file>...      # add recorded examples from files, with no model turn
 # or: emery change --list                             # the target's open changes
 # or: emery change <number>                           # read one saved change, whatever its state
 # or: emery change <number> --abandon                 # abandon it; Git is unchanged
 # add --confirm <destination> to write to a GitHub store, once the operator confirms it
 ```
 
-Opening or refining a change dispatches model judgment and can take a while on large workspaces.
+Opening or refining a change from sources dispatches model judgment and can take a while on large workspaces.
+
+Pass example files the operator supplies with `emery change <number> --example <file>`, never beside a source, then review the change again. Each file is a JSON array of entries, each giving `requirement` (a `REQ-NNN` or the change's `REQ-NEW-1`), `name`, `description` and an `emery-example/1` `example` object. A file at fault is refused with `proposal-unresolved`, naming each entry: relay it.
 
 Never add `--reconcile` automatically. When another delivery changed a record the request edits, confirm which conflicting edits the operator wants to keep. Check `emery change --help` lists `--reconcile`. Restate only those edits with sources and the same change number. Omitted conflicts are dropped, even when the sources change nothing else. Relay the dropped IDs and both lists of additions for comparison. The next review lists only later Git additions. Obtain fresh approval after review. Make unrelated edits with an ordinary refinement. Reconciliation needs a store with conditional updates (`change-reconcile-unsupported`); the shipped GitHub store is read-only.
 
