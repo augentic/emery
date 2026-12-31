@@ -243,7 +243,7 @@ digest = "sha256:000000000000000000000000000000000000000000000000000000000000000
 # The target proposals are for, the repository it lives in, and its build adapter.
 [target]
 name = "orders-service"
-adapter = "emery:omnia@0.39.0"
+adapter = "emery:omnia@0.12.0"
 repository = "."
 ```
 

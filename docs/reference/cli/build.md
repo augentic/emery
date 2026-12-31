@@ -119,7 +119,7 @@ For full `[target]` field definitions and layering rules, see [Configuration (`e
 ```toml
 [target]
 name = "shop"                                # optional directory under .emery/vcs/repos/
-adapter = "emery:omnia@0.39.0"
+adapter = "emery:omnia@0.12.0"
 digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 repository = "git@github.com:acme/shop.git"  # URL clone, "." for project checkout, or omitted
 ```

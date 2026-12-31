@@ -37,7 +37,7 @@ Prose adapters emit a `retire` claim whenever a passage explicitly withdraws a b
 # changes/retire-csv.toml
 [[source]]
 name = "intent"
-adapter = "emery:intent@0.39.0"
+adapter = "emery:intent@0.12.0"
 description = "Retire CSV order export."
 ```
 
@@ -70,7 +70,7 @@ A `retire` claim whose statement addresses one scenario by requirement and scena
 # changes/withdraw-scenario.toml
 [[source]]
 name = "intent"
-adapter = "emery:intent@0.39.0"
+adapter = "emery:intent@0.12.0"
 description = "Withdraw REQ-001/SCN-001, the CSV download."
 ```
 
@@ -95,7 +95,7 @@ A `retire` claim whose statement names one decision by ID withdraws that decisio
 # changes/withdraw-adr.toml
 [[source]]
 name = "intent"
-adapter = "emery:intent@0.39.0"
+adapter = "emery:intent@0.12.0"
 description = "Withdraw ADR-001, the JSON order export response decision."
 ```
 
@@ -110,12 +110,12 @@ When extracting from a codebase with `emery:typescript` or `emery:python`, delet
 ```toml
 [[source]]
 name = "orders-service"
-adapter = "emery:typescript@0.39.0"
+adapter = "emery:typescript@0.12.0"
 path = "src/"
 scope = "whole"
 
 [target]
-adapter = "emery:omnia@0.39.0"
+adapter = "emery:omnia@0.12.0"
 repository = "."
 ```
 

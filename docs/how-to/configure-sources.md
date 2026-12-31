@@ -20,12 +20,12 @@ To extract claims from files inside your project directory, add a `[[source]]` e
 ```toml
 [[source]]
 name = "docs"
-adapter = "emery:documentation@0.39.0"
+adapter = "emery:documentation@0.12.0"
 path = "docs/"
 
 [[source]]
 name = "orders-api"
-adapter = "emery:typescript@0.39.0"
+adapter = "emery:typescript@0.12.0"
 path = "services/orders/src"
 ```
 
@@ -42,7 +42,7 @@ When you want to state product intent or an architectural decision without creat
 ```toml
 [[source]]
 name = "intent"
-adapter = "emery:intent@0.39.0"
+adapter = "emery:intent@0.12.0"
 description = "All order mutations must require an Idempotency-Key header. Store idempotency records in Redis."
 ```
 
@@ -55,7 +55,7 @@ emery change -d intent="All order mutations must require an Idempotency-Key head
 A source named on the command line is lowercase kebab-case; Emery looks it up among the `[[source]]` entries of the project's `emery.toml` (or the `--config` file) and refuses a name none of them sets (`adapter-reference`). An exact adapter reference works too, with the adapter's default rank and no `digest`:
 
 ```bash
-emery change -d "emery:intent@0.39.0=All order mutations must require an Idempotency-Key header."
+emery change -d "emery:intent@0.12.0=All order mutations must require an Idempotency-Key header."
 ```
 
 > [!NOTE]
@@ -70,7 +70,7 @@ To extract claims from another repository (such as an upstream API service or sh
 ```toml
 [[source]]
 name = "upstream-contracts"
-adapter = "emery:typescript@0.39.0"
+adapter = "emery:typescript@0.12.0"
 repository = "https://github.com/acme/contracts.git"
 revision = "v2.3.0"
 path = "packages/orders/src"
@@ -93,7 +93,7 @@ When you name sources on the command line, Emery still discovers the project's `
 
 ```bash
 # Read only this source, for the target in emery.toml:
-emery change emery:typescript@0.39.0
+emery change emery:typescript@0.12.0
 
 # Read only the configured `intent` source, with this text:
 emery change -d intent="Add rate limiting."
@@ -104,7 +104,7 @@ emery change --config -d intent="Add rate limiting."
 
 When `--config` is present alongside CLI sources:
 
-- A CLI source given by name keeps that `[[source]]` entry's `name`, `adapter`, `digest`, `rank`, and `scope`; one given as an adapter reference gets the adapter's package name as its `name` (for example, `intent` for `emery:intent@0.39.0`).
+- A CLI source given by name keeps that `[[source]]` entry's `name`, `adapter`, `digest`, `rank`, and `scope`; one given as an adapter reference gets the adapter's package name as its `name` (for example, `intent` for `emery:intent@0.12.0`).
 - If `emery.toml` already has an unreplaced `[[source]]` with that `name`, the CLI source **replaces** that entry in place.
 - Otherwise, the CLI source is **appended** after the file's `[[source]]` entries.
 
@@ -120,7 +120,7 @@ To change a target, you often want to run only the sources that changed rather t
 ```toml
 [[source]]
 name = "cancel-rfc"
-adapter = "emery:documentation@0.39.0"
+adapter = "emery:documentation@0.12.0"
 path = "014-cancel-order.md"  # beside changes/cancel-order.toml
 ```
 

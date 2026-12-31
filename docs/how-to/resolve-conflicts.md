@@ -40,13 +40,13 @@ For example, if you are extracting behaviour from production TypeScript code (`r
 ```toml
 [[source]]
 name = "production-api"
-adapter = "emery:typescript@0.39.0"
+adapter = "emery:typescript@0.12.0"
 path = "src/"
 # Uses default behaviour rank = 3
 
 [[source]]
 name = "legacy-wiki"
-adapter = "emery:documentation@0.39.0"
+adapter = "emery:documentation@0.12.0"
 path = "wiki/"
 rank = 4
 ```
@@ -85,13 +85,13 @@ If both sources must remain as written (for example, an authoritative RFC and an
 ```toml
 [[source]]
 name = "rfc"
-adapter = "emery:documentation@0.39.0"
+adapter = "emery:documentation@0.12.0"
 path = "docs/rfc.md"
 rank = 1
 
 [[source]]
 name = "docs"
-adapter = "emery:documentation@0.39.0"
+adapter = "emery:documentation@0.12.0"
 path = "docs/greeting.md"
 rank = 2
 ```
