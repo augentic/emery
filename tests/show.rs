@@ -1803,8 +1803,40 @@ async fn review_milestones_edits() {
         ])
     );
 
-    // the columns of the retired CSV export, moved onto health checks
+    // the columns, moved from the changed JSON export onto health checks,
+    // which stand until health checks are delivered
+    let mut held = columns.clone();
+    held["requirements"] = json!(["REQ-002"]);
     let mut moved = columns.clone();
+    moved["requirements"] = json!(["REQ-NEW-3"]);
+    let mut current = orders(&[json_export()]);
+    current["contracts.json"]["contracts"].as_array_mut().expect("contracts").push(held.clone());
+    let provider = history(&[(HEAD, &current)]);
+    let request = divided(
+        &json!({"requirements": [json_export()], "decisions": [], "contracts": [held]}),
+        &json!({
+            "requirements": [
+                added("REQ-NEW-1", "customers.create"),
+                counted_export(),
+                added("REQ-NEW-2", "customers.get"),
+                added("REQ-NEW-3", "health.ready"),
+            ],
+            "decisions": [], "contracts": [moved.clone()],
+        }),
+    );
+    let id = save_change(&provider.storage, &request).await;
+    let config = planned(&provider, "budget = 2\norder = [\"orders\"]\n");
+    let (document, _) = reviewed_under(&provider, id, &config).await;
+    assert_eq!(
+        document["milestones"],
+        json!([
+            milestone(&["REQ-002"], 0, 2, 0),
+            milestone(&["REQ-NEW-1", "REQ-NEW-2"], 2, 2, 0),
+            milestone(&["REQ-NEW-3", "CON-004"], 1, 1, 0),
+        ])
+    );
+
+    // the columns of the retired CSV export, moved onto health checks
     moved["requirements"] = json!(["REQ-NEW-3"]);
     let mut current = orders(&[csv_export(), json_export()]);
     current["contracts.json"]["contracts"].as_array_mut().expect("contracts").push(columns.clone());

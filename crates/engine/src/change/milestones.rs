@@ -161,6 +161,12 @@ impl<'a> Cut<'a> {
         self.walk.iter().find(|&&(id, _)| id == requirement).map(|&(_, k)| k)
     }
 
+    // Whether the request retires a requirement.
+    fn retires(&self, requirement: &str) -> bool {
+        let held = |side: &[Requirement]| side.iter().any(|r| r.id == requirement);
+        held(&self.request.base.requirements) && !held(&self.request.proposed.requirements)
+    }
+
     // The contracts the request holds by ID, each original beside its
     // replacement, replacements first in the request's order.
     fn contracts(&self) -> Vec<(&'a str, Option<&'a Contract>, Option<&'a Contract>)> {
@@ -179,7 +185,9 @@ impl<'a> Cut<'a> {
     // replacement names, else the first. It names each requirement its
     // original names or the change leaves alone, and each other only from
     // the milestone that holds it. A replacement left naming none of a
-    // nonempty list is refused, since an empty list is system-wide.
+    // nonempty list stands as its original while every requirement the
+    // original names stands, and is refused once one retires, since an
+    // empty list is system-wide.
     fn contract(
         &self, k: usize, original: Option<&Contract>, replacement: Option<&Contract>,
     ) -> Result<Step, String> {
@@ -194,6 +202,10 @@ impl<'a> Cut<'a> {
         let mut narrowed = replacement.clone();
         narrowed.requirements.retain(delivered);
         if narrowed.requirements.is_empty() && !replacement.requirements.is_empty() {
+            let retired = |id: &String| self.retires(id) && self.of(id).is_some_and(|at| at <= k);
+            if original.is_some_and(|c| !c.requirements.iter().any(retired)) {
+                return Ok(Step::Standing);
+            }
             return Err(format!(
                 "`{}` would name no requirement delivered by then",
                 replacement.id
