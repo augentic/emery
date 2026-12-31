@@ -150,7 +150,7 @@ path = "packages/api/src"
 
 [target]
 name = "shop"
-adapter = "emery:omnia@0.39.0"
+adapter = "emery:omnia@0.12.0"
 ```
 
 A change file beside it needs no target of its own:

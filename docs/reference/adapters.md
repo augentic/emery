@@ -29,9 +29,9 @@ Every adapter in Emery—whether passed on the command line or declared in [`eme
 
 For example:
 
-- First-party source adapters: `emery:intent@0.39.0`, `emery:documentation@0.39.0`, `emery:typescript@0.39.0`, `emery:python@0.39.0`
-- First-party target adapters: `emery:node@0.39.0`, `emery:omnia@0.39.0`
-- Local development or third-party adapters: `emery:typescript@0.40.0-dev`, `acme:ledger@2.1.0`
+- First-party source adapters: `emery:intent@0.12.0`, `emery:documentation@0.12.0`, `emery:typescript@0.12.0`, `emery:python@0.12.0`
+- First-party target adapters: `emery:node@0.12.0`, `emery:omnia@0.12.0`
+- Local development or third-party adapters: `emery:typescript@0.13.0-dev`, `acme:ledger@2.1.0`
 
 Emery does not support bare names (`typescript`), unversioned references (`emery:typescript`), floating tags (`@latest`), or file paths (`./adapter.wasm`). Any non-conforming reference is rejected before loading with `adapter-reference` / `bad_request` (exit `1`).
 
@@ -47,9 +47,9 @@ Each release is stored as a single raw `.wasm` file where the namespace and pack
 
 ```text
 ~/.emery/adapters/
-  emery_documentation@0.39.0.wasm
-  emery_typescript@0.39.0.wasm
-  emery_typescript@0.40.0-dev.wasm
+  emery_documentation@0.12.0.wasm
+  emery_typescript@0.12.0.wasm
+  emery_typescript@0.13.0-dev.wasm
   acme_ledger@2.1.0.wasm
 ```
 
@@ -82,7 +82,7 @@ wkg get acme:ledger@2.1.0 -o ~/.emery/adapters/
 
 # Or copy a locally built component directly:
 cp target/wasm32-wasip3/release/emery_typescript.wasm \
-  ~/.emery/adapters/emery_typescript@0.40.0-dev.wasm
+  ~/.emery/adapters/emery_typescript@0.13.0-dev.wasm
 ```
 
 ---

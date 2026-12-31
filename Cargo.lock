@@ -1060,7 +1060,7 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "emery"
-version = "0.39.0"
+version = "0.38.0"
 dependencies = [
  "anyhow",
  "emery-adapter",
@@ -1098,7 +1098,7 @@ dependencies = [
 
 [[package]]
 name = "emery-adapter"
-version = "0.39.0"
+version = "0.38.0"
 dependencies = [
  "fluent-uri",
  "omnia-sdk",
@@ -1112,7 +1112,7 @@ dependencies = [
 
 [[package]]
 name = "emery-change-github"
-version = "0.39.0"
+version = "0.38.0"
 dependencies = [
  "emery-change-host",
  "omnia",
@@ -1124,7 +1124,7 @@ dependencies = [
 
 [[package]]
 name = "emery-change-host"
-version = "0.39.0"
+version = "0.38.0"
 dependencies = [
  "omnia",
  "serde",
@@ -1132,7 +1132,7 @@ dependencies = [
 
 [[package]]
 name = "emery-change-local"
-version = "0.39.0"
+version = "0.38.0"
 dependencies = [
  "emery-change-host",
  "omnia",
@@ -1144,7 +1144,7 @@ dependencies = [
 
 [[package]]
 name = "emery-cli"
-version = "0.39.0"
+version = "0.38.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1159,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "emery-engine"
-version = "0.39.0"
+version = "0.38.0"
 dependencies = [
  "anyhow",
  "emery-adapter",
@@ -1181,11 +1181,11 @@ dependencies = [
 
 [[package]]
 name = "emery-lexicon"
-version = "0.39.0"
+version = "0.38.0"
 
 [[package]]
 name = "emery-precompile"
-version = "0.39.0"
+version = "0.38.0"
 dependencies = [
  "anyhow",
  "omnia-compile",
@@ -1193,14 +1193,14 @@ dependencies = [
 
 [[package]]
 name = "emery-prose"
-version = "0.39.0"
+version = "0.38.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "emery-sdk"
-version = "0.39.0"
+version = "0.38.0"
 dependencies = [
  "anyhow",
  "emery-adapter",
@@ -1225,7 +1225,7 @@ dependencies = [
 
 [[package]]
 name = "emery-toolchain-host"
-version = "0.39.0"
+version = "0.38.0"
 dependencies = [
  "omnia",
  "omnia-core",
@@ -4526,7 +4526,7 @@ dependencies = [
 
 [[package]]
 name = "test-programs"
-version = "0.39.0"
+version = "0.38.0"
 dependencies = [
  "emery-adapter",
  "emery-cli",

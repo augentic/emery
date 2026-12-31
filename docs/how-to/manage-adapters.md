@@ -16,7 +16,7 @@ This guide shows how to manage WebAssembly (Wasm) adapters in `~/.emery/adapters
 
 ## How Emery resolves adapters
 
-Every adapter reference has the exact form `<namespace>:<name>@<version>` (for example, `emery:typescript@0.39.0`). When a command runs, Emery looks up the adapter in two steps:
+Every adapter reference has the exact form `<namespace>:<name>@<version>` (for example, `emery:typescript@0.12.0`). When a command runs, Emery looks up the adapter in two steps:
 
 1. **Local store first (`~/.emery/adapters`):** Emery checks for `~/.emery/adapters/<namespace>_<name>@<version>.wasm` (with the colon `:` replaced by an underscore `_`). If the file exists, Emery verifies its `digest` (if configured) and loads it immediately with zero network traffic.
 2. **Compiled-in registry (`emery` namespace only):** If the file is missing from `~/.emery/adapters`, Emery fetches `emery:*` packages from `augentic.io`, caches the `.wasm` file in `~/.emery/adapters/`, and loads it. Any namespace other than `emery` is never fetched over the network by Emery and must be placed in `~/.emery/adapters/` ahead of time.
@@ -30,7 +30,7 @@ To guarantee that every developer and CI runner executes the exact same `.wasm` 
 1. Compute the SHA-256 hash of the cached `.wasm` file in `~/.emery/adapters/`:
 
    ```bash
-   shasum -a 256 ~/.emery/adapters/emery_typescript@0.39.0.wasm
+   shasum -a 256 ~/.emery/adapters/emery_typescript@0.12.0.wasm
    # e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  ...
    ```
 
@@ -39,7 +39,7 @@ To guarantee that every developer and CI runner executes the exact same `.wasm` 
    ```toml
    [[source]]
    name = "api"
-   adapter = "emery:typescript@0.39.0"
+   adapter = "emery:typescript@0.12.0"
    path = "src/"
    digest = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
    ```
@@ -75,10 +75,10 @@ cargo build -p emery-typescript --target wasm32-wasip3 --release
 # Copy into ~/.emery/adapters/<namespace>_<name>@<version>.wasm
 mkdir -p ~/.emery/adapters
 cp target/wasm32-wasip3/release/emery_typescript.wasm \
-  ~/.emery/adapters/emery_typescript@0.40.0-dev.wasm
+  ~/.emery/adapters/emery_typescript@0.13.0-dev.wasm
 ```
 
-Then reference `adapter = "emery:typescript@0.40.0-dev"` in your `emery.toml`.
+Then reference `adapter = "emery:typescript@0.13.0-dev"` in your `emery.toml`.
 
 > [!CAUTION]
 > Always copy the raw `.wasm` component—never a precompiled `.cwasm` file. The plugin loader rejects precompiled artifacts with `invalid` (exit `3`).
@@ -93,9 +93,9 @@ To run Emery in an air-gapped environment or cache adapters in CI:
 
    ```bash
    mkdir -p ~/.emery/adapters
-   wkg get emery:intent@0.39.0 -o ~/.emery/adapters/
-   wkg get emery:typescript@0.39.0 -o ~/.emery/adapters/
-   wkg get emery:omnia@0.39.0 -o ~/.emery/adapters/
+   wkg get emery:intent@0.12.0 -o ~/.emery/adapters/
+   wkg get emery:typescript@0.12.0 -o ~/.emery/adapters/
+   wkg get emery:omnia@0.12.0 -o ~/.emery/adapters/
    ```
 
 2. Because Emery always checks `~/.emery/adapters/` before making any network request, subsequent `emery change` and `emery build` runs will load the cached `.wasm` files directly from disk.
@@ -110,7 +110,7 @@ A file in `~/.emery/adapters/` is treated as immutable once present—Emery neve
 - To force Emery to re-download a published `emery:*` release from `augentic.io`, delete the cached file first:
 
   ```bash
-  rm ~/.emery/adapters/emery_typescript@0.39.0.wasm
+  rm ~/.emery/adapters/emery_typescript@0.12.0.wasm
   ```
 
 ---
