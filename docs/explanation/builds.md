@@ -160,7 +160,7 @@ Emery never rewrites a scenario to fit a contract. A scenario that still promise
 
 ### Recorded examples
 
-A build writes the tests that judge it, so a build that misreads a requirement can write a test that agrees with it. In order export, a test can agree with a wrong count. A recorded example fixes the expected outcome before any build: one request or delivered message, the state before it, and the reply, stored records, and messages that must follow. A source states it, as a client agrees it or as the service being replaced answered it.
+A build writes the tests that judge it, so a build that misreads a requirement can write a test that agrees with it. In order export, a test can agree with a wrong count. A recorded example fixes the expected outcome before any build: one request or delivered message, the state before it with any upstream replies the service receives, and the reply, stored records, and messages that must follow. A source states it, as a client agrees it or as the service being replaced answered it.
 
 An example is a [contract](../glossary.md#system-specification) whose content is exactly one fence with the info string `emery-example/1` holding the example as JSON ([format](../reference/adapters.md#recorded-examples)). It names exactly one requirement, and its `CON-NNN` is its name. It is authored, ranked, reviewed and retired as any contract is, and lives in `spec/contracts.json`, which a build cannot write (`spec-rewritten`). Content that starts a fence with `emery-example` but is not a valid example is refused, by `emery change` with `proposal-unresolved` and in a committed specification with `spec-malformed`. Examples are optional; a requirement may carry any number.
 
