@@ -1452,6 +1452,34 @@ async fn example_bodies() {
     }
 }
 
+// An example recording the upstream replies its service receives is saved
+// byte for byte, and each reply reads back whole.
+#[tokio::test]
+async fn example_upstream() {
+    let documents = [CURRENT_SPEC, CURRENT_DESIGN, EMPTY_CONTRACTS];
+    let replies = json!([
+        {"method": "GET", "url": "https://orders.example.test/visible/alice",
+         "response": {"status": 200, "headers": {"content-type": "application/json"},
+                      "body": [{"id": "A-1"}, {"id": "A-2"}]}},
+        {"method": "GET", "url": "http://orders.example.test/visible/bob",
+         "response": {"status": 503}},
+    ]);
+    let content =
+        TWO_ORDERS.replace("{\"when\"", &format!("{{\"given\": {{\"http\": {replies}}}, \"when\""));
+    let claim = contract("orders.export-two", &content, json!(["orders.export-json"]));
+    let provider = defining(EXAMPLE_ANSWER, documents, vec![("docs", claim)]);
+
+    cli_ok(&provider, &argv(&over_current(&["docs"]))).await;
+
+    let saved: Contract =
+        serde_json::from_value(review(&provider).await["contracts"]["contracts"][0].take())
+            .expect("a saved contract");
+    assert_eq!(saved.content, content);
+    let example = saved.example().expect("valid").expect("a recorded example");
+    assert_eq!(serde_json::to_value(&example.given.http).expect("replies"), replies);
+    provider.model.assert_exhausted();
+}
+
 // Content reserved for a recorded example that is not one, or an example
 // covering other than exactly one requirement claim, leaves the run
 // unresolved and saves nothing.
@@ -1461,6 +1489,8 @@ async fn example_malformed() {
     let both = json!(["orders.export-csv", "orders.export-json"]);
     let json = || json!(["orders.export-json"]);
     let fenced = |body: &str| format!("```emery-example/1\n{body}\n```");
+    let replies =
+        malformed_replies().into_iter().map(|(content, fragment)| (content, json(), fragment));
     for (content, covers, fragment) in [
         (
             fenced(r#"[{},{"request":{"method":"GET","path":"/"}},{"response":{"status":200}}]"#),
@@ -1526,7 +1556,10 @@ async fn example_malformed() {
         (format!("{TWO_ORDERS}\n```json\n{{}}\n```\n"), json(), "more than one fence"),
         (TWO_ORDERS.to_owned(), both, "naming 2 requirements"),
         (TWO_ORDERS.to_owned(), json!([]), "naming 0 requirements"),
-    ] {
+    ]
+    .into_iter()
+    .chain(replies)
+    {
         let claim = contract("orders.export-two", &content, covers);
         let provider = defining(EXAMPLE_ANSWER, documents, vec![("docs", claim)]);
 
@@ -1538,6 +1571,36 @@ async fn example_malformed() {
         assert_eq!(last_change(&provider.storage).await, 0, "nothing is saved");
         provider.model.assert_exhausted();
     }
+}
+
+// Examples whose upstream replies break a rule, each with what the refusal
+// names.
+fn malformed_replies() -> Vec<(String, &'static str)> {
+    let replying = |replies: &str| {
+        format!(
+            "```emery-example/1\n{{\"given\":{{\"http\":[{replies}]}},\"when\":{{\"request\":{{\"method\":\"GET\",\"path\":\"/\"}}}},\"then\":{{\"response\":{{\"status\":200}}}}}}\n```"
+        )
+    };
+    let reply = |method: &str, url: &str, response: &str| {
+        format!(r#"{{"method":"{method}","url":"{url}","response":{response}}}"#)
+    };
+    let visible = "https://orders.example.test/visible";
+    let ok = r#"{"status":200}"#;
+    vec![
+        (replying(&reply("GET", "/visible", ok)), "not an absolute"),
+        (replying(&reply("GET", "ftp://orders.example.test/", ok)), "not an absolute"),
+        (replying(&reply("get", visible, ok)), "method `get`"),
+        (replying(&format!(r#"{{"method":"GET","url":"{visible}"}}"#)), "missing field `response`"),
+        (replying(&reply("GET", visible, r#"{"status":600}"#)), "status `600`"),
+        (
+            replying(&format!(r#"{{"method":"GET","url":"{visible}","response":{ok},"times":1}}"#)),
+            "unknown field `times`",
+        ),
+        (
+            replying(&format!("{},{}", reply("GET", visible, ok), reply("GET", visible, ok))),
+            "recorded more than once",
+        ),
+    ]
 }
 
 // A specification holding a malformed recorded example is refused before

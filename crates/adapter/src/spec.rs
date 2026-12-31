@@ -46,7 +46,8 @@
 mod example;
 
 pub use self::example::{
-    Example, Given, MalformedExample, Message, Observed, Record, Request, Response, Then, When,
+    Example, Given, MalformedExample, Message, Observed, Record, Reply, Request, Response, Then,
+    When,
 };
 
 mod generated {

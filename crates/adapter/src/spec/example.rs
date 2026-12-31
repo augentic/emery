@@ -29,6 +29,7 @@ use std::error::Error as StdError;
 use std::fmt::{self, Display, Formatter};
 use std::marker::PhantomData;
 
+use fluent_uri::Uri;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -67,6 +68,25 @@ pub struct Given {
     /// The records stored before the stimulus; empty when none.
     #[serde(default, deserialize_with = "objects", skip_serializing_if = "Vec::is_empty")]
     pub records: Vec<Record>,
+    /// The upstream replies the service receives to its outgoing HTTP requests; empty when none.
+    ///
+    /// One method and URL appear at most once. A request the service sends
+    /// to a method and URL no reply names has no recorded answer.
+    #[serde(default, deserialize_with = "objects", skip_serializing_if = "Vec::is_empty")]
+    pub http: Vec<Reply>,
+}
+
+/// An upstream reply: the response the service receives when it sends a request to a URL.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Reply {
+    /// The method of the request, one nonempty word of uppercase ASCII letters: `GET`.
+    pub method: String,
+    /// The absolute `http` or `https` URL the request is sent to.
+    pub url: String,
+    /// The response the service receives.
+    #[serde(deserialize_with = "object")]
+    pub response: Response,
 }
 
 /// One stored record: a value under a key in a named store.
@@ -134,7 +154,7 @@ pub struct Then {
     pub messages: Option<Vec<Message>>,
 }
 
-/// A response: the one a request must be answered with, or one observed.
+/// A response: the one a request must be answered with, one observed, or an upstream reply.
 ///
 /// Header names compare case-insensitively, and a header the response
 /// carries that the example does not name is no mismatch.
@@ -358,22 +378,26 @@ impl Example {
         for record in self.given.records.iter().chain(&self.then.records) {
             record.validate()?;
         }
+        let mut replied = BTreeSet::new();
+        for reply in &self.given.http {
+            reply.validate()?;
+            if !replied.insert((reply.method.as_str(), reply.url.as_str())) {
+                return Err(format!(
+                    "the reply to `{} {}` is recorded more than once",
+                    reply.method, reply.url
+                ));
+            }
+        }
         match &self.when {
             When::Request(request) => {
-                if request.method.is_empty()
-                    || !request.method.bytes().all(|byte| byte.is_ascii_uppercase())
-                {
-                    return Err(format!("method `{}` is not one upper-case word", request.method));
-                }
+                method(&request.method)?;
                 if !request.path.starts_with('/') {
                     return Err(format!("path `{}` is not led by `/`", request.path));
                 }
                 let Some(response) = &self.then.response else {
                     return Err("a request states no `then.response`".to_owned());
                 };
-                if !(100..=599).contains(&response.status) {
-                    return Err(format!("status `{}` is no HTTP status", response.status));
-                }
+                status(response.status)?;
             }
             When::Message(message) => {
                 message.validate()?;
@@ -407,6 +431,39 @@ impl Message {
         }
         Ok(())
     }
+}
+
+impl Reply {
+    fn validate(&self) -> Result<(), String> {
+        method(&self.method)?;
+        let absolute = Uri::parse(self.url.as_str()).is_ok_and(|uri| {
+            ["http", "https"]
+                .iter()
+                .any(|scheme| uri.scheme().as_str().eq_ignore_ascii_case(scheme))
+                && uri.authority().is_some_and(|authority| !authority.host().is_empty())
+        });
+        if !absolute {
+            return Err(format!(
+                "upstream URL `{}` is not an absolute `http` or `https` URL",
+                self.url
+            ));
+        }
+        status(self.response.status)
+    }
+}
+
+fn method(method: &str) -> Result<(), String> {
+    if method.is_empty() || !method.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err(format!("method `{method}` is not one upper-case word"));
+    }
+    Ok(())
+}
+
+fn status(status: u16) -> Result<(), String> {
+    if !(100..=599).contains(&status) {
+        return Err(format!("status `{status}` is no HTTP status"));
+    }
+    Ok(())
 }
 
 // Serde also accepts positional arrays for named structs. Only payloads,

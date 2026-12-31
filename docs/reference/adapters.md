@@ -130,12 +130,17 @@ A contract whose content's first fence has an info string starting with `emery-e
 | Field | Holds |
 | --- | --- |
 | `given.records` | Optional. Each record stored before the stimulus: `store`, `key`, and the JSON `value`. |
+| `given.http` | Optional. Each upstream reply the service may receive: `method` (one nonempty word of uppercase ASCII letters), an absolute `http` or `https` `url`, and `response` (`status`, optional `headers`, optional JSON `body`). One method and URL appear at most once. |
 | `when` | Exactly one of `request` (`method` is one nonempty word of uppercase ASCII letters, `path` led by `/`, optional `headers`, optional JSON `body`) or `message` (`topic`, JSON `payload`). |
 | `then.response` | The reply: `status`, optional `headers`, optional JSON `body`. Required for a request, refused for a message. |
 | `then.records` | Optional. Each record that must be stored afterwards. |
 | `then.messages` | Optional. When present, the exact ordered list of messages sent, each `topic` and `payload`; `[]` means none. |
 
-Values compare as JSON. A `body` of `null` means the JSON value `null`, not an omitted body. Header names compare case-insensitively, a header named twice is refused, and a header the reply carries that the example does not name is no mismatch. An unknown field is refused. Generated values such as fresh IDs or timestamps, and bodies that are not JSON, are outside version 1.
+Values compare as JSON. A `body` of `null` means the JSON value `null`, not an omitted body. Header names compare case-insensitively, a header named twice is refused, and a header the reply carries that the example does not name is no mismatch. An unknown field is refused.
+
+A target adapter answers each request the service sends to a recorded method and URL with its reply, as often as it is sent, and contacts no network. A request with no recorded reply leaves the replay `skipped`, with a reason naming the request.
+
+Version 1 describes only what crosses the service's boundary. Generated values such as fresh IDs or timestamps, bodies that are not JSON, and sequences of exchanges are outside it. A new kind of exchange is added only when a delivery is blocked without it.
 
 ---
 
