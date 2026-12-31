@@ -370,6 +370,7 @@ A retry that finds the change already published reports the delivery alone:
 | `numbered` | `object` | The permanent ID each placeholder addition took, by placeholder. |
 | `intervening` | `string[]` | The records `base` holds that `authored-at` lacked: requirements, then decisions, then contracts. They are listed beside the request's additions for review and never matched to them. |
 | `work-items`, `citations` | `object[]` | As the saved request holds them. Work items divide the work. They do not divide the review. |
+| `milestones` | `object[]` | Only for an open change the `[plan]` table divides: each milestone in delivery order as `{ records, requirements, scenarios, examples }`. `records` lists the IDs it holds as the request names them, and the rest are counts of what it adds. |
 | `spec`, `design`, `contracts` | `object` | The complete proposed documents. |
 
 The following schemas describe **current** documents, not the proposal review.

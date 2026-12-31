@@ -6,6 +6,7 @@ mod support;
 
 use omnia_wasi_vcs::{Entry, Error};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use support::files::REVISION;
 use support::layout::laid_out;
 use support::provider::Provider;
@@ -607,16 +608,20 @@ fn proposal_of(commit: &str, documents: &Value) -> String {
 // The review of change `id` as JSON, then as text, which the JSON body
 // carries verbatim.
 async fn reviewed(provider: &Provider, id: u64) -> (Value, String) {
+    reviewed_under(provider, id, PROJECT_CONFIG).await
+}
+
+// `reviewed`, with the target, store and plan `config` selects.
+async fn reviewed_under(provider: &Provider, id: u64, config: &str) -> (Value, String) {
     let id = id.to_string();
-    let argv = ["emery", "--format", "json", "show", "change", &id, "--config", PROJECT_CONFIG];
+    let argv = ["emery", "--format", "json", "show", "change", &id, "--config", config];
     let envelope = parsed(&cli_ok(provider, &argv).await.stdout);
-    let text =
-        cli_ok(provider, &["emery", "show", "change", &id, "--config", PROJECT_CONFIG]).await;
+    let text = cli_ok(provider, &["emery", "show", "change", &id, "--config", config]).await;
     let text = String::from_utf8(text.stdout).expect("UTF-8");
     let body = envelope["body"].as_str().expect("a body");
     let build = format!(
         "\nBuild exactly this proposal with `emery build --change {id} --proposal {} --config \
-         {PROJECT_CONFIG}`.\n",
+         {config}`.\n",
         envelope["revision"].as_str().expect("a proposal")
     );
     if envelope["document"]["state"] == "open" {
@@ -1435,6 +1440,11 @@ async fn review_completed_change() {
     let (after, _) = reviewed(&provider, id).await;
     assert_eq!(after, expected, "the delivery stands as delivered");
 
+    // a plan that would divide the change if it were open
+    let config = planned(&provider, "budget = 1\n");
+    let (after, _) = reviewed_under(&provider, id, &config).await;
+    assert_eq!(after, expected, "a completed change lists no milestones");
+
     // a recorded commit the repository does not hold, one whose receipt names
     // another change, and the branch's root, which carries no receipt
     let lost = "e".repeat(40);
@@ -1591,4 +1601,270 @@ async fn change_config() {
         envelope["message"], "the change request is for target `builder`, not `other`",
         "{envelope}"
     );
+}
+
+// --- milestones ---
+
+// A project file naming the suite's target and the `[plan]` table `plan`.
+fn planned(provider: &Provider, plan: &str) -> String {
+    let body =
+        format!("[target]\nadapter = \"acme:builder@2.1.0\"\nrepository = \".\"\n\n[plan]\n{plan}");
+    provider.write_project("plan.toml", body)
+}
+
+// A requirement the change adds under `id`, with one scenario.
+fn added(id: &str, subject: &str) -> Value {
+    requirement(
+        id,
+        subject,
+        &format!("A caller can use {subject}."),
+        &[scenario("SCN-001", "Use it", &[], &format!("a caller uses {subject}"), "it answers")],
+    )
+}
+
+// A request authored at `HEAD` from `base` to `proposed`, each a side of a
+// change, with one work item naming every record.
+fn divided(base: &Value, proposed: &Value) -> Value {
+    let mut ids: Vec<Value> = Vec::new();
+    for side in [base, proposed] {
+        for kind in ["requirements", "decisions", "contracts"] {
+            for record in side[kind].as_array().expect("records") {
+                if !ids.contains(&record["id"]) {
+                    ids.push(record["id"].clone());
+                }
+            }
+        }
+    }
+    json!({
+        "target": TARGET, "authored-at": HEAD, "title": "Grow the service",
+        "intent": "Add what the service lacks.", "base": base, "proposed": proposed,
+        "work-items": [{"id": "grow", "title": "Grow", "description": "All of it.",
+            "records": ids}],
+        "citations": [],
+    })
+}
+
+// Five requirements under three stems, a decision, a definition naming
+// requirements of two stems, a recorded example and a system-wide contract.
+fn grown() -> Value {
+    let tiers = json!({"id": "CON-NEW-1", "name": "Tiers", "description": "Customer tiers.",
+        "requirements": ["REQ-NEW-1", "REQ-NEW-4"], "content": "| gold | 10% |\n"});
+    let zones = json!({"id": "CON-NEW-3", "name": "Time zones", "description": "Stored times.",
+        "requirements": [], "content": "- UTC\n"});
+    let clock = json!({"id": "ADR-NEW-1", "title": "Clock", "context": "Times are compared.",
+        "decision": "Store UTC.", "consequences": []});
+    divided(
+        &json!({"requirements": [], "decisions": [], "contracts": []}),
+        &json!({
+            "requirements": [
+                added("REQ-NEW-1", "customers.create"),
+                added("REQ-NEW-2", "customers.get"),
+                added("REQ-NEW-3", "orders.create"),
+                added("REQ-NEW-4", "orders.cancel"),
+                added("REQ-NEW-5", "health.ready"),
+            ],
+            "decisions": [clock],
+            "contracts": [tiers, example("CON-NEW-2", "REQ-NEW-3"), zones],
+        }),
+    )
+}
+
+// One milestone as the review's JSON holds it.
+fn milestone(records: &[&str], requirements: u32, scenarios: u32, examples: u32) -> Value {
+    json!({"records": records, "requirements": requirements, "scenarios": scenarios,
+        "examples": examples})
+}
+
+// The review of a large change lists its milestones and still shows the
+// whole change, whose proposal is the one an undivided review gives.
+#[tokio::test]
+async fn review_milestones() {
+    let provider = history(&[(HEAD, &orders(&[json_export()]))]);
+    let id = save_change(&provider.storage, &grown()).await;
+    let config = planned(&provider, "budget = 2\n");
+    let before = provider.storage.snapshot().await;
+
+    let (document, text) = reviewed_under(&provider, id, &config).await;
+    assert_eq!(
+        document["milestones"],
+        json!([
+            milestone(&["REQ-NEW-1", "REQ-NEW-2", "ADR-NEW-1", "CON-NEW-1", "CON-NEW-3"], 2, 2, 0),
+            milestone(&["REQ-NEW-3", "REQ-NEW-4", "CON-NEW-1", "CON-NEW-2"], 2, 2, 1),
+            milestone(&["REQ-NEW-5"], 1, 1, 0),
+        ])
+    );
+    let listed = "\n## Milestones\n\nThe `[plan]` table divides this change into 3 milestones, \
+         delivered in order. The proposal below is still the whole change.\n\n\
+         1. REQ-NEW-1, REQ-NEW-2, ADR-NEW-1, CON-NEW-1, CON-NEW-3: adds 2 requirements, 2 \
+         scenarios and 0 recorded examples\n\
+         2. REQ-NEW-3, REQ-NEW-4, CON-NEW-1, CON-NEW-2: adds 2 requirements, 2 scenarios and 1 \
+         recorded example\n\
+         3. REQ-NEW-5: adds 1 requirement, 1 scenario and 0 recorded examples\n\n# Changes\n\n";
+    let at = text.find(listed).unwrap_or_else(|| panic!("{text}"));
+    assert!(text[..at].contains("\n## Work items\n\n- `grow` Grow: "), "{text}");
+
+    let (whole, _) = reviewed(&provider, id).await;
+    assert_eq!(document["proposal"], whole["proposal"]);
+    assert!(whole.get("milestones").is_none(), "{whole}");
+    assert_eq!(provider.storage.snapshot().await, before, "the review writes nothing");
+    assert!(provider.model.seen().is_empty(), "no model turn");
+    read_only(&provider);
+}
+
+// The stems `order` names lead, a stem the change does not hold changes
+// nothing, and the rest follow in the change's order.
+#[tokio::test]
+async fn review_milestones_ordered() {
+    let provider = history(&[(HEAD, &orders(&[json_export()]))]);
+    let id = save_change(&provider.storage, &grown()).await;
+    let expected = json!([
+        milestone(&["REQ-NEW-5", "ADR-NEW-1", "CON-NEW-3"], 1, 1, 0),
+        milestone(&["REQ-NEW-1", "REQ-NEW-2", "CON-NEW-1"], 2, 2, 0),
+        milestone(&["REQ-NEW-3", "REQ-NEW-4", "CON-NEW-1", "CON-NEW-2"], 2, 2, 1),
+    ]);
+    for order in ["[\"health\", \"billing\"]", "[\"health\"]"] {
+        let config = planned(&provider, &format!("budget = 2\norder = {order}\n"));
+        let (document, _) = reviewed_under(&provider, id, &config).await;
+        assert_eq!(document["milestones"], expected, "{order}");
+    }
+}
+
+// A stem larger than the budget fills milestones in the change's order, and
+// the next stem joins what is left of the last.
+#[tokio::test]
+async fn review_milestones_oversized() {
+    let provider = history(&[(HEAD, &orders(&[json_export()]))]);
+    let subjects = ["list", "get", "create", "update", "delete"];
+    let mut requirements: Vec<Value> = (1..)
+        .zip(subjects)
+        .map(|(n, verb)| added(&format!("REQ-NEW-{n}"), &format!("orders.{verb}")))
+        .collect();
+    requirements.push(added("REQ-NEW-6", "health.ready"));
+    let empty = json!({"requirements": [], "decisions": [], "contracts": []});
+    let proposed = json!({"requirements": requirements, "decisions": [], "contracts": []});
+    let id = save_change(&provider.storage, &divided(&empty, &proposed)).await;
+    let config = planned(&provider, "budget = 2\n");
+
+    let (document, _) = reviewed_under(&provider, id, &config).await;
+    assert_eq!(
+        document["milestones"],
+        json!([
+            milestone(&["REQ-NEW-1", "REQ-NEW-2"], 2, 2, 0),
+            milestone(&["REQ-NEW-3", "REQ-NEW-4"], 2, 2, 0),
+            milestone(&["REQ-NEW-5", "REQ-NEW-6"], 2, 2, 0),
+        ])
+    );
+}
+
+// A changed and a retired requirement go by the stem of their subject and
+// count against the budget. A contract goes by the requirements of the
+// change it names, before or after: the response edited to cover health
+// checks lands with the JSON export and widens with health, the columns
+// retire with the CSV export, a new definition naming the JSON export
+// widens when it changes, and an example of the untouched permission goes
+// first. A contract edited away from a requirement the first milestone
+// retires, onto one a later milestone adds, has no valid cut: narrowed to
+// what is delivered it would name none.
+#[tokio::test]
+async fn review_milestones_edits() {
+    let columns = json!({"id": "CON-004", "name": "Columns", "description": "Exported columns.",
+        "requirements": ["REQ-001"], "content": "id, total\n"});
+    let mut current = orders(&[csv_export(), json_export(), permission(REFUSED)]);
+    current["contracts.json"]["contracts"].as_array_mut().expect("contracts").push(columns.clone());
+    let provider = history(&[(HEAD, &current)]);
+    let mut covered = response(COUNTED);
+    covered["requirements"] = json!(["REQ-002", "REQ-NEW-3"]);
+    let customers = json!({"id": "CON-NEW-1", "name": "Customer orders",
+        "description": "Who may export.", "requirements": ["REQ-NEW-1", "REQ-002"],
+        "content": "| gold | all |\n"});
+    let request = divided(
+        &json!({"requirements": [csv_export(), json_export()], "decisions": [],
+            "contracts": [response(RESPONSE), columns.clone()]}),
+        &json!({
+            "requirements": [
+                added("REQ-NEW-1", "customers.create"),
+                counted_export(),
+                added("REQ-NEW-2", "customers.get"),
+                added("REQ-NEW-3", "health.ready"),
+            ],
+            "decisions": [],
+            "contracts": [covered, customers, example("CON-NEW-2", "REQ-003")],
+        }),
+    );
+    let id = save_change(&provider.storage, &request).await;
+    let config = planned(&provider, "budget = 2\n");
+    let (document, _) = reviewed_under(&provider, id, &config).await;
+    assert_eq!(
+        document["milestones"],
+        json!([
+            milestone(&["REQ-NEW-1", "REQ-NEW-2", "CON-NEW-1", "CON-NEW-2"], 2, 2, 1),
+            milestone(&["REQ-002", "REQ-001", "CON-003", "CON-NEW-1", "CON-004"], 0, 2, 0),
+            milestone(&["REQ-NEW-3", "CON-003"], 1, 1, 0),
+        ])
+    );
+
+    // the columns of the retired CSV export, moved onto health checks
+    let mut moved = columns.clone();
+    moved["requirements"] = json!(["REQ-NEW-3"]);
+    let mut current = orders(&[csv_export(), json_export()]);
+    current["contracts.json"]["contracts"].as_array_mut().expect("contracts").push(columns.clone());
+    let provider = history(&[(HEAD, &current)]);
+    let request = divided(
+        &json!({"requirements": [csv_export()], "decisions": [], "contracts": [columns]}),
+        &json!({
+            "requirements": [
+                added("REQ-NEW-1", "customers.create"),
+                added("REQ-NEW-2", "customers.get"),
+                added("REQ-NEW-3", "health.ready"),
+            ],
+            "decisions": [], "contracts": [moved],
+        }),
+    );
+    let id = save_change(&provider.storage, &request).await;
+    reviewed(&provider, id).await;
+    let config = planned(&provider, "budget = 2\norder = [\"orders\"]\n");
+    let number = id.to_string();
+    let argv = ["emery", "show", "change", &number, "--config", &config];
+    let envelope = fail(&provider, &argv, 3, "server_error").await;
+    assert_eq!(
+        envelope["message"],
+        format!(
+            "the `[plan]` table cuts milestone 1 of the change for target `{TARGET}` into a \
+             specification that breaks its rules: `CON-004` would name no requirement delivered \
+             by then"
+        ),
+        "{envelope}"
+    );
+}
+
+// A plan that does not divide the change leaves its review as it is, and an
+// abandoned change lists no milestones.
+#[tokio::test]
+async fn review_undivided() {
+    // the SHA-256 of the review's JSON and text output at `38be8100`, before
+    // `[plan]` existed
+    const BASE_JSON: &str = "8bef5e76c706ca21f9ed0126aba32a8c72f4ad20fa9c72722c9555b5dd4c2d54";
+    const BASE_TEXT: &str = "57bcc6830e3b067e68c307c4724fc87c3430ec2e98b9110627601c04f11ae51b";
+    let sha = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
+    let provider = history(&[(HEAD, &orders(&[csv_export(), json_export(), permission(REFUSED)]))]);
+    let id = save_change(&provider.storage, &change_142(HEAD)).await;
+    let number = id.to_string();
+
+    // no table, and one whose budget the change fits
+    let config = planned(&provider, "budget = 3\n");
+    for (config, shown) in [(PROJECT_CONFIG, PROJECT_CONFIG), (config.as_str(), "plan.toml")] {
+        let argv = ["emery", "--format", "json", "show", "change", &number, "--config", config];
+        assert_eq!(sha(&cli_ok(&provider, &argv).await.stdout), BASE_JSON, "{config}");
+        let argv = ["emery", "show", "change", &number, "--config", config];
+        let text = String::from_utf8(cli_ok(&provider, &argv).await.stdout).expect("UTF-8");
+        let text =
+            text.replace(&format!("--config {shown}`"), &format!("--config {PROJECT_CONFIG}`"));
+        assert_eq!(sha(text.as_bytes()), BASE_TEXT, "{config}");
+    }
+
+    cli_ok(&provider, &["emery", "change", &number, "--abandon", "--config", PROJECT_CONFIG]).await;
+    let config = planned(&provider, "budget = 1\n");
+    let (document, text) = reviewed_under(&provider, id, &config).await;
+    assert_eq!(document["state"], "abandoned");
+    assert!(document.get("milestones").is_none() && !text.contains("## Milestones"), "{text}");
 }

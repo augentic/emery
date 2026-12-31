@@ -3908,6 +3908,63 @@ async fn roadmap_table() {
     fail(&provider, &["emery", "show", "change", "1", "--config", &config], 2, "not_found").await;
 }
 
+// Each malformed `[plan]` table is named before any adapter loads. A change
+// file naming no `[plan]` reviews under the project's, and one naming its
+// own under that table whole. Only review looks for the project's plan, so
+// a change file naming its own target and store reads its change while the
+// project file is malformed.
+#[tokio::test]
+async fn plan_table() {
+    for (plan, fragment) in [
+        ("budget = 0\n", "budget = 0"),
+        ("budget = -1\n", "budget = -1"),
+        ("budget = 1.5\n", "budget = 1.5"),
+        ("order = [\"orders\"]\n", "missing field `budget`"),
+        ("budget = 2\nsize = 3\n", "unknown field `size`"),
+        (
+            "budget = 2\norder = [\"Orders\"]\n",
+            "`order` entry `Orders` is not a lowercase kebab-case stem",
+        ),
+        ("budget = 2\norder = [\"orders.export\"]\n", "`order` entry `orders.export`"),
+    ] {
+        let provider = Provider::idle();
+        let config = provider.write_project(
+            "emery.toml",
+            format!("[[source]]\nadapter = \"{SOURCE}\"\n{TARGET_TABLE}\n[plan]\n{plan}"),
+        );
+        let envelope =
+            fail(&provider, &["emery", "change", "--config", &config], 1, "bad_request").await;
+        assert_message(&envelope, fragment);
+        assert!(provider.source.calls().is_empty(), "{plan}");
+        assert!(provider.model.seen().is_empty(), "{plan}");
+    }
+
+    // the order-export change edits two requirements
+    let provider = holding(&[], CURRENT_SPEC, CURRENT_DESIGN);
+    let request = request_between(
+        TARGET,
+        HEAD,
+        [CURRENT_SPEC, CURRENT_DESIGN, EMPTY_CONTRACTS],
+        [PROPOSED_SPEC, PROPOSED_DESIGN, EMPTY_CONTRACTS],
+    );
+    let id = save_change(&provider.storage, &request).await.to_string();
+    let target = "[target]\nadapter = \"acme:builder@2.1.0\"\nrepository = \".\"\n";
+    provider.write_project("emery.toml", format!("{target}\n[plan]\nbudget = 1\n"));
+    let inherited = provider.write_project("changes.toml", "[change]\nstore = \"local\"\n");
+    let own = provider.write_project("own.toml", "[plan]\nbudget = 2\n");
+    for (config, count) in [(&inherited, Some(2)), (&own, None)] {
+        let argv = ["emery", "--format", "json", "show", "change", &id, "--config", config];
+        let document = &parsed(&cli_ok(&provider, &argv).await.stdout)["document"];
+        let milestones = document.get("milestones").and_then(Value::as_array).map(Vec::len);
+        assert_eq!(milestones, count, "{config}: {document}");
+    }
+
+    let whole =
+        provider.write_project("whole.toml", format!("{target}\n[change]\nstore = \"local\"\n"));
+    provider.write_project("emery.toml", "not toml [");
+    cli_ok(&provider, &["emery", "change", &id, "--config", &whole]).await;
+}
+
 // A file's `adapter` is an exact package reference, refused at the field
 // otherwise: no path, no bare name, no unversioned or unnamespaced package.
 #[tokio::test]

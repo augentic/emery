@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::str::FromStr;
 
-use emery_adapter::spec::Requirement;
+use emery_adapter::spec::{Requirement, Specification};
 use omnia_sdk::{Error, bad_request, server_error};
 use sha2::{Digest as _, Sha256};
 
@@ -36,6 +36,9 @@ pub struct Resolved {
     // The request's operations that change nothing at `base`, each named as
     // the request names it.
     pub applied: Summary,
+    // The IDs the history reachable from `base` held, which additions are
+    // numbered above.
+    pub used: Used,
 }
 
 impl Request {
@@ -90,39 +93,15 @@ impl Request {
         let authored = self.authored(repo).await?;
         let used = repo.used(commit).await?;
 
-        // the edits, record by record, each added scenario numbered above
-        // every one its requirement held
-        let proposed = self.numbered_scenarios(&used, base.requirements())?;
-        let mut edits = Edits::at(commit);
-        let mut requirements = edits.apply(base.requirements(), &self.base.requirements, &proposed);
-        let mut decisions =
-            edits.apply(base.decisions(), &self.base.decisions, &self.proposed.decisions);
-        let mut contracts =
-            edits.apply(base.contracts(), &self.base.contracts, &self.proposed.contracts);
-        if !edits.conflicts.is_empty() {
-            return Err(unresolved(&self.target, &edits.conflicts));
-        }
-
-        // the additions, numbered above every id the history held
-        let mut numbered = BTreeMap::new();
-        let free =
-            ReqId::free_after(used.requirement.into_iter().chain(held_ids(base.requirements())?));
-        number(&mut requirements, free, &mut numbered)?;
-        let free = AdrId::free_after(used.decision.into_iter().chain(held_ids(base.decisions())?));
-        number(&mut decisions, free, &mut numbered)?;
-        let free = ConId::free_after(used.contract.into_iter().chain(held_ids(base.contracts())?));
-        number(&mut contracts, free, &mut numbered)?;
-        for contract in &mut contracts {
-            for id in &mut contract.requirements {
-                if let Some(permanent) = numbered.get(id) {
-                    id.clone_from(permanent);
-                }
-            }
-        }
-
-        // the whole proposal, held to a specification's rules
-        let proposed = Blueprint::new(requirements, decisions, contracts)
-            .map_err(|refusal| unresolved(&self.target, &[refusal.to_string()]))?;
+        // the edits, each added scenario numbered above every one its
+        // requirement held, applied and numbered as a whole proposal
+        let proposed = Specification {
+            requirements: self.numbered_scenarios(&used, base.requirements())?,
+            ..self.proposed.clone()
+        };
+        let (proposed, numbered) = apply(base, &used, commit, &self.base, &proposed, |refusals| {
+            unresolved(&self.target, refusals)
+        })?;
         let changes = Changes::between(base, &proposed);
         let documents = proposed.documents()?.map(String::into_bytes);
         let proposal = identify(&self.target, commit, &documents);
@@ -137,6 +116,7 @@ impl Request {
             changes,
             numbered,
             applied,
+            used,
         })
     }
 
@@ -311,6 +291,47 @@ impl<'a> Edits<'a> {
         records.extend(additions.cloned());
         records
     }
+}
+
+// The specification `held` becomes at `commit` once `base` and `proposed`
+// apply, with the permanent ID each placeholder took. Additions are numbered
+// above every ID `used` or `held` holds. A conflicting original or a broken
+// rule of a specification is refused as `refused` words it.
+pub fn apply(
+    held: &Blueprint, used: &Used, commit: &str, base: &Specification, proposed: &Specification,
+    refused: impl Fn(&[String]) -> Error,
+) -> Result<(Blueprint, BTreeMap<String, String>), Error> {
+    // the edits, record by record
+    let mut edits = Edits::at(commit);
+    let mut requirements =
+        edits.apply(held.requirements(), &base.requirements, &proposed.requirements);
+    let mut decisions = edits.apply(held.decisions(), &base.decisions, &proposed.decisions);
+    let mut contracts = edits.apply(held.contracts(), &base.contracts, &proposed.contracts);
+    if !edits.conflicts.is_empty() {
+        return Err(refused(&edits.conflicts));
+    }
+
+    // the additions, numbered above every id the history held
+    let mut numbered = BTreeMap::new();
+    let free =
+        ReqId::free_after(used.requirement.into_iter().chain(held_ids(held.requirements())?));
+    number(&mut requirements, free, &mut numbered)?;
+    let free = AdrId::free_after(used.decision.into_iter().chain(held_ids(held.decisions())?));
+    number(&mut decisions, free, &mut numbered)?;
+    let free = ConId::free_after(used.contract.into_iter().chain(held_ids(held.contracts())?));
+    number(&mut contracts, free, &mut numbered)?;
+    for contract in &mut contracts {
+        for id in &mut contract.requirements {
+            if let Some(permanent) = numbered.get(id) {
+                id.clone_from(permanent);
+            }
+        }
+    }
+
+    // the whole specification, held to a specification's rules
+    let blueprint = Blueprint::new(requirements, decisions, contracts)
+        .map_err(|refusal| refused(&[refusal.to_string()]))?;
+    Ok((blueprint, numbered))
 }
 
 // A proposal's ID: a digest over the target, the commit it was resolved

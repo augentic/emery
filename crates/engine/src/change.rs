@@ -12,13 +12,15 @@
 //!   opens, refines, reads, lists and abandons a target's changes in a
 //!   change store, as `emery change` does.
 //! - [`review`](crate::show::review) resolves a saved request against what
-//!   is current for its target, as a complete proposal.
+//!   is current for its target, as a complete proposal, and lists the
+//!   milestones a [`Plan`] divides an open one into.
 //!
 //! In JSON, each field is named as in the WIT, and a record with an unknown
 //! field is refused.
 
 mod author;
 mod lifecycle;
+mod milestones;
 mod resolve;
 mod store;
 
@@ -66,6 +68,8 @@ pub use self::generated::emery::change::types::{
 pub use self::lifecycle::{
     Action, ChangeOutput, Command, EXAMPLES_UNRESOLVED, ExampleFile, SPECIFICATION_LEAK, Saved, run,
 };
+pub(crate) use self::milestones::Milestone;
+pub use self::milestones::Plan;
 pub use self::resolve::CHANGE_REQUEST;
 pub(crate) use self::resolve::{Resolved, identify};
 pub use self::store::{
