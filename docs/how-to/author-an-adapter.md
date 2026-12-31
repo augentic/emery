@@ -236,13 +236,18 @@ use emery_sdk::{Doc, Error};
 async fn verify(ctx: &VerifyContext, prose: &[Doc]) -> Result<Verdict, Error> {
     let mut decided = Decided::new();
     for replay in ctx.replays() {
+        let id = &replay.contract.id;
+        // this harness serves no upstream reply, so an example recording one cannot be replayed
+        if !replay.example.given.http.is_empty() {
+            decided = decided.skipped(id, "node replay.mjs", "the harness serves no upstream replies");
+            continue;
+        }
         let stimulus = json!({"given": replay.example.given, "when": replay.example.when});
         let harness = Command::new("node")
             .args(["replay.mjs", &stimulus.to_string()])
             .timeout(Duration::from_secs(120));
         // a refusal to run the harness is the call's error, never a check's result
         let exit = ctx.run(&harness).await?;
-        let id = &replay.contract.id;
         let unobserved = if !exit.success() {
             Some(format!("the harness exited {:?}: {}", exit.code, exit.stderr.trim()))
         } else if exit.truncated {
@@ -263,6 +268,7 @@ async fn verify(ctx: &VerifyContext, prose: &[Doc]) -> Result<Verdict, Error> {
 ```
 
 - The SDK compares each observation with its example (`Example::mismatches`) and records the replay `passed`, or `failed` naming each mismatch. A replay you cannot run is `skipped` with its reason. One you leave out is `skipped` too, and fails the verdict.
+- An example can record the upstream replies its service receives (`given.http`). The SDK does not serve them: answer the service's outgoing requests with those replies alone, as the [format](../reference/adapters.md#recorded-examples) states, or skip the replay as this harness does. Never let such a replay reach the network or run with the replies ignored.
 - `Decided::check` takes a `Judgement` for an ordinary obligation your code can decide, from a rule or a command, and the model never answers what it judges. Decide one only where the result shows the obligation itself held. A test runner's exit status alone does not: a name filter that matches no test still exits `0`, and a test the build wrote can read its expectation back from the code. Leave such a scenario to the model's reading.
 - A decided check or replay breaking the verdict gate, such as one naming no command, or an observation of an example the assignment needs no replay of, is your adapter's defect, refused before any turn.
 
