@@ -3912,7 +3912,8 @@ async fn roadmap_table() {
 // file naming no `[plan]` reviews under the project's, and one naming its
 // own under that table whole. Only review looks for the project's plan, so
 // a change file naming its own target and store reads its change while the
-// project file is malformed.
+// project file is malformed, and reviews it while a project table other
+// than `[plan]` is.
 #[tokio::test]
 async fn plan_table() {
     for (plan, fragment) in [
@@ -3961,6 +3962,21 @@ async fn plan_table() {
 
     let whole =
         provider.write_project("whole.toml", format!("{target}\n[change]\nstore = \"local\"\n"));
+    let review = ["emery", "--format", "json", "show", "change", &id, "--config", &whole];
+    for (project, count) in [
+        ("[roadmap]\nrepository = \"acme/shop\"\n", None),
+        ("[roadmap]\nrepository = \"acme/shop\"\n\n[plan]\nbudget = 1\n", Some(2)),
+    ] {
+        provider.write_project("emery.toml", project);
+        let document = &parsed(&cli_ok(&provider, &review).await.stdout)["document"];
+        let milestones = document.get("milestones").and_then(Value::as_array).map(Vec::len);
+        assert_eq!(milestones, count, "{project}: {document}");
+    }
+    provider.write_project("emery.toml", "[plan]\nbudget = 0\n");
+    let argv = ["emery", "show", "change", &id, "--config", &whole];
+    let envelope = fail(&provider, &argv, 1, "bad_request").await;
+    assert_message(&envelope, "emery.toml: `[plan]`: ");
+
     provider.write_project("emery.toml", "not toml [");
     cli_ok(&provider, &["emery", "change", &id, "--config", &whole]).await;
 }

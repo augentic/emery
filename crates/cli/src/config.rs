@@ -291,13 +291,22 @@ impl ConfigFile {
 
     // The `[plan]` table a review divides a change by: the file's, else the
     // project's, whole. Only review reads it, so authoring and build never
-    // load the project file for it.
+    // load the project file for it. Of the project file only `[plan]` is
+    // decoded, so a table the review never uses cannot refuse it.
     fn plan(config: Option<&Path>) -> Result<Option<Plan>, Error> {
         let Some(file) = Self::load(config)? else { return Ok(None) };
         if file.plan.is_some() || file.path == Path::new(CONFIG_FILE) {
             return Ok(file.plan);
         }
-        Ok(Self::load(None)?.and_then(|project| project.plan))
+        let Some(path) = discover()? else { return Ok(None) };
+        let raw = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let refused = |err: &dyn fmt::Display| bad_request!("{}: {err}", path.display());
+        let mut project: toml::Table = toml::from_str(&raw).map_err(|err| refused(&err))?;
+        project
+            .remove("plan")
+            .map(|plan| plan.try_into::<Plan>().map_err(|err| refused(&format!("`[plan]`: {err}"))))
+            .transpose()
     }
 
     fn load(config: Option<&Path>) -> Result<Option<Self>, Error> {
