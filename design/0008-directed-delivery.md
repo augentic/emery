@@ -217,11 +217,23 @@ When a team wants one commit for a large proposal, the build is stepped, not the
 
 ### Milestones across changes
 
-When the work should land as several reviewed commits, a plan partitions the specification into ordered milestones, kept outside `spec/`:
+When the work should land as several reviewed commits, one mined change is delivered in ordered milestones. A plan is to its milestones what an Outcome is to its sub-issues, with code holding the order:
 
-- **Each milestone is a complete specification.** A contract that covers requirements in two milestones is added with the first's requirements and widened by the second, which judges every requirement it covers again.
-- **A milestone's change is written after the one before it publishes.** Placeholders such as `REQ-NEW-1` have then become permanent IDs in Git, and none is left open across changes.
+- **The mined change is the plan.** It is mined once and saved as an ordinary change, outside `spec/`, and no second record of the plan is stored. Mining again for each milestone would drift: one source gave 81, 62 and 68 changes on three runs ([the fresh round](https://github.com/augentic/emery-adapters/blob/f7beeb095bf744696df34eae35b4aa1df221d7b1/evals/cards/scenarios.md#the-fresh-round)).
+- **Code cuts it.** At each review, requirements are grouped by stem and packed to a size the project sets, with no model turn. An earlier engine cut build slices this way ([the slicing card](https://github.com/augentic/emery-adapters/blob/f7beeb095bf744696df34eae35b4aa1df221d7b1/evals/cards/slicing.md)). A model asked to cut under a cap exhausted 5 of 204 turns, each discarding its run. A cut by code held, and at six requirements a step every build turn finished inside 600 seconds.
+- **Each milestone is a complete specification.** A contract that covers requirements in two milestones is added with the first's requirements and widened by the second. A widened contract is a changed definition, so that build judges every earlier requirement again, scenario by scenario.
+- **A milestone's change is opened after the one before it publishes.** The larger change is then brought up to date by code: delivered records leave it, and their permanent IDs replace placeholders such as `REQ-NEW-1`. No placeholder is left open across changes, and what remains is always an ordinary change.
 - **Each milestone is approved on its own.** It is an ordinary change, reviewed and built by proposal ID. Earlier milestones are kept by every later build, with their recorded examples replayed.
+- **The change store keeps the link.** A milestone names the change it was opened from, beside the request and outside its digest. In a GitHub store that is the sub-issue link. A work item stays a grouping for people. It has no approval, build or delivery of its own, so it gets no issue.
+
+### What code can add to a plan
+
+A runbook asks an agent to keep a plan's state. Emery's code can hold that state and answer from it:
+
+- **Size before spend.** A review can count what each milestone adds and what its verification must judge, with no model turn, before anything is built.
+- **A verdict that outlives the run.** A build prints its checks once, and its receipt names only IDs. Kept with the delivery ([#735](https://github.com/augentic/emery/issues/735)), they let a plan report what was delivered and how it was shown. The time and turns each attempt took would add what it cost, and no issue carries those yet.
+- **Overlap before the build.** Two open changes that edit one record meet only when the second is reviewed after the first lands. The store holds both, so a list can name the overlap while both are open.
+- **A conflict that holds one milestone.** One conflict at the top rank saves nothing from the whole run, as on three of three runs in one express-orders round. A plan could save the rest and hold only the milestone the conflict falls in. That changes a rule Emery keeps, so it needs its own decision.
 
 ## Direct edits, captured examples and adoption
 
@@ -278,4 +290,6 @@ The limits that would reopen the choice of runtime are agreed in [#708](https://
 - Which host can start a worker with only the tools it is handed, and what can the plugin verify before it shares source material?
 - Which ACP session options keep an agent's own memory and user instructions out of a build?
 - How large is a build step: a marker, a file or a stem? Smaller steps run the toolchain more often.
-- Does a milestone plan live in the change store, or as a reviewed file beside `emery.toml`?
+- Every decision goes with a plan's first milestone, since a decision names no requirement. Should a decision name the stems it governs, so code can place it?
+- Is a wider list of requirements, over unchanged content, a change to a definition? Today it is, so a milestone that widens a contract judges every earlier requirement again. The rule stands until the cost is measured.
+- When does a GitHub store keep a change's milestones as sub-issues? A first change of 36 requirements nearly fills one issue.

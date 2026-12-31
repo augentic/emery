@@ -26,7 +26,7 @@ To preview `/emery:*` skill changes against a local build of the CLI:
 1. Install the local binary: `cargo install --path . --locked`
 2. Launch an agent that loads Agent Plugins with the local plugin directory, for example `cursor-agent --plugin-dir plugins/emery` or `claude --plugin-dir plugins/emery`
 
-When you modify files under `plugins/emery/`, bump the version in `plugins/emery/plugin.json` (`version`) in the same pull request.
+Emery is unreleased, so leave the version in `plugins/emery/plugin.json` (`version`) as it is when you modify files under `plugins/emery/`. Versions move only from the first release.
 
 ## Code style
 
