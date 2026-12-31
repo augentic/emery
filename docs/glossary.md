@@ -8,6 +8,7 @@ This glossary defines the core concepts and terminology used across the `emery` 
   - [System specification](#system-specification)
   - [Change request](#change-request)
   - [Proposal](#proposal)
+  - [Milestone](#milestone)
   - [Result branch](#result-branch)
   - [Current](#current)
   - [New target](#new-target)
@@ -47,6 +48,10 @@ A numbered request to change one target's system specification, which [`emery ch
 ### Proposal
 
 The complete next system specification a [change request](#change-request) resolves to against what is current: each original compared byte for byte with the current record of its ID, each placeholder numbered above every ID the target's history held, each scenario added to a standing requirement numbered above every scenario ID that requirement held, and every untouched record standing as it is. Its ID is a SHA-256 over the target, the commit it was resolved against, and the three documents. Its changes are derived, never stored: each requirement, decision, and contract it adds, changes, or retires against that commit, matched by ID. [`emery show change`](reference/cli/show.md#reviewing-a-saved-change-emery-show-change) reviews it and prints the build command for its ID, which is the approval. [`emery build`](reference/cli/build.md) builds only that ID, commits the documents with the code, publishes that commit locally once it passes verification, and completes the request.
+
+### Milestone
+
+One of the ordered steps a change too large to build at once would be delivered in. The project's [`[plan]` table](reference/config.md#the-plan-table) sets the most requirements a milestone adds, changes or retires, and may order the [stems](#stem). [`emery show change`](reference/cli/show.md#milestones) lists an open change's milestones, worked out by code from the saved change, with no model and saving nothing. Each holds whole stems where they fit, the recorded examples of its requirements, and the contracts that name them, a contract naming only the requirements delivered by then. Every decision goes with the first. The proposal the review shows is still the whole change.
 
 ### Result branch
 

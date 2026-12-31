@@ -50,13 +50,39 @@ Each original record the request holds is compared byte for byte with the record
 The Markdown opens with front matter naming the change number, its state (`open`, `completed` or `abandoned`), the proposal ID, the target, the commit the request was authored at (`authored-at`) and the commit it was resolved against (`base`). For a completed change it also names the commit that delivered it (`commit`). Then come:
 
 1. **`# Change <number>: <title>`:** the request's intent and `## Work items`, each naming the records it groups. A placeholder shows the ID it took, as in `REQ-006 (REQ-NEW-1)`.
-2. **`## Delivered`**, for a completed change alone, in place of the next two sections: the commit that delivered the proposal and the `base` it was built over.
-3. **`## The base moved`**, only when `base` differs from `authored-at`. The proposal ID binds the new base, so the change needs a fresh review. The section says whether every operation still applies, or names those that change nothing because what is current holds them already.
-4. **`## Additions to compare`**, only when Git added records after `authored-at`. Those records are listed beside the request's own additions, and are never matched to them, even when they describe the same behaviour under another ID. If one overlaps, author the change again over the current specification.
-5. **`# Changes`:** the summary line, then one `##` section per operation, matching requirements, decisions, and contracts by ID. `## Add <ID>` shows the new record, `## Retire <ID>` the old one, and `## Change <ID>` both, under **Before** and **After**. Each record sits one level below its section: a requirement as `emery show spec` renders it (`### Requirement:`), a decision as `### ADR-NNN:` with its context and decision under `####`, and a contract as `### CON-NNN:` with the requirements it applies to and its definition under `####`. A changed requirement opens with its scenarios added, revised and withdrawn, each by `SCN-NNN` (`Scenarios: add SCN-004; revise SCN-002; withdraw SCN-003`). Moving a scenario changes none of these. A changed contract whose definition differs opens with a line diff of it, in a `diff` code block. Lines compare with their endings: a changed line ending shows as a removed and an added line, and a line with no final newline is followed by `\ No newline at end of file`.
-6. **`# Affected behaviours`**, only when a contract changes: every requirement the contract applies to before or after the change, edited or not. Verify each against the proposed contracts.
-7. **Unproven requirements**, after affected behaviours and before the proposed documents: one line naming each proposed requirement no [recorded example](../../explanation/builds.md#recorded-examples) names, as in `Unproven requirements, with no recorded example: REQ-002, REQ-006`. The line is omitted when there are none. An unproven requirement's checks rest on the build's own tests or a model's reading.
-8. The complete proposed `# Specification`, `# Design` and `# Contracts`.
+2. **`## Milestones`**, only for an open change the [`[plan]` table](../config.md#the-plan-table) divides: each milestone in delivery order, with the records it holds and how many requirements, scenarios and recorded examples it adds. The proposal the review shows is still the whole change. See [Milestones](#milestones).
+3. **`## Delivered`**, for a completed change alone, in place of the next two sections: the commit that delivered the proposal and the `base` it was built over.
+4. **`## The base moved`**, only when `base` differs from `authored-at`. The proposal ID binds the new base, so the change needs a fresh review. The section says whether every operation still applies, or names those that change nothing because what is current holds them already.
+5. **`## Additions to compare`**, only when Git added records after `authored-at`. Those records are listed beside the request's own additions, and are never matched to them, even when they describe the same behaviour under another ID. If one overlaps, author the change again over the current specification.
+6. **`# Changes`:** the summary line, then one `##` section per operation, matching requirements, decisions, and contracts by ID. `## Add <ID>` shows the new record, `## Retire <ID>` the old one, and `## Change <ID>` both, under **Before** and **After**. Each record sits one level below its section: a requirement as `emery show spec` renders it (`### Requirement:`), a decision as `### ADR-NNN:` with its context and decision under `####`, and a contract as `### CON-NNN:` with the requirements it applies to and its definition under `####`. A changed requirement opens with its scenarios added, revised and withdrawn, each by `SCN-NNN` (`Scenarios: add SCN-004; revise SCN-002; withdraw SCN-003`). Moving a scenario changes none of these. A changed contract whose definition differs opens with a line diff of it, in a `diff` code block. Lines compare with their endings: a changed line ending shows as a removed and an added line, and a line with no final newline is followed by `\ No newline at end of file`.
+7. **`# Affected behaviours`**, only when a contract changes: every requirement the contract applies to before or after the change, edited or not. Verify each against the proposed contracts.
+8. **Unproven requirements**, after affected behaviours and before the proposed documents: one line naming each proposed requirement no [recorded example](../../explanation/builds.md#recorded-examples) names, as in `Unproven requirements, with no recorded example: REQ-002, REQ-006`. The line is omitted when there are none. An unproven requirement's checks rest on the build's own tests or a model's reading.
+9. The complete proposed `# Specification`, `# Design` and `# Contracts`.
+
+#### Milestones
+
+A milestone lists the records it holds as the request names them, so an addition keeps its placeholder:
+
+```markdown
+## Milestones
+
+The `[plan]` table divides this change into 2 milestones, delivered in order. The proposal below is still the whole change.
+
+1. REQ-NEW-1, REQ-NEW-2, ADR-NEW-1, CON-NEW-1: adds 2 requirements, 3 scenarios and 0 recorded examples
+2. REQ-NEW-3, CON-NEW-1, CON-NEW-2: adds 1 requirement, 1 scenario and 1 recorded example
+```
+
+Each record of the change is in one milestone:
+
+- A requirement goes with its stem, as the `[plan]` table orders and sizes them. A changed or retired requirement goes by the stem of its subject and counts against `budget`.
+- A recorded example goes with the requirement it names.
+- A definition contract goes with the first milestone that holds a requirement it names, naming only the requirements delivered by then, and each later milestone that holds another widens it. It is listed again in each milestone that widens it.
+- A contract the change edits or retires is placed by the requirements its original or its replacement names.
+- A contract that names no requirement of the change, and every decision, goes with the first milestone. That includes a contract that names no requirement at all, and one that names only requirements the change leaves alone.
+
+The counts are of what a milestone adds: new requirements, their scenarios and scenarios added to a changed requirement, and new recorded examples.
+
+The milestones are worked out from the saved change and the `[plan]` table at each review. The review still writes nothing and asks no model. Each milestone's specification, with the milestones before it applied to what is current, is held to every rule a specification keeps. A cut that breaks one, such as a contract edited away from a requirement an earlier milestone retires onto one a later milestone adds, is a `server_error` naming the milestone and the record.
 
 For an open change alone, the text output ends with the one command that builds exactly this proposal, carrying the run's `--config`:
 
@@ -102,7 +128,7 @@ commit: 9f8e7d6c…
 | --- | --- | --- |
 | `<spec\|design\|change>` | — | Artifact to render, as a subcommand. |
 | `<number>` | — | `change` only: the change's number in the change store. |
-| `--config [<path>]` | `-c` | Configuration file containing the `[target]` (defaults to `emery.toml` when `<path>` is omitted; discovered automatically for bare `show`). For `change`, its `[change]` table names the store; a file with no `[target]` or no `[change]` table takes the project-root `emery.toml`'s. |
+| `--config [<path>]` | `-c` | Configuration file containing the `[target]` (defaults to `emery.toml` when `<path>` is omitted; discovered automatically for bare `show`). For `change`, its `[change]` table names the store and its `[plan]` table divides an open change into milestones; a file with no `[target]`, `[change]` or `[plan]` table takes the project-root `emery.toml`'s. |
 | `--format <text\|json>` | — | Output format (`text` outputs raw Markdown; `json` wraps the Markdown and typed document in a JSON object). |
 
 ---
@@ -117,7 +143,7 @@ For the current `spec` or `design`, `--format json` writes a single JSON object 
 | `body` | `string` | Complete Markdown projection (identical to `text` mode output). |
 | `document` | `object` | The selected requirements or design document as typed JSON. |
 
-For `change`, `revision` is the proposal ID, and `document` carries the change number and the proposal ID together, beside the change list, affected behaviours, unproven requirements, intervening records and complete proposed documents. A completed change's `document` also carries `commit`, the commit that delivered it. [CLI output shapes](../cli-output-shapes.md#emery-show-change-number) lists every field.
+For `change`, `revision` is the proposal ID, and `document` carries the change number and the proposal ID together, beside the change list, affected behaviours, unproven requirements, intervening records and complete proposed documents. A completed change's `document` also carries `commit`, the commit that delivered it, and an open change the `[plan]` table divides carries `milestones`. [CLI output shapes](../cli-output-shapes.md#emery-show-change-number) lists every field.
 
 ---
 
@@ -133,7 +159,7 @@ For `change`, `revision` is the proposal ID, and `document` carries the change n
 | `proposal-unresolved` | `1` | `emery show change`: an edit conflicts with what is current, or the result breaks a link. | Compare the named records with the current specification. Reconcile overlapping edits of an open local change, then review again. Otherwise author a new change. |
 | `not_found` | `2` | `emery show change`: the change store holds no change of that number. | List the open changes with `emery change --list`. |
 | `spec-incomplete` / `spec-malformed` / `spec-ambiguous` | `1` | A missing document, an invalid record, link or field, a document laid out otherwise than [Emery writes it](../../glossary.md#system-specification), or an unexpected entry in `spec/`. | Restore a complete, valid set of documents on a branch you own, then select that commit. |
-| `server_error` | `3` | The change store cannot be opened, or a change in it cannot be read whole. | Check `[change] store` in `emery.toml`. |
+| `server_error` | `3` | The change store cannot be opened, or a change in it cannot be read whole. Or the `[plan]` table cuts a milestone into a specification that breaks a rule: the message names the milestone and the record. | Check `[change] store` in `emery.toml`. For a milestone, change `[plan] order` or `budget`. |
 
 ---
 

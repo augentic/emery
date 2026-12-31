@@ -9,13 +9,19 @@ use serde_json::{Value, json};
 
 use super::ShowOutput;
 use crate::blueprint::Blueprint;
-use crate::change::{Entry, Resolved, State};
+use crate::change::{Entry, Milestone, Resolved, State};
 
 impl ShowOutput {
     // The review of change `entry` as `resolved` resolves it, under the
-    // proposal ID.
-    pub(crate) fn review(entry: &Entry, resolved: &Resolved) -> Result<Self, Error> {
-        let review = Review { entry, resolved };
+    // proposal ID, listing `milestones` where a plan divides it.
+    pub(crate) fn review(
+        entry: &Entry, resolved: &Resolved, milestones: Option<&[Milestone]>,
+    ) -> Result<Self, Error> {
+        let review = Review {
+            entry,
+            resolved,
+            milestones,
+        };
         Ok(Self {
             body: review.to_string(),
             revision: resolved.proposal.clone(),
@@ -27,6 +33,7 @@ impl ShowOutput {
 struct Review<'a> {
     entry: &'a Entry,
     resolved: &'a Resolved,
+    milestones: Option<&'a [Milestone]>,
 }
 
 impl Review<'_> {
@@ -81,6 +88,10 @@ impl Review<'_> {
         if let Some(commit) = self.delivered() {
             document["commit"] = json!(commit);
         }
+        if let Some(milestones) = self.milestones {
+            document["milestones"] =
+                serde_json::to_value(milestones).context("the milestones do not serialise")?;
+        }
         Ok(document)
     }
 
@@ -93,6 +104,28 @@ impl Review<'_> {
         for item in &request.work_items {
             let records = item.records.iter().map(|id| named(id, numbered));
             writeln!(f, "- `{}` {}: {}", item.id, item.title, joined(records))?;
+        }
+        Ok(())
+    }
+
+    // Where a plan divides the change, each milestone in delivery order.
+    fn write_milestones(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let Some(milestones) = self.milestones else { return Ok(()) };
+        write!(
+            f,
+            "\n## Milestones\n\nThe `[plan]` table divides this change into {} milestones, \
+             delivered in order. The proposal below is still the whole change.\n\n",
+            milestones.len()
+        )?;
+        for (number, milestone) in (1..).zip(milestones) {
+            writeln!(
+                f,
+                "{number}. {}: adds {}, {} and {}",
+                milestone.records.join(", "),
+                counted(milestone.requirements, "requirement"),
+                counted(milestone.scenarios, "scenario"),
+                counted(milestone.examples, "recorded example")
+            )?;
         }
         Ok(())
     }
@@ -211,6 +244,7 @@ impl Display for Review<'_> {
         }
         f.write_str("---\n\n")?;
         self.write_request(f)?;
+        self.write_milestones(f)?;
 
         // a completed change shows its delivery; the rest guide an approval
         if let Some(commit) = self.delivered() {
@@ -237,6 +271,12 @@ fn headline<'a>(blueprint: &'a Blueprint, id: &str) -> Option<&'a str> {
     let decision = || blueprint.decisions().iter().find(|d| d.id == id).map(|d| &d.title);
     let contract = || blueprint.contracts().iter().find(|c| c.id == id).map(|c| &c.name);
     requirement.or_else(decision).or_else(contract).map(String::as_str)
+}
+
+// `count` of `noun`, as in `1 scenario` or `0 scenarios`.
+fn counted(count: usize, noun: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {noun}{plural}")
 }
 
 fn joined(items: impl Iterator<Item = String>) -> String {

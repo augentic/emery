@@ -1,6 +1,6 @@
 # Configuration (`emery.toml`)
 
-This page covers the `[[source]]`, `[target]` and `[change]` tables in `emery.toml`, file discovery and how CLI flags layer over configuration entries.
+This page covers the `[[source]]`, `[target]`, `[change]` and `[plan]` tables in `emery.toml`, file discovery and how CLI flags layer over configuration entries.
 
 ## Contents
 
@@ -14,6 +14,7 @@ This page covers the `[[source]]`, `[target]` and `[change]` tables in `emery.to
 - [The `[target]` table](#the-target-table)
   - [Target repository modes](#target-repository-modes)
 - [The `[change]` table](#the-change-table)
+- [The `[plan]` table](#the-plan-table)
 - [Validation and error conditions](#validation-and-error-conditions)
 - [Complete example](#complete-example)
 - [See also](#see-also)
@@ -36,7 +37,7 @@ How a command locates `emery.toml` depends on the flags you pass:
 > [!IMPORTANT]
 > Passing sources or `--description` on the command line stops the project's `[[source]]` tables from running, except a source you name. Add `--config` whenever you want command-line sources to combine with them.
 
-The target is resolved separately from the sources. [`emery change`](cli/change.md) takes the `[target]` table of the file it read, else of the project-root `emery.toml`, so a change file naming only `[[source]]` tables inherits the project's target without replaying the project's sources. [`emery build`](cli/build.md) and [`emery show change`](cli/show.md) select the target the same way, and all three select the change store that way too, each table inherited on its own (see [the `[change]` table](#the-change-table)). A run that resolves no target is refused (`build-target-required`); there is no change without a target.
+The target is resolved separately from the sources. [`emery change`](cli/change.md) takes the `[target]` table of the file it read, else of the project-root `emery.toml`, so a change file naming only `[[source]]` tables inherits the project's target without replaying the project's sources. [`emery build`](cli/build.md) and [`emery show change`](cli/show.md) select the target the same way, and all three select the change store that way too, each table inherited on its own (see [the `[change]` table](#the-change-table)). `emery show change` takes the [`[plan]` table](#the-plan-table) the same way. A run that resolves no target is refused (`build-target-required`); there is no change without a target.
 
 ---
 
@@ -179,6 +180,31 @@ store = "local"
 
 ---
 
+## The `[plan]` table
+
+The optional `[plan]` table divides a change too large to build at once into milestones: the ordered steps it would be delivered in. [`emery show change`](cli/show.md#reviewing-a-saved-change-emery-show-change) lists them for an open change. Nothing is saved, and the proposal the review shows is still the whole change.
+
+```toml
+[plan]
+budget = 6
+order = ["customers", "orders"]
+```
+
+| Key | Type | Required | Description |
+| --- | --- | --- | --- |
+| `budget` | Positive integer (`>= 1`) | Yes | The most requirements one milestone adds, changes or retires. |
+| `order` | Array of strings (lowercase kebab-case) | No | [Stems](../glossary.md#stem) the milestones take first, in this order. |
+
+Without the table no change is divided, and a change that edits no more requirements than `budget` is one milestone. Each requirement goes with the stem of its subject:
+
+- `order` lists stems. Milestones take the stems it lists first, in that order, then every other stem in the order the change holds them. A stem the change does not hold is skipped.
+- A stem joins the current milestone when all its requirements fit within `budget`, and otherwise starts the next one.
+- A stem with more requirements than `budget` is divided in the change's order, `budget` requirements at a time. The stem that follows can join what is left of its last milestone.
+
+A change file inherits the project's `[plan]` table whole, as it inherits `[target]` and `[change]`, unless it names its own.
+
+---
+
 ## Validation and error conditions
 
 Emery parses the entire configuration file strictly (`#[serde(deny_unknown_fields)]`) before loading any adapters:
@@ -196,6 +222,7 @@ Emery parses the entire configuration file strictly (`#[serde(deny_unknown_field
 | `[target] name` is not kebab-case | `bad_request` | `1` |
 | No `[target]` table in the file read or the project-root `emery.toml`, for `change` or `show`; no target adapter for `build` | `build-target-required` | `1` |
 | `[change] repository` with `store = "local"`, none with `store = "github"`, or one that is not `owner/repository` | `bad_request` | `1` |
+| `[plan]` with no `budget`, a `budget` that is `0`, negative or not a whole number, or an `order` entry that is not a lowercase kebab-case stem | `bad_request` | `1` |
 
 `[roadmap]` is not accepted: Emery no longer publishes to GitHub, so delete the table. Issues, boards and saved breakdowns an earlier build published are left as they are.
 

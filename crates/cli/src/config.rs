@@ -6,7 +6,7 @@ use std::str::FromStr as _;
 
 use anyhow::Context;
 use emery_engine::build::BuildInput;
-use emery_engine::change::{Id, StoreRef};
+use emery_engine::change::{Id, Plan, StoreRef};
 use emery_engine::show::{Artifact, ChangeInput, ShowInput};
 use emery_engine::sources::{Scope, SourceConfig, SourceContent, SourceRepository};
 use emery_engine::vcs::TargetRef;
@@ -174,12 +174,14 @@ pub fn target(config: Option<&Path>) -> Result<Option<TargetRef>, Error> {
 }
 
 // Resolves `ChangeInput` for change `change`: the target `target` resolves,
-// and the store `change_store` names.
+// the store `change_store` names, and the `[plan]` table, inherited the
+// same way.
 pub fn change(change: Id, config: Option<&Path>) -> Result<ChangeInput, Error> {
     Ok(ChangeInput {
         change,
         store: change_store(config)?,
         target: target(config)?,
+        plan: ConfigFile::plan(config)?,
     })
 }
 
@@ -260,6 +262,7 @@ struct ConfigFile {
     source: Vec<SourceEntry>,
     target: Option<TargetEntry>,
     change: Option<ChangeEntry>,
+    plan: Option<Plan>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -284,6 +287,26 @@ impl ConfigFile {
             change.change = change.change.take().or(project.change);
         }
         Ok(file)
+    }
+
+    // The `[plan]` table a review divides a change by: the file's, else the
+    // project's, whole. Only review reads it, so authoring and build never
+    // load the project file for it. Of the project file only `[plan]` is
+    // decoded, so a table the review never uses cannot refuse it.
+    fn plan(config: Option<&Path>) -> Result<Option<Plan>, Error> {
+        let Some(file) = Self::load(config)? else { return Ok(None) };
+        if file.plan.is_some() || file.path == Path::new(CONFIG_FILE) {
+            return Ok(file.plan);
+        }
+        let Some(path) = discover()? else { return Ok(None) };
+        let raw = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let refused = |err: &dyn fmt::Display| bad_request!("{}: {err}", path.display());
+        let mut project: toml::Table = toml::from_str(&raw).map_err(|err| refused(&err))?;
+        project
+            .remove("plan")
+            .map(|plan| plan.try_into::<Plan>().map_err(|err| refused(&format!("`[plan]`: {err}"))))
+            .transpose()
     }
 
     fn load(config: Option<&Path>) -> Result<Option<Self>, Error> {

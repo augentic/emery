@@ -17,7 +17,7 @@ use strum::{AsRefStr, EnumString, VariantArray};
 
 use crate::blueprint::Blueprint;
 use crate::build::Proof;
-use crate::change::{Access, Delivery, Entry, Id, Named, Resolved, State, StoreRef};
+use crate::change::{Access, Delivery, Entry, Id, Named, Plan, Resolved, State, StoreRef};
 use crate::current::{Base, Current};
 use crate::target_required;
 use crate::vcs::TargetRef;
@@ -87,6 +87,13 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
 ///   since, listed beside the request's additions;
 /// - the complete proposed specification.
 ///
+/// For an open change that [`ChangeInput::plan`] divides, the review also
+/// lists its milestones in delivery order: the records each holds, as the
+/// request names them, and how many requirements, scenarios and recorded
+/// examples it adds. The proposal is still the whole change. Each
+/// milestone's specification, with the milestones before it applied to what
+/// is current, is held to every rule a specification keeps.
+///
 /// The review writes nothing, and reads no source and asks no model. The
 /// output's [`revision`](ShowOutput::revision) is the proposal ID.
 ///
@@ -111,7 +118,8 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
 ///   does not resolve to its proposal.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when the store cannot be
 ///   opened or the change cannot be read whole, a stored request that fails
-///   its check among them, or version control or serialisation fails.
+///   its check among them; when a milestone's specification breaks a rule;
+///   or when version control or serialisation fails.
 pub async fn review(input: ChangeInput) -> Result<ShowOutput, Error> {
     let target = input.target.as_ref().ok_or_else(target_required)?;
     let entry = Named::open(&input.store, Access::Read).await?.read(input.change).await?;
@@ -122,7 +130,11 @@ pub async fn review(input: ChangeInput) -> Result<ShowOutput, Error> {
         State::Open | State::Abandoned => entry.request.resolve(target).await?,
     };
     tracing::debug!(change = input.change, proposal = %resolved.proposal, "change resolved");
-    ShowOutput::review(&entry, &resolved)
+    let milestones = match (&entry.state, &input.plan) {
+        (State::Open, Some(plan)) => entry.request.milestones(plan, &resolved)?,
+        _ => None,
+    };
+    ShowOutput::review(&entry, &resolved, milestones.as_deref())
 }
 
 /// Closes the description of the refusal to review a completed change whose delivery the result branch no longer reaches.
@@ -182,6 +194,9 @@ pub struct ChangeInput {
     /// The target the request changes; a run naming none is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<TargetRef>,
+    /// How an open change too large to build at once is divided into milestones; none divides no change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Plan>,
 }
 
 /// Selects the document returned by [`show`].

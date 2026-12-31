@@ -295,9 +295,11 @@ const SHOW_DESC: &str = "Print an artifact of what is current for a target, or a
     proves the commit the store records delivered it, the review resolves the change over \
     that commit's first parent, as its build did, and names the commit beside the approved \
     proposal. A delivery the result branch no longer reaches is `revision-not-found`. An \
-    abandoned change is resolved against what is current. Text output contains the artifact \
-    body; only the review of an open change ends with the `emery build` command for exactly \
-    the proposal it shows.";
+    abandoned change is resolved against what is current. Where the `[plan]` table, inherited \
+    like the store, divides an open change, the review lists its milestones: the ordered \
+    steps it would be delivered in, each with the records it holds and what it adds, while the \
+    proposal stays the whole change. Text output contains the artifact body; only the review \
+    of an open change ends with the `emery build` command for exactly the proposal it shows.";
 
 #[derive(Debug, Subcommand)]
 enum Verb {

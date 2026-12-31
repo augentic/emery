@@ -50,6 +50,8 @@ A change is no proposal on its own: it names only the records it edits. [Resolvi
 
 A build resolves the change again by the same rule and builds only when it yields the same ID, before any adapter loads. An edit to the change after its review, or a move of what is current, yields another ID, so the build is refused (`proposal-stale`) until the change is reviewed again. Regrouping the change's work items alone keeps the ID.
 
+A change too large to build at once is still reviewed whole. Where the project's [`[plan]` table](../reference/config.md#the-plan-table) divides it, the review also lists its [milestones](../glossary.md#milestone): the ordered steps it would be delivered in, each a complete specification with its size, worked out by code from the saved change. The plan changes neither the proposal nor its ID, and nothing is saved.
+
 ### A build completes its change
 
 A build reads the change again just before it publishes, so a change edited or abandoned while it was built is never published (`change-moved`). Once a build publishes the verified commit to the result branch, it completes the change at the version it read, recording the proposal and the commit. A change another run edited or abandoned meanwhile is never overwritten: the run says the branch moved and the change was not completed (`change-moved`). A completed change is never built again.

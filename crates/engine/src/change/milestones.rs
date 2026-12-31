@@ -1,0 +1,311 @@
+//! Divides a change request too large to build at once into milestones, as a [`Plan`] directs.
+
+use std::collections::BTreeSet;
+use std::num::NonZeroU32;
+
+use emery_adapter::is_kebab;
+use emery_adapter::spec::{Contract, Requirement, Specification};
+use omnia_sdk::{Error, server_error};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use super::Request;
+use super::resolve::{Resolved, apply};
+use crate::id;
+
+/// How a change too large to build at once is divided into milestones.
+///
+/// A milestone is one of the ordered steps a change would be delivered in.
+/// [`review`](crate::show::review) lists them for an open change that edits
+/// more requirements than [`budget`](Self::budget):
+///
+/// - each stem joins the current milestone when all its requirements fit,
+///   and otherwise starts the next one;
+/// - a stem with more requirements than `budget` fills milestones of
+///   `budget` in the change's order;
+/// - every decision, and each contract that names no requirement of the
+///   change, goes with the first milestone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Plan {
+    /// The most requirements one milestone adds, changes or retires.
+    pub budget: NonZeroU32,
+    /// The stems milestones take first, in this order, each lowercase kebab-case.
+    ///
+    /// Every other stem follows in the order the change holds it, and a stem
+    /// the change does not hold is skipped.
+    #[serde(default, deserialize_with = "stems")]
+    pub order: Vec<String>,
+}
+
+fn stems<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let order = Vec::<String>::deserialize(deserializer)?;
+    if let Some(stem) = order.iter().find(|stem| !is_kebab(stem)) {
+        return Err(serde::de::Error::custom(format!(
+            "`order` entry `{stem}` is not a lowercase kebab-case stem"
+        )));
+    }
+    Ok(order)
+}
+
+// One milestone: the records it holds, as the request names them, and how
+// many requirements, scenarios and recorded examples it adds.
+#[derive(Debug, Serialize)]
+pub struct Milestone {
+    pub records: Vec<String>,
+    pub requirements: usize,
+    pub scenarios: usize,
+    pub examples: usize,
+}
+
+impl Request {
+    // The milestones `plan` divides the request into, `None` when it edits
+    // no more requirements than the budget. Each milestone's cumulative
+    // specification over `resolved` is held to a specification's rules, and
+    // one that breaks them is a server error naming the milestone.
+    pub(crate) fn milestones(
+        &self, plan: &Plan, resolved: &Resolved,
+    ) -> Result<Option<Vec<Milestone>>, Error> {
+        let Some(cut) = Cut::new(self, plan) else { return Ok(None) };
+
+        // each milestone's records, held to a specification's rules with
+        // the milestones before it
+        let numbered = self.numbered_scenarios(&resolved.used, resolved.current.requirements())?;
+        let applied: BTreeSet<&str> =
+            resolved.applied.0.iter().map(|change| change.id.as_str()).collect();
+        let mut milestones = Vec::with_capacity(cut.count);
+        for k in 0..cut.count {
+            let refused = |refusals: &[String]| {
+                server_error!(
+                    "the `[plan]` table cuts milestone {} of the change for target `{}` into a \
+                     specification that breaks its rules: {}",
+                    k + 1,
+                    self.target,
+                    refusals.join("; ")
+                )
+            };
+            let (base, proposed) = cut.through(k, &numbered, &applied, &refused)?;
+            apply(&resolved.current, &resolved.used, &resolved.base, &base, &proposed, refused)?;
+            milestones.push(cut.milestone(k));
+        }
+        Ok(Some(milestones))
+    }
+}
+
+// What a contract a request holds is by one milestone.
+#[derive(PartialEq)]
+enum Step {
+    // As it stands before the change.
+    Standing,
+    Retired,
+    // Replaced, naming the requirements delivered by then.
+    Replaced(Contract),
+}
+
+// The milestone each requirement operation of a request falls in.
+struct Cut<'a> {
+    request: &'a Request,
+    // each requirement the request adds, changes or retires, in delivery
+    // order, with its milestone
+    walk: Vec<(&'a str, usize)>,
+    count: usize,
+}
+
+impl<'a> Cut<'a> {
+    fn new(request: &'a Request, plan: &Plan) -> Option<Self> {
+        // the requirement operations: each proposed requirement, then each
+        // retirement, by the stem of its subject
+        let proposed = &request.proposed.requirements;
+        let retired =
+            request.base.requirements.iter().filter(|r| !proposed.iter().any(|p| p.id == r.id));
+        let operations: Vec<(&str, &str)> = proposed
+            .iter()
+            .chain(retired)
+            .map(|requirement| (requirement.id.as_str(), id::stem(&requirement.subject)))
+            .collect();
+        let budget = usize::try_from(plan.budget.get()).unwrap_or(usize::MAX);
+        if operations.len() <= budget {
+            return None;
+        }
+
+        // the stems `order` names, then every other by its first operation
+        let mut stems: Vec<&str> = Vec::new();
+        let named = plan.order.iter().map(String::as_str);
+        for stem in named.chain(operations.iter().map(|&(_, stem)| stem)) {
+            if !stems.contains(&stem) && operations.iter().any(|&(_, held)| held == stem) {
+                stems.push(stem);
+            }
+        }
+
+        // each stem whole where it fits in what is left, else from the next
+        // milestone, `budget` at a time
+        let (mut walk, mut count, mut room) = (Vec::with_capacity(operations.len()), 0, 0);
+        for stem in stems {
+            let under: Vec<&str> =
+                operations.iter().filter(|&&(_, held)| held == stem).map(|&(id, _)| id).collect();
+            if under.len() > room {
+                (count, room) = (count + 1, budget);
+            }
+            for id in under {
+                if room == 0 {
+                    (count, room) = (count + 1, budget);
+                }
+                walk.push((id, count - 1));
+                room -= 1;
+            }
+        }
+        Some(Self { request, walk, count })
+    }
+
+    // The milestone a requirement of the request falls in.
+    fn of(&self, requirement: &str) -> Option<usize> {
+        self.walk.iter().find(|&&(id, _)| id == requirement).map(|&(_, k)| k)
+    }
+
+    // Whether the request retires a requirement.
+    fn retires(&self, requirement: &str) -> bool {
+        let held = |side: &[Requirement]| side.iter().any(|r| r.id == requirement);
+        held(&self.request.base.requirements) && !held(&self.request.proposed.requirements)
+    }
+
+    // The contracts the request holds by ID, each original beside its
+    // replacement, replacements first in the request's order.
+    fn contracts(&self) -> Vec<(&'a str, Option<&'a Contract>, Option<&'a Contract>)> {
+        let (base, proposed) = (&self.request.base.contracts, &self.request.proposed.contracts);
+        let original = |id: &str| base.iter().find(|c| c.id == id);
+        let replaced = proposed.iter().map(|c| (c.id.as_str(), original(&c.id), Some(c)));
+        let retired = base
+            .iter()
+            .filter(|c| !proposed.iter().any(|p| p.id == c.id))
+            .map(|c| (c.id.as_str(), Some(c), None));
+        replaced.chain(retired).collect()
+    }
+
+    // What a contract the request holds is by milestone `k`. A contract goes
+    // with the first milestone holding a requirement its original or
+    // replacement names, else the first. It names each requirement its
+    // original names or the change leaves alone, and each other only from
+    // the milestone that holds it. A replacement left naming none of a
+    // nonempty list stands as its original while every requirement the
+    // original names stands, and is refused once one retires, since an
+    // empty list is system-wide.
+    fn contract(
+        &self, k: usize, original: Option<&Contract>, replacement: Option<&Contract>,
+    ) -> Result<Step, String> {
+        let named = original.into_iter().chain(replacement).flat_map(|c| &c.requirements);
+        let first = named.filter_map(|id| self.of(id)).min().unwrap_or(0);
+        if k < first {
+            return Ok(Step::Standing);
+        }
+        let Some(replacement) = replacement else { return Ok(Step::Retired) };
+        let covered = |id: &String| original.is_some_and(|c| c.requirements.contains(id));
+        let delivered = |id: &String| covered(id) || self.of(id).is_none_or(|at| at <= k);
+        let mut narrowed = replacement.clone();
+        narrowed.requirements.retain(delivered);
+        if narrowed.requirements.is_empty() && !replacement.requirements.is_empty() {
+            let retired = |id: &String| self.retires(id) && self.of(id).is_some_and(|at| at <= k);
+            if original.is_some_and(|c| !c.requirements.iter().any(retired)) {
+                return Ok(Step::Standing);
+            }
+            return Err(format!(
+                "`{}` would name no requirement delivered by then",
+                replacement.id
+            ));
+        }
+        if original == Some(&narrowed) {
+            return Ok(Step::Standing);
+        }
+        Ok(Step::Replaced(narrowed))
+    }
+
+    // The records of milestones one to `k + 1` together, as a request's two
+    // sides, leaving out each operation `applied` names, which changes
+    // nothing. `numbered` is the request's proposed requirements with their
+    // scenarios numbered.
+    fn through(
+        &self, k: usize, numbered: &[Requirement], applied: &BTreeSet<&str>,
+        refused: &impl Fn(&[String]) -> Error,
+    ) -> Result<(Specification, Specification), Error> {
+        let request = self.request;
+        let held = |id: &str| !applied.contains(id);
+        let due = |id: &str| held(id) && self.of(id).is_some_and(|at| at <= k);
+        let mut base = Specification {
+            requirements: request
+                .base
+                .requirements
+                .iter()
+                .filter(|r| due(&r.id))
+                .cloned()
+                .collect(),
+            decisions: request.base.decisions.iter().filter(|d| held(&d.id)).cloned().collect(),
+            contracts: Vec::new(),
+        };
+        let mut proposed = Specification {
+            requirements: numbered.iter().filter(|r| due(&r.id)).cloned().collect(),
+            decisions: request.proposed.decisions.iter().filter(|d| held(&d.id)).cloned().collect(),
+            contracts: Vec::new(),
+        };
+        for (id, original, replacement) in self.contracts() {
+            if !held(id) {
+                continue;
+            }
+            match self.contract(k, original, replacement).map_err(|why| refused(&[why]))? {
+                Step::Standing => continue,
+                Step::Retired => {}
+                Step::Replaced(after) => proposed.contracts.push(after),
+            }
+            base.contracts.extend(original.cloned());
+        }
+        Ok((base, proposed))
+    }
+
+    // Milestone `k`: each record it changes, and what it adds. A contract is
+    // listed in each milestone that changes it, so a widened one again.
+    fn milestone(&self, k: usize) -> Milestone {
+        let request = self.request;
+        let mut milestone = Milestone {
+            records: Vec::new(),
+            requirements: 0,
+            scenarios: 0,
+            examples: 0,
+        };
+
+        // the requirements, in delivery order
+        for &(id, _) in self.walk.iter().filter(|&&(_, at)| at == k) {
+            milestone.records.push(id.to_owned());
+            let Some(requirement) = request.proposed.requirements.iter().find(|r| r.id == id)
+            else {
+                continue;
+            };
+            let original = request.base.requirements.iter().find(|r| r.id == id);
+            if original.is_none() {
+                milestone.requirements += 1;
+            }
+            let held = |scenario: &str| {
+                original.is_some_and(|o| o.scenarios.iter().any(|held| held.id == scenario))
+            };
+            milestone.scenarios += requirement.scenarios.iter().filter(|s| !held(&s.id)).count();
+        }
+
+        // every decision, in the first
+        if k == 0 {
+            let (base, proposed) = (&request.base.decisions, &request.proposed.decisions);
+            let retired = base.iter().filter(|d| !proposed.iter().any(|p| p.id == d.id));
+            milestone.records.extend(proposed.iter().chain(retired).map(|d| d.id.clone()));
+        }
+
+        // each contract this milestone changes
+        for (id, original, replacement) in self.contracts() {
+            let at = |k| self.contract(k, original, replacement).unwrap_or(Step::Standing);
+            let (before, now) = (k.checked_sub(1).map_or(Step::Standing, at), at(k));
+            if now == Step::Standing || before == now {
+                continue;
+            }
+            milestone.records.push(id.to_owned());
+            let added = before == Step::Standing && original.is_none();
+            if added && replacement.is_some_and(Contract::is_example) {
+                milestone.examples += 1;
+            }
+        }
+        milestone
+    }
+}
