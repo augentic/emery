@@ -17,7 +17,9 @@ use crate::current::Current;
 use crate::id::{self, ConId, Key};
 use crate::vcs::TargetRef;
 
-// One entry of an example file.
+// One entry of an example file. Each is decoded from its own raw value, so
+// one at fault hides none after it, and only from a JSON object, since
+// serde would also read the struct from a positional array.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
@@ -75,8 +77,6 @@ pub async fn add(
         }
         for (n, raw) in (1..).zip(entries) {
             let at = format!("`{}` entry {n}", file.path);
-            // each entry on its own, so one at fault hides none after it;
-            // serde would also read a struct from a positional array
             if !raw.get().starts_with('{') {
                 faults.push(format!("{at} is not a JSON object"));
                 continue;
