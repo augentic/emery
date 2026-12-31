@@ -5,7 +5,10 @@
 //! edits applied, so an
 //! earlier edit stands until a claim touches it. What it drafts goes back
 //! into the request's two affected sets, compared with the current
-//! specification by kind and ID.
+//! specification by kind and ID. [`examples`] instead adds recorded
+//! examples an operator states in files, with no source and no turn.
+
+pub mod examples;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -418,10 +421,8 @@ fn cite(cited: &mut Vec<Citation>, held: &BTreeSet<String>, run: Citations) {
 }
 
 // The request's work items, each reference to a record it no longer holds
-// dropped and an item left naming none gone, then one item for the run
-// naming the records it changed that the request holds. The run's item is
-// `item-N` above the highest such number, or the first free one when that
-// number would overflow.
+// dropped and an item left naming none gone, then the run's item as
+// `append` adds it, naming the records it changed that the request holds.
 fn group(items: &mut Vec<WorkItem>, held: &BTreeSet<String>, changes: &Summary, words: &str) {
     items.retain_mut(|item| {
         item.records.retain(|id| held.contains(id));
@@ -430,6 +431,13 @@ fn group(items: &mut Vec<WorkItem>, held: &BTreeSet<String>, changes: &Summary, 
 
     let records: Vec<String> =
         changes.0.iter().map(|change| change.id.clone()).filter(|id| held.contains(id)).collect();
+    append(items, records, words);
+}
+
+// One item for a run naming `records`, none when it names nothing. It is
+// `item-N` above the highest such number among `items`, or the first free
+// one when that number would overflow.
+fn append(items: &mut Vec<WorkItem>, records: Vec<String>, words: &str) {
     if records.is_empty() {
         return;
     }

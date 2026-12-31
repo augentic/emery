@@ -13,7 +13,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
@@ -22,7 +22,8 @@ use emery_engine::build::{
     BuildInput, COMPLETED, COMPLETION_UNKNOWN, DELIVERED_AS, PROPOSAL_LEAK, PUBLISHED, build,
 };
 use emery_engine::change::{
-    self, Action, CHANGE_REQUEST, Id, NO_LONGER_APPLIES, SPECIFICATION_LEAK, StoreRef,
+    self, Action, CHANGE_REQUEST, EXAMPLES_UNRESOLVED, ExampleFile, Id, NO_LONGER_APPLIES,
+    SPECIFICATION_LEAK, StoreRef,
 };
 use emery_engine::show::{Artifact, DELIVERY_LOST, review, show};
 use emery_engine::sources::OUTSIDE_CONFLICTS;
@@ -179,7 +180,9 @@ const CHANGE_DESC: &str = "Open, refine, read, list, or abandon a numbered chang
     claim touches them. With `--reconcile`, restate only conflicting edits: an omitted \
     conflict is dropped and reported, even if nothing else changes. Only a successful \
     reconciliation advances the authoring commit. Review the change again before building. \
-    With a number alone, it prints that change whole, in any state, \
+    With a number and `--example <file>`, the run adds the recorded examples each JSON file \
+    lists to that open change, each beside its requirement's ID, with no source and no model \
+    turn. With a number alone, it prints that change whole, in any state, \
     without resolving it against Git. `--list` prints the target's open changes. A number \
     with `--abandon` abandons that open change at the version the run reads: nothing is \
     built and Git is unchanged. A completed or abandoned change stays readable but cannot \
@@ -339,6 +342,14 @@ struct ChangeArgs {
     /// Restate conflicting edits of a numbered change from sources, dropping omitted conflicts.
     #[arg(long, conflicts_with_all = ["list", "abandon"])]
     reconcile: bool,
+    /// Add the recorded examples a JSON file lists to the numbered open change, with no source
+    /// and no model turn; repeatable.
+    #[arg(
+        long = "example",
+        value_name = "FILE",
+        conflicts_with_all = ["descriptions", "list", "abandon", "reconcile"]
+    )]
+    examples: Vec<PathBuf>,
     /// Operator-owned config naming the sources, target and change store; the omitted value
     /// selects emery.toml.
     #[arg(long, short = 'c', num_args = 0..=1, default_missing_value = config::CONFIG_FILE)]
@@ -359,6 +370,7 @@ impl ChangeArgs {
             list,
             abandon,
             reconcile,
+            examples,
             config,
             confirm,
         } = self;
@@ -383,6 +395,15 @@ impl ChangeArgs {
             })
         };
         let names_sources = !selectors.is_empty() || !descriptions.is_empty();
+        if !examples.is_empty() {
+            let (Some(change), false) = (number, names_sources) else {
+                return Err(bad_request!(
+                    "`--example` takes the change's number alone: `emery change <number> --example <file>...`"
+                ));
+            };
+            let files = examples.iter().map(|path| example_file(path)).collect::<Result<_, _>>()?;
+            return named(Action::AddExamples { change, files });
+        }
         match (number, list, abandon) {
             (None, true, _) => named(Action::List),
             (Some(id), false, true) if !names_sources => named(Action::Abandon(id)),
@@ -413,6 +434,18 @@ impl ChangeArgs {
             }
         }
     }
+}
+
+// One `--example` file, read beneath the project as the operator named it.
+fn example_file(path: &Path) -> Result<ExampleFile, Error> {
+    let named = path.display().to_string();
+    let within = emery_engine::preopen_path(path).map_err(|err| {
+        let description = err.description();
+        bad_request!("invalid argument --example: {description}")
+    })?;
+    let text = std::fs::read_to_string(&within)
+        .map_err(|err| bad_request!("reading example file `{named}`: {err}"))?;
+    Ok(ExampleFile { path: named, text })
 }
 
 #[derive(Debug, clap::Args)]
@@ -553,6 +586,9 @@ impl Invoked {
             {
                 "the saved change no longer applies to what is current; compare each named requirement or decision with `emery show spec` and `emery show design`, and each named contract with `spec/contracts.json` at the current commit. For an open change with overlapping edits, run `emery change <number> --reconcile <source>...` to restate the conflicts to keep; omitted conflicts are dropped. Review the change again"
             }
+            "proposal-unresolved" if error.description().starts_with(EXAMPLES_UNRESOLVED) => {
+                "correct each example file entry the message names, then run `emery change <number> --example <file>...` again"
+            }
             "proposal-unresolved" => {
                 "correct the named sources or change a source's `rank` in `emery.toml`, then re-run `emery change`"
             }
@@ -613,7 +649,7 @@ impl Invoked {
              change can edit a record that carries it; remove it from the named record in \
              `spec/` on a branch you own, then re-run"
         } else if self == Self::Change {
-            "remove the credential from the sources and run `emery change` again; if the change \
+            "remove the credential from the sources or example files and run `emery change` again; if the change \
              you refine already holds it, in any part the message names, abandon it with \
              `emery change <number> --abandon` and open a new one"
         } else if description.contains(PROPOSAL_LEAK) {

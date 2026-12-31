@@ -6,7 +6,7 @@ use omnia_sdk::Error;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 
-use super::author::{AuthorInput, AuthorOutput, author};
+use super::author::{AuthorInput, AuthorOutput, author, examples};
 use super::{Access, Entry, Id, Named, Request, State, StoreRef, Summary, still_open};
 use crate::sources::{RepositorySource, SourceConfig};
 use crate::vcs::TargetRef;
@@ -43,12 +43,32 @@ pub enum Action {
         /// The sources restating the conflicting edits to keep.
         sources: Vec<SourceConfig>,
     },
+    /// Adds the recorded examples `files` list to an open change, with no source and no model turn.
+    AddExamples {
+        /// The open change.
+        change: Id,
+        /// The files, in the order named.
+        files: Vec<ExampleFile>,
+    },
     /// Reads one change whole, in any state, without resolving it.
     Read(Id),
     /// Lists the target's open changes.
     List,
     /// Abandons one open change at the version this run reads.
     Abandon(Id),
+}
+
+/// One file of recorded examples an operator names for [`Action::AddExamples`].
+///
+/// The text is a nonempty JSON array. Each entry gives `requirement`, `name`,
+/// `description` and `example`, an `emery-example/1` object kept as written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct ExampleFile {
+    /// The path the operator named the file by, which the change's work item cites.
+    pub path: String,
+    /// The file's text.
+    pub text: String,
 }
 
 /// What [`run`] did, tagged by `outcome` in JSON.
@@ -140,6 +160,9 @@ pub struct Saved {
 ///   under its own number, or the refined change over the version the run
 ///   read. Sources that change nothing save nothing. Another change is never
 ///   read or written.
+/// - Adding examples reads the change, refuses one that is not open, and
+///   saves it at a new version with each entry of its files added as
+///   [described below](#adding-examples).
 /// - Reading returns one change whole, its state, version and digest
 ///   included, whatever its state, and resolves nothing against Git.
 /// - Listing returns every open change for the target, across the store's
@@ -190,6 +213,22 @@ pub struct Saved {
 ///
 /// An ordinary refinement keeps `authored-at`. Both kinds keep the title and intent.
 /// Reordering records alone is no change.
+///
+/// # Adding examples
+///
+/// [`Action::AddExamples`] runs no source and no model turn. The change is
+/// applied to what is current as an ordinary refinement applies it, which
+/// refuses an original that no longer matches, and is refused as an
+/// authoring run is for its target and checkout. Each entry of each
+/// [`ExampleFile`] is then added as a contract under a placeholder above the
+/// change's own (`CON-NEW-1`), naming its one requirement, with content one
+/// `emery-example/1` fence holding the entry's `example` byte for byte.
+/// The requirement is one the current specification holds or one the change
+/// adds, and the change may not retire it. One work item names the added
+/// contracts: `item-N` above the change's highest, titled `example: <path>`
+/// for the first file, with one such line per file as its description. No
+/// citation is added. Every other part of the change stays as saved,
+/// `authored-at` included.
 ///
 /// # Errors
 ///
@@ -246,6 +285,13 @@ pub struct Saved {
 ///   - a new target whose sources contribute no requirement claim;
 ///   - a synthesis answer that cannot be accepted;
 ///   - the run leaves the request no record to change, or no work item.
+///
+///   Adding examples is also refused with code `proposal-unresolved`, the
+///   description opening with [`EXAMPLES_UNRESOLVED`], when a file is not a
+///   nonempty JSON array of entries, an entry is not an object or holds an
+///   unknown field or a malformed example, or names a requirement neither
+///   current nor added by the change, or one it retires, every entry at
+///   fault named.
 /// - Returns [`omnia_sdk::ErrorKind::NotFound`] when the store holds no change
 ///   of that number, and with code `revision-not-found` when a repository,
 ///   or the revision a source reads it at, does not exist, or when the
@@ -275,6 +321,9 @@ pub async fn run(command: Command) -> Result<ChangeOutput, Error> {
         Action::Author { change, sources } => saved(&store, target, change, sources, false).await,
         Action::Reconcile { change, sources } => {
             saved(&store, target, Some(change), sources, true).await
+        }
+        Action::AddExamples { change, files } => {
+            exemplified(&store, required(target)?, change, &files).await
         }
         Action::Read(id) => read(&store, required(target)?, id).await,
         Action::List => {
@@ -392,6 +441,42 @@ async fn saved(
     };
     Ok(if opened { ChangeOutput::Opened(saved) } else { ChangeOutput::Refined(saved) })
 }
+
+// Adds the examples `files` list to change `id` and saves it over the
+// version read, held to the secret gate as an authored request is.
+async fn exemplified(
+    store: &StoreRef, target: TargetRef, id: Id, files: &[ExampleFile],
+) -> Result<ChangeOutput, Error> {
+    let store = Named::open(store, editing(store)).await?;
+    let entry = store.read(id).await?;
+    for_target(&entry, &target)?;
+    still_open(&entry, "refined")?;
+    let mut request = entry.request.clone();
+    let (changes, uncovered) = examples::add(&mut request, &target, files).await?;
+
+    leak_free(&request)?;
+    let authored_at = request.authored_at.clone();
+    let entry = store.update(&entry, request).await?;
+    tracing::info!(change = entry.id, target = %target.name, "examples added");
+    Ok(ChangeOutput::Refined(Saved {
+        change: entry.id,
+        version: entry.version,
+        target: target.name,
+        authored_at,
+        changes,
+        dropped: Vec::new(),
+        added_in_git: BTreeMap::new(),
+        added_by_change: BTreeMap::new(),
+        uncovered,
+        repositories: Vec::new(),
+    }))
+}
+
+/// The words a `proposal-unresolved` refusal from [`run`] opens with when example files are at fault.
+///
+/// A caller can key a recovery hint that sends the operator to the files
+/// rather than the sources.
+pub const EXAMPLES_UNRESOLVED: &str = "the example files leave the change unresolved";
 
 /// The words a `secret-detected` refusal from [`run`] holds when only the records Git holds carry the credential.
 ///
