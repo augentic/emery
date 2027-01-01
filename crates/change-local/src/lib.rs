@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use emery_change_host::store::{
-    Delivery, Entry, Failure, Id, Page, Request, Size, State, Summary, Unit,
+    Delivery, Entry, Failure, Id, Milestone, Page, Request, Size, State, Summary, Unit,
 };
 use emery_change_host::{Answer, Backend};
 use omnia::Digest;
@@ -17,7 +17,9 @@ const PREFIX: &str = "change.";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 // Include the previous revision in the immutable bytes. A request edited
-// back to its original contents must not revive the original version.
+// back to its original contents must not revive the original version. A
+// version written before milestones has no link and reads as none; one
+// with no link is written in that same layout.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
@@ -27,6 +29,8 @@ struct Record {
     #[serde(deserialize_with = "emery_change_host::StoredRequest::deserialize")]
     request: Request,
     digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    milestone_of: Option<Id>,
 }
 
 impl Record {
@@ -37,6 +41,7 @@ impl Record {
             state: self.state,
             request: self.request,
             digest: self.digest,
+            milestone_of: self.milestone_of,
         }
     }
 }
@@ -113,10 +118,15 @@ impl Store {
 
     /// Saves a request under a new number, independent of its target's other requests.
     ///
+    /// A request opened from change `milestone_of` as a milestone keeps
+    /// that link through every later version.
+    ///
     /// # Errors
     ///
     /// Returns [`Failure::TooLarge`] before allocating a number, or a storage [`Failure`].
-    pub async fn create(&self, request: Request, digest: String) -> Result<Entry, Failure> {
+    pub async fn create(
+        &self, request: Request, digest: String, milestone_of: Option<Id>,
+    ) -> Result<Entry, Failure> {
         check_size(&request)?;
         let next = self
             .bucket
@@ -133,6 +143,7 @@ impl Store {
             state: State::Open,
             request,
             digest,
+            milestone_of,
         })
         .await
     }
@@ -219,6 +230,40 @@ impl Store {
         Ok((record, pointer.revision.into()))
     }
 
+    /// Lists the changes opened from change `id` as milestones, in any state, in number order.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Failure`] from reading the store.
+    pub async fn milestones(&self, id: Id) -> Result<Vec<Milestone>, Failure> {
+        let mut milestones = Vec::new();
+        for number in self.numbers().await? {
+            let (record, _) = self.load(number).await?;
+            if record.milestone_of == Some(id) {
+                milestones.push(Milestone {
+                    id: number,
+                    state: record.state,
+                });
+            }
+        }
+        Ok(milestones)
+    }
+
+    // Every change number the store holds, in order.
+    async fn numbers(&self) -> Result<Vec<Id>, Failure> {
+        let mut ids = self
+            .bucket
+            .keys()
+            .await
+            .map_err(|error| unavailable(&error))?
+            .iter()
+            .filter_map(|key| key.strip_prefix(PREFIX))
+            .map(|number| number.parse::<Id>().map_err(|_invalid| Failure::Incomplete))
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.sort_unstable();
+        Ok(ids)
+    }
+
     /// Lists open requests for one target in number order.
     ///
     /// # Errors
@@ -239,18 +284,8 @@ impl Store {
                 .and_then(|(_, number)| number.parse::<Id>().ok())
                 .ok_or_else(|| Failure::Invalid("invalid change cursor".into()))?,
         };
-        let mut ids = self
-            .bucket
-            .keys()
-            .await
-            .map_err(|error| unavailable(&error))?
-            .iter()
-            .filter_map(|key| key.strip_prefix(PREFIX))
-            .map(|number| number.parse::<Id>().map_err(|_invalid| Failure::Incomplete))
-            .collect::<Result<Vec<_>, _>>()?;
-        ids.sort_unstable();
         let mut changes = Vec::<Summary>::new();
-        for id in ids.into_iter().filter(|&id| id > after) {
+        for id in self.numbers().await?.into_iter().filter(|&id| id > after) {
             let (record, version) = self.load(id).await?;
             if record.request.target != target || record.state != State::Open {
                 continue;
@@ -346,12 +381,18 @@ impl Backend for Store {
         true
     }
 
-    fn create(&self, request: Request, digest: String) -> Answer<'_, Entry> {
-        Box::pin(self.create(request, digest))
+    fn create(
+        &self, request: Request, digest: String, milestone_of: Option<Id>,
+    ) -> Answer<'_, Entry> {
+        Box::pin(self.create(request, digest, milestone_of))
     }
 
     fn read(&self, id: Id) -> Answer<'_, Entry> {
         Box::pin(self.read(id))
+    }
+
+    fn milestones(&self, id: Id) -> Answer<'_, Vec<Milestone>> {
+        Box::pin(self.milestones(id))
     }
 
     fn list<'a>(

@@ -185,6 +185,11 @@ pub fn change(change: Id, config: Option<&Path>) -> Result<ChangeInput, Error> {
     })
 }
 
+// The `[plan]` table a change is divided by, inherited as a review inherits it.
+pub fn plan(config: Option<&Path>) -> Result<Option<Plan>, Error> {
+    ConfigFile::plan(config)
+}
+
 fn build_target_required(description: impl Into<String>) -> Error {
     Error::bad_request("build-target-required", description)
 }

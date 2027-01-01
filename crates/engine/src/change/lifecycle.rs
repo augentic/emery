@@ -7,7 +7,8 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 
 use super::author::{AuthorInput, AuthorOutput, author, examples};
-use super::{Access, Entry, Id, Named, Request, State, StoreRef, Summary, still_open};
+use super::{Access, Entry, Id, Named, Plan, Request, State, StoreRef, Summary, still_open};
+use crate::current::Current;
 use crate::sources::{RepositorySource, SourceConfig};
 use crate::vcs::TargetRef;
 use crate::{blueprint, document, secrets, target_required};
@@ -49,6 +50,13 @@ pub enum Action {
         change: Id,
         /// The files, in the order named.
         files: Vec<ExampleFile>,
+    },
+    /// Opens the next milestone `plan` divides an open change into, as a new change.
+    Milestone {
+        /// The open change.
+        change: Id,
+        /// How the change is divided; none divides no change.
+        plan: Option<Plan>,
     },
     /// Reads one change whole, in any state, without resolving it.
     Read(Id),
@@ -104,8 +112,23 @@ pub enum ChangeOutput {
         state: State,
         /// The engine's digest of the request.
         digest: String,
+        /// The change this one was opened from as a milestone, if any.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        milestone_of: Option<Id>,
+        /// Each change opened from this one as a milestone, in number order.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        milestones: Vec<Opened>,
         /// The request.
         request: Box<Request>,
+    },
+    /// A milestone opened from the change is still open, so nothing was saved.
+    MilestoneOpen {
+        /// The target.
+        target: String,
+        /// The change the milestones were opened from.
+        change: Id,
+        /// Each open milestone, in number order.
+        milestones: Vec<Opened>,
     },
     /// The target's open changes, in number order.
     Listed {
@@ -123,12 +146,25 @@ pub enum ChangeOutput {
     },
 }
 
+/// A change opened from another as a milestone, in the state the run read.
+#[derive(Debug, Serialize)]
+pub struct Opened {
+    /// The milestone's number.
+    pub change: Id,
+    /// Its state: `open`, `completed` or `abandoned` in JSON.
+    #[serde(serialize_with = "state_name")]
+    pub state: State,
+}
+
 /// A change an authoring run saved.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Saved {
     /// The change's number, which stays the same through edits and abandonment.
     pub change: Id,
+    /// For a milestone this run opened, the change it was opened from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub milestone_of: Option<Id>,
     /// The version saved, which the next write must observe.
     pub version: String,
     /// The target.
@@ -163,8 +199,13 @@ pub struct Saved {
 /// - Adding examples reads the change, refuses one that is not open, and
 ///   saves it at a new version with each entry of its files added as
 ///   [described below](#adding-examples).
+/// - Opening a milestone reads the change, refuses one that is not open,
+///   and saves a new change holding its next milestone, as
+///   [described below](#opening-a-milestone).
 /// - Reading returns one change whole, its state, version and digest
-///   included, whatever its state, and resolves nothing against Git.
+///   included, whatever its state, and resolves nothing against Git. It
+///   names the change it was opened from as a milestone, and each milestone
+///   opened from it, with its state.
 /// - Listing returns every open change for the target, across the store's
 ///   pages.
 /// - Abandoning reads the change, refuses one that is not open, and
@@ -230,13 +271,33 @@ pub struct Saved {
 /// citation is added. Every other part of the change stays as saved,
 /// `authored-at` included.
 ///
+/// # Opening a milestone
+///
+/// [`Action::Milestone`] runs no source and no model turn, and never writes
+/// the change it divides. When a milestone opened from the change is open,
+/// it saves nothing and returns [`ChangeOutput::MilestoneOpen`], naming
+/// each. Otherwise the change is resolved against what is current, as
+/// [`review`](crate::show::review) resolves it, and cut as the review lists
+/// its milestones. The first milestone is saved as a new change opened from
+/// it, in one create:
+///
+/// - its target and intent are the change's, and its title the change's
+///   followed by the milestone's stems;
+/// - `authored-at` is the commit resolved against;
+/// - it holds the milestone's records as the change holds them, each
+///   addition under the change's placeholder, and a contract naming only
+///   the requirements the milestone holds or what is current holds;
+/// - one work item, `item-1`, names every record, and the citations are
+///   those of its records.
+///
 /// # Errors
 ///
 /// - Returns [`omnia_sdk::ErrorKind::BadRequest`] with code
 ///   `build-target-required` when no target names the repository; with code
-///   `change-closed` when a refinement or abandonment names a completed or
-///   abandoned change; with code `secret-detected` when the request an
-///   authoring run would save carries a credential, so nothing is saved,
+///   `change-closed` when a refinement, abandonment or milestone names a
+///   completed or abandoned change; with code `secret-detected` when the
+///   request an authoring run would save carries a credential, so nothing
+///   is saved,
 ///   the description holding [`SPECIFICATION_LEAK`] when only the
 ///   originals Git holds carry it;
 ///   when the change is for another target, or the store refuses the
@@ -286,6 +347,12 @@ pub struct Saved {
 ///   - a synthesis answer that cannot be accepted;
 ///   - the run leaves the request no record to change, or no work item.
 ///
+///   Opening a milestone is also refused when the plan divides no change,
+///   naming the review command; when a milestone opened from the change is
+///   completed, naming it; when the store keeps no milestones; as an
+///   authoring run is refused for its checkout; and as a review of the
+///   change is refused.
+///
 ///   Adding examples is also refused with code `proposal-unresolved`, the
 ///   description opening with [`EXAMPLES_UNRESOLVED`], when a file is not a
 ///   nonempty JSON array of entries, an entry is not an object or holds an
@@ -296,13 +363,15 @@ pub struct Saved {
 ///   of that number, and with code `revision-not-found` when a repository,
 ///   or the revision a source reads it at, does not exist, or when the
 ///   repository no longer holds the refined request's `authored-at` commit,
-///   or the current commit does not descend from it.
+///   or the current commit does not descend from it; and with code
+///   `spec-not-generated` when a milestone's target has no commit.
 /// - Returns [`omnia_sdk::ErrorKind::Conflict`] with code `change-moved` when
 ///   the change moved after the run read it; the newer version stands.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when the store cannot be
 ///   opened, read or written; when evidence has
-///   [`Evidence::findings`](emery_adapter::source::Evidence::findings); or
-///   when serialisation or version control fails. A new target's first
+///   [`Evidence::findings`](emery_adapter::source::Evidence::findings); when
+///   the `[plan]` table cuts a milestone that breaks a specification's
+///   rules; or when serialisation or version control fails. A new target's first
 ///   commit that Git refuses, that holds nothing, or that would hold
 ///   anything but the three documents is one, naming the repository and
 ///   each path before any adapter loads.
@@ -325,6 +394,9 @@ pub async fn run(command: Command) -> Result<ChangeOutput, Error> {
         Action::AddExamples { change, files } => {
             exemplified(&store, required(target)?, change, &files).await
         }
+        Action::Milestone { change, plan } => {
+            milestone(&store, required(target)?, change, plan.as_ref()).await
+        }
         Action::Read(id) => read(&store, required(target)?, id).await,
         Action::List => {
             let target = required(target)?;
@@ -338,15 +410,96 @@ pub async fn run(command: Command) -> Result<ChangeOutput, Error> {
 }
 
 async fn read(store: &StoreRef, target: TargetRef, id: Id) -> Result<ChangeOutput, Error> {
-    let entry = Named::open(store, Access::Read).await?.read(id).await?;
+    let store = Named::open(store, Access::Read).await?;
+    let entry = store.read(id).await?;
     for_target(&entry, &target)?;
+    let milestones = store.milestones(id).await?;
     Ok(ChangeOutput::Read {
         change: entry.id,
         version: entry.version,
         state: entry.state,
         digest: entry.digest,
+        milestone_of: entry.milestone_of,
+        milestones: milestones.into_iter().map(Opened::from).collect(),
         request: Box::new(entry.request),
     })
+}
+
+impl From<super::Milestone> for Opened {
+    fn from(milestone: super::Milestone) -> Self {
+        Self {
+            change: milestone.id,
+            state: milestone.state,
+        }
+    }
+}
+
+// Opens the next milestone of change `id` as `plan` divides it. A completed
+// milestone stops the run, since the change still holds the records it
+// delivered; an open one is named, and nothing is saved.
+async fn milestone(
+    store: &StoreRef, target: TargetRef, id: Id, plan: Option<&Plan>,
+) -> Result<ChangeOutput, Error> {
+    // what is current, read first so a target no change may edit is
+    // refused before the store
+    let repo = target.repo()?;
+    let current = Current::resolve(&repo, &target.name).await?;
+    current.modifiable()?;
+    current.unclaimed(&repo).await?;
+
+    let store = Named::open(store, editing(store)).await?;
+    let entry = store.read(id).await?;
+    for_target(&entry, &target)?;
+    still_open(&entry, "divided into milestones")?;
+
+    // the milestones already opened from it
+    let opened = store.milestones(id).await?;
+    if let Some(done) = opened.iter().find(|m| matches!(m.state, State::Completed(_))) {
+        return Err(omnia_sdk::bad_request!(
+            "change {}, a milestone of change {id}, is completed, and change {id} still holds \
+             the records it delivered, so no further milestone can be opened yet",
+            done.id
+        ));
+    }
+    let open: Vec<Opened> =
+        opened.into_iter().filter(|m| m.state == State::Open).map(Opened::from).collect();
+    if !open.is_empty() {
+        return Ok(ChangeOutput::MilestoneOpen {
+            target: target.name,
+            change: id,
+            milestones: open,
+        });
+    }
+
+    // its first milestone, over what is current
+    let resolved = entry.request.over(&repo, &current).await?;
+    let undivided = || {
+        omnia_sdk::bad_request!(
+            "the `[plan]` table does not divide change {id}, so it has no milestone to open; \
+             review it whole with `emery show change {id}`, which prints its build command"
+        )
+    };
+    let plan = plan.ok_or_else(undivided)?;
+    let request = entry.request.first_milestone(id, plan, &resolved)?.ok_or_else(undivided)?;
+
+    leak_free(&request)?;
+    let authored_at = request.authored_at.clone();
+    let changes = request.changes();
+    let saved = store.create(request, Some(id)).await?;
+    tracing::info!(change = saved.id, milestone_of = id, target = %target.name, "milestone opened");
+    Ok(ChangeOutput::Opened(Saved {
+        change: saved.id,
+        milestone_of: Some(id),
+        version: saved.version,
+        target: target.name,
+        authored_at,
+        changes,
+        dropped: Vec::new(),
+        added_in_git: BTreeMap::new(),
+        added_by_change: BTreeMap::new(),
+        uncovered: blueprint::Summary(Vec::new()),
+        repositories: Vec::new(),
+    }))
 }
 
 async fn abandoned(store: &StoreRef, target: TargetRef, id: Id) -> Result<ChangeOutput, Error> {
@@ -424,11 +577,12 @@ async fn saved(
     let authored_at = request.authored_at.clone();
     let (entry, opened) = match refined {
         Some(entry) => (store.update(&entry, request).await?, false),
-        None => (store.create(request).await?, true),
+        None => (store.create(request, None).await?, true),
     };
     tracing::info!(change = entry.id, target = %target.name, opened, "saved");
     let saved = Saved {
         change: entry.id,
+        milestone_of: None,
         version: entry.version,
         target: target.name,
         authored_at,
@@ -460,6 +614,7 @@ async fn exemplified(
     tracing::info!(change = entry.id, target = %target.name, "examples added");
     Ok(ChangeOutput::Refined(Saved {
         change: entry.id,
+        milestone_of: None,
         version: entry.version,
         target: target.name,
         authored_at,
@@ -555,6 +710,10 @@ fn state_fields<S: Serializer>(state: &State, serializer: S) -> Result<S::Ok, S:
         fields.serialize_entry("delivery", delivery)?;
     }
     fields.end()
+}
+
+fn state_name<S: Serializer>(state: &State, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(state)
 }
 
 // Refuses a change another target's run names: each target's changes are

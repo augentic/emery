@@ -47,9 +47,9 @@ Both commands validate the whole [system specification](../../glossary.md#system
 
 Each original record the request holds is compared byte for byte with the record of its ID that is current. Additions take permanent IDs above every ID the target's history has held. A change is one unit of review, however many work items divide it. Use the review command `emery change` printed: with `--config changes.toml`, both select the target in `changes.toml`, or the project target if that file names only sources. An abandoned request is still resolved and shown, with its state, and never ends with a build command.
 
-The Markdown opens with front matter naming the change number, its state (`open`, `completed` or `abandoned`), the proposal ID, the target, the commit the request was authored at (`authored-at`) and the commit it was resolved against (`base`). For a completed change it also names the commit that delivered it (`commit`). Then come:
+The Markdown opens with front matter naming the change number, its state (`open`, `completed` or `abandoned`), the proposal ID, the target, the commit the request was authored at (`authored-at`) and the commit it was resolved against (`base`). For a completed change it also names the commit that delivered it (`commit`), and for a milestone the change it was opened from (`milestone-of`). Then come:
 
-1. **`# Change <number>: <title>`:** the request's intent and `## Work items`, each naming the records it groups. A placeholder shows the ID it took, as in `REQ-006 (REQ-NEW-1)`.
+1. **`# Change <number>: <title>`:** for a milestone, a line naming the change it was opened from; the request's intent and `## Work items`, each naming the records it groups. A placeholder shows the ID it took, as in `REQ-006 (REQ-NEW-1)`.
 2. **`## Milestones`**, only for an open change the [`[plan]` table](../config.md#the-plan-table) divides: each milestone in delivery order, with the records it holds and how many requirements, scenarios and recorded examples it adds. The proposal the review shows is still the whole change. See [Milestones](#milestones).
 3. **`## Delivered`**, for a completed change alone, in place of the next two sections: the commit that delivered the proposal and the `base` it was built over.
 4. **`## The base moved`**, only when `base` differs from `authored-at`. The proposal ID binds the new base, so the change needs a fresh review. The section says whether every operation still applies, or names those that change nothing because what is current holds them already.
@@ -84,7 +84,13 @@ The counts are of what a milestone adds: new requirements, their scenarios and s
 
 The milestones are worked out from the saved change and the `[plan]` table at each review. The review still writes nothing and asks no model. Each milestone's specification, with the milestones before it applied to what is current, is held to every rule a specification keeps. A cut that breaks one, such as a contract edited away from a requirement an earlier milestone retires onto one a later milestone adds, is a `server_error` naming the milestone and the record.
 
-For an open change alone, the text output ends with the one command that builds exactly this proposal, carrying the run's `--config`:
+[`emery change <number> --milestone`](change.md#numbered-changes) opens the first milestone listed as a change of its own, holding exactly its records. For an open change the `[plan]` table divides, the text output ends with the command that opens its next milestone, in place of a build command, carrying the run's `--config`:
+
+```text
+Open its next milestone as a change of its own with `emery change 3 --milestone --config changes/csv.toml`.
+```
+
+A milestone's review names the change it was opened from and, unless the `[plan]` table divides it in turn, ends with its own build command. For any other open change, the text output ends with the one command that builds exactly this proposal, carrying the run's `--config`:
 
 ```text
 Build exactly this proposal with `emery build --change 3 --proposal 5e1f9a0c… --config changes/csv.toml`.

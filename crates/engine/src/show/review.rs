@@ -9,13 +9,13 @@ use serde_json::{Value, json};
 
 use super::ShowOutput;
 use crate::blueprint::Blueprint;
-use crate::change::{Entry, Milestone, Resolved, State};
+use crate::change::{Entry, Planned, Resolved, State};
 
 impl ShowOutput {
     // The review of change `entry` as `resolved` resolves it, under the
     // proposal ID, listing `milestones` where a plan divides it.
     pub(crate) fn review(
-        entry: &Entry, resolved: &Resolved, milestones: Option<&[Milestone]>,
+        entry: &Entry, resolved: &Resolved, milestones: Option<&[Planned]>,
     ) -> Result<Self, Error> {
         let review = Review {
             entry,
@@ -33,7 +33,7 @@ impl ShowOutput {
 struct Review<'a> {
     entry: &'a Entry,
     resolved: &'a Resolved,
-    milestones: Option<&'a [Milestone]>,
+    milestones: Option<&'a [Planned]>,
 }
 
 impl Review<'_> {
@@ -88,6 +88,9 @@ impl Review<'_> {
         if let Some(commit) = self.delivered() {
             document["commit"] = json!(commit);
         }
+        if let Some(of) = self.entry.milestone_of {
+            document["milestone-of"] = json!(of);
+        }
         if let Some(milestones) = self.milestones {
             document["milestones"] =
                 serde_json::to_value(milestones).context("the milestones do not serialise")?;
@@ -99,7 +102,11 @@ impl Review<'_> {
     fn write_request(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let request = &self.entry.request;
         let numbered = &self.resolved.numbered;
-        write!(f, "# Change {}: {}\n\n{}\n", self.entry.id, request.title, request.intent)?;
+        write!(f, "# Change {}: {}\n\n", self.entry.id, request.title)?;
+        if let Some(of) = self.entry.milestone_of {
+            writeln!(f, "A milestone of change {of}, reviewed, approved and built on its own.\n")?;
+        }
+        writeln!(f, "{}", request.intent)?;
         f.write_str("\n## Work items\n\n")?;
         for item in &request.work_items {
             let records = item.records.iter().map(|id| named(id, numbered));
@@ -241,6 +248,9 @@ impl Display for Review<'_> {
         )?;
         if let Some(commit) = self.delivered() {
             writeln!(f, "commit: {commit}")?;
+        }
+        if let Some(of) = self.entry.milestone_of {
+            writeln!(f, "milestone-of: {of}")?;
         }
         f.write_str("---\n\n")?;
         self.write_request(f)?;

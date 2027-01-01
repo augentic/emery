@@ -15,7 +15,7 @@ use std::sync::Arc;
 use emery_change_github::{Github, Https};
 use emery_change_host::Handle;
 use emery_change_host::store::{
-    self, Access, Delivery, Entry, Failure, Id, Page, Request, Version,
+    self, Access, Delivery, Entry, Failure, Id, Milestone, Page, Request, Version,
 };
 use omnia::futures::future::BoxFuture;
 use omnia::wasmtime::component::{Accessor, HasData, Linker, Resource, ResourceTable};
@@ -149,14 +149,21 @@ fn lookup<T>(
 impl<T> store::HostStoreWithStore<T> for WasiChange {
     async fn create(
         accessor: &Accessor<T, Self>, handle: Resource<Handle>, request: Request, digest: String,
+        milestone_of: Option<Id>,
     ) -> Result<Entry, Failure> {
-        lookup(accessor, &handle)?.backend().create(request, digest).await
+        lookup(accessor, &handle)?.backend().create(request, digest, milestone_of).await
     }
 
     async fn read(
         accessor: &Accessor<T, Self>, handle: Resource<Handle>, id: Id,
     ) -> Result<Entry, Failure> {
         lookup(accessor, &handle)?.backend().read(id).await
+    }
+
+    async fn milestones(
+        accessor: &Accessor<T, Self>, handle: Resource<Handle>, id: Id,
+    ) -> Result<Vec<Milestone>, Failure> {
+        lookup(accessor, &handle)?.backend().milestones(id).await
     }
 
     async fn list(

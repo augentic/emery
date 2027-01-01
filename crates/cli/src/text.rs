@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use emery_engine::build::{BuildOutput, Publication};
-use emery_engine::change::{ChangeOutput, Id, Saved, State};
+use emery_engine::change::{ChangeOutput, Id, Opened, Saved, State};
 use emery_engine::show::ShowOutput;
 use emery_engine::sources::RepositorySource;
 use omnia_sdk::command::Render;
@@ -42,6 +42,8 @@ impl Render for ChangeReport {
                 version,
                 state,
                 request,
+                milestone_of,
+                milestones,
                 ..
             } => {
                 writeln!(
@@ -49,6 +51,12 @@ impl Render for ChangeReport {
                     "change {change} ({state}) for target {}: {}",
                     request.target, request.title
                 )?;
+                if let Some(of) = milestone_of {
+                    writeln!(w, "  a milestone of change {of}")?;
+                }
+                if !milestones.is_empty() {
+                    writeln!(w, "  milestones: {}", listed(milestones))?;
+                }
                 writeln!(w, "  authored at {}", short_commit(&request.authored_at))?;
                 writeln!(w, "  version {version}")?;
                 writeln!(w, "  {}", request.changes())?;
@@ -77,6 +85,22 @@ impl Render for ChangeReport {
                 writeln!(w, "open changes for target {target}:")?;
                 for change in changes {
                     writeln!(w, "  {}  {}", change.id, change.title)?;
+                }
+                Ok(())
+            }
+            ChangeOutput::MilestoneOpen {
+                target,
+                change,
+                milestones,
+            } => {
+                writeln!(
+                    w,
+                    "nothing saved for target {target}: change {change} already has an open \
+                     milestone, {}",
+                    listed(milestones)
+                )?;
+                for milestone in milestones {
+                    review_hint(w, milestone.change, &config)?;
                 }
                 Ok(())
             }
@@ -154,17 +178,27 @@ impl Render for ShowReport {
         let Some(change) = self.change.filter(|_| self.output.document["state"] == "open") else {
             return Ok(());
         };
+        let config = config_argument(self.config.as_deref())?;
+        if self.output.document.get("milestones").is_some() {
+            return writeln!(
+                w,
+                "\nOpen its next milestone as a change of its own with \
+                 `emery change {change} --milestone{config}`."
+            );
+        }
         writeln!(
             w,
-            "\nBuild exactly this proposal with `emery build --change {change} --proposal {}{}`.",
+            "\nBuild exactly this proposal with `emery build --change {change} --proposal {}{config}`.",
             self.output.revision,
-            config_argument(self.config.as_deref())?
         )
     }
 }
 
 fn saved_change(w: &mut dyn fmt::Write, saved: &Saved, action: &str, config: &str) -> fmt::Result {
     writeln!(w, "{action} change {} for target {}", saved.change, saved.target)?;
+    if let Some(of) = saved.milestone_of {
+        writeln!(w, "  a milestone of change {of}")?;
+    }
     writeln!(w, "  authored at {}", short_commit(&saved.authored_at))?;
     writeln!(w, "  {}", saved.changes)?;
     if !saved.dropped.is_empty() {
@@ -212,6 +246,11 @@ fn repositories_read(w: &mut dyn fmt::Write, reads: &[RepositorySource]) -> fmt:
         )?;
     }
     Ok(())
+}
+
+// Each milestone as `<number> (<state>)`, comma-separated.
+fn listed(milestones: &[Opened]) -> impl fmt::Display {
+    comma_separated(milestones.iter().map(|m| format!("{} ({})", m.change, m.state)))
 }
 
 fn short_commit(commit: &str) -> &str {

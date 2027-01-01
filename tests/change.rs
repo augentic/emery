@@ -8,6 +8,8 @@ mod support;
 mod drafting;
 #[path = "change/examples.rs"]
 mod examples;
+#[path = "change/milestones.rs"]
+mod milestones;
 #[path = "change/reconciliation.rs"]
 mod reconciliation;
 #[path = "change/refinement.rs"]

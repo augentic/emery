@@ -45,7 +45,7 @@ impl Operation {
             Self::Deliver(confirmation) => {
                 return reopen(store, chosen, Access::Deliver(confirmation)).await;
             }
-            Self::Create(request) => store.create(request).await?,
+            Self::Create(request) => store.create(request, None).await?,
             Self::Read(id) => store.read(id).await?,
             Self::List(target, cursor, limit) => {
                 return Ok(json!(store.list(target, cursor, limit).await?));
@@ -57,7 +57,7 @@ impl Operation {
             }
             Self::Oversized(mut request) => {
                 request.intent.push_str(&"x".repeat(8 * 1024 * 1024));
-                store.create(request).await?
+                store.create(request, None).await?
             }
         };
         Ok(json!({"entry": entry, "open": entry.is_open()}))

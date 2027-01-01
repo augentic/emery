@@ -171,7 +171,7 @@ const COMPLETIONS_DESC: &str = "Generate shell completions.\n\n\
     Pipe into your shell's completion directory. Example: \
     `emery completions zsh > ~/.zsh/_emery`";
 
-const CHANGE_DESC: &str = "Open, refine, read, list, or abandon a numbered change to a target's specification.\n\n\
+const CHANGE_DESC: &str = "Open, refine, read, list, or abandon a numbered change to a target's specification, or open its next milestone.\n\n\
     A change is a request to change the target's system specification, saved under a number \
     that stays the same through edits and abandonment in the `[change] store` (default: \
     `local`). Several changes can stay open for one target at once.\n\n\
@@ -182,8 +182,13 @@ const CHANGE_DESC: &str = "Open, refine, read, list, or abandon a numbered chang
     reconciliation advances the authoring commit. Review the change again before building. \
     With a number and `--example <file>`, the run adds the recorded examples each JSON file \
     lists to that open change, each beside its requirement's ID, with no source and no model \
-    turn. With a number alone, it prints that change whole, in any state, \
-    without resolving it against Git. `--list` prints the target's open changes. A number \
+    turn. With a number and `--milestone`, the run opens that open change's next milestone, as \
+    the `[plan]` table divides it, as a new change holding exactly its records, authored at \
+    the current commit, with no source and no model turn; the larger change is not edited. \
+    While a milestone opened from it is open, the run opens nothing and names it; once one is \
+    completed, or when the plan does not divide the change, the run is refused. With a number \
+    alone, it prints that change whole, in any state, without resolving it against Git, with \
+    the change it was opened from as a milestone and each milestone opened from it. `--list` prints the target's open changes. A number \
     with `--abandon` abandons that open change at the version the run reads: nothing is \
     built and Git is unchanged. A completed or abandoned change stays readable but cannot \
     change (`change-closed`). A change written by another run after this one read it is \
@@ -298,8 +303,11 @@ const SHOW_DESC: &str = "Print an artifact of what is current for a target, or a
     abandoned change is resolved against what is current. Where the `[plan]` table, inherited \
     like the store, divides an open change, the review lists its milestones: the ordered \
     steps it would be delivered in, each with the records it holds and what it adds, while the \
-    proposal stays the whole change. Text output contains the artifact body; only the review \
-    of an open change ends with the `emery build` command for exactly the proposal it shows.";
+    proposal stays the whole change. A milestone's review names the change it was opened \
+    from. Text output contains the artifact body; only the review of an open change ends \
+    with a command: for a change the plan divides, the `emery change <number> --milestone` \
+    command that opens its next milestone, and otherwise the `emery build` command for \
+    exactly the proposal it shows.";
 
 #[derive(Debug, Subcommand)]
 enum Verb {
@@ -321,8 +329,12 @@ struct CompletionsArgs {
 
 #[derive(Debug, clap::Args)]
 #[command(
-    about = "Open, refine, read, list, or abandon a numbered change to a target's specification",
+    about = "Open, refine, read, list, or abandon a numbered change to a target's specification, or open its next milestone",
     long_about = CHANGE_DESC
+)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is a clap flag, and clap's conflicts keep the actions they select apart"
 )]
 struct ChangeArgs {
     /// The change's number, to refine, read, or abandon it, then workspace-backed sources,
@@ -352,8 +364,16 @@ struct ChangeArgs {
         conflicts_with_all = ["descriptions", "list", "abandon", "reconcile"]
     )]
     examples: Vec<PathBuf>,
-    /// Operator-owned config naming the sources, target and change store; the omitted value
-    /// selects emery.toml.
+    /// Open the numbered open change's next milestone, as the `[plan]` table divides it, as a
+    /// new change, with no source and no model turn.
+    #[arg(
+        long,
+        requires = "selectors",
+        conflicts_with_all = ["descriptions", "list", "abandon", "reconcile", "examples"]
+    )]
+    milestone: bool,
+    /// Operator-owned config naming the sources, target, change store and plan; the omitted
+    /// value selects emery.toml.
     #[arg(long, short = 'c', num_args = 0..=1, default_missing_value = config::CONFIG_FILE)]
     config: Option<PathBuf>,
     /// Confirm writing to a remote change store's destination, as a refused run names it
@@ -373,6 +393,7 @@ impl ChangeArgs {
             abandon,
             reconcile,
             examples,
+            milestone,
             config,
             confirm,
         } = self;
@@ -397,6 +418,15 @@ impl ChangeArgs {
             })
         };
         let names_sources = !selectors.is_empty() || !descriptions.is_empty();
+        if milestone {
+            let (Some(change), false) = (number, names_sources) else {
+                return Err(bad_request!(
+                    "`--milestone` takes the change's number alone: `emery change <number> --milestone`"
+                ));
+            };
+            let plan = config::plan(config.as_deref())?;
+            return named(Action::Milestone { change, plan });
+        }
         if !examples.is_empty() {
             let (Some(change), false) = (number, names_sources) else {
                 return Err(bad_request!(

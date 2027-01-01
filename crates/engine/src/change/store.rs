@@ -4,8 +4,8 @@ use std::fmt::{self, Display, Formatter};
 
 use omnia_sdk::{Error, bad_request, not_found, server_error};
 pub use wit::{
-    Access, Delivery, Destination, Entry, Event, Failure, Id, Intervening, Page, Size, State,
-    Summary, Unit, Version, Visibility,
+    Access, Delivery, Destination, Entry, Event, Failure, Id, Intervening, Milestone, Page, Size,
+    State, Summary, Unit, Version, Visibility,
 };
 
 use super::generated::emery::change::store as wit;
@@ -102,14 +102,17 @@ impl Store {
         wit::open(name, destination, access).await.map(Self)
     }
 
-    /// Saves a new request under its own number.
+    /// Saves a new request under its own number, opened from change `milestone_of` when one is named.
     ///
     /// # Errors
     ///
-    /// Returns [`Failure::Invalid`] for a rejected request or the store's [`Failure`].
-    pub async fn create(&self, request: Request) -> Result<Entry, Failure> {
+    /// Returns [`Failure::Invalid`] for a rejected request or a link the
+    /// store does not keep, or the store's [`Failure`].
+    pub async fn create(
+        &self, request: Request, milestone_of: Option<Id>,
+    ) -> Result<Entry, Failure> {
         let digest = checked_digest(&request)?;
-        self.0.create(request, digest).await?.checked()
+        self.0.create(request, digest, milestone_of).await?.checked()
     }
 
     /// Reads a complete request, including one already delivered or abandoned.
@@ -120,6 +123,15 @@ impl Store {
     /// the store's [`Failure`].
     pub async fn read(&self, id: Id) -> Result<Entry, Failure> {
         self.0.read(id).await?.checked()
+    }
+
+    /// Lists the changes opened from change `id` as milestones, in any state, in number order.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store's [`Failure`].
+    pub async fn milestones(&self, id: Id) -> Result<Vec<Milestone>, Failure> {
+        self.0.milestones(id).await
     }
 
     /// Lists open requests for one target, starting after the preceding page's cursor.
@@ -222,9 +234,16 @@ impl Named {
         self.store.read(id).await.map_err(|failure| self.refused(failure, id, "read"))
     }
 
-    pub async fn create(&self, request: Request) -> Result<Entry, Error> {
+    // Saves `request` as a new change, a milestone of change `milestone_of`
+    // when one is named.
+    pub async fn create(&self, request: Request, milestone_of: Option<Id>) -> Result<Entry, Error> {
         let name = &self.name;
-        self.store.create(request).await.map_err(|failure| match failure {
+        self.store.create(request, milestone_of).await.map_err(|failure| match failure {
+            Failure::Invalid(reason) if let Some(of) = milestone_of => {
+                bad_request!(
+                    "the `{name}` change store cannot open a milestone of change {of}: {reason}"
+                )
+            }
             Failure::Invalid(_) | Failure::TooLarge(_) => {
                 bad_request!(
                     "the `{name}` change store refused the change: {}",
@@ -267,6 +286,14 @@ impl Named {
             .complete(built, entry.version.clone())
             .await
             .map_err(|failure| self.refused(failure, entry.id, "complete"))
+    }
+
+    // The changes opened from change `id` as milestones, in number order.
+    pub async fn milestones(&self, id: Id) -> Result<Vec<Milestone>, Error> {
+        self.store
+            .milestones(id)
+            .await
+            .map_err(|failure| self.refused(failure, id, "list the milestones of"))
     }
 
     // Every open change for `target`, page by page, in number order.
