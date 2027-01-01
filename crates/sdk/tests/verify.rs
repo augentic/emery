@@ -367,7 +367,8 @@ async fn replay_brief() {
 
     assert_eq!(
         verdict.unmet(&assignment),
-        ["- `REQ-002` example `CON-001`: `Two orders exported` was skipped"]
+        ["- `REQ-002` example `CON-001`: `Two orders exported` was skipped: the adapter's code \
+          observed no replay of `CON-001`"]
     );
     let replay = &verdict.checks[0];
     assert_eq!(replay.example.as_deref(), Some("CON-001"), "the replay leads: {verdict:?}");
@@ -788,6 +789,14 @@ async fn replay_compared() {
             ),
             ("CON-004", Status::Skipped, "no broker is reachable"),
         ]
+    );
+    let unmet = verdict.unmet(&assignment);
+    assert!(
+        unmet.contains(
+            &"- `REQ-002` example `CON-004`: `Order relayed` was skipped: no broker is reachable"
+                .to_owned()
+        ),
+        "{unmet:?}"
     );
 }
 

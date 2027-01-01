@@ -3143,7 +3143,8 @@ async fn decided_unreplayed() {
     assert_text(
         &envelope,
         "message",
-        "- `REQ-002` example `CON-001`: `Two orders exported` was skipped",
+        "- `REQ-002` example `CON-001`: `Two orders exported` was skipped: the adapter's code \
+         observed no replay of `CON-001`",
     );
     assert_eq!(
         envelope["detail"]["checks"][6]["output"],
@@ -3151,6 +3152,29 @@ async fn decided_unreplayed() {
         "{envelope}"
     );
     keeps(&provider, &["REQ-003"]);
+}
+
+#[tokio::test]
+async fn decided_skipped() {
+    let (mut provider, id) = amended_with_example().await;
+    provider.vcs.commits.script(TREE, Ok(Some(REPAIRED.to_owned())));
+    let reason = "the guest read the setting `ORDERS_SERVICE_URL`, which a replay cannot supply";
+    let skipped = decided(Status::Passed, Some(ReplaySpec::Skipped(reason.to_owned())));
+    provider.target.decided = vec![skipped.clone(), skipped];
+
+    let envelope = fail(&provider, &building(&id, VERIFIED_CONFIG), 1, "verify-failed").await;
+
+    let line =
+        format!("- `REQ-002` example `CON-001`: `Two orders exported` was skipped: {reason}");
+    assert_text(&envelope, "message", &line);
+    assert_eq!(envelope["detail"]["failed"], json!([6]), "the replay alone failed: {envelope}");
+    let handed = provider.target.handed().pop().expect("the repair").0;
+    assert!(
+        matches!(handed.as_slice(), [Failure::Check(check)]
+            if check.status == Status::Skipped && check.output == reason),
+        "the repair is handed the reason: {handed:?}"
+    );
+    assert_eq!(calls_with(&provider, "label "), [] as [String; 0], "no branch moves");
 }
 
 // A kept requirement whose example code replays still needs its own check:
