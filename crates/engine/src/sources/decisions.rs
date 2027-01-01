@@ -407,14 +407,7 @@ impl Brief for DecisionBrief<'_> {
                 review.paragraph(context, format_args!("{label} `context`"));
             }
             review.paragraph(&draft.decision, format_args!("{label} `decision`"));
-            let stored: Vec<&Stored> =
-                indices.iter().filter_map(|&i| *self.stored.get(i)?).collect();
-            if let Some(missing) = Stored::missing(&stored, &draft.decision) {
-                review.note(format_args!(
-                    "{label} `decision` leaves out stored columns its claims' queries name: \
-                     {missing}; spell each as `table` (`column`, …)"
-                ));
-            }
+            self.verify_stored(draft, &indices, &label, review);
         }
         for (i, support) in self.claims.iter().enumerate().filter(|(i, _)| !attributed.contains(i))
         {
@@ -424,6 +417,42 @@ impl Brief for DecisionBrief<'_> {
 
     fn into_output(self, answer: DecisionAnswer) -> Result<Vec<DecisionDraft>, Error> {
         Ok(answer.decisions)
+    }
+}
+
+impl DecisionBrief<'_> {
+    // A draft its claims' queries support spells every stored column they
+    // read. One they alone support also keeps each column the standing
+    // decision it clarifies spells, and adds none.
+    fn verify_stored(
+        &self, draft: &DecisionDraft, indices: &[usize], label: &str, review: &mut Review,
+    ) {
+        let stored: Vec<&Stored> = indices.iter().filter_map(|&i| *self.stored.get(i)?).collect();
+        if stored.is_empty() {
+            return;
+        }
+        let mut required = Stored::default();
+        for read in &stored {
+            required.merge(read);
+        }
+        let alone = stored.len() == indices.len();
+        let standing = draft.id.as_ref().and_then(|id| self.standing.iter().find(|d| d.id == *id));
+        if alone && let Some(standing) = standing {
+            required.merge(&Stored::spelled(&standing.decision));
+        }
+        let drafted = Stored::spelled(&draft.decision);
+        if let Some(missing) = required.without(&drafted) {
+            review.note(format_args!(
+                "{label} `decision` leaves out stored columns its claims' queries or the \
+                 standing decision name: {missing}; spell each as `table` (`column`, …)"
+            ));
+        }
+        if alone && let Some(added) = drafted.without(&required) {
+            review.note(format_args!(
+                "{label} `decision` names stored columns no claim's query or standing decision \
+                 names: {added}; name only the columns its claims read"
+            ));
+        }
     }
 }
 

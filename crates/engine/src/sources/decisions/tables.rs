@@ -1,6 +1,7 @@
 //! Reads the stored columns a code source's queries name, table by table, into decision evidence.
 //!
-//! Only a behaviour source's `call` is read, in two shapes, and only where
+//! Only a behaviour source's `call` is read, in two shapes whose `SELECT` and
+//! `FROM`, or `INSERT` and `INTO`, are written in capitals, and only where
 //! every name is certain:
 //!
 //! - a `SELECT` whose items are plain columns, each under the one table
@@ -117,6 +118,7 @@ impl<'a> Observed<'a> {
 }
 
 // Each table a query names, in order, with the columns it names there.
+#[derive(Default)]
 pub struct Stored(Vec<(String, Vec<String>)>);
 
 impl Stored {
@@ -126,8 +128,8 @@ impl Stored {
         let tokens = tokens(synopsis)?;
         let mut stored = Self(Vec::new());
         match tokens.first() {
-            Some(first) if first.is("SELECT") => stored.select(&tokens[1..])?,
-            Some(first) if first.is("INSERT") => stored.insert(&tokens[1..])?,
+            Some(first) if first.capital("SELECT") => stored.select(&tokens[1..])?,
+            Some(first) if first.capital("INSERT") => stored.insert(&tokens[1..])?,
             _ => return None,
         }
         (!stored.0.is_empty()).then_some(stored)
@@ -137,7 +139,7 @@ impl Stored {
         if tokens.iter().any(|t| t.is("SELECT") || t.is("UNION")) {
             return None;
         }
-        let from = top_level(tokens).position(|(_, t)| t.is("FROM"))?;
+        let (from, _) = top_level(tokens).find(|(_, t)| t.capital("FROM"))?;
         let (items, rest) = (&tokens[..from], &tokens[from + 1..]);
         let end = top_level(rest).find(|(_, t)| FROM_ENDS.iter().any(|w| t.is(w)));
         let scope = Scope::of(&rest[..end.map_or(rest.len(), |(i, _)| i)])?;
@@ -152,7 +154,7 @@ impl Stored {
 
     fn insert(&mut self, tokens: &[Token]) -> Option<()> {
         let [into, rest @ ..] = tokens else { return None };
-        if !into.is("INTO") {
+        if !into.capital("INTO") {
             return None;
         }
         let (table, rest) = table(rest)?;
@@ -176,26 +178,49 @@ impl Stored {
         }
     }
 
-    // Each stored column `decision` leaves out, as this renders them: a
-    // column counts under its table where it follows `` `table` ( `` before
-    // the next `)`.
-    pub fn missing(stored: &[&Self], decision: &str) -> Option<Self> {
-        let mut missing = Self(Vec::new());
-        for (table, columns) in stored.iter().flat_map(|s| &s.0) {
+    // The stored columns `text` spells as this renders them: each
+    // backticked name inside the parentheses after `` `table` ( ``.
+    pub fn spelled(text: &str) -> Self {
+        let mut spelled = Self::default();
+        let mut names = text.split('`').skip(1).step_by(2);
+        let mut rest = text;
+        while let Some(table) = names.next() {
             let opening = format!("`{table}` (");
-            let named: BTreeSet<&str> = decision
-                .match_indices(&opening)
-                .filter_map(|(at, _)| {
-                    let list = &decision[at + opening.len()..];
-                    list.find(')').map(|close| &list[..close])
-                })
-                .flat_map(|list| list.split('`').skip(1).step_by(2))
-                .collect();
-            for column in columns.iter().filter(|c| !named.contains(c.as_str())) {
-                missing.push(table, column);
+            let Some(at) = rest.find(&opening) else { continue };
+            let list = &rest[at + opening.len()..];
+            let close = list.find(')').unwrap_or(list.len());
+            for column in list[..close].split('`').skip(1).step_by(2) {
+                spelled.push(table, column);
+            }
+            rest = &list[close..];
+            names = rest.split('`').skip(1).step_by(2);
+        }
+        spelled
+    }
+
+    // Adds every table and column `other` holds.
+    pub fn merge(&mut self, other: &Self) {
+        for (table, columns) in &other.0 {
+            for column in columns {
+                self.push(table, column);
             }
         }
-        (!missing.0.is_empty()).then_some(missing)
+    }
+
+    // The columns this holds and `other` does not, or `None` for none.
+    pub fn without(&self, other: &Self) -> Option<Self> {
+        let held: BTreeSet<(&str, &str)> = other
+            .0
+            .iter()
+            .flat_map(|(t, columns)| columns.iter().map(move |c| (t.as_str(), c.as_str())))
+            .collect();
+        let mut left = Self::default();
+        for (table, columns) in &self.0 {
+            for column in columns.iter().filter(|c| !held.contains(&(table.as_str(), c.as_str()))) {
+                left.push(table, column);
+            }
+        }
+        (!left.0.is_empty()).then_some(left)
     }
 }
 
@@ -263,7 +288,8 @@ impl Scope {
             (None, [(_, table)]) => Some(table),
             (None, _) => None,
             (Some(name), tables) => {
-                tables.iter().find(|(alias, _)| alias == name).map(|(_, table)| table.as_str())
+                let named = tables.iter().find(|(alias, _)| alias.eq_ignore_ascii_case(name));
+                named.map(|(_, table)| table.as_str())
             }
         }
     }
@@ -342,6 +368,12 @@ enum Token {
 impl Token {
     fn is(&self, keyword: &str) -> bool {
         matches!(self, Self::Word(word) if word.eq_ignore_ascii_case(keyword))
+    }
+
+    // A statement's shape is read only where it is written in capitals, as
+    // a query is quoted, never from a sentence that reads like one.
+    fn capital(&self, keyword: &str) -> bool {
+        matches!(self, Self::Word(word) if word == keyword)
     }
 
     fn is_join(&self) -> bool {

@@ -205,6 +205,12 @@ fn store_calls() -> Vec<Claim> {
         query("src/store/orders.ts#L62", r#"SELECT id FROM "orders"#),
         query("src/store/orders.ts#L63", "SELECT id FROM orders_$suffix"),
         query("src/store/orders.ts#L64", "SELECT id note FROM orders"),
+        // a sentence that reads like a query
+        query("src/store/settings.ts#L5", "select region from settings"),
+        Claim::new(ClaimKind::Call)
+            .at("src/jobs.ts#L9")
+            .with_synopsis("Insert into queue (job, priority) for the nightly run")
+            .with_extra(Claim::CALLEE, "bullmq:Queue.add"),
         Claim::new(ClaimKind::Call)
             .at("src/rates.ts#L8")
             .with_synopsis("GET ${base}/rates?code=$code → rates[].amount")
@@ -231,6 +237,8 @@ const UNREAD: &[&str] = &[
     "`note`",
     "list_cents",
     "docs/",
+    "settings",
+    "queue",
 ];
 
 // The stored-column decision a code source's queries support.
@@ -386,6 +394,52 @@ async fn query_columns_outranked() {
     assert_eq!(design["decisions"].as_array().map(Vec::len), Some(1), "{design}");
     assert_eq!(design["decisions"][0]["decision"], chosen);
     assert_eq!(citations(&provider, "ADR-001").await, ["intent:-"]);
+    provider.model.assert_exhausted();
+}
+
+// A query showing only some of a table's columns clarifies the standing
+// decision that records them: a draft dropping a standing column, or
+// adding one no query or standing decision names, is corrected. A computed
+// item leaves the plain items beside it read, whatever case their
+// qualifier takes.
+#[tokio::test]
+async fn query_columns_clarified() {
+    const DESIGN: &str = r#"{"decisions": [{"id": "ADR-001", "title": "Stored orders",
+        "context": "Orders are kept in one table.",
+        "decision": "Keep orders in `orders` (`id`, `sku`).", "consequences": []}]}"#;
+    let clarify = |columns: &str| {
+        json!({"decisions": [{"id": "ADR-001",
+            "decision": format!("Keep orders in `orders` ({columns}).")}]})
+        .to_string()
+    };
+    let answers = [
+        clarify("`status`"),
+        clarify("`id`, `sku`, `status`, `n`"),
+        clarify("`id`, `sku`, `status`"),
+    ];
+    let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
+    let mut provider = holding(&answers, CURRENT_SPEC, DESIGN.as_bytes());
+    let counted = query(
+        "src/store/orders.ts#L70",
+        "SELECT O.status, COUNT(o.sku) AS n FROM orders o GROUP BY O.status",
+    );
+    provider.source.evidence.insert("code".to_owned(), Ok(evidence(vec![counted])));
+
+    let resp = cli_ok(&provider, &argv(&over_current(&["code"]))).await;
+
+    let brief = &provider.model.seen()[0].messages[0];
+    assert!(brief.contains(": `orders` (`status`)."), "{brief}");
+    let corrections = corrections(&provider);
+    assert!(corrections.contains("leaves out stored columns"), "{corrections}");
+    assert!(corrections.contains("`orders` (`id`, `sku`)"), "{corrections}");
+    assert!(corrections.contains("names stored columns no claim's query"), "{corrections}");
+    assert!(corrections.contains("`orders` (`n`)"), "{corrections}");
+    assert_changes(&resp.stdout, "1 change: change ADR-001");
+    let (_, _, design) = proposal(&provider).await;
+    assert_eq!(
+        parsed(&design)["decisions"][0]["decision"],
+        "Keep orders in `orders` (`id`, `sku`, `status`)."
+    );
     provider.model.assert_exhausted();
 }
 
