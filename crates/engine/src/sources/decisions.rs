@@ -423,7 +423,8 @@ impl Brief for DecisionBrief<'_> {
 impl DecisionBrief<'_> {
     // A draft its claims' queries support spells every stored column they
     // read. One they alone support also keeps each column the standing
-    // decision it clarifies spells, and adds none.
+    // decision it clarifies spells that way, and adds none the standing
+    // decision does not name in backticks, however it words them.
     fn verify_stored(
         &self, draft: &DecisionDraft, indices: &[usize], label: &str, review: &mut Review,
     ) {
@@ -437,9 +438,9 @@ impl DecisionBrief<'_> {
         }
         let alone = stored.len() == indices.len();
         let standing = draft.id.as_ref().and_then(|id| self.standing.iter().find(|d| d.id == *id));
-        if alone && let Some(standing) = standing {
-            required.merge(&Stored::spelled(&standing.decision));
-        }
+        let standing = standing.filter(|_| alone).map_or("", |d| d.decision.as_str());
+        required.merge(&Stored::spelled(standing));
+        let named: BTreeSet<&str> = standing.split('`').skip(1).step_by(2).collect();
         let drafted = Stored::spelled(&draft.decision);
         if let Some(missing) = required.without(&drafted) {
             review.note(format_args!(
@@ -447,7 +448,8 @@ impl DecisionBrief<'_> {
                  standing decision name: {missing}; spell each as `table` (`column`, …)"
             ));
         }
-        if alone && let Some(added) = drafted.without(&required) {
+        let added = drafted.without(&required).and_then(|added| added.except(&named));
+        if alone && let Some(added) = added {
             review.note(format_args!(
                 "{label} `decision` names stored columns no claim's query or standing decision \
                  names: {added}; name only the columns its claims read"

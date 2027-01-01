@@ -443,6 +443,32 @@ async fn query_columns_clarified() {
     provider.model.assert_exhausted();
 }
 
+// A draft naming a table in backticks before its lists is read list by
+// list, and a standing decision's columns in other wording stay allowed:
+// the first draft stands with no correction.
+#[tokio::test]
+async fn query_columns_worded() {
+    const DESIGN: &str = r#"{"decisions": [{"id": "ADR-001", "title": "Stored orders",
+        "context": "Orders are kept in one table.",
+        "decision": "Keep orders in the `orders` table (`id`, `sku`).", "consequences": []}]}"#;
+    let worded = "Keep `orders` beside `catalogue`: `catalogue` (`sku`), `orders` (`id`, `sku`, \
+                  `status`).";
+    let answer = json!({"decisions": [{"claims": [0, 1], "id": "ADR-001", "decision": worded}]});
+    let mut provider = holding(&[&answer.to_string()], CURRENT_SPEC, DESIGN.as_bytes());
+    let calls = vec![
+        query("src/store/orders.ts#L70", "SELECT status FROM orders"),
+        query("src/store/catalogue.ts#L12", "SELECT sku FROM catalogue"),
+    ];
+    provider.source.evidence.insert("code".to_owned(), Ok(evidence(calls)));
+
+    let resp = cli_ok(&provider, &argv(&over_current(&["code"]))).await;
+
+    assert_changes(&resp.stdout, "1 change: change ADR-001");
+    let (_, _, design) = proposal(&provider).await;
+    assert_eq!(parsed(&design)["decisions"][0]["decision"], worded);
+    provider.model.assert_exhausted();
+}
+
 #[tokio::test]
 async fn chunked_scenarios() {
     let cap = emery_engine::sources::SPEC_CHUNK;

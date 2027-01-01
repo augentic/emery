@@ -179,23 +179,41 @@ impl Stored {
     }
 
     // The stored columns `text` spells as this renders them: each
-    // backticked name inside the parentheses after `` `table` ( ``.
+    // backticked name inside the parentheses that open right after a
+    // backticked table, `` `table` (`column`, …) ``.
     pub fn spelled(text: &str) -> Self {
         let mut spelled = Self::default();
-        let mut names = text.split('`').skip(1).step_by(2);
-        let mut rest = text;
-        while let Some(table) = names.next() {
-            let opening = format!("`{table}` (");
-            let Some(at) = rest.find(&opening) else { continue };
-            let list = &rest[at + opening.len()..];
-            let close = list.find(')').unwrap_or(list.len());
-            for column in list[..close].split('`').skip(1).step_by(2) {
-                spelled.push(table, column);
+
+        // odd parts are backticked, even parts lie between them
+        let parts: Vec<&str> = text.split('`').collect();
+        let mut at = 1;
+        while let Some(&table) = parts.get(at) {
+            let opens = parts.get(at + 1).is_some_and(|p| p.starts_with(" (") && !p.contains(')'));
+            at += 2;
+            if !opens {
+                continue;
             }
-            rest = &list[close..];
-            names = rest.split('`').skip(1).step_by(2);
+            while let Some(&column) = parts.get(at) {
+                spelled.push(table, column);
+                let closes = parts.get(at + 1).is_none_or(|p| p.contains(')'));
+                at += 2;
+                if closes {
+                    break;
+                }
+            }
         }
         spelled
+    }
+
+    // This without each column named in `names`, or `None` for none left.
+    pub fn except(self, names: &BTreeSet<&str>) -> Option<Self> {
+        let mut left = Self::default();
+        for (table, columns) in &self.0 {
+            for column in columns.iter().filter(|c| !names.contains(c.as_str())) {
+                left.push(table, column);
+            }
+        }
+        (!left.0.is_empty()).then_some(left)
     }
 
     // Adds every table and column `other` holds.
