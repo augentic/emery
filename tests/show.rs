@@ -1961,3 +1961,36 @@ async fn review_undivided() {
     assert_eq!(document["state"], "abandoned");
     assert!(document.get("milestones").is_none() && !text.contains("## Milestones"), "{text}");
 }
+
+// An open change that still holds records a completed milestone delivered
+// is refused, naming the milestone and the command that carries the change
+// forward, with the run's `--config`. The refusal compares the two requests
+// alone, before any Git proof.
+#[tokio::test]
+async fn review_milestone_pending() {
+    let provider = history(&[(HEAD, &orders(&[json_export()]))]);
+    let id = save_change(&provider.storage, &grown()).await;
+    let config = planned(&provider, "budget = 2\n");
+    let empty = json!({"requirements": [], "decisions": [], "contracts": []});
+    let first = divided(
+        &empty,
+        &json!({"requirements": [added("REQ-NEW-1", "customers.create"),
+            added("REQ-NEW-2", "customers.get")], "decisions": [], "contracts": []}),
+    );
+    let done = save_milestone(&provider.storage, &first, id).await;
+    complete_change(&provider.storage, done, &"a".repeat(64), HEAD).await;
+
+    let number = id.to_string();
+    let argv = ["emery", "show", "change", &number, "--config", &config];
+    let refusal = fail(&provider, &argv, 1, "proposal-unresolved").await;
+
+    let message = refusal["message"].as_str().expect("a message");
+    assert!(
+        message.ends_with(&format!(
+            "change {done}, a milestone of change {id}, delivered REQ-NEW-1, REQ-NEW-2; carry \
+             change {id} forward with `emery change {id} --milestone --config {config}`"
+        )),
+        "{refusal}"
+    );
+    assert!(refusal["hint"].as_str().is_some_and(|hint| hint.contains("--milestone")), "{refusal}");
+}

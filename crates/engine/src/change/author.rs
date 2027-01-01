@@ -126,7 +126,7 @@ pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
         request.authored_at = commit;
     }
     (request.base, request.proposed) = sides(&git, after);
-    let held = held(&request);
+    let held = request.held();
     if held.is_empty() {
         return Err(bad_request!(
             "the sources undo every edit the request holds, so nothing was saved; abandon the \
@@ -382,19 +382,6 @@ fn split<R: Clone + PartialEq>(
         .filter(|record| git.iter().find(|o| id(o) == id(record)) != Some(record))
         .collect();
     (base, proposed)
-}
-
-// Every record ID either set of `request` holds.
-fn held(request: &Request) -> BTreeSet<String> {
-    [&request.base, &request.proposed]
-        .into_iter()
-        .flat_map(|records| {
-            let requirements = records.requirements.iter().map(|r| r.id.clone());
-            let decisions = records.decisions.iter().map(|d| d.id.clone());
-            let contracts = records.contracts.iter().map(|c| c.id.clone());
-            requirements.chain(decisions).chain(contracts)
-        })
-        .collect()
 }
 
 // The request's citations, then the run's own, each once. A citation of a

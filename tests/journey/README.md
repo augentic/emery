@@ -1,6 +1,6 @@
 # Reading an order-export journey run
 
-Use the [command and prerequisites in the fixture](../../design/order-export/README.md#run-the-acceptance-journeys). The checked-in data here drives test doubles; it is not a second implementation of `change` or `build`. `order_export` is described first, then [`stored_change_journey`](#the-stored-change-journey).
+Use the [command and prerequisites in the fixture](../../design/order-export/README.md#run-the-acceptance-journeys). The checked-in data here drives test doubles; it is not a second implementation of `change` or `build`. `order_export` is described first, then [`stored_change_journey`](#the-stored-change-journey) and [`milestone_journey`](#the-milestone-journey).
 
 | Phase | What must be observable |
 | --- | --- |
@@ -60,3 +60,14 @@ The seed is [`delivery/`](delivery/): quotation, charge and refund requirements,
 | T1–T2: one row | Raising the zone A row to 525 is `change CON-001` alone. The review shows the one-row content diff and lists the three requirements as affected; `spec.json` and `design.json` are the seed's. |
 | T3: missing evidence | The build writes [refunds that keep the old row](build/delivery-refund-stale.mjs) with tests that never check refunds. Its verdict and its repair's both leave out the refund scenario's check against `CON-001`. The run is `verify-failed`, naming only that scenario, the repair is handed that one missing check, and nothing publishes. The refused candidate's own tests pass, yet it refunds 500. |
 | T4: every consumer checked | A [correct build](build/delivery.mjs), with a check of the tariff, of each consumer scenario against it and of the decision, publishes. Only the code, its tests and `contracts.json` change. The committed code [quotes, charges and refunds 525](tariff-probe.mjs), and the change is completed by that commit. |
+
+## The milestone journey
+
+`milestone_journey` seeds the order-export project from `current/`, with a project file under `.scratch/` whose `[plan]` table sets a budget of one requirement a milestone. A change too large to build at once is saved straight into the local store, as a mined change is: the JSON export's count (`count.export-json`), the latest order (`latest.export`) and the total (`total.export`), a count definition naming the first and the third, and a recorded example of the count. Every build is verified by the SDK-backed test target, which replays the count example over the candidate through the toolchain host and marks it `code`; a model's scripted reading answers the other checks. The handlers and tests each build writes are under [`milestones/`](milestones/).
+
+| Phase | What must be observable |
+| --- | --- |
+| U: review | The larger change lists three milestones. Its proposed specification, without IDs, is the oracle for the last phase. |
+| M1: the count | `--milestone` opens change 2, authored at the seed; run again, it opens nothing and names change 2. The build keeps the seed's requirements and decision, judges the count against the definition it adds, replays the example, and publishes. Its committed tests pass. |
+| M2: carry and the latest order | A `--milestone` run whose save of change 1 is interrupted exits 3, leaves change 1 at its version and opens nothing. The same command then carries change 1 forward past change 2 and opens change 3, authored at the first result. Neither change names a placeholder change 2 delivered. Building change 3 at change 2's proposal is `proposal-stale`, with no dispatch. A candidate that drops the count fails the replay of the count example, kept, though its own tests pass; its repair fails the same way and no ref moves. The candidate that keeps the count publishes, its verdict judging every earlier requirement whole and replaying the example. |
+| M3: the larger change | `--milestone` carries change 1 past change 3 and opens nothing (`milestone-last`). Change 1 holds the total and the count definition as Git holds it, widened to name the total. Its build judges every kept requirement scenario by scenario, the count against the definition, and the decision; it replays the example, publishes and completes change 1. The result branch holds the undivided change's specification, compared without IDs. |

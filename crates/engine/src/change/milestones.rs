@@ -1,6 +1,6 @@
 //! Divides a change request too large to build at once into milestones, as a [`Plan`] directs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use emery_adapter::is_kebab;
@@ -10,7 +10,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::resolve::{Resolved, apply};
 use super::{Id, Request, WorkItem};
-use crate::id;
+use crate::blueprint::{Blueprint, Record};
+use crate::id::{self, is_placeholder};
 
 /// How a change too large to build at once is divided into milestones.
 ///
@@ -166,6 +167,135 @@ impl Request {
             citations,
         }))
     }
+}
+
+impl Request {
+    // The records the request holds that `milestone`, a completed change
+    // opened from it, delivered, by ID: each addition the milestone adds
+    // under the same placeholder and headline, and each edit or retirement
+    // whose original the milestone holds byte for byte.
+    pub(crate) fn delivered_by(&self, milestone: &Self) -> BTreeSet<String> {
+        let (ours, theirs) = (self, milestone);
+        let mut records = BTreeSet::new();
+        delivered(
+            &mut records,
+            (&ours.base.requirements, &ours.proposed.requirements),
+            (&theirs.base.requirements, &theirs.proposed.requirements),
+        );
+        delivered(
+            &mut records,
+            (&ours.base.decisions, &ours.proposed.decisions),
+            (&theirs.base.decisions, &theirs.proposed.decisions),
+        );
+        delivered(
+            &mut records,
+            (&ours.base.contracts, &ours.proposed.contracts),
+            (&theirs.base.contracts, &theirs.proposed.contracts),
+        );
+        records
+    }
+
+    // Takes `delivered`, the records a milestone delivered of the request,
+    // out of it, over `current`, what the current commit holds. `numbered`
+    // gives the permanent ID each of the milestone's placeholders took.
+    //
+    // - A delivered definition the current commit holds as a definition
+    //   stays as that record, widened to each requirement the request gives
+    //   it, unless it names them all already. A contract delivered as an
+    //   example, or in place of one, leaves, as an example names one
+    //   requirement.
+    // - Every other reference to a delivered placeholder names its
+    //   permanent ID, a contract naming each requirement once.
+    // - A record both sides then hold alike goes, and so does a work item's
+    //   or citation's reference to a record that left, and a work item left
+    //   naming none.
+    pub(crate) fn carry(
+        &mut self, delivered: &BTreeSet<String>, numbered: &BTreeMap<String, String>,
+        current: &Blueprint,
+    ) {
+        let renamed = |id: &str| {
+            let permanent = delivered.contains(id).then(|| numbered.get(id)).flatten();
+            permanent.map_or_else(|| id.to_owned(), Clone::clone)
+        };
+
+        // each delivered contract Git holds, widened to what the request
+        // gives it
+        let mut widened = Vec::new();
+        let definitions = self.proposed.contracts.iter().filter(|c| !c.is_example());
+        for wanted in definitions.filter(|c| delivered.contains(&c.id)) {
+            let held = current.contracts().iter().find(|c| c.id == renamed(&wanted.id));
+            let Some(held) = held.filter(|held| !held.is_example()) else {
+                continue;
+            };
+            let mut wide = held.clone();
+            for requirement in wanted.requirements.iter().map(|id| renamed(id)) {
+                if !wide.requirements.contains(&requirement) {
+                    wide.requirements.push(requirement);
+                }
+            }
+            if wide != *held {
+                widened.push((held.clone(), wide));
+            }
+        }
+
+        // the delivered records gone, the widened contracts in their place
+        let kept = |id: &String| !delivered.contains(id);
+        for side in [&mut self.base, &mut self.proposed] {
+            side.requirements.retain(|r| kept(&r.id));
+            side.decisions.retain(|d| kept(&d.id));
+            side.contracts.retain(|c| kept(&c.id));
+        }
+        for (held, wide) in widened {
+            self.base.contracts.push(held);
+            self.proposed.contracts.push(wide);
+        }
+        for contract in &mut self.proposed.contracts {
+            let mut named: Vec<String> = Vec::with_capacity(contract.requirements.len());
+            for requirement in contract.requirements.iter().map(|id| renamed(id)) {
+                if !named.contains(&requirement) {
+                    named.push(requirement);
+                }
+            }
+            contract.requirements = named;
+        }
+        unchanged(&mut self.base.requirements, &mut self.proposed.requirements);
+        unchanged(&mut self.base.decisions, &mut self.proposed.decisions);
+        unchanged(&mut self.base.contracts, &mut self.proposed.contracts);
+
+        // the work items and citations, of what the request still holds
+        let held = self.held();
+        for item in &mut self.work_items {
+            let records = item.records.iter().map(|id| renamed(id));
+            item.records = records.filter(|id| held.contains(id)).collect();
+        }
+        self.work_items.retain(|item| !item.records.is_empty());
+        for citation in &mut self.citations {
+            citation.record_id = renamed(&citation.record_id);
+        }
+        self.citations.retain(|citation| held.contains(&citation.record_id));
+    }
+}
+
+// Adds to `records` each record of one kind that a request holds as
+// `base` and `proposed`, and that a milestone holding the originals `held`
+// and the replacements and additions `adds` delivered.
+fn delivered<R: Record>(
+    records: &mut BTreeSet<String>, (base, proposed): (&[R], &[R]), (held, adds): (&[R], &[R]),
+) {
+    let added = proposed.iter().filter(|record| {
+        is_placeholder(record.id(), R::PREFIX)
+            && adds.iter().any(|a| a.id() == record.id() && a.headline() == record.headline())
+    });
+    let edited = base.iter().filter(|original| held.contains(original));
+    records.extend(added.chain(edited).map(|record| record.id().to_owned()));
+}
+
+// Drops each record both sides hold alike.
+fn unchanged<R: Record>(base: &mut Vec<R>, proposed: &mut Vec<R>) {
+    let alike: BTreeSet<String> =
+        base.iter().filter(|r| proposed.contains(r)).map(|r| r.id().to_owned()).collect();
+    base.retain(|r| !alike.contains(r.id()));
+    proposed.retain(|r| !alike.contains(r.id()));
 }
 
 // What a contract a request holds is by one milestone.

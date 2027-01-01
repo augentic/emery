@@ -97,6 +97,10 @@ pub trait Record: Clone + PartialEq {
     fn id(&self) -> &str;
 
     fn id_mut(&mut self) -> &mut String;
+
+    // What the record is about: a requirement's subject, a decision's title
+    // or a contract's name.
+    fn headline(&self) -> &str;
 }
 
 impl Record for Requirement {
@@ -104,6 +108,10 @@ impl Record for Requirement {
 
     fn id(&self) -> &str {
         &self.id
+    }
+
+    fn headline(&self) -> &str {
+        &self.subject
     }
 
     fn id_mut(&mut self) -> &mut String {
@@ -118,6 +126,10 @@ impl Record for Decision {
         &self.id
     }
 
+    fn headline(&self) -> &str {
+        &self.title
+    }
+
     fn id_mut(&mut self) -> &mut String {
         &mut self.id
     }
@@ -128,6 +140,10 @@ impl Record for Contract {
 
     fn id(&self) -> &str {
         &self.id
+    }
+
+    fn headline(&self) -> &str {
+        &self.name
     }
 
     fn id_mut(&mut self) -> &mut String {

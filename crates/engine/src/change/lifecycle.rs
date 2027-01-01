@@ -2,15 +2,16 @@
 
 use std::collections::BTreeMap;
 
-use omnia_sdk::Error;
+use omnia_sdk::{Error, server_error};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 
 use super::author::{AuthorInput, AuthorOutput, author, examples};
 use super::{Access, Entry, Id, Named, Plan, Request, State, StoreRef, Summary, still_open};
-use crate::current::Current;
+use crate::build::delivered;
+use crate::current::{Base, Current};
 use crate::sources::{RepositorySource, SourceConfig};
-use crate::vcs::TargetRef;
+use crate::vcs::{BuildRepo, TargetRef};
 use crate::{blueprint, document, secrets, target_required};
 
 /// What `emery change` asks of one target's changes in a change store.
@@ -130,6 +131,15 @@ pub enum ChangeOutput {
         /// Each open milestone, in number order.
         milestones: Vec<Opened>,
     },
+    /// The change is not divided, so no milestone was opened: it is its own last milestone.
+    MilestoneLast {
+        /// The target.
+        target: String,
+        /// The change, reviewed and built under its own number.
+        change: Id,
+        /// Each completed milestone the run first carried the change forward past, in number order.
+        carried: Vec<Id>,
+    },
     /// The target's open changes, in number order.
     Listed {
         /// The target.
@@ -165,6 +175,9 @@ pub struct Saved {
     /// For a milestone this run opened, the change it was opened from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub milestone_of: Option<Id>,
+    /// For a milestone this run opened, each completed milestone the larger change was first carried past.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub carried: Vec<Id>,
     /// The version saved, which the next write must observe.
     pub version: String,
     /// The target.
@@ -200,7 +213,8 @@ pub struct Saved {
 ///   saves it at a new version with each entry of its files added as
 ///   [described below](#adding-examples).
 /// - Opening a milestone reads the change, refuses one that is not open,
-///   and saves a new change holding its next milestone, as
+///   carries it forward past each delivered milestone, and saves a new
+///   change holding its next milestone, as
 ///   [described below](#opening-a-milestone).
 /// - Reading returns one change whole, its state, version and digest
 ///   included, whatever its state, and resolves nothing against Git. It
@@ -273,13 +287,34 @@ pub struct Saved {
 ///
 /// # Opening a milestone
 ///
-/// [`Action::Milestone`] runs no source and no model turn, and never writes
-/// the change it divides. When a milestone opened from the change is open,
-/// it saves nothing and returns [`ChangeOutput::MilestoneOpen`], naming
-/// each. Otherwise the change is resolved against what is current, as
+/// [`Action::Milestone`] runs no source and no model turn. When a milestone
+/// opened from the change is open, it saves nothing and returns
+/// [`ChangeOutput::MilestoneOpen`], naming each.
+///
+/// Otherwise the change is first carried forward past each completed
+/// milestone opened from it, or from one of its milestones, whose records
+/// it still holds, in number order:
+///
+/// - a milestone delivered a record when it adds the record's placeholder
+///   with the same subject, title or name, or holds the same original, byte
+///   for byte;
+/// - its delivery is proven from Git as [`review`](crate::show::review)
+///   proves a completed change's;
+/// - each record it delivered leaves the change, and each remaining
+///   reference to a delivered placeholder names its permanent ID;
+/// - a delivered definition contract the current commit holds stays as
+///   that record, widened to name each requirement the change gives it;
+/// - a work item's or citation's reference to a record that left goes, and
+///   a work item left naming none;
+/// - `authored-at` moves to the current commit, and the change is saved
+///   over the version the run read, once it resolves against what is
+///   current.
+///
+/// The change is then resolved against what is current, as
 /// [`review`](crate::show::review) resolves it, and cut as the review lists
-/// its milestones. The first milestone is saved as a new change opened from
-/// it, in one create:
+/// its milestones. When it is not divided, nothing is opened and
+/// [`ChangeOutput::MilestoneLast`] names it. Otherwise its first milestone
+/// is saved as a new change opened from it, in one create:
 ///
 /// - its target and intent are the change's, and its title the change's
 ///   followed by the milestone's stems;
@@ -347,11 +382,12 @@ pub struct Saved {
 ///   - a synthesis answer that cannot be accepted;
 ///   - the run leaves the request no record to change, or no work item.
 ///
-///   Opening a milestone is also refused when the plan divides no change,
-///   naming the review command; when a milestone opened from the change is
-///   completed, naming it; when the store keeps no milestones; as an
-///   authoring run is refused for its checkout; and as a review of the
-///   change is refused.
+///   Opening a milestone is also refused when the store keeps no
+///   milestones; when the delivery of a milestone the change is carried
+///   forward past cannot be confirmed, naming it and its commit; when every
+///   record of the change, or every record a work item names, was
+///   delivered, naming `--abandon`; as an authoring run is refused for its
+///   checkout; and as a review of the change is refused.
 ///
 ///   Adding examples is also refused with code `proposal-unresolved`, the
 ///   description opening with [`EXAMPLES_UNRESOLVED`], when a file is not a
@@ -363,8 +399,10 @@ pub struct Saved {
 ///   of that number, and with code `revision-not-found` when a repository,
 ///   or the revision a source reads it at, does not exist, or when the
 ///   repository no longer holds the refined request's `authored-at` commit,
-///   or the current commit does not descend from it; and with code
-///   `spec-not-generated` when a milestone's target has no commit.
+///   or the current commit does not descend from it, or when the result
+///   branch does not reach the commit that delivered a milestone the change
+///   is carried forward past; and with code `spec-not-generated` when a
+///   milestone's target has no commit.
 /// - Returns [`omnia_sdk::ErrorKind::Conflict`] with code `change-moved` when
 ///   the change moved after the run read it; the newer version stands.
 /// - Returns [`omnia_sdk::ErrorKind::ServerError`] when the store cannot be
@@ -434,9 +472,9 @@ impl From<super::Milestone> for Opened {
     }
 }
 
-// Opens the next milestone of change `id` as `plan` divides it. A completed
-// milestone stops the run, since the change still holds the records it
-// delivered; an open one is named, and nothing is saved.
+// Opens the next milestone of change `id` as `plan` divides it, once the
+// change is carried forward past each completed milestone. An open one is
+// named, and nothing is saved.
 async fn milestone(
     store: &StoreRef, target: TargetRef, id: Id, plan: Option<&Plan>,
 ) -> Result<ChangeOutput, Error> {
@@ -447,22 +485,19 @@ async fn milestone(
     current.modifiable()?;
     current.unclaimed(&repo).await?;
 
-    let store = Named::open(store, editing(store)).await?;
-    let entry = store.read(id).await?;
+    let named = Named::open(store, editing(store)).await?;
+    let mut entry = named.read(id).await?;
     for_target(&entry, &target)?;
     still_open(&entry, "divided into milestones")?;
 
-    // the milestones already opened from it
-    let opened = store.milestones(id).await?;
-    if let Some(done) = opened.iter().find(|m| matches!(m.state, State::Completed(_))) {
-        return Err(omnia_sdk::bad_request!(
-            "change {}, a milestone of change {id}, is completed, and change {id} still holds \
-             the records it delivered, so no further milestone can be opened yet",
-            done.id
-        ));
-    }
-    let open: Vec<Opened> =
-        opened.into_iter().filter(|m| m.state == State::Open).map(Opened::from).collect();
+    // an open milestone opened from it
+    let open: Vec<Opened> = named
+        .milestones(id)
+        .await?
+        .into_iter()
+        .filter(|m| m.state == State::Open)
+        .map(Opened::from)
+        .collect();
     if !open.is_empty() {
         return Ok(ChangeOutput::MilestoneOpen {
             target: target.name,
@@ -471,25 +506,36 @@ async fn milestone(
         });
     }
 
-    // its first milestone, over what is current
-    let resolved = entry.request.over(&repo, &current).await?;
-    let undivided = || {
-        omnia_sdk::bad_request!(
-            "the `[plan]` table does not divide change {id}, so it has no milestone to open; \
-             review it whole with `emery show change {id}`, which prints its build command"
-        )
-    };
-    let plan = plan.ok_or_else(undivided)?;
-    let request = entry.request.first_milestone(id, plan, &resolved)?.ok_or_else(undivided)?;
+    // the change carried forward, resolved before it is saved
+    let (request, carried) = carried(&named, &store.name, &repo, &current, &entry).await?;
+    let resolved = request.over(&repo, &current).await?;
+    if !carried.is_empty() {
+        leak_free(&request)?;
+        entry = named.update(&entry, request).await?;
+        tracing::info!(change = id, ?carried, target = %target.name, "carried forward");
+    }
 
+    // its first milestone, or none once it is undivided
+    let first = match plan {
+        Some(plan) => entry.request.first_milestone(id, plan, &resolved)?,
+        None => None,
+    };
+    let Some(request) = first else {
+        return Ok(ChangeOutput::MilestoneLast {
+            target: target.name,
+            change: id,
+            carried,
+        });
+    };
     leak_free(&request)?;
     let authored_at = request.authored_at.clone();
     let changes = request.changes();
-    let saved = store.create(request, Some(id)).await?;
+    let saved = named.create(request, Some(id)).await?;
     tracing::info!(change = saved.id, milestone_of = id, target = %target.name, "milestone opened");
     Ok(ChangeOutput::Opened(Saved {
         change: saved.id,
         milestone_of: Some(id),
+        carried,
         version: saved.version,
         target: target.name,
         authored_at,
@@ -500,6 +546,62 @@ async fn milestone(
         uncovered: blueprint::Summary(Vec::new()),
         repositories: Vec::new(),
     }))
+}
+
+// Change `entry`'s request carried forward past each completed milestone
+// opened from it whose records it still holds, authored at the current
+// commit, with those milestones in number order. Each is first proven
+// delivered from Git. A request no milestone delivered anything of is
+// returned as saved, with none.
+async fn carried(
+    named: &Named, store: &str, repo: &BuildRepo, current: &Current, entry: &Entry,
+) -> Result<(Request, Vec<Id>), Error> {
+    let id = entry.id;
+    let mut request = entry.request.clone();
+    let mut carried = Vec::new();
+    for milestone in named.completed_milestones(id).await? {
+        let records = request.delivered_by(&milestone.request);
+        let State::Completed(delivery) = &milestone.state else { continue };
+        if records.is_empty() {
+            continue;
+        }
+        milestone.request.matches(&current.target)?;
+        let resolved = delivered(repo, current, store, &milestone, delivery).await?;
+        let Base::Blueprint { blueprint, .. } = &current.base else {
+            return Err(current.not_generated());
+        };
+        request.carry(&records, &resolved.numbered, blueprint);
+        carried.push(milestone.id);
+    }
+    if carried.is_empty() {
+        return Ok((request, carried));
+    }
+
+    // what is left, authored at the current commit
+    let milestones = comma_separated(&carried);
+    if request.held().is_empty() {
+        return Err(omnia_sdk::bad_request!(
+            "milestones {milestones} delivered every record change {id} holds, so nothing was \
+             saved; abandon it with `emery change {id} --abandon`"
+        ));
+    }
+    if request.work_items.is_empty() {
+        return Err(omnia_sdk::bad_request!(
+            "once milestones {milestones} are delivered, no work item of change {id} names what \
+             it still holds, so nothing was saved; abandon it with `emery change {id} --abandon` \
+             and open a new change with `emery change`"
+        ));
+    }
+    request.authored_at = current.commit.clone().ok_or_else(|| current.not_generated())?;
+    request
+        .check()
+        .map_err(|refusal| server_error!("the carried change {id} is invalid: {refusal}"))?;
+    Ok((request, carried))
+}
+
+// `ids` as `1, 2`.
+fn comma_separated(ids: &[Id]) -> String {
+    ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
 }
 
 async fn abandoned(store: &StoreRef, target: TargetRef, id: Id) -> Result<ChangeOutput, Error> {
@@ -583,6 +685,7 @@ async fn saved(
     let saved = Saved {
         change: entry.id,
         milestone_of: None,
+        carried: Vec::new(),
         version: entry.version,
         target: target.name,
         authored_at,
@@ -615,6 +718,7 @@ async fn exemplified(
     Ok(ChangeOutput::Refined(Saved {
         change: entry.id,
         milestone_of: None,
+        carried: Vec::new(),
         version: entry.version,
         target: target.name,
         authored_at,

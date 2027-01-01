@@ -104,6 +104,19 @@ impl Render for ChangeReport {
                 }
                 Ok(())
             }
+            ChangeOutput::MilestoneLast {
+                target,
+                change,
+                carried,
+            } => {
+                writeln!(
+                    w,
+                    "nothing opened for target {target}: the `[plan]` table does not divide change \
+                     {change}, so it is its own last milestone"
+                )?;
+                carried_past(w, *change, carried)?;
+                review_hint(w, *change, &config)
+            }
             ChangeOutput::Abandoned { target, change } => {
                 writeln!(w, "abandoned change {change} for target {target}; Git is unchanged")
             }
@@ -198,6 +211,7 @@ fn saved_change(w: &mut dyn fmt::Write, saved: &Saved, action: &str, config: &st
     writeln!(w, "{action} change {} for target {}", saved.change, saved.target)?;
     if let Some(of) = saved.milestone_of {
         writeln!(w, "  a milestone of change {of}")?;
+        carried_past(w, of, &saved.carried)?;
     }
     writeln!(w, "  authored at {}", short_commit(&saved.authored_at))?;
     writeln!(w, "  {}", saved.changes)?;
@@ -220,6 +234,16 @@ fn saved_change(w: &mut dyn fmt::Write, saved: &Saved, action: &str, config: &st
     review_hint(w, saved.change, config)
 }
 
+// Where a run carried change `change` forward, the milestones it carried
+// it past.
+fn carried_past(w: &mut dyn fmt::Write, change: Id, carried: &[Id]) -> fmt::Result {
+    if carried.is_empty() {
+        return Ok(());
+    }
+    let noun = if carried.len() == 1 { "milestone" } else { "milestones" };
+    writeln!(w, "  change {change} carried forward past {noun} {}", comma_separated(carried))
+}
+
 fn review_hint(w: &mut dyn fmt::Write, change: Id, config: &str) -> fmt::Result {
     writeln!(w, "  review it with `emery show change {change}{config}`")
 }
@@ -227,7 +251,7 @@ fn review_hint(w: &mut dyn fmt::Write, change: Id, config: &str) -> fmt::Result 
 // The ` --config <path>` argument a printed command carries to select the
 // same target and store, shell-quoted; empty for the project-root file,
 // which a command discovers on its own.
-fn config_argument(config: Option<&Path>) -> Result<String, fmt::Error> {
+pub fn config_argument(config: Option<&Path>) -> Result<String, fmt::Error> {
     let Some(path) = config.filter(|path| path.as_os_str() != config::CONFIG_FILE) else {
         return Ok(String::new());
     };

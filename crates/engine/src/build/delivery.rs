@@ -10,8 +10,9 @@ use omnia_sdk::{Error, bad_request};
 use serde_json::json;
 
 use super::{BuildInput, BuildOutput, DELIVERED_AS, Publication, complete, naming, published};
-use crate::change::{Delivery, Entry, Id, Named, State, identify};
+use crate::change::{Delivery, Entry, Id, Named, Resolved, State, identify};
 use crate::current::{Base, Current};
+use crate::show::DELIVERY_LOST;
 use crate::vcs::{BuildRepo, SPECIFICATION};
 
 // The trailers a candidate's message carries: what it delivers.
@@ -127,6 +128,45 @@ impl Proof {
         }
         Ok(Self::Proven(base))
     }
+}
+
+// Completed change `entry`, kept in the store named `store`, resolved
+// against the base its `delivery` was built on, once Git proves it: the
+// result branch of `current` reaches the commit, whose receipt and first
+// parent resolve to the proposal the store records.
+pub async fn delivered(
+    repo: &BuildRepo, current: &Current, store: &str, entry: &Entry, delivery: &Delivery,
+) -> Result<Resolved, Error> {
+    let (id, commit, proposal) = (entry.id, &delivery.commit, &delivery.proposal);
+    let unconfirmed = |why: &str| {
+        bad_request!(
+            "change {id} is completed by commit `{commit}`, but {why}, so that delivery cannot be \
+             confirmed"
+        )
+    };
+    let base = match Proof::recorded(repo, current, store, id, delivery).await? {
+        Some(Proof::Proven(base)) => base,
+        Some(Proof::Unproven(why)) => return Err(unconfirmed(&why)),
+        None => {
+            return Err(Error::not_found(
+                "revision-not-found",
+                format!(
+                    "change {id} was completed as proposal `{proposal}` by commit `{commit}`, \
+                     which result branch `{}` of `{}` {DELIVERY_LOST}",
+                    current.branch,
+                    repo.path()
+                ),
+            ));
+        }
+    };
+    let resolved = entry.request.at(repo, &base).await?;
+    if resolved.proposal != *proposal {
+        return Err(unconfirmed(&format!(
+            "the change resolves over its parent `{base}` to proposal `{}`, not `{proposal}`",
+            resolved.proposal
+        )));
+    }
+    Ok(resolved)
 }
 
 // What a build of `entry`, the version this run read, does with a delivery
