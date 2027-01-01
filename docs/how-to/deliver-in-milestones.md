@@ -83,7 +83,7 @@ opened change 5 for target shop
   review it with `emery show change 5`
 ```
 
-The run first proves from Git that the result branch holds change 4's delivery. It then saves change 3 without what change 4 delivered: each delivered record leaves it, and each remaining reference names the permanent ID the record took. A definition contract change 4 delivered for some of its requirements stays in change 3 as a change that widens the record Git holds, here `CON-007`. Change 3 is now authored at the current commit, and the run opens the next milestone from what is left.
+The run first proves from Git that the result branch holds change 4's delivery. It then saves change 3 without what change 4 delivered: each delivered record leaves it, and each remaining reference names the permanent ID the record took. A definition contract change 4 delivered for some of its requirements stays in change 3 as a change that widens the record Git holds, here `CON-007`. Change 3 is now authored at the current commit, and the run opens the next milestone from what is left. If another change added records to Git since change 3 was last authored, the run lists them under `compare additions before approval`, beside change 3's own additions, since its review stops showing them: compare them before you approve the next milestone.
 
 Until change 3 is carried forward, its review is refused, naming this command. Review, approve and build change 5 as in step 4.
 

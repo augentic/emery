@@ -1,12 +1,12 @@
 //! Opens, refines, reads, lists and abandons one target's change requests in a change store.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use omnia_sdk::{Error, server_error};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 
-use super::author::{AuthorInput, AuthorOutput, author, examples};
+use super::author::{Additions, AuthorInput, AuthorOutput, author, examples};
 use super::{Access, Entry, Id, Named, Plan, Request, State, StoreRef, Summary, still_open};
 use crate::build::delivered;
 use crate::current::{Base, Current};
@@ -139,6 +139,12 @@ pub enum ChangeOutput {
         change: Id,
         /// Each completed milestone the run first carried the change forward past, in number order.
         carried: Vec<Id>,
+        /// Additions in Git since the carried change's previous authoring commit that no carried milestone delivered, by ID.
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        added_in_git: BTreeMap<String, String>,
+        /// The carried change's additions to compare with those in Git, by placeholder.
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        added_by_change: BTreeMap<String, String>,
     },
     /// The target's open changes, in number order.
     Listed {
@@ -189,7 +195,7 @@ pub struct Saved {
     /// Conflicting edits dropped by reconciliation, by record ID.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dropped: Vec<String>,
-    /// Additions in Git since the previous authoring commit, by ID, on reconciliation.
+    /// Additions in Git since the previous authoring commit, by ID, on reconciliation or a carry.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub added_in_git: BTreeMap<String, String>,
     /// The request's additions to compare with those in Git, by placeholder.
@@ -507,7 +513,8 @@ async fn milestone(
     }
 
     // the change carried forward, resolved before it is saved
-    let (request, carried) = carried(&named, &store.name, &repo, &current, &entry).await?;
+    let (request, carried, additions) =
+        carried(&named, &store.name, &repo, &current, &entry).await?;
     let resolved = request.over(&repo, &current).await?;
     if !carried.is_empty() {
         leak_free(&request)?;
@@ -525,6 +532,8 @@ async fn milestone(
             target: target.name,
             change: id,
             carried,
+            added_in_git: additions.git,
+            added_by_change: additions.change,
         });
     };
     leak_free(&request)?;
@@ -541,8 +550,8 @@ async fn milestone(
         authored_at,
         changes,
         dropped: Vec::new(),
-        added_in_git: BTreeMap::new(),
-        added_by_change: BTreeMap::new(),
+        added_in_git: additions.git,
+        added_by_change: additions.change,
         uncovered: blueprint::Summary(Vec::new()),
         repositories: Vec::new(),
     }))
@@ -550,15 +559,17 @@ async fn milestone(
 
 // Change `entry`'s request carried forward past each completed milestone
 // opened from it whose records it still holds, authored at the current
-// commit, with those milestones in number order. Each is first proven
-// delivered from Git. A request no milestone delivered anything of is
-// returned as saved, with none.
+// commit, with those milestones in number order and the records Git added
+// since the request's previous authoring commit that none of them
+// delivered. Each is first proven delivered from Git. A request no
+// milestone delivered anything of is returned as saved, with none.
 async fn carried(
     named: &Named, store: &str, repo: &BuildRepo, current: &Current, entry: &Entry,
-) -> Result<(Request, Vec<Id>), Error> {
+) -> Result<(Request, Vec<Id>, Additions), Error> {
     let id = entry.id;
     let mut request = entry.request.clone();
     let mut carried = Vec::new();
+    let mut delivered_ids = BTreeSet::new();
     for milestone in named.completed_milestones(id).await? {
         let records = request.delivered_by(&milestone.request);
         let State::Completed(delivery) = &milestone.state else { continue };
@@ -571,10 +582,11 @@ async fn carried(
             return Err(current.not_generated());
         };
         request.carry(&records, &resolved.numbered, blueprint);
+        delivered_ids.extend(resolved.numbered.into_values());
         carried.push(milestone.id);
     }
     if carried.is_empty() {
-        return Ok((request, carried));
+        return Ok((request, carried, Additions::default()));
     }
 
     // what is left, authored at the current commit
@@ -592,11 +604,19 @@ async fn carried(
              and open a new change with `emery change`"
         ));
     }
+
+    // the records Git added since the previous authoring commit, which a
+    // review stops listing once it moves
+    let Base::Blueprint { blueprint, .. } = &current.base else {
+        return Err(current.not_generated());
+    };
+    let authored = request.authored(repo).await?;
+    let additions = Additions::between(blueprint, &authored, &request.proposed, &delivered_ids);
     request.authored_at = current.commit.clone().ok_or_else(|| current.not_generated())?;
     request
         .check()
         .map_err(|refusal| server_error!("the carried change {id} is invalid: {refusal}"))?;
-    Ok((request, carried))
+    Ok((request, carried, additions))
 }
 
 // `ids` as `1, 2`.

@@ -222,7 +222,7 @@ Every result is tagged by `outcome`. Opening or refining a change:
 | | `target` | `string` | The target. |
 | | `authored-at` | `string` | The commit the change was opened or last reconciled against. Ordinary refinement keeps it. |
 | | `dropped` | `string[]` | Only when reconciliation drops conflicting edits: their record IDs. `changes` can be empty in this case. |
-| | `added-in-git` | `object` | Only when reconciliation advances past additions in Git: permanent IDs mapped to requirement subjects, decision titles or contract names. |
+| | `added-in-git` | `object` | Only when reconciliation, or a carry by `--milestone`, advances past additions in Git (a carry leaving out what its milestones delivered): permanent IDs mapped to requirement subjects, decision titles or contract names. |
 | | `added-by-change` | `object` | When `added-in-git` is present and the request keeps additions: placeholders mapped to subjects, titles or names for comparison. |
 | | `changes` | `{ operation, id }[]` | Each record the run added, changed, or retired against what it refined, compared by ID: `operation` is `add`, `change`, or `retire`, and `id` a permanent ID or, for an addition, its placeholder (`REQ-NEW-1`). Requirements come first, then decisions, then contracts. |
 | | `uncovered` | `{ operation, id }[]` | Each operation of the change no work item names. |
@@ -230,7 +230,7 @@ Every result is tagged by `outcome`. Opening or refining a change:
 | `unchanged` | `target`, `change`, `repositories` | | The sources change nothing, so nothing was saved; `change` is the number a refinement named. |
 | `read` | `change`, `version`, `state`, `delivery`, `digest`, `milestone-of`, `milestones`, `request` | | One change, read whole without resolving it: `state` is `open`, `completed` or `abandoned`, `delivery` (`{ id, digest, proposal, commit }`, the change, the digest of the request built, the proposal and the commit that delivered it) is present for a completed change, and `request` is the saved [change request](../glossary.md#change-request). `milestone-of` (`number`) is the change this one was opened from as a milestone, absent for any other change. `milestones` (`object[]`) is each milestone opened from this change, as `{ change, state }`, in number order, absent when none was opened. |
 | `milestone-open` | `target`, `change`, `milestones` | | A milestone opened from `change` is still open, so nothing was saved: `milestones` lists each open one, as `{ change, state }`. |
-| `milestone-last` | `target`, `change`, `carried` | | The `[plan]` table does not divide `change`, so nothing was opened: it is its own last milestone, reviewed and built under its own number. `carried` (`number[]`) lists the completed milestones the run brought it up to date with, in number order, empty when there were none. |
+| `milestone-last` | `target`, `change`, `carried`, `added-in-git`, `added-by-change` | | The `[plan]` table does not divide `change`, so nothing was opened: it is its own last milestone, reviewed and built under its own number. `carried` (`number[]`) lists the completed milestones the run brought it up to date with, in number order, empty when there were none. `added-in-git` and `added-by-change` are as for `opened`. |
 | `listed` | `target`, `changes` | | The target's open changes in number order, each `{ id, version, title }`. |
 | `abandoned` | `target`, `change` | | The change abandoned. Git is unchanged. |
 

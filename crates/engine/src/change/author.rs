@@ -122,7 +122,7 @@ pub async fn author(input: AuthorInput) -> Result<AuthorOutput, Error> {
     if input.reconcile {
         check_links(&after, Vec::new())?;
         let authored = request.authored(&repo).await?;
-        additions = Additions::between(blueprint, &authored, &request.proposed);
+        additions = Additions::between(blueprint, &authored, &request.proposed, &BTreeSet::new());
         request.authored_at = commit;
     }
     (request.base, request.proposed) = sides(&git, after);
@@ -163,8 +163,17 @@ pub struct Additions {
 }
 
 impl Additions {
-    fn between(current: &Blueprint, authored: &Blueprint, proposed: &Specification) -> Self {
-        let ids: BTreeSet<_> = resolve::intervening(current, authored).into_iter().collect();
+    // The records `current` holds that `authored` lacked, beside the
+    // additions `proposed` makes, both by ID with their headlines; none when
+    // `current` holds no such record outside `delivered`.
+    pub fn between(
+        current: &Blueprint, authored: &Blueprint, proposed: &Specification,
+        delivered: &BTreeSet<String>,
+    ) -> Self {
+        let ids: BTreeSet<_> = resolve::intervening(current, authored)
+            .into_iter()
+            .filter(|id| !delivered.contains(id))
+            .collect();
         if ids.is_empty() {
             return Self::default();
         }

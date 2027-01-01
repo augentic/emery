@@ -1,5 +1,6 @@
 //! Renders each verb's outcome as `--format text` stdout.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -108,6 +109,8 @@ impl Render for ChangeReport {
                 target,
                 change,
                 carried,
+                added_in_git,
+                added_by_change,
             } => {
                 writeln!(
                     w,
@@ -115,6 +118,7 @@ impl Render for ChangeReport {
                      {change}, so it is its own last milestone"
                 )?;
                 carried_past(w, *change, carried)?;
+                compare_additions(w, added_in_git, added_by_change)?;
                 review_hint(w, *change, &config)
             }
             ChangeOutput::Abandoned { target, change } => {
@@ -218,15 +222,7 @@ fn saved_change(w: &mut dyn fmt::Write, saved: &Saved, action: &str, config: &st
     if !saved.dropped.is_empty() {
         writeln!(w, "  dropped conflicting edits: {}", saved.dropped.join(", "))?;
     }
-    if !saved.added_in_git.is_empty() {
-        writeln!(w, "  compare additions before approval:")?;
-        for (id, headline) in &saved.added_in_git {
-            writeln!(w, "    added in Git: {id}: {headline}")?;
-        }
-        for (id, headline) in &saved.added_by_change {
-            writeln!(w, "    added by this change: {id}: {headline}")?;
-        }
-    }
+    compare_additions(w, &saved.added_in_git, &saved.added_by_change)?;
     if !saved.uncovered.is_empty() {
         writeln!(w, "  no work item names: {}", saved.uncovered)?;
     }
@@ -242,6 +238,24 @@ fn carried_past(w: &mut dyn fmt::Write, change: Id, carried: &[Id]) -> fmt::Resu
     }
     let noun = if carried.len() == 1 { "milestone" } else { "milestones" };
     writeln!(w, "  change {change} carried forward past {noun} {}", comma_separated(carried))
+}
+
+// Where Git added records since the change's previous authoring commit,
+// each beside the change's own additions.
+fn compare_additions(
+    w: &mut dyn fmt::Write, in_git: &BTreeMap<String, String>, by_change: &BTreeMap<String, String>,
+) -> fmt::Result {
+    if in_git.is_empty() {
+        return Ok(());
+    }
+    writeln!(w, "  compare additions before approval:")?;
+    for (id, headline) in in_git {
+        writeln!(w, "    added in Git: {id}: {headline}")?;
+    }
+    for (id, headline) in by_change {
+        writeln!(w, "    added by this change: {id}: {headline}")?;
+    }
+    Ok(())
 }
 
 fn review_hint(w: &mut dyn fmt::Write, change: Id, config: &str) -> fmt::Result {

@@ -897,3 +897,46 @@ async fn milestone_last() {
     assert_message(&refusal, "`emery change 1 --abandon`");
     assert_eq!(last_change(&provider.storage).await, 2, "nothing is opened");
 }
+
+// Another change delivers a requirement after the first milestone. The carry
+// moves the larger change's `authored-at` past it, so the run lists it
+// beside the change's own additions, as reconciliation does, and leaves out
+// what the milestone delivered.
+#[tokio::test]
+async fn milestone_carried_beside() {
+    let (provider, config) = planned("budget = 2\n");
+    let id = save_change(&provider.storage, &grown()).await;
+    milestone(&provider, id, &config).await;
+    let first = committed_as("First");
+    built(&provider, 2, &config, &first).await;
+
+    // the other change's delivery, over the first milestone's, once `HEAD`
+    // keeps the documents it holds
+    provider.files.commit(REVISION, HEAD);
+    let later = committed_as("Later");
+    let held = |name: &str| {
+        let path = format!("{SPECIFICATION}/{name}");
+        provider.files.committed_file(&first, &path).expect("the delivered document")
+    };
+    let mut spec = parsed(&held("spec.json"));
+    spec["requirements"].as_array_mut().expect("requirements").push(added("REQ-006", "audit.log"));
+    provider.files.holds_bytes(REVISION, &format!("{SPECIFICATION}/spec.json"), &laid_out(&spec));
+    for name in ["design.json", "contracts.json"] {
+        provider.files.holds_bytes(REVISION, &format!("{SPECIFICATION}/{name}"), &held(name));
+    }
+    provider.files.commit(REVISION, &later);
+    provider.vcs.commit_with_parents(".", &entry(&later, "another change"), &[&first]);
+    provider.vcs.labelleds.script(".", Ok(later.clone()));
+
+    let opened = milestone(&provider, id, &config).await;
+
+    assert_eq!(opened["carried"], json!([2]), "{opened}");
+    assert_eq!(opened["added-in-git"], json!({"REQ-006": "audit.log"}), "{opened}");
+    assert_eq!(
+        opened["added-by-change"],
+        json!({"REQ-NEW-3": "orders.create", "REQ-NEW-4": "orders.cancel",
+            "REQ-NEW-5": "health.ready"}),
+        "{opened}"
+    );
+    assert_eq!(saved_change(&provider.storage, id).await["request"]["authored-at"], later);
+}
