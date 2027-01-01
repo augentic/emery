@@ -5,6 +5,11 @@
 //! the consequences it stands with. A superseded one is retired, and its
 //! replacement, like any new decision, takes the next id and states no
 //! consequence, since no source names them.
+//!
+//! The stored columns a code source's queries name are decision evidence
+//! too, one claim per call, and a draft they support keeps every one.
+
+mod tables;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
@@ -16,6 +21,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub use self::tables::Observed;
+use self::tables::Stored;
 use crate::brief::{Brief, Review};
 use crate::id::{self, AdrId, Key};
 use crate::sources::{Citations, Cited, Extract};
@@ -69,14 +76,19 @@ impl Display for Support<'_> {
 
 pub struct Intents<'a> {
     claims: Vec<Support<'a>>,
+    // the stored columns each claim reads, by the claim's index
+    stored: Vec<Option<&'a Stored>>,
     withdrawals: BTreeMap<Key<AdrId>, Vec<Support<'a>>>,
     pub unresolved: Vec<String>,
 }
 
 impl<'a> Intents<'a> {
-    pub fn of(extracts: &'a [Extract], design: &[Decision]) -> Result<Self, Error> {
+    pub fn of(
+        extracts: &'a [Extract], observed: &'a [Observed<'a>], design: &[Decision],
+    ) -> Result<Self, Error> {
         let mut intents = Self {
             claims: Vec::new(),
+            stored: Vec::new(),
             withdrawals: BTreeMap::new(),
             unresolved: Vec::new(),
         };
@@ -110,6 +122,14 @@ impl<'a> Intents<'a> {
                 }
             }
         }
+        intents.stored = vec![None; intents.claims.len()];
+        for o in observed {
+            intents.claims.push(Support {
+                extract: o.extract,
+                claim: &o.claim,
+            });
+            intents.stored.push(Some(&o.stored));
+        }
         if !unmatched.is_empty() {
             let what =
                 if unmatched.len() > 1 { "withdraw decisions" } else { "withdraws a decision" };
@@ -124,6 +144,7 @@ impl<'a> Intents<'a> {
     pub fn brief<'b>(&'b self, design: &'b [Decision]) -> Option<DecisionBrief<'b>> {
         (!self.claims.is_empty()).then_some(DecisionBrief {
             claims: &self.claims,
+            stored: &self.stored,
             standing: design,
         })
     }
@@ -319,6 +340,7 @@ impl<R> Choice<'_, R> {
 
 pub struct DecisionBrief<'a> {
     claims: &'a [Support<'a>],
+    stored: &'a [Option<&'a Stored>],
     standing: &'a [Decision],
 }
 
@@ -371,7 +393,7 @@ impl Brief for DecisionBrief<'_> {
             if indices.is_empty() {
                 review.note(format_args!("{label} names no supporting decision claim"));
             }
-            for index in indices {
+            for &index in &indices {
                 if index >= self.claims.len() || !attributed.insert(index) {
                     review.note(format_args!(
                         "{label}: decision claim {index} is unknown or already placed"
@@ -385,6 +407,14 @@ impl Brief for DecisionBrief<'_> {
                 review.paragraph(context, format_args!("{label} `context`"));
             }
             review.paragraph(&draft.decision, format_args!("{label} `decision`"));
+            let stored: Vec<&Stored> =
+                indices.iter().filter_map(|&i| *self.stored.get(i)?).collect();
+            if let Some(missing) = Stored::missing(&stored, &draft.decision) {
+                review.note(format_args!(
+                    "{label} `decision` leaves out stored columns its claims' queries name: \
+                     {missing}; spell each as `table` (`column`, …)"
+                ));
+            }
         }
         for (i, support) in self.claims.iter().enumerate().filter(|(i, _)| !attributed.contains(i))
         {

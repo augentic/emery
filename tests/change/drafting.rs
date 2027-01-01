@@ -160,6 +160,235 @@ async fn stated_constraints() {
     provider.model.assert_exhausted();
 }
 
+// A store call at `path` whose synopsis spells `query`, as a code source saves one.
+fn query(path: &str, query: &str) -> Claim {
+    Claim::new(ClaimKind::Call)
+        .at(path)
+        .with_synopsis(query)
+        .with_extra(Claim::CALLEE, "pg:Pool.query")
+}
+
+// A code source's store calls: three that name stored columns, one of
+// them twice, then calls that name none code can be sure of.
+fn store_calls() -> Vec<Claim> {
+    let catalogue = query(
+        "src/store/catalogue.ts#L12",
+        "SELECT c.sku, c.unit_cents AS price FROM catalogue c WHERE c.sku = $1 → price",
+    );
+    vec![
+        catalogue.clone(),
+        catalogue,
+        query(
+            "src/store/orders.ts#L30-L34",
+            "INSERT INTO orders (id, sku, quantity, placed_at) VALUES ($1, $2, $3, now())",
+        ),
+        query(
+            "src/store/orders.ts#L41",
+            "SELECT o.id, o.quantity * c.unit_cents AS total, c.sku FROM orders o JOIN catalogue \
+             c ON c.sku = o.sku",
+        ),
+        query("src/store/orders.ts#L50", "SELECT SUM(quantity) AS units FROM orders"),
+        query("src/store/orders.ts#L51", "SELECT * FROM catalogue"),
+        query(
+            "src/store/orders.ts#L52",
+            "SELECT id, sku FROM orders o JOIN catalogue c ON c.sku = o.sku",
+        ),
+        query("src/store/orders.ts#L53", "SELECT ${columns} FROM orders WHERE id = $1"),
+        query("src/store/orders.ts#L54", "INSERT INTO orders VALUES ('ord-1', 'sku-9', 2)"),
+        query("src/store/orders.ts#L55", "INSERT INTO orders (id, sku, …) VALUES (…)"),
+        query("src/store/orders.ts#L56", "read an order by its id"),
+        query("src/store/orders.ts#L57", "SELECT NOT active FROM orders"),
+        query("src/store/orders.ts#L58", "SELECT CURRENT_USER AS owner FROM orders"),
+        query("src/store/orders.ts#L59", "SELECT value FROM json_each(payload)"),
+        query("src/store/orders.ts#L60", "SELECT code FROM orders AS o(code)"),
+        query("src/store/orders.ts#L61", r#"SELECT "private-value" AS label FROM orders"#),
+        query("src/store/orders.ts#L62", r#"SELECT id FROM "orders"#),
+        query("src/store/orders.ts#L63", "SELECT id FROM orders_$suffix"),
+        query("src/store/orders.ts#L64", "SELECT id note FROM orders"),
+        Claim::new(ClaimKind::Call)
+            .at("src/rates.ts#L8")
+            .with_synopsis("GET ${base}/rates?code=$code → rates[].amount")
+            .with_extra(Claim::CALLEE, "fetch"),
+    ]
+}
+
+// What the calls `store_calls` and a documentation source add name that
+// no decision claim may carry.
+const UNREAD: &[&str] = &[
+    "`price`",
+    "`total`",
+    "`units`",
+    "ord-1",
+    "${",
+    "rates",
+    "…",
+    "`NOT`",
+    "CURRENT_USER",
+    "json_each",
+    "(`code`",
+    "private-value",
+    "orders_",
+    "`note`",
+    "list_cents",
+    "docs/",
+];
+
+// The stored-column decision a code source's queries support.
+fn stored_names(catalogue: &str) -> String {
+    format!(
+        "Where the service reads or writes these tables it uses the stored names: {catalogue}, \
+         `orders` (`id`, `sku`, `quantity`, `placed_at`)."
+    )
+}
+
+// Builds change `change` at the proposal its review shows, and returns the
+// assignment the target was handed.
+async fn assigned(provider: &Provider, change: &str) -> emery_adapter::target::Assignment {
+    let show = ["emery", "--format", "json", "show", "change", change, "--config", PROJECT_CONFIG];
+    let reviewed = parsed(&cli_ok(provider, &show).await.stdout);
+    let proposal = reviewed["revision"].as_str().expect("a proposal");
+    let tree = "./.emery/vcs/worktrees/builder.1";
+    provider.vcs.commits.script(tree, Ok(Some(committed_as("Tables"))));
+    let build =
+        ["emery", "build", "--change", change, "--proposal", proposal, "--config", PROJECT_CONFIG];
+    cli_ok(provider, &build).await;
+    provider.target.calls().remove(0).1
+}
+
+// The stored columns a code source's queries name reach the decision turn
+// as code read them, one entry per distinct call, and a draft dropping one
+// is corrected. The decision holding them is proposed beside an explicit
+// decision and an untouched standing one, cited by each call's path, and
+// the build is assigned it and judges it.
+#[tokio::test]
+async fn query_columns() {
+    let money = "Keep every money amount in integer minor units.";
+    let stored = stored_names;
+    let draft = |catalogue: &str| {
+        json!({"decisions": [
+            {"claims": [0], "title": "Money in minor units",
+             "context": "Amounts are exchanged in minor units.", "decision": money},
+            {"claims": [1, 2, 3], "title": "Stored order tables",
+             "context": "The service reads and writes orders and the catalogue.",
+             "decision": stored(catalogue)}
+        ]})
+        .to_string()
+    };
+    let complete = "`catalogue` (`sku`, `unit_cents`)";
+    let kept = json!({"decisions": [
+        {"claims": [0], "id": "ADR-NEW-1", "decision": money},
+        {"claims": [1, 2, 3], "id": "ADR-NEW-2", "decision": stored(complete)}]})
+    .to_string();
+    let answers = [draft("`catalogue` (`sku`)"), draft(complete), kept];
+    let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
+    let mut provider = holding(&answers, CURRENT_SPEC, CURRENT_DESIGN);
+    provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![decision(money)])));
+    provider.source.evidence.insert("code".to_owned(), Ok(evidence(store_calls())));
+    // a documentation source's query is no code evidence
+    let noted = query("docs/store.md#L3", "SELECT sku, list_cents FROM catalogue");
+    provider.source.evidence.insert("docs".to_owned(), Ok(evidence(vec![noted])));
+    let sources = ["intent", "code", "docs"];
+
+    let resp = cli_ok(&provider, &argv(&over_current(&sources))).await;
+
+    let brief = &provider.model.seen()[0].messages[0];
+    let listed: Vec<&str> = brief.lines().filter(|line| line.starts_with("- ")).collect();
+    assert_eq!(listed.len(), 4, "{brief}");
+    assert!(listed[0].ends_with(money), "{brief}");
+    let read = [
+        ("1: `code` src/store/catalogue.ts#L12", "`catalogue` (`sku`, `unit_cents`)"),
+        (
+            "2: `code` src/store/orders.ts#L30-L34",
+            "`orders` (`id`, `sku`, `quantity`, `placed_at`)",
+        ),
+        ("3: `code` src/store/orders.ts#L41", "`orders` (`id`), `catalogue` (`sku`)"),
+    ];
+    for (line, (entry, relations)) in listed[1..].iter().zip(read) {
+        assert!(line.starts_with(&format!("- {entry} — ")), "{line}");
+        assert!(line.contains(&format!(": {relations}.")), "{line}");
+    }
+    for absent in UNREAD {
+        assert!(!listed.join("\n").contains(absent), "{absent}: {brief}");
+    }
+    assert!(
+        corrections(&provider).contains("`catalogue` (`unit_cents`)"),
+        "{}",
+        corrections(&provider)
+    );
+    assert_changes(&resp.stdout, "2 changes: add ADR-NEW-1, add ADR-NEW-2");
+    let (document, spec, design) = proposal(&provider).await;
+    assert_eq!(spec, CURRENT_SPEC, "the specification is the base's");
+    let design = parsed(&design);
+    let current = parsed(CURRENT_DESIGN);
+    assert_eq!(design["decisions"][0], current["decisions"][0], "the standing decision stands");
+    assert_eq!(design["decisions"][1]["decision"], money);
+    let tables = design["decisions"][2]["decision"].as_str().expect("the tables decision");
+    assert_eq!(tables, stored(complete), "{design}");
+    let cited: Vec<String> = document["citations"]
+        .as_array()
+        .expect("citations")
+        .iter()
+        .filter(|cited| cited["record-id"] == "ADR-NEW-2")
+        .map(|cited| format!("{}@{}", cited["source"], cited["path"]))
+        .collect();
+    assert_eq!(
+        cited,
+        [
+            r#""code"@"src/store/catalogue.ts#L12""#,
+            r#""code"@"src/store/orders.ts#L30-L34""#,
+            r#""code"@"src/store/orders.ts#L41""#
+        ]
+    );
+
+    // the same evidence again clarifies what the change holds, adding nothing
+    let change = last_change(&provider.storage).await.to_string();
+    let request = saved_change(&provider.storage, 1).await["request"].clone();
+    let mut refine = over_current(&sources);
+    refine.insert(2, change.clone());
+    let refine = argv(&refine);
+    let resp = cli_ok(&provider, &refine).await;
+    assert_unchanged(&resp.stdout);
+    assert_eq!(saved_change(&provider.storage, 1).await["request"], request);
+    provider.model.assert_exhausted();
+
+    // the build is assigned the decision and judges it
+    let assignment = assigned(&provider, &change).await;
+    let assigned = &assignment.specification.decisions;
+    assert_eq!(assigned.last().map(|d| d.decision.clone()), Some(stored(complete)));
+    let judged: Vec<String> = assignment.judged().iter().map(ToString::to_string).collect();
+    assert!(judged.contains(&format!("`{}`", assigned[2].id)), "{judged:?}");
+}
+
+// A query's stored columns compete by rank like any decision claim: an
+// intent choosing otherwise for the same standing decision wins, cited
+// alone, and no record is added.
+#[tokio::test]
+async fn query_columns_outranked() {
+    const DESIGN: &str = r#"{"decisions": [{"id": "ADR-001", "title": "Stored orders",
+        "context": "Orders are kept in one table.", "decision": "Keep orders in `orders` (`id`).",
+        "consequences": []}]}"#;
+    let chosen = "Keep orders in `purchases` (`ref`).";
+    let observed = "Keep orders in `orders` (`id`, `sku`).";
+    let answer = json!({"decisions": [
+        {"claims": [0], "id": "ADR-001", "decision": chosen},
+        {"claims": [1], "id": "ADR-001", "decision": observed}]})
+    .to_string();
+    let mut provider = holding(&[&answer], CURRENT_SPEC, DESIGN.as_bytes());
+    provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![decision(chosen)])));
+    let insert = query("src/store/orders.ts#L30", "INSERT INTO orders (id, sku) VALUES ($1, $2)");
+    provider.source.evidence.insert("code".to_owned(), Ok(evidence(vec![insert])));
+
+    let resp = cli_ok(&provider, &argv(&over_current(&["intent", "code"]))).await;
+
+    assert_changes(&resp.stdout, "1 change: change ADR-001");
+    let (_, _, design) = proposal(&provider).await;
+    let design = parsed(&design);
+    assert_eq!(design["decisions"].as_array().map(Vec::len), Some(1), "{design}");
+    assert_eq!(design["decisions"][0]["decision"], chosen);
+    assert_eq!(citations(&provider, "ADR-001").await, ["intent:-"]);
+    provider.model.assert_exhausted();
+}
+
 #[tokio::test]
 async fn chunked_scenarios() {
     let cap = emery_engine::sources::SPEC_CHUNK;
