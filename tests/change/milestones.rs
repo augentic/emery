@@ -341,6 +341,23 @@ async fn milestone_read() {
     assert!(text.contains("\n  milestones: 2 (abandoned), 3 (open)\n"), "{text}");
 }
 
+// A change the store cannot read whole, beside the one read, stops
+// neither reading that change nor opening its milestone.
+#[tokio::test]
+async fn milestone_damaged_neighbour() {
+    let (provider, config) = planned("budget = 2\n");
+    let id = save_change(&provider.storage, &grown()).await;
+    milestone(&provider, id, &config).await;
+    provider.storage.insert_state("change.9", b"not a digest").await;
+    let unreadable = ["emery", "change", "9", "--config", &config];
+    fail(&provider, &unreadable, 3, "server_error").await;
+
+    let (document, _) = read(&provider, id, &config).await;
+    assert_eq!(document["milestones"], json!([{"change": 2, "state": "open"}]));
+    let named = milestone(&provider, id, &config).await;
+    assert_eq!(named["outcome"], "milestone-open", "{named}");
+}
+
 // A change authored at the earlier commit that renames the CSV export
 // under another stem and adds two health checks, which `budget = 1`
 // divides in three: the renamed export first, as `order` names its stem.

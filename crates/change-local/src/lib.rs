@@ -232,13 +232,21 @@ impl Store {
 
     /// Lists the changes opened from change `id` as milestones, in any state, in number order.
     ///
+    /// A change that cannot be read whole is left out, so one damaged change
+    /// never stops another from being read.
+    ///
     /// # Errors
     ///
-    /// Returns the [`Failure`] from reading the store.
+    /// Returns [`Failure::Denied`] if the host refuses access, or
+    /// [`Failure::Unavailable`] if storage fails.
     pub async fn milestones(&self, id: Id) -> Result<Vec<Milestone>, Failure> {
         let mut milestones = Vec::new();
         for number in self.numbers().await? {
-            let (record, _) = self.load(number).await?;
+            let record = match self.load(number).await {
+                Ok((record, _)) => record,
+                Err(Failure::Incomplete | Failure::NotFound) => continue,
+                Err(failure) => return Err(failure),
+            };
             if record.milestone_of == Some(id) {
                 milestones.push(Milestone {
                     id: number,
