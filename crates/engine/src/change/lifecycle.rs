@@ -582,7 +582,8 @@ async fn carried(
             return Err(current.not_generated());
         };
         request.carry(&records, &resolved.numbered, blueprint);
-        delivered_ids.extend(resolved.numbered.into_values());
+        let left = resolved.numbered.into_iter().filter(|(added, _)| records.contains(added));
+        delivered_ids.extend(left.map(|(_, permanent)| permanent));
         carried.push(milestone.id);
     }
     if carried.is_empty() {

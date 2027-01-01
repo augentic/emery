@@ -901,12 +901,16 @@ async fn milestone_last() {
 // Another change delivers a requirement after the first milestone. The carry
 // moves the larger change's `authored-at` past it, so the run lists it
 // beside the change's own additions, as reconciliation does, and leaves out
-// what the milestone delivered.
+// what the milestone delivered. An addition the milestone renamed before
+// its build stays in the larger change, so its delivery is listed too.
 #[tokio::test]
 async fn milestone_carried_beside() {
     let (provider, config) = planned("budget = 2\n");
     let id = save_change(&provider.storage, &grown()).await;
     milestone(&provider, id, &config).await;
+    let mut renamed = first_milestone();
+    renamed["proposed"]["requirements"][1] = added("REQ-NEW-2", "customers.find");
+    resave_change(&provider.storage, 2, &renamed).await;
     let first = committed_as("First");
     built(&provider, 2, &config, &first).await;
 
@@ -931,11 +935,15 @@ async fn milestone_carried_beside() {
     let opened = milestone(&provider, id, &config).await;
 
     assert_eq!(opened["carried"], json!([2]), "{opened}");
-    assert_eq!(opened["added-in-git"], json!({"REQ-006": "audit.log"}), "{opened}");
+    assert_eq!(
+        opened["added-in-git"],
+        json!({"REQ-005": "customers.find", "REQ-006": "audit.log"}),
+        "{opened}"
+    );
     assert_eq!(
         opened["added-by-change"],
-        json!({"REQ-NEW-3": "orders.create", "REQ-NEW-4": "orders.cancel",
-            "REQ-NEW-5": "health.ready"}),
+        json!({"REQ-NEW-2": "customers.get", "REQ-NEW-3": "orders.create",
+            "REQ-NEW-4": "orders.cancel", "REQ-NEW-5": "health.ready"}),
         "{opened}"
     );
     assert_eq!(saved_change(&provider.storage, id).await["request"]["authored-at"], later);
