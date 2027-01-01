@@ -8,6 +8,7 @@ This page explains how `emery build` turns the proposal a review of a numbered [
   - [Operations carry the old record](#operations-carry-the-old-record)
   - [Kept records](#kept-records)
   - [Contract edits reach their consumers](#contract-edits-reach-their-consumers)
+  - [Later milestones](#later-milestones)
 - [Build, commit, then verify the commit](#build-commit-then-verify-the-commit)
   - [Where the build runs](#where-the-build-runs)
   - [The candidate](#the-candidate)
@@ -56,6 +57,10 @@ A scenario of a requirement in the proposed scope of an added or changed contrac
 These judgements apply to a first build too. Without a definition edit, a build judges each kept requirement once as a whole, and a first build judges its kept decisions not at all.
 
 A [recorded example](#recorded-examples) is a contract too, but no definition. Adding, changing, or retiring one keeps no decision, judges no scenario against it, and does not change what its requirement's ordinary checks are: an untouched requirement is judged as every kept one is, and one the proposal adds or changes scenario by scenario.
+
+### Later milestones
+
+A [milestone](../glossary.md#milestone) is built like any change, so each later milestone keeps every requirement the earlier ones delivered, and replays each of their recorded examples. A candidate that breaks an earlier milestone's requirement is refused, though its own tests pass. A milestone that widens a definition contract an earlier one delivered changes that contract, even when the definition's content is the same, so its verification judges every kept requirement scenario by scenario, each consumer of the contract against it, and every decision.
 
 ---
 

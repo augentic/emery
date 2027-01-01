@@ -10,17 +10,16 @@ mod review;
 use std::fmt::Display;
 
 use anyhow::Context as _;
-use omnia_sdk::{Error, bad_request};
+use omnia_sdk::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use strum::{AsRefStr, EnumString, VariantArray};
 
 use crate::blueprint::Blueprint;
-use crate::build::Proof;
 use crate::change::{Access, Delivery, Entry, Id, Named, Plan, Resolved, State, StoreRef};
 use crate::current::{Base, Current};
-use crate::target_required;
 use crate::vcs::TargetRef;
+use crate::{build, target_required};
 
 /// Returns one document of what is current for a target.
 ///
@@ -95,6 +94,11 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
 /// milestone's specification, with the milestones before it applied to what
 /// is current, is held to every rule a specification keeps.
 ///
+/// An open change that still holds a record a completed milestone opened
+/// from it, or from one of its milestones, delivered is refused, as
+/// [`run`](crate::change::run) matches a delivered record when it opens a
+/// milestone.
+///
 /// The review writes nothing, and reads no source and asks no model. The
 /// output's [`revision`](ShowOutput::revision) is the proposal ID.
 ///
@@ -105,7 +109,10 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
 ///   request names another target; and with code
 ///   `proposal-unresolved` naming each conflict, including a link the
 ///   result breaks, the description opening with
-///   [`CHANGE_REQUEST`](crate::change::CHANGE_REQUEST). The
+///   [`CHANGE_REQUEST`](crate::change::CHANGE_REQUEST); and with code
+///   `proposal-unresolved` for an open change that still holds a record a
+///   completed milestone delivered, the description opening with
+///   [`MILESTONE_DELIVERED`]. The
 ///   refusals of what a target holds that [`show`] names apply as well.
 /// - Returns [`omnia_sdk::ErrorKind::NotFound`] when the store holds no change
 ///   of that number; with code `revision-not-found` when the repository no
@@ -123,7 +130,11 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
 ///   or when version control or serialisation fails.
 pub async fn review(input: ChangeInput) -> Result<ShowOutput, Error> {
     let target = input.target.as_ref().ok_or_else(target_required)?;
-    let entry = Named::open(&input.store, Access::Read).await?.read(input.change).await?;
+    let store = Named::open(&input.store, Access::Read).await?;
+    let entry = store.read(input.change).await?;
+    if entry.is_open() {
+        carried_forward(&store, &entry).await?;
+    }
     let resolved = match &entry.state {
         State::Completed(delivery) => {
             delivered(target, &input.store.name, &entry, delivery).await?
@@ -149,39 +160,40 @@ pub const DELIVERY_LOST: &str = "no longer holds, so its delivery cannot be show
 async fn delivered(
     target: &TargetRef, store: &str, entry: &Entry, delivery: &Delivery,
 ) -> Result<Resolved, Error> {
-    let (id, commit, proposal) = (entry.id, &delivery.commit, &delivery.proposal);
     entry.request.matches(&target.name)?;
     let repo = target.repo()?;
     let current = Current::resolve(&repo, &target.name).await?;
-    let unconfirmed = |why: &str| {
-        bad_request!(
-            "change {id} is completed by commit `{commit}`, but {why}, so that delivery cannot be \
-             confirmed"
-        )
-    };
-    let base = match Proof::recorded(&repo, &current, store, id, delivery).await? {
-        Some(Proof::Proven(base)) => base,
-        Some(Proof::Unproven(why)) => return Err(unconfirmed(&why)),
-        None => {
-            return Err(Error::not_found(
-                "revision-not-found",
-                format!(
-                    "change {id} was completed as proposal `{proposal}` by commit `{commit}`, \
-                     which result branch `{}` of `{}` {DELIVERY_LOST}",
-                    current.branch,
-                    repo.path()
-                ),
-            ));
+    build::delivered(&repo, &current, store, entry, delivery).await
+}
+
+/// Opens the description of the refusal to review an open change that still holds records a completed milestone delivered.
+///
+/// [`review`] raises it with code `proposal-unresolved`, and the
+/// description closes with the `emery change <number> --milestone` command
+/// that carries the change forward, so a caller can key a hint on it.
+pub const MILESTONE_DELIVERED: &str =
+    "the change still holds records a completed milestone delivered";
+
+// Refuses open change `entry` while it holds a record a completed milestone
+// opened from it delivered.
+async fn carried_forward(store: &Named, entry: &Entry) -> Result<(), Error> {
+    let id = entry.id;
+    for milestone in store.completed_milestones(id).await? {
+        let records = entry.request.delivered_by(&milestone.request);
+        if records.is_empty() {
+            continue;
         }
-    };
-    let resolved = entry.request.at(&repo, &base).await?;
-    if resolved.proposal != *proposal {
-        return Err(unconfirmed(&format!(
-            "the change resolves over its parent `{base}` to proposal `{}`, not `{proposal}`",
-            resolved.proposal
-        )));
+        let records = records.into_iter().collect::<Vec<_>>().join(", ");
+        return Err(Error::bad_request(
+            "proposal-unresolved",
+            format!(
+                "{MILESTONE_DELIVERED}: change {}, a milestone of change {id}, delivered \
+                 {records}; carry change {id} forward with `emery change {id} --milestone`",
+                milestone.id
+            ),
+        ));
     }
-    Ok(resolved)
+    Ok(())
 }
 
 /// Selects the saved change request [`review`] resolves.

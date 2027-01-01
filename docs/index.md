@@ -55,6 +55,7 @@ Saving a change does not make it current. A passing build publishes the verified
   - **[Set authority ranks and resolve source conflicts](how-to/resolve-conflicts.md):** Prioritize sources with `rank` and resolve conflicts between sources tied at the top rank.
   - **[Retire requirements and decisions](how-to/retire-requirements.md):** Withdraw obsolete requirements and decisions via `retire` claims or `scope = "whole"`.
   - **[Add recorded examples to a change](how-to/add-recorded-examples.md):** Turn a captured request into a recorded example and add it to an open change with no model turn.
+  - **[Deliver a large change in milestones](how-to/deliver-in-milestones.md):** Open each milestone of a change the `[plan]` table divides, build it, and carry the larger change forward until it is its own last milestone.
   - **[Install, pin, and vendor Wasm adapters](how-to/manage-adapters.md):** Manage `~/.emery/adapters`, pin SHA-256 digests, and run offline.
   - **[Author a custom source or target adapter](how-to/author-an-adapter.md):** Build a custom Wasm adapter in Rust with `emery-sdk`.
   - **[Keep change requests in GitHub Issues](how-to/review-on-github.md):** Select the GitHub change store, confirm where it writes, and recover when an edit competes or a reply is lost.

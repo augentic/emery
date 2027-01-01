@@ -303,6 +303,17 @@ impl Request {
         hasher.update(&json);
         Ok(hex::encode(hasher.finalize()))
     }
+
+    // The ID of every record either side holds.
+    fn held(&self) -> BTreeSet<String> {
+        let mut ids = BTreeSet::new();
+        for side in [&self.base, &self.proposed] {
+            ids.extend(side.requirements.iter().map(|r| r.id.clone()));
+            ids.extend(side.decisions.iter().map(|d| d.id.clone()));
+            ids.extend(side.contracts.iter().map(|c| c.id.clone()));
+        }
+        ids
+    }
 }
 
 // A full object ID: SHA-1 or SHA-256, in lowercase hex.

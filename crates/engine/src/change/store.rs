@@ -296,6 +296,22 @@ impl Named {
             .map_err(|failure| self.refused(failure, id, "list the milestones of"))
     }
 
+    // Each completed change opened from change `id` as a milestone, or from
+    // one of its milestones in any state, read whole, in number order.
+    pub async fn completed_milestones(&self, id: Id) -> Result<Vec<Entry>, Error> {
+        let (mut pending, mut completed) = (vec![id], Vec::new());
+        while let Some(parent) = pending.pop() {
+            for milestone in self.milestones(parent).await? {
+                pending.push(milestone.id);
+                if matches!(milestone.state, State::Completed(_)) {
+                    completed.push(self.read(milestone.id).await?);
+                }
+            }
+        }
+        completed.sort_by_key(|entry| entry.id);
+        Ok(completed)
+    }
+
     // Every open change for `target`, page by page, in number order.
     pub async fn list(&self, target: &str) -> Result<Vec<Summary>, Error> {
         let name = &self.name;

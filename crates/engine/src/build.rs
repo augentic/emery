@@ -32,8 +32,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
-pub(crate) use self::delivery::Proof;
 use self::delivery::Receipt;
+pub(crate) use self::delivery::delivered;
 use crate::adapter::{self, AdapterRef, Loaded};
 use crate::blueprint::{Blueprint, Documents, Summary};
 use crate::change::{

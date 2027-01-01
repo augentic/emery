@@ -18,6 +18,8 @@ mod fixtures;
 mod git;
 #[path = "support/layout.rs"]
 mod layout;
+#[path = "journey/milestones.rs"]
+mod milestones;
 #[path = "journey/oracle.rs"]
 mod oracle;
 #[path = "journey/orders.rs"]
@@ -578,4 +580,13 @@ async fn order_export() {
 async fn stored_change_journey() {
     orders::journey().await;
     tariff::journey().await;
+}
+
+// One change too large to build at once, delivered in three milestones over
+// the order-export seed: each opened once the one before it is published,
+// each built by its own proposal, and every later build judging what the
+// earlier ones delivered.
+#[tokio::test]
+async fn milestone_journey() {
+    milestones::journey().await;
 }

@@ -25,7 +25,7 @@ use emery_engine::change::{
     self, Action, CHANGE_REQUEST, EXAMPLES_UNRESOLVED, ExampleFile, Id, NO_LONGER_APPLIES,
     SPECIFICATION_LEAK, StoreRef,
 };
-use emery_engine::show::{Artifact, DELIVERY_LOST, review, show};
+use emery_engine::show::{Artifact, DELIVERY_LOST, MILESTONE_DELIVERED, review, show};
 use emery_engine::sources::OUTSIDE_CONFLICTS;
 use emery_engine::vcs::{NO_DEFAULT_BRANCH, NO_PROJECT_COMMIT};
 use emery_engine::{ADAPTER_FAILURE, Axis, is_retryable};
@@ -33,7 +33,7 @@ use omnia_sdk::command::{Format, Render, Response, Shell, Verbosity, completions
 use omnia_sdk::{Error, Handlers, Router, bad_request};
 use serde::Serialize;
 
-use self::text::{BuildReport, ChangeReport, ShowReport};
+use self::text::{BuildReport, ChangeReport, ShowReport, config_argument};
 
 const NAME: &str = "emery";
 const ABOUT: &str = "A deterministic direction harness for software analysis and delivery";
@@ -115,7 +115,8 @@ async fn show_command(args: ShowArgs) -> Result<ShowReport, Error> {
         View::Spec => (show(config::show(Artifact::Spec, config.as_deref())?).await?, None),
         View::Design => (show(config::show(Artifact::Design, config.as_deref())?).await?, None),
         View::Change { number } => {
-            (review(config::change(number, config.as_deref())?).await?, Some(number))
+            let reviewed = review(config::change(number, config.as_deref())?).await;
+            (reviewed.map_err(|error| carrying(error, number, config.as_deref()))?, Some(number))
         }
     };
     Ok(ShowReport {
@@ -123,6 +124,21 @@ async fn show_command(args: ShowArgs) -> Result<ShowReport, Error> {
         change,
         config,
     })
+}
+
+// `error` with the `--milestone` command its description names carrying
+// the run's `--config`, when the review refused change `number` as not yet
+// carried forward past a delivered milestone.
+fn carrying(error: Error, number: Id, config: Option<&Path>) -> Error {
+    let pending = error.code() == "proposal-unresolved"
+        && error.description().starts_with(MILESTONE_DELIVERED);
+    let Some(config) = config_argument(config).ok().filter(|config| pending && !config.is_empty())
+    else {
+        return error;
+    };
+    let command = format!("`emery change {number} --milestone`");
+    let carried = format!("`emery change {number} --milestone{config}`");
+    Error::bad_request("proposal-unresolved", error.description().replace(&command, &carried))
 }
 
 async fn completions_command(args: CompletionsArgs) -> Result<CompletionScript, Error> {
@@ -184,9 +200,12 @@ const CHANGE_DESC: &str = "Open, refine, read, list, or abandon a numbered chang
     lists to that open change, each beside its requirement's ID, with no source and no model \
     turn. With a number and `--milestone`, the run opens that open change's next milestone, as \
     the `[plan]` table divides it, as a new change holding exactly its records, authored at \
-    the current commit, with no source and no model turn; the larger change is not edited. \
-    While a milestone opened from it is open, the run opens nothing and names it; once one is \
-    completed, or when the plan does not divide the change, the run is refused. With a number \
+    the current commit, with no source and no model turn. It first carries the change forward \
+    past each completed milestone the result branch proves delivered: the records it \
+    delivered leave the change, which is saved over the version read. While a milestone \
+    opened from it is open, the run opens nothing and names it. When the plan does not \
+    divide what is left, the run opens nothing and names the change's own review command: \
+    the change is its own last milestone. With a number \
     alone, it prints that change whole, in any state, without resolving it against Git, with \
     the change it was opened from as a milestone and each milestone opened from it. `--list` prints the target's open changes. A number \
     with `--abandon` abandons that open change at the version the run reads: nothing is \
@@ -304,7 +323,9 @@ const SHOW_DESC: &str = "Print an artifact of what is current for a target, or a
     like the store, divides an open change, the review lists its milestones: the ordered \
     steps it would be delivered in, each with the records it holds and what it adds, while the \
     proposal stays the whole change. A milestone's review names the change it was opened \
-    from. Text output contains the artifact body; only the review of an open change ends \
+    from. An open change that still holds records a completed milestone delivered is \
+    `proposal-unresolved`, naming the `--milestone` command that carries it forward. Text \
+    output contains the artifact body; only the review of an open change ends \
     with a command: for a change the plan divides, the `emery change <number> --milestone` \
     command that opens its next milestone, and otherwise the `emery build` command for \
     exactly the proposal it shows.";
@@ -365,7 +386,7 @@ struct ChangeArgs {
     )]
     examples: Vec<PathBuf>,
     /// Open the numbered open change's next milestone, as the `[plan]` table divides it, as a
-    /// new change, with no source and no model turn.
+    /// new change, once the change is carried forward past each delivered milestone.
     #[arg(
         long,
         requires = "selectors",
@@ -575,6 +596,7 @@ impl Invoked {
             .or_else(|| Self::adoption_hint(error.code()))
             .or_else(|| Self::store_hint(error.code()))
             .or_else(|| Self::version_hint(error))
+            .or_else(|| Self::milestone_hint(error))
         {
             return Some(hint);
         }
@@ -746,6 +768,16 @@ impl Invoked {
             _ => return None,
         };
         Some(hint)
+    }
+
+    // A review of a change that still holds records a completed milestone
+    // delivered.
+    fn milestone_hint(error: &Error) -> Option<&'static str> {
+        (error.code() == "proposal-unresolved"
+            && error.description().starts_with(MILESTONE_DELIVERED))
+        .then_some(
+            "run the `emery change <number> --milestone` command the message names: it carries the change forward past the milestones Git proves delivered, then opens the next one or names the change's own review. Review the change again after it",
+        )
     }
 
     // A remote change store's refusals, the same for every verb.
