@@ -26,6 +26,7 @@ Use [`/define`](.agents/skills/define/SKILL.md) and the [Emery glossary](https:/
 Pages that state behaviour: the pages under `docs/reference/`, `README.md`, the WIT packages under `wit/` and their README, the agent plugin's skills under `plugins/emery/skills/`, and the `emery-sdk` README with the public docs of its API.
 
 - Plan breaking, cross-repository, security and multi-area changes with the maintainer, whether labelled or not. No label is required to request a local plan.
+- Require independent issue approval before `/code` claims or implements an issue. Approval label: `approved`.
 - Follow the [Augentic security policy](https://github.com/augentic/.github/blob/main/SECURITY.md). Report suspected vulnerabilities privately; do not put advisory details in an issue.
 - If evidence changes the agreed fix or an acceptance criterion, stop and ask the maintainer. If the decision must wait, record the blocker on the issue (in the private advisory for an embargoed finding). For incidental drift that changes neither, note it in the handoff and continue.
 - RFC 0005 and RFC 0006 are built and archived under `design/archive/`. Do not revise an archived RFC. A change to that work's scope, acceptance tests, open decisions or dependencies goes in the Goal and sub-issues that carry it, through `/define`. Each issue must stand on its own, without the RFC.
