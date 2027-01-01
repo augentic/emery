@@ -1,6 +1,6 @@
 ---
 name: change
-description: Open, refine, list, read, or abandon a numbered change to a target's specification by invoking `emery change` over the named sources, then relay its output and the review command. Use whenever the operator wants to start a new target or change an existing one from its sources.
+description: Open, refine, list, read, or abandon a numbered change to a target's specification, or open its next milestone, by invoking `emery change` over the named sources, then relay its output and the review command. Use whenever the operator wants to start a new target or change an existing one from its sources.
 ---
 
 # Change Skill
@@ -44,6 +44,7 @@ emery change -d intent="<one-line change>"            # open a change from the c
 # or: emery change <number> -d intent="<refinement>"  # refine an open change
 # or: emery change <number> --reconcile -d intent="<conflicting edits to keep>"
 # or: emery change <number> --example <file>...      # add recorded examples from files, with no model turn
+# or: emery change <number> --milestone               # open its next milestone as a change of its own
 # or: emery change --list                             # the target's open changes
 # or: emery change <number>                           # read one saved change, whatever its state
 # or: emery change <number> --abandon                 # abandon it; Git is unchanged
@@ -54,12 +55,14 @@ Opening or refining a change from sources dispatches model judgment and can take
 
 Pass example files the operator supplies with `emery change <number> --example <file>`, never beside a source, then review the change again. Each file is a JSON array of entries, each giving `requirement` (a `REQ-NNN` or the change's `REQ-NEW-1`), `name`, `description` and an `emery-example/1` `example` object. A file at fault is refused with `proposal-unresolved`, naming each entry: relay it.
 
+Run `emery change <number> --milestone` to open the next milestone of a change the project's `[plan]` table divides. When a review ends with that command in place of a build command, offer it. The milestone it opens is a new numbered change, reviewed and approved on its own: relay its review command, and never build the larger change in its place. A run that finds a milestone already open saves nothing and names it: offer its review. A completed milestone stops the next run, and a change the plan does not divide is refused, naming its review command: relay either.
+
 Never add `--reconcile` automatically. When another delivery changed a record the request edits, confirm which conflicting edits the operator wants to keep. Check `emery change --help` lists `--reconcile`. Restate only those edits with sources and the same change number. Omitted conflicts are dropped, even when the sources change nothing else. Relay the dropped IDs and both lists of additions for comparison. The next review lists only later Git additions. Obtain fresh approval after review. Make unrelated edits with an ordinary refinement. Reconciliation needs a store with conditional updates (`change-reconcile-unsupported`); the shipped GitHub store is read-only.
 
 ## Relay
 
 - Surface the CLI output verbatim. It names the change's number, the target, the commit it was authored at (a new target's is the first commit `emery change` made), and each record it adds, changes, or retires by ID or placeholder (`3 changes: retire REQ-001, change REQ-002, add REQ-NEW-1`), or says the sources change nothing and nothing was saved.
-- Offer the review command it prints (`review it with …`), preserving its `--config` argument so the review selects the same target. `emery show change <number>` resolves the change against what is current, shows each record whole, old and new, numbers its additions, and ends with the exact `emery build --change <number> --proposal <id>` command. Relay that command unchanged, its `--config` included. Showing the review is not approval: only the operator approves it, and a build then names the proposal ID it printed, and nothing else builds.
+- Offer the review command it prints (`review it with …`), preserving its `--config` argument so the review selects the same target. `emery show change <number>` resolves the change against what is current, shows each record whole, old and new, numbers its additions, and ends with the exact `emery build --change <number> --proposal <id>` command, or, for a change the `[plan]` table divides, with the `emery change <number> --milestone` command. Relay that command unchanged, its `--config` included. Showing the review is not approval: only the operator approves it, and a build then names the proposal ID it printed, and nothing else builds.
 - `emery show spec` and `emery show design` print what is current for the target. Nothing printed is a source: to change a saved change, refine it with `/emery:change <number>` and a source, then review it again. Never read or edit `.emery/storage` state by hand, and never edit `spec/` in the target repository.
 - On non-zero exit, surface the structured error and stop — never hand-roll spec documents:
   - `proposal-unresolved` lists everything the sources leave open: each conflict between sources tied at the top rank, with their statements and ranks; each claim that could revise or withdraw two records; and each scenario no source evidences an outcome for. Relay the list and the hint — correct a source, or change a source's `rank` — and let the operator decide. Nothing is saved.

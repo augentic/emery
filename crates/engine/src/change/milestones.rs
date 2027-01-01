@@ -8,15 +8,17 @@ use emery_adapter::spec::{Contract, Requirement, Specification};
 use omnia_sdk::{Error, server_error};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::Request;
 use super::resolve::{Resolved, apply};
+use super::{Id, Request, WorkItem};
 use crate::id;
 
 /// How a change too large to build at once is divided into milestones.
 ///
 /// A milestone is one of the ordered steps a change would be delivered in.
 /// [`review`](crate::show::review) lists them for an open change that edits
-/// more requirements than [`budget`](Self::budget):
+/// more requirements than [`budget`](Self::budget), and
+/// [`Action::Milestone`](super::Action::Milestone) opens the first as a
+/// change of its own:
 ///
 /// - each stem joins the current milestone when all its requirements fit,
 ///   and otherwise starts the next one;
@@ -50,7 +52,7 @@ fn stems<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::E
 // One milestone: the records it holds, as the request names them, and how
 // many requirements, scenarios and recorded examples it adds.
 #[derive(Debug, Serialize)]
-pub struct Milestone {
+pub struct Planned {
     pub records: Vec<String>,
     pub requirements: usize,
     pub scenarios: usize,
@@ -64,7 +66,7 @@ impl Request {
     // one that breaks them is a server error naming the milestone.
     pub(crate) fn milestones(
         &self, plan: &Plan, resolved: &Resolved,
-    ) -> Result<Option<Vec<Milestone>>, Error> {
+    ) -> Result<Option<Vec<Planned>>, Error> {
         let Some(cut) = Cut::new(self, plan) else { return Ok(None) };
 
         // each milestone's records, held to a specification's rules with
@@ -88,6 +90,81 @@ impl Request {
             milestones.push(cut.milestone(k));
         }
         Ok(Some(milestones))
+    }
+
+    // The request that opens the first milestone `plan` divides the request
+    // into over `resolved`, `None` when it divides nothing. It holds every
+    // record that milestone lists as the request holds it, an edit Git
+    // already holds included, a definition naming only the requirements
+    // delivered by then unless Git already holds it whole, authored at
+    // `resolved`'s base, with one work item naming every record and the
+    // citations of those records. Its title names the milestone's stems in
+    // delivery order. `change` is the request's number, for the work item.
+    pub(crate) fn first_milestone(
+        &self, change: Id, plan: &Plan, resolved: &Resolved,
+    ) -> Result<Option<Self>, Error> {
+        if self.milestones(plan, resolved)?.is_none() {
+            return Ok(None);
+        }
+        let Some(cut) = Cut::new(self, plan) else { return Ok(None) };
+        let refused = |refusals: &[String]| {
+            server_error!("the first milestone of change {change} breaks: {}", refusals.join("; "))
+        };
+        let (base, mut proposed) =
+            cut.through(0, &self.proposed.requirements, &BTreeSet::new(), &refused)?;
+
+        // a contract Git already holds as the request replaces it, whole,
+        // since narrowing it would edit a record Git does not hold
+        let applied: BTreeSet<&str> =
+            resolved.applied.0.iter().map(|change| change.id.as_str()).collect();
+        for contract in proposed.contracts.iter_mut().filter(|c| applied.contains(c.id.as_str())) {
+            if let Some(whole) = self.proposed.contracts.iter().find(|c| c.id == contract.id) {
+                contract.clone_from(whole);
+            }
+        }
+
+        // the stems, as the cut places each requirement
+        let mut stems: Vec<&str> = Vec::new();
+        for &(id, _) in cut.walk.iter().filter(|&&(_, at)| at == 0) {
+            let sides = self.proposed.requirements.iter().chain(&self.base.requirements);
+            let subject = sides.filter(|r| r.id == id).map(|r| r.subject.as_str()).next();
+            let stem = subject.map_or("", id::stem);
+            if !stems.contains(&stem) {
+                stems.push(stem);
+            }
+        }
+
+        // the records, each named once: what the milestone proposes, then
+        // what it retires
+        let mut records: Vec<String> = Vec::new();
+        for side in [&proposed, &base] {
+            let ids = side.requirements.iter().map(|r| &r.id);
+            let ids = ids.chain(side.decisions.iter().map(|d| &d.id));
+            for id in ids.chain(side.contracts.iter().map(|c| &c.id)) {
+                if !records.contains(id) {
+                    records.push(id.clone());
+                }
+            }
+        }
+
+        let title = format!("{}: {}", self.title, stems.join(", "));
+        let citations =
+            self.citations.iter().filter(|c| records.contains(&c.record_id)).cloned().collect();
+        Ok(Some(Self {
+            target: self.target.clone(),
+            authored_at: resolved.base.clone(),
+            intent: self.intent.clone(),
+            work_items: vec![WorkItem {
+                id: "item-1".to_owned(),
+                title: title.clone(),
+                description: format!("The first milestone of change {change}."),
+                records,
+            }],
+            title,
+            base,
+            proposed,
+            citations,
+        }))
     }
 }
 
@@ -260,9 +337,9 @@ impl<'a> Cut<'a> {
 
     // Milestone `k`: each record it changes, and what it adds. A contract is
     // listed in each milestone that changes it, so a widened one again.
-    fn milestone(&self, k: usize) -> Milestone {
+    fn milestone(&self, k: usize) -> Planned {
         let request = self.request;
-        let mut milestone = Milestone {
+        let mut milestone = Planned {
             records: Vec::new(),
             requirements: 0,
             scenarios: 0,

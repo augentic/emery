@@ -1199,11 +1199,11 @@ async fn change_moved_base() {
 
 // Once the result branch exists its tip is current, wherever the checkout
 // stands: a checkout holding commits the tip lacks is refused
-// `checkout-ahead` by every verb that would change the target, naming both
-// refs and both commits, while `show` still reads the tip; and the
-// operator's conditional move of the branch onto the checkout is what
-// adopts it. No verb moves `HEAD`, and deleting the engine's storage changes
-// none of it.
+// `checkout-ahead` by every verb that would change the target, a milestone's
+// opening included, naming both refs and both commits, while `show` still
+// reads the tip; and the operator's conditional move of the branch onto the
+// checkout is what adopts it. No verb moves `HEAD`, and deleting the
+// engine's storage changes none of it.
 #[tokio::test]
 async fn checkout_ahead() {
     let (roots, backends, _, tip) = published().await;
@@ -1216,9 +1216,11 @@ async fn checkout_ahead() {
     let reflog = roots.git.reflog(&repo);
     let shown = roots.run_idle(&["--format", "json", "show", "spec"], &backends).await;
     assert_ok(&shown);
-    for argv in
-        [building("1", "p").to_vec(), vec!["--format", "json", "change", SOURCE, "--config"]]
-    {
+    for argv in [
+        building("1", "p").to_vec(),
+        vec!["--format", "json", "change", SOURCE, "--config"],
+        vec!["--format", "json", "change", "1", "--milestone", "--config"],
+    ] {
         let run = roots.run_idle(&argv, &backends).await;
         let envelope = refused(&run, 1, "checkout-ahead");
         assert_message(

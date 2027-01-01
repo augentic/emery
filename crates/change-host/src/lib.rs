@@ -25,7 +25,7 @@ use bindings::emery::change::types::{Citation, WorkItem};
 pub use bindings::emery::spec::types as spec;
 use omnia::futures::future::BoxFuture;
 use serde::{Deserialize, Deserializer};
-use store::{Delivery, Entry, Failure, Id, Page, Request};
+use store::{Delivery, Entry, Failure, Id, Milestone, Page, Request};
 
 // Wasmtime's generated derives ignore unknown fields. Serde's remote
 // derives check both records against the bindings without a second copy.
@@ -72,11 +72,16 @@ pub trait Backend: Send + Sync {
     /// Whether [`Self::update`] atomically checks the expected version before publishing.
     fn conditional_update(&self) -> bool;
 
-    /// Saves `request` under a new number.
-    fn create(&self, request: Request, digest: String) -> Answer<'_, Entry>;
+    /// Saves `request` under a new number, opened from change `milestone_of` when one is named.
+    fn create(
+        &self, request: Request, digest: String, milestone_of: Option<Id>,
+    ) -> Answer<'_, Entry>;
 
     /// Reads one whole version.
     fn read(&self, id: Id) -> Answer<'_, Entry>;
+
+    /// Lists the changes opened from change `id` as milestones, in any state, in number order.
+    fn milestones(&self, id: Id) -> Answer<'_, Vec<Milestone>>;
 
     /// Lists open requests for `target` in number order, after `cursor`.
     fn list<'a>(&'a self, target: &'a str, cursor: Option<&'a str>, limit: u32)

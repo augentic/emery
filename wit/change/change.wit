@@ -114,7 +114,15 @@ interface store {
     state: state,
     request: request,
     digest: string,
+    /// The change the request was opened from as a milestone, or none.
+    ///
+    /// The store keeps it beside the request, outside its digest, and no
+    /// edit changes it.
+    milestone-of: option<id>,
   }
+
+  /// A change opened from another as a milestone, in its current state.
+  record milestone { id: id, state: state }
 
   record summary { id: id, version: version, title: string }
   record page { changes: list<summary>, next: option<string> }
@@ -198,8 +206,13 @@ interface store {
     /// than detecting the overwrite afterwards.
     conditional-update: func() -> bool;
 
-    create: async func(request: request, digest: string) -> result<entry, failure>;
+    /// Saves a new request, opened from change `milestone-of` as a milestone when one is named.
+    ///
+    /// A store that keeps no milestones refuses a link as `invalid`.
+    create: async func(request: request, digest: string, milestone-of: option<id>) -> result<entry, failure>;
     read: async func(id: id) -> result<entry, failure>;
+    /// The changes opened from change `id` as milestones, in any state, in number order.
+    milestones: async func(id: id) -> result<list<milestone>, failure>;
     /// Open requests in number order. Resume with the cursor for this target.
     %list: async func(target: string, cursor: option<string>, limit: u32) -> result<page, failure>;
     update: async func(id: id, expected: version, request: request, digest: string) -> result<entry, failure>;

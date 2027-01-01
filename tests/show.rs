@@ -12,7 +12,7 @@ use support::layout::laid_out;
 use support::provider::Provider;
 use support::store::{
     EMPTY_CONTRACTS, complete_change, proposal_contracts, request_between, save_change,
-    saved_change,
+    save_milestone, saved_change,
 };
 use support::vcs::{HEAD, entry};
 use support::{cli_ok, fail};
@@ -624,7 +624,13 @@ async fn reviewed_under(provider: &Provider, id: u64, config: &str) -> (Value, S
          {config}`.\n",
         envelope["revision"].as_str().expect("a proposal")
     );
-    if envelope["document"]["state"] == "open" {
+    let next = format!(
+        "\nOpen its next milestone as a change of its own with `emery change {id} --milestone \
+         --config {config}`.\n"
+    );
+    if envelope["document"].get("milestones").is_some() {
+        assert_eq!(text, format!("{body}{next}"), "a divided change's review ends with its next");
+    } else if envelope["document"]["state"] == "open" {
         assert_eq!(text, format!("{body}{build}"), "an open change's review ends with its build");
     } else {
         assert_eq!(text, body, "the JSON body is the text output");
@@ -1709,6 +1715,61 @@ async fn review_milestones() {
     assert_eq!(provider.storage.snapshot().await, before, "the review writes nothing");
     assert!(provider.model.seen().is_empty(), "no model turn");
     read_only(&provider);
+}
+
+// A divided change's review ends with the command that opens its next
+// milestone, carrying the run's `--config`, and no build command. A
+// milestone's review names the change it was opened from and ends with its
+// own build command, unless a smaller budget divides the milestone in turn.
+#[tokio::test]
+async fn review_milestone_command() {
+    let provider = history(&[(HEAD, &orders(&[json_export()]))]);
+    let id = save_change(&provider.storage, &grown()).await;
+    let config = planned(&provider, "budget = 2\n");
+
+    let (_, text) = reviewed_under(&provider, id, &config).await;
+    assert!(
+        text.ends_with(&format!(
+            "\nOpen its next milestone as a change of its own with `emery change {id} \
+             --milestone --config {config}`.\n"
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("Build exactly this proposal"), "{text}");
+
+    let mut first = grown();
+    first["proposed"]["requirements"].as_array_mut().expect("requirements").truncate(2);
+    first["proposed"]["contracts"] = json!([]);
+    first["work-items"][0]["records"] = json!(["REQ-NEW-1", "REQ-NEW-2", "ADR-NEW-1"]);
+    let milestone = save_milestone(&provider.storage, &first, id).await;
+    let (document, text) = reviewed_under(&provider, milestone, &config).await;
+    assert_eq!(document["milestone-of"], id, "{document}");
+    assert!(text.contains(&format!("\nmilestone-of: {id}\n---\n")), "{text}");
+    assert!(
+        text.contains(&format!(
+            "\n\nA milestone of change {id}, reviewed, approved and built on its own.\n\n"
+        )),
+        "{text}"
+    );
+    assert!(
+        text.ends_with(&format!(
+            "--proposal {} --config {config}`.\n",
+            document["proposal"].as_str().expect("a proposal")
+        )),
+        "{text}"
+    );
+
+    // a smaller budget divides the milestone in turn
+    let config = planned(&provider, "budget = 1\n");
+    let (document, text) = reviewed_under(&provider, milestone, &config).await;
+    assert_eq!(document["milestone-of"], id, "{document}");
+    assert!(
+        text.ends_with(&format!(
+            "\nOpen its next milestone as a change of its own with `emery change {milestone} \
+             --milestone --config {config}`.\n"
+        )),
+        "{text}"
+    );
 }
 
 // The stems `order` names lead, a stem the change does not hold changes

@@ -911,6 +911,75 @@ async fn bootstrap() {
     assert_eq!(envelope["result"], CANDIDATE, "{envelope}");
 }
 
+// A milestone opened from a larger change is built by its own proposal ID
+// through the unchanged build, and its receipt names the milestone. The
+// larger change's proposal ID is refused for it.
+#[tokio::test]
+async fn milestone_built() {
+    let provider = Provider::idle();
+    provider.started(TARGET);
+    provider.vcs.commit_with_parents(CREATED_REPO, &entry(HEAD, "the target"), &[]);
+    let config = provider.write_project(
+        "planned.toml",
+        "[target]\nadapter = \"acme:builder@2.1.0\"\n\n[plan]\nbudget = 1\n",
+    );
+    let added = |id: &str, subject: &str| {
+        json!({"id": id, "subject": subject, "statement": format!("A caller can {subject}."),
+            "scenarios": [{"id": "SCN-001", "name": "Use it", "given": [],
+                "when": format!("a caller uses {subject}"), "then": ["it answers"]}]})
+    };
+    let larger = json!({
+        "target": TARGET, "authored-at": HEAD, "title": "Greet", "intent": "Greet callers.",
+        "base": {"requirements": [], "decisions": [], "contracts": []},
+        "proposed": {"requirements": [added("REQ-NEW-1", "greeting.hello"),
+            added("REQ-NEW-2", "farewell.bye")], "decisions": [], "contracts": []},
+        "work-items": [{"id": "greet", "title": "Greet", "description": "Greet.",
+            "records": ["REQ-NEW-1", "REQ-NEW-2"]}],
+        "citations": [],
+    });
+    save_change(&provider.storage, &larger).await;
+    cli_ok(&provider, &["emery", "change", "1", "--milestone", "--config", &config]).await;
+    let proposal = |id: &'static str| {
+        let (provider, config) = (&provider, &config);
+        async move {
+            let argv = ["emery", "--format", "json", "show", "change", id, "--config", config];
+            let review: Value =
+                serde_json::from_slice(&cli_ok(provider, &argv).await.stdout).expect("JSON");
+            review["revision"].as_str().expect("a proposal").to_owned()
+        }
+    };
+    let (whole, own) = (proposal("1").await, proposal("2").await);
+    let building = |proposal: &str| {
+        ["emery", "build", "--change", "2", "--proposal", proposal, "--config", &config]
+            .map(str::to_owned)
+    };
+
+    // the larger change's approval is another proposal
+    let argv = building(&whole);
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    fail(&provider, &argv, 1, "proposal-stale").await;
+    assert!(provider.target.calls().is_empty(), "no adapter runs");
+
+    committing(&provider, TREE);
+    let argv = building(&own);
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    cli_ok(&provider, &argv).await;
+
+    let (_, assignment, _) = &provider.target.calls()[0];
+    assert_eq!(operations(assignment), [(Action::Add, "REQ-001", false)]);
+    let milestone = saved_change(&provider.storage, 2).await;
+    let digest = milestone["digest"].as_str().expect("a digest");
+    assert_eq!(
+        provider.vcs.messages(),
+        [format!(
+            "Build proposal {own}\n\nEmery-Proposal: {own}\nEmery-Store: local\nEmery-Change: \
+             2\nEmery-Request: {digest}"
+        )]
+    );
+    assert_eq!(milestone["state"]["Completed"]["commit"], CANDIDATE, "{milestone}");
+    assert_eq!(saved_change(&provider.storage, 1).await["state"], "Open");
+}
+
 // A repository the engine keeps that already holds a specification, with no
 // result branch, is a first build over an existing one, not a new target: the
 // records the change list leaves alone are kept, and nothing is

@@ -32,6 +32,16 @@ async fn local(storage: &Storage) -> emery_change_local::Store {
 // Saves `request`, a change request as the engine's JSON spells it, in the
 // local change store over `storage`, as a new change. Returns its number.
 pub async fn save_change(storage: &Storage, request: &Value) -> u64 {
+    create(storage, request, None).await
+}
+
+// Saves `request` as a new change opened from change `of` as a milestone,
+// as another run does. Returns its number.
+pub async fn save_milestone(storage: &Storage, request: &Value, of: u64) -> u64 {
+    create(storage, request, Some(of)).await
+}
+
+async fn create(storage: &Storage, request: &Value, milestone_of: Option<u64>) -> u64 {
     let typed: emery_engine::change::Request =
         serde_json::from_value(request.clone()).expect("a change request");
     typed.check().expect("a valid change request");
@@ -41,6 +51,7 @@ pub async fn save_change(storage: &Storage, request: &Value) -> u64 {
         .create(
             serde_json::from_value(respelled(request, '-', '_')).expect("a host request"),
             digest,
+            milestone_of,
         )
         .await
         .expect("the change is saved");
@@ -78,6 +89,32 @@ pub async fn complete_change(storage: &Storage, id: u64, proposal: &str, commit:
         commit: commit.to_owned(),
     };
     store.complete(delivered, &entry.version).await.expect("the change is completed");
+}
+
+// `request`, a change request as the engine's JSON spells it, with each
+// field name as the host spells it.
+pub fn host_spelled(request: &Value) -> Value {
+    respelled(request, '-', '_')
+}
+
+// Publishes `version`, the bytes of one version of change `id` as the local
+// store lays them out, as its current version, as an earlier Emery wrote it.
+pub async fn seed_version(storage: &Storage, id: u64, version: &Value) {
+    use omnia_wasi_blobstore::BlobStoreClient as _;
+
+    let bytes = serde_json::to_vec(version).expect("a version");
+    let hash = omnia::Digest::of(&bytes).to_string();
+    storage
+        .blobstore()
+        .create_container("changes".to_owned())
+        .await
+        .expect("the container")
+        .write_data(format!("{id}/{}", hash.replace(':', "-")), bytes.into(), None)
+        .await
+        .expect("the version is written")
+        .expect("written");
+    storage.insert_state(&format!("change.{id}"), hash.as_bytes()).await;
+    storage.insert_state("change-number", id.to_string().as_bytes()).await;
 }
 
 // Change `id` as the local change store holds it, its request spelled as

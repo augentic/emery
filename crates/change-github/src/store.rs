@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use emery_change_host::store::{
-    Access, Delivery, Entry, Failure, Id, Page, Request, State, Summary,
+    Access, Delivery, Entry, Failure, Id, Milestone, Page, Request, State, Summary,
 };
 use emery_change_host::{Answer, Backend};
 use omnia_wasi_keyvalue::Bucket;
@@ -307,6 +307,7 @@ impl Store {
             state: State::Open,
             request,
             digest,
+            milestone_of: None,
         })
     }
 
@@ -385,6 +386,7 @@ impl Store {
                     state,
                     request,
                     digest,
+                    milestone_of: None,
                 })
             }
             Outcome::Over(intervening) => {
@@ -434,20 +436,36 @@ fn entry(issue: &Issue) -> Result<Entry, Failure> {
         state: payload.state,
         request: payload.request,
         digest: payload.digest,
+        milestone_of: None,
     })
 }
+
+// Why the store refuses to open a milestone.
+const NO_MILESTONES: &str = "the github store keeps no milestones yet; open milestones of a \
+     change kept in the `local` store";
 
 impl Backend for Store {
     fn conditional_update(&self) -> bool {
         false
     }
 
-    fn create(&self, request: Request, digest: String) -> Answer<'_, Entry> {
+    // The store keeps no milestones yet, so it refuses a link before any
+    // write and lists none.
+    fn create(
+        &self, request: Request, digest: String, milestone_of: Option<Id>,
+    ) -> Answer<'_, Entry> {
+        if milestone_of.is_some() {
+            return Box::pin(std::future::ready(Err(Failure::Invalid(NO_MILESTONES.into()))));
+        }
         Box::pin(self.create(request, digest))
     }
 
     fn read(&self, id: Id) -> Answer<'_, Entry> {
         Box::pin(self.read(id))
+    }
+
+    fn milestones(&self, _id: Id) -> Answer<'_, Vec<Milestone>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
     }
 
     fn list<'a>(

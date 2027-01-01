@@ -10,7 +10,8 @@
 //!   it.
 //! - [`run`] drafts a request from configured sources or refines one, and
 //!   opens, refines, reads, lists and abandons a target's changes in a
-//!   change store, as `emery change` does.
+//!   change store, or opens the next milestone of one, as `emery change`
+//!   does.
 //! - [`review`](crate::show::review) resolves a saved request against what
 //!   is current for its target, as a complete proposal, and lists the
 //!   milestones a [`Plan`] divides an open one into.
@@ -66,15 +67,16 @@ pub use self::generated::emery::change::types::{
     Citation, RecordId, Request, WorkItem, WorkItemId,
 };
 pub use self::lifecycle::{
-    Action, ChangeOutput, Command, EXAMPLES_UNRESOLVED, ExampleFile, SPECIFICATION_LEAK, Saved, run,
+    Action, ChangeOutput, Command, EXAMPLES_UNRESOLVED, ExampleFile, Opened, SPECIFICATION_LEAK,
+    Saved, run,
 };
-pub(crate) use self::milestones::Milestone;
 pub use self::milestones::Plan;
+pub(crate) use self::milestones::Planned;
 pub use self::resolve::CHANGE_REQUEST;
 pub(crate) use self::resolve::{Resolved, identify};
 pub use self::store::{
-    Access, Delivery, Destination, Entry, Event, Failure, Id, Intervening, Page, Size, State,
-    Store, StoreRef, Summary, Unit, Version, Visibility,
+    Access, Delivery, Destination, Entry, Event, Failure, Id, Intervening, Milestone, Page, Size,
+    State, Store, StoreRef, Summary, Unit, Version, Visibility,
 };
 pub(crate) use self::store::{Named, OVERWRITTEN, UNCERTAIN, still_open};
 use crate::blueprint::{self, Record};

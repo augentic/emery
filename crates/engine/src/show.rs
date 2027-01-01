@@ -85,7 +85,8 @@ pub async fn show(input: ShowInput) -> Result<ShowOutput, Error> {
 /// - when the target moved since the request was authored, the request's
 ///   operations that no longer change anything, and the records Git added
 ///   since, listed beside the request's additions;
-/// - the complete proposed specification.
+/// - the complete proposed specification;
+/// - for a milestone, the change it was opened from.
 ///
 /// For an open change that [`ChangeInput::plan`] divides, the review also
 /// lists its milestones in delivery order: the records each holds, as the

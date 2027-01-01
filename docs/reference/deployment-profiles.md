@@ -46,9 +46,11 @@ The engine keeps its own state only in the [change store](config.md#the-change-t
 | --- | --- | --- | --- | --- |
 | Change counter | `StateStore` | default bucket | `change-number` | Store-wide counter that hands out each new change its number. Never reset. |
 | Change pointer | `StateStore` | default bucket | `change.<number>` | The digest of the change's current version. Replaced only by a conditional write over the version a run observed. |
-| Change versions | `BlobStore` | `changes` | `<number>/<digest>` | Each immutable version of a change: its state and the whole request. |
+| Change versions | `BlobStore` | `changes` | `<number>/<digest>` | Each immutable version of a change: its state, the whole request, and for a milestone the number of the change it was opened from. |
 
 Reading, listing and opening the store write nothing; the first save creates the `changes` container. The host writes the whole version before replacing the pointer conditionally. A competing edit or interrupted write can leave an unreferenced blob, never a partially visible request. A failed creation can leave a gap in the numbers.
+
+A store keeps, beside a request and outside its digest, the number of the change it was opened from as a milestone. The `local` store keeps the link in each version, so a refinement keeps it, and reads a version written before milestones as having none. Listing the milestones of one change leaves out any change the store cannot read whole, so one damaged change never stops another from being read. A version that holds a milestone link cannot be read by an Emery built before milestones, which reports it as incomplete, so do not run an older Emery over a store a newer one has written. The `github` store refuses to open a milestone.
 
 The engine lists open requests by target. Editing, abandoning or completing one requires its observed version. Every mutation advances the version, even an edit restoring earlier content. Completed and abandoned requests remain readable but cannot be edited or built.
 

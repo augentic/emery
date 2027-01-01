@@ -182,7 +182,7 @@ store = "local"
 
 ## The `[plan]` table
 
-The optional `[plan]` table divides a change too large to build at once into milestones: the ordered steps it would be delivered in. [`emery show change`](cli/show.md#reviewing-a-saved-change-emery-show-change) lists them for an open change. Nothing is saved, and the proposal the review shows is still the whole change.
+The optional `[plan]` table divides a change too large to build at once into milestones: the ordered steps it would be delivered in. [`emery show change`](cli/show.md#reviewing-a-saved-change-emery-show-change) lists them for an open change. Nothing is saved, and the proposal the review shows is still the whole change. [`emery change <number> --milestone`](cli/change.md#numbered-changes) reads the same table to open the next milestone as a change of its own.
 
 ```toml
 [plan]

@@ -294,7 +294,7 @@ fn request(target: &str, title: &str, intent: &str) -> Value {
 fn saved(id: u64, version: &Value, request: &Value) -> Value {
     json!({"Ok": {"open": true, "entry": {
         "id": id, "version": version, "state": "Open", "request": request,
-        "digest": digest(request),
+        "digest": digest(request), "milestone_of": null,
     }}})
 }
 
@@ -857,6 +857,49 @@ async fn github_reconciliation_preflight() {
     let read = harness.store(json!([{"Read": 1}])).await;
     assert_eq!(&read[0]["Ok"]["entry"], original);
     github.assert_exhausted();
+}
+
+// The GitHub store keeps no milestones yet, so `--milestone` is refused
+// before any write, and the change it would divide stands as it was.
+#[tokio::test]
+async fn milestone_github() {
+    let github = Scripted::new(&[]);
+    let file = project("orders", &format!("{GITHUB_STORE}\n[plan]\nbudget = 1\n"));
+    let harness = Harness::configured(&github, &file).await;
+    let (_, base) = kept(&harness);
+    let mut larger = authored(&base, "orders.export-count", "An operator sees the count.");
+    let mut ready = larger["proposed"]["requirements"][0].clone();
+    ready["id"] = json!("REQ-NEW-2");
+    ready["subject"] = json!("health.ready");
+    larger["proposed"]["requirements"].as_array_mut().unwrap().push(ready);
+    larger["work-items"][0]["records"] = json!(["REQ-NEW-1", "REQ-NEW-2"]);
+    github.expect_served(&["Resolve", "Resolve", "Resolve", "Create", "Issue"]);
+    harness.store(json!([{"Open": CONFIRMATION}, {"Create": larger}])).await;
+    github.assert_exhausted();
+    let body = github.model(|model| model.issues[&1].body.clone());
+
+    github.expect_served(&["Resolve", "Issue"]);
+    let run = harness
+        .cli(&[
+            "emery",
+            "--format",
+            "json",
+            "change",
+            "1",
+            "--milestone",
+            "--confirm",
+            CONFIRMATION,
+        ])
+        .await;
+    let refusal = refused(&run, 1, "bad_request");
+    let message = refusal["message"].as_str().unwrap();
+    assert!(message.contains("cannot open a milestone of change 1"), "{refusal}");
+    assert!(message.contains("keeps no milestones yet"), "{refusal}");
+    github.assert_exhausted();
+    github.model(|model| {
+        assert_eq!(model.issues.len(), 1, "no issue is created");
+        assert_eq!(model.issues[&1].body, body);
+    });
 }
 
 // Another edit or event lands between the store's last read and its write:
