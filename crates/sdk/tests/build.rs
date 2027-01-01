@@ -260,6 +260,17 @@ async fn repair_brief() {
             provenance: Provenance::Model,
             output: "expected 2 orders, got 0".to_owned(),
         }),
+        Failure::Check(Check {
+            name: "Visible orders".to_owned(),
+            obligation: "REQ-002".to_owned(),
+            scenario: None,
+            contracts: Vec::new(),
+            example: Some("CON-002".to_owned()),
+            command: "replay".to_owned(),
+            status: Status::Skipped,
+            provenance: Provenance::Code,
+            output: "the guest read `ORDERS_URL`, which a replay cannot supply".to_owned(),
+        }),
         Failure::Unjudged {
             obligation: "REQ-001".to_owned(),
             scenario: Some("SCN-001".to_owned()),
@@ -278,8 +289,9 @@ async fn repair_brief() {
              assignment was committed and verified, and its verdict did not pass. The tree holds \
              what that build wrote, on the same base. Repair it so each of these passes, and \
              keep what already works:\n\n- `REQ-002` scenario `SCN-001`: `lists orders` failed: \
-             expected 2 orders, got 0\n- `REQ-001` scenario `SCN-001` has no check\n\nImplement every \
-             operation above"
+             expected 2 orders, got 0\n- `REQ-002` example `CON-002`: `Visible orders` was \
+             skipped: the guest read `ORDERS_URL`, which a replay cannot supply\n- `REQ-001` \
+             scenario `SCN-001` has no check\n\nImplement every operation above"
         ),
         "{user}"
     );

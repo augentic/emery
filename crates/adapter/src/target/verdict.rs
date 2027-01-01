@@ -169,15 +169,19 @@ impl Failure {
 
     /// Returns the failure as one line for a person to read, a record `assignment` keeps marked `(kept)`.
     ///
-    /// It reads as `` `REQ-002` scenario `SCN-002`: `count` failed: expected 2 ``,
-    /// `` `REQ-001` scenario `SCN-001` against `CON-001`: `price` failed: expected 525 ``,
-    /// `` `REQ-002` example `CON-003`: `count two` failed: expected 2 ``,
-    /// `` `REQ-002` example `CON-003`: `count two` is a model's reading, not a replay code observed ``,
-    /// `` `CON-001`: `tariff` is unsupported: tables are not parsed ``,
-    /// `` `CON-001`: `tariff` is unsupported and names nothing it cannot check ``,
-    /// `` `REQ-001` scenario `SCN-001` against `CON-001` has no check ``,
-    /// `` `REQ-002` example `CON-003` has no check ``, or
-    /// `` `ADR-001` has no check ``.
+    /// It reads as one of:
+    ///
+    /// - `` `REQ-002` scenario `SCN-002`: `count` failed: expected 2 ``
+    /// - `` `REQ-001` scenario `SCN-001` against `CON-001`: `price` failed: expected 525 ``
+    /// - `` `REQ-002` example `CON-003`: `count two` failed: expected 2 ``
+    /// - `` `REQ-002` example `CON-003`: `count two` is a model's reading, not a replay code observed ``
+    /// - `` `REQ-002` example `CON-003`: `count two` was skipped: no broker is reachable ``
+    /// - `` `REQ-002` scenario `SCN-002`: `count` was skipped ``
+    /// - `` `CON-001`: `tariff` is unsupported: tables are not parsed ``
+    /// - `` `CON-001`: `tariff` is unsupported and names nothing it cannot check ``
+    /// - `` `REQ-001` scenario `SCN-001` against `CON-001` has no check ``
+    /// - `` `REQ-002` example `CON-003` has no check ``
+    /// - `` `ADR-001` has no check ``
     #[must_use]
     pub fn describe<'a>(&'a self, assignment: &'a Assignment) -> impl Display + 'a {
         fmt::from_fn(move |f| {
@@ -197,14 +201,11 @@ impl Failure {
                 Self::Check(check) if check.is_read_replay() => {
                     write!(f, ": `{}` is a model's reading, not a replay code observed", check.name)
                 }
-                Self::Check(check) if check.status == Status::Skipped => {
-                    write!(f, ": `{}` was skipped", check.name)
-                }
                 Self::Check(check) => {
-                    let ended = if check.status == Status::Unsupported {
-                        "is unsupported"
-                    } else {
-                        "failed"
+                    let ended = match check.status {
+                        Status::Skipped => "was skipped",
+                        Status::Unsupported => "is unsupported",
+                        Status::Passed | Status::Failed => "failed",
                     };
                     write!(f, ": `{}` {ended}", check.name)?;
                     match check.output.trim() {
