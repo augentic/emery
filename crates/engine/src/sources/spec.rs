@@ -61,6 +61,12 @@ pub struct Redraft {
 }
 
 impl<'a> SpecBrief<'a> {
+    // The names no scenario line may hold: the fixed names, and the packages
+    // the run's `call` claims spell.
+    fn lexicon(extracts: &[Extract]) -> Lexicon {
+        Lexicon::from_packages(sections::packages(extracts).into_keys())
+    }
+
     // Returns the briefs `bases` are drafted under, in requirement order:
     // one per chunk of at most `SPEC_CHUNK` requirements, grouped by stem —
     // a stem past the cap split, smaller ones merged up to it. Every chunk
@@ -72,7 +78,7 @@ impl<'a> SpecBrief<'a> {
         extracts: &'a [Extract], bases: &'a [Basis<'a>], bootstrap: bool,
         withdrawn: &'a Withdrawn<'a>,
     ) -> Vec<Self> {
-        let lexicon = Lexicon::from_packages(sections::packages(extracts).into_keys());
+        let lexicon = Self::lexicon(extracts);
         let mut stems: Vec<(&str, Vec<&'a Basis<'a>>)> = Vec::new();
         for basis in bases {
             let stem = basis.stem();
@@ -134,7 +140,7 @@ impl<'a> SpecBrief<'a> {
             .map(example);
         let examples: Vec<Example<'_>> =
             standing.chain(draft.scenarios.iter().map(DraftScenario::example)).collect();
-        for gap in unshown(self.extracts, basis, &examples) {
+        for gap in unshown(self.extracts, &self.lexicon, basis, &examples) {
             review.gap(gap);
         }
     }
@@ -142,8 +148,10 @@ impl<'a> SpecBrief<'a> {
 
 // The gap for each default a claim of `basis` states that none of
 // `examples` shows.
-fn unshown(extracts: &[Extract], basis: &Basis<'_>, examples: &[Example<'_>]) -> Vec<String> {
-    let defaults = Stated::of(extracts, basis);
+fn unshown(
+    extracts: &[Extract], lexicon: &Lexicon, basis: &Basis<'_>, examples: &[Example<'_>],
+) -> Vec<String> {
+    let defaults = Stated::of(extracts, lexicon, basis);
     defaults
         .iter()
         .filter(|stated| {
@@ -166,7 +174,7 @@ pub fn unshown_defaults(
     extracts: &[Extract], basis: &Basis<'_>, scenarios: &[Scenario],
 ) -> Vec<String> {
     let examples: Vec<Example<'_>> = scenarios.iter().map(example).collect();
-    unshown(extracts, basis, &examples)
+    unshown(extracts, &SpecBrief::lexicon(extracts), basis, &examples)
 }
 
 impl Brief for SpecBrief<'_> {
@@ -260,10 +268,15 @@ impl Brief for SpecBrief<'_> {
                     *old = update.into_scenario(replaced);
                 }
 
-                // the new examples
+                // the new examples, none repeating a standing one that stays;
+                // one a withdrawal addresses is removed once the draft applies
+                let withdrawn: BTreeSet<String> =
+                    self.withdrawn.of_requirement(basis.id).map(|(id, _)| id.to_string()).collect();
                 for update in additions {
                     let mut scenario = update.into_scenario(String::new());
-                    if scenarios.iter().any(|standing| example(standing) == example(&scenario)) {
+                    if scenarios.iter().any(|standing| {
+                        !withdrawn.contains(&standing.id) && example(standing) == example(&scenario)
+                    }) {
                         continue;
                     }
                     let id = free.next().ok_or_else(|| {

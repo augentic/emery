@@ -313,6 +313,21 @@ async fn standing_default() {
             "claim": "customers.create.fields"}, "name""#,
     );
     let over = over_current(&["intent", "docs"]);
+
+    // a drafted addition repeating the withdrawn scenario takes a new id
+    let answer = customer_draft(&[INVALID, OMITTED]);
+    let mut provider = holding(&[&answer], held.as_bytes(), CURRENT_DESIGN);
+    let withdrawal = retire("customers.create-untiered", "Withdraw REQ-001/SCN-001.");
+    provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![withdrawal])));
+    provider.source.evidence.insert("docs".to_owned(), Ok(evidence(vec![customer_fields()])));
+    cli_ok(&provider, &argv(&over)).await;
+    let spec = parsed(&proposal(&provider).await.1);
+    let scenarios = &spec["requirements"][0]["scenarios"];
+    assert_eq!(scenarios[0]["id"], "SCN-002");
+    assert_eq!(scenarios[1]["id"], "SCN-003");
+    assert_eq!(scenarios[1]["given"], json!(["the tier is omitted"]));
+    provider.model.assert_exhausted();
+
     for (scenarios, corrected) in [(&[INVALID][..], true), (&[INVALID, &restating], false)] {
         let answer = customer_draft(scenarios);
         let mut provider = holding(&[&answer], held.as_bytes(), CURRENT_DESIGN);
@@ -526,6 +541,10 @@ async fn restated_defaults() {
              The shipping address is required, and the region defaults to standard when omitted.",
             &[INVALID, OMITTED, REGION],
         ),
+        // a default whose sentence names no input, or whose value is a
+        // technology no scenario line may name, demands nothing
+        ("The tier is optional. If omitted, it defaults to standard.", &[SUPPLIED, INVALID]),
+        ("The notification channel defaults to slack when not set.", &[SUPPLIED, INVALID]),
     ] {
         let fields = criterion("customers.create.fields", text);
         let provider = customer_run(&[fields], &[customer_draft(scenarios)]);

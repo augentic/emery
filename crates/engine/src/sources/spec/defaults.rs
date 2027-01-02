@@ -9,6 +9,7 @@
 use std::fmt::{self, Display, Formatter};
 
 use emery_adapter::source::ClaimKind;
+use emery_lexicon::Lexicon;
 
 use crate::sources::Extract;
 use crate::sources::basis::Basis;
@@ -95,8 +96,11 @@ pub struct Stated<'a> {
 
 impl<'a> Stated<'a> {
     // The defaults the requirement's covering criteria and winning run
-    // claims state, each sentence's once.
-    pub fn of(extracts: &'a [Extract], basis: &'a Basis<'a>) -> Vec<Self> {
+    // claims state, each sentence's once. A default no scenario could show
+    // is none: one whose sentence names no input (`If omitted, it defaults
+    // to standard.`), or whose value is a technology no scenario line may
+    // name.
+    pub fn of(extracts: &'a [Extract], lexicon: &Lexicon, basis: &'a Basis<'a>) -> Vec<Self> {
         let criteria = basis.criteria.iter().filter_map(|cited| {
             let claim = extracts
                 .iter()
@@ -115,7 +119,13 @@ impl<'a> Stated<'a> {
 
         let mut stated: Vec<Self> = Vec::new();
         for (by, text) in criteria.chain(winners) {
-            for found in Self::read(&by, text) {
+            let showable = Self::read(&by, text).into_iter().filter(|found| {
+                lexicon.names(found.spelled).is_empty()
+                    && found.sentence.iter().any(|word| {
+                        worded(word) && found.names(word) && !grammar(word) && !is(word, DEFAULTS)
+                    })
+            });
+            for found in showable {
                 let repeated = stated.iter().any(|known| {
                     known.spelled == found.spelled && same(&known.sentence, &found.sentence)
                 });
