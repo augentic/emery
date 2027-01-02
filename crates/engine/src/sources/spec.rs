@@ -10,9 +10,12 @@
 //! addresses is listed as withdrawn, and the claim a replacement of it
 //! cites is kept for the rank contest [`Withdrawn`] decides.
 
+mod defaults;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
 
+use defaults::Stated;
 use emery_adapter::source::{CLAIM_ID_REGEX, Claim, ClaimKind};
 use emery_adapter::spec::Scenario;
 use emery_lexicon::Lexicon;
@@ -109,6 +112,61 @@ impl<'a> SpecBrief<'a> {
             })
             .collect()
     }
+
+    // Each default a claim states must be shown by a scenario that stands
+    // once the draft applies: a drafted one, or a standing one the draft
+    // does not supersede and no withdrawal addresses. Whether a withdrawal
+    // wins is decided after the draft, so one it addresses never counts here.
+    fn defaults(&self, draft: &Draft, basis: &Basis<'_>, review: &mut Review) {
+        let superseded: BTreeSet<&str> = draft
+            .scenarios
+            .iter()
+            .filter_map(|scenario| Some(scenario.replaces.as_ref()?.scenario.as_str()))
+            .collect();
+        let withdrawn: BTreeSet<String> =
+            self.withdrawn.of_requirement(basis.id).map(|(id, _)| id.to_string()).collect();
+        let standing = basis
+            .scenarios
+            .iter()
+            .filter(|standing| {
+                !superseded.contains(standing.id.as_str()) && !withdrawn.contains(&standing.id)
+            })
+            .map(example);
+        let examples: Vec<Example<'_>> =
+            standing.chain(draft.scenarios.iter().map(DraftScenario::example)).collect();
+        for gap in unshown(self.extracts, basis, &examples) {
+            review.gap(gap);
+        }
+    }
+}
+
+// The gap for each default a claim of `basis` states that none of
+// `examples` shows.
+fn unshown(extracts: &[Extract], basis: &Basis<'_>, examples: &[Example<'_>]) -> Vec<String> {
+    let defaults = Stated::of(extracts, basis);
+    defaults
+        .iter()
+        .filter(|stated| {
+            !examples.iter().any(|(given, when, then)| stated.shown(&defaults, given, when, then))
+        })
+        .map(|stated| {
+            format!(
+                "`{}` ({}): {} states a default of `{stated}` for an input left out, and no \
+                 scenario shows it; add one whose conditions leave that input out and whose \
+                 outcome names the input with `{stated}`",
+                basis.subject, basis.id, stated.by
+            )
+        })
+        .collect()
+}
+
+// The gap for each default a claim of `basis` states that none of the
+// requirement's resolved `scenarios` shows.
+pub fn unshown_defaults(
+    extracts: &[Extract], basis: &Basis<'_>, scenarios: &[Scenario],
+) -> Vec<String> {
+    let examples: Vec<Example<'_>> = scenarios.iter().map(example).collect();
+    unshown(extracts, basis, &examples)
 }
 
 impl Brief for SpecBrief<'_> {
@@ -147,6 +205,7 @@ impl Brief for SpecBrief<'_> {
                 continue;
             };
             draft.verify(basis, &self.lexicon, review);
+            self.defaults(draft, basis, review);
         }
 
         // requirements no draft covers

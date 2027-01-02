@@ -160,6 +160,304 @@ async fn stated_constraints() {
     provider.model.assert_exhausted();
 }
 
+// Scenario drafts of `customers.create`, whose criterion states a default
+// tier of `standard` for a customer created without one.
+const SUPPLIED: &str = r#"{"name": "Create a standard customer",
+    "when": "a customer is created with the tier standard",
+    "then": ["the customer is stored with the tier standard"]}"#;
+const INVALID: &str = r#"{"name": "Refuse an unknown tier",
+    "when": "a customer is created with the tier bronze", "then": ["the customer is not created"]}"#;
+const OMITTED: &str = r#"{"name": "Create a customer with no tier",
+    "given": ["the tier is omitted"], "when": "a customer is created",
+    "then": ["the customer is stored with the tier standard"]}"#;
+
+fn customer_draft(scenarios: &[&str]) -> String {
+    format!(
+        r#"{{"requirements": [{{"subject": "customers.create", "scenarios": [{}]}}]}}"#,
+        scenarios.join(",")
+    )
+}
+
+// A required input, an optional one, a default with a literal and a
+// default with none.
+fn customer_fields() -> Claim {
+    criterion(
+        "customers.create.fields",
+        "An email is required. A nickname is optional. The tier must be one of standard, gold \
+         or platinum, defaulting to standard when omitted. The region defaults to the one the \
+         deployment sets when omitted.",
+    )
+}
+
+// Only the default with a literal is demanded.
+#[tokio::test]
+async fn request_defaults() {
+    const UNRELATED: &str = r#"{"name": "Create a customer with no tier",
+        "when": "a customer is created with no tier",
+        "then": ["the customer is stored with the standard greeting"]}"#;
+    const NEGATED: &str = r#"{"name": "Create a customer with no tier",
+        "when": "a customer is created with no tier", "then": ["the stored tier is not standard"]}"#;
+    const EMBEDDED: &str = r#"{"name": "Create a customer with no tier",
+        "when": "a customer is created with no tier", "then": ["the stored tier is nonstandard"]}"#;
+    const GRAMMATICAL: &str = r#"{"name": "Create a customer with no email",
+        "when": "a customer with no email must be created", "then": ["the tier must be standard"]}"#;
+    const PERMITTED: &str = r#"{"name": "Create a customer whose tier may be left out",
+        "given": ["the tier may be omitted"], "when": "a customer is created with the tier standard",
+        "then": ["the customer is stored with the tier standard"]}"#;
+    const UNTIERED: &str = r#"{"name": "Create a customer with no tier",
+        "when": "a customer is created and no customer tier is supplied",
+        "then": ["the customer is stored with the tier standard"]}"#;
+    let scripted = |answers: &[String]| {
+        let mut provider = Provider::answering(answers.iter().cloned());
+        provider.source.evidence.insert(
+            "source".into(),
+            Ok(evidence(vec![
+                requirement("customers.create", "Operators create customers."),
+                customer_fields(),
+            ])),
+        );
+        provider
+    };
+    let created = ["emery", "change", SOURCE, "--config", CREATED_CONFIG];
+    let demand = "`customers.create` (REQ-NEW-1): source:customers.create.fields states a \
+                  default of `standard` for an input left out, and no scenario shows it";
+
+    // a draft keeping the invalid value alone, or beside a supplied one, or
+    // whose omission shows an unrelated, negated or other word, is refused
+    for scenarios in [
+        &[INVALID][..],
+        &[SUPPLIED, INVALID],
+        &[SUPPLIED, INVALID, UNRELATED],
+        &[SUPPLIED, INVALID, NEGATED],
+        &[SUPPLIED, INVALID, EMBEDDED],
+        &[SUPPLIED, INVALID, GRAMMATICAL],
+        &[SUPPLIED, INVALID, PERMITTED],
+    ] {
+        let provider = scripted(&[customer_draft(scenarios)]);
+        let envelope = fail(&provider, &created, 1, "proposal-unresolved").await;
+        assert_message(&envelope, demand);
+        assert_eq!(corrections(&provider).matches("states a default").count(), 1);
+        assert_eq!(last_change(&provider.storage).await, 0, "nothing is saved");
+        provider.model.assert_exhausted();
+    }
+
+    // the correction is answered with the omission as a scenario of its own
+    let provider = scripted(&[
+        customer_draft(&[SUPPLIED, INVALID]),
+        customer_draft(&[SUPPLIED, INVALID, UNTIERED]),
+    ]);
+    cli_ok(&provider, &created).await;
+
+    assert!(corrections(&provider).contains(demand), "{}", corrections(&provider));
+    let spec = parsed(&proposal(&provider).await.1);
+    assert_eq!(
+        spec["requirements"][0]["scenarios"],
+        json!([
+            {"id": "SCN-001", "name": "Create a standard customer", "given": [],
+             "when": "a customer is created with the tier standard",
+             "then": ["the customer is stored with the tier standard"]},
+            {"id": "SCN-002", "name": "Refuse an unknown tier", "given": [],
+             "when": "a customer is created with the tier bronze",
+             "then": ["the customer is not created"]},
+            {"id": "SCN-003", "name": "Create a customer with no tier", "given": [],
+             "when": "a customer is created and no customer tier is supplied",
+             "then": ["the customer is stored with the tier standard"]},
+        ])
+    );
+    assert_eq!(
+        citations(&provider, "REQ-001").await,
+        ["source:customers.create", "source:customers.create.fields"]
+    );
+    provider.model.assert_exhausted();
+}
+
+// A standing scenario shows the default until a replacement supersedes it.
+#[tokio::test]
+async fn standing_default() {
+    let omission = json!({"id": "SCN-001", "name": "Create a customer with no tier",
+        "given": ["the tier is omitted"], "when": "a customer is created",
+        "then": ["the customer is stored with the tier standard"]});
+    let held = json!({"requirements": [{"id": "REQ-001", "subject": "customers.create",
+        "statement": "Operators create customers.", "scenarios": [omission]}]})
+    .to_string();
+    let replacing = OMITTED.replace("the tier standard", "the tier gold").replace(
+        r#""name""#,
+        r#""replaces": {"scenario": "SCN-001", "source": "intent",
+            "claim": "customers.create.fields"}, "name""#,
+    );
+    let over = over_current(&["intent"]);
+    for scenarios in [&[INVALID][..], &[INVALID, &replacing]] {
+        let answer = customer_draft(scenarios);
+        let mut provider = holding(&[&answer], held.as_bytes(), CURRENT_DESIGN);
+        provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![customer_fields()])));
+        if scenarios.len() == 1 {
+            cli_ok(&provider, &argv(&over)).await;
+            let spec = parsed(&proposal(&provider).await.1);
+            let scenarios = &spec["requirements"][0]["scenarios"];
+            assert_eq!(scenarios[0], omission, "the standing scenario keeps its id");
+            assert_eq!(scenarios[1]["id"], "SCN-002");
+            assert_eq!(scenarios[1]["name"], "Refuse an unknown tier");
+        } else {
+            let envelope = fail(&provider, &argv(&over), 1, "proposal-unresolved").await;
+            assert_message(&envelope, "(REQ-001): intent:customers.create.fields states a default");
+        }
+        provider.model.assert_exhausted();
+    }
+
+    // a withdrawal leaves no standing scenario to show it: a draft that relies
+    // on the standing one is corrected, and a replacement that loses its rank
+    // contest to the withdrawal is refused once the withdrawal applies
+    let restating = OMITTED.replace(
+        r#""name""#,
+        r#""replaces": {"scenario": "SCN-001", "source": "docs",
+            "claim": "customers.create.fields"}, "name""#,
+    );
+    let over = over_current(&["intent", "docs"]);
+    for (scenarios, corrected) in [(&[INVALID][..], true), (&[INVALID, &restating], false)] {
+        let answer = customer_draft(scenarios);
+        let mut provider = holding(&[&answer], held.as_bytes(), CURRENT_DESIGN);
+        let withdrawal = retire("customers.create-untiered", "Withdraw REQ-001/SCN-001.");
+        provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![withdrawal])));
+        provider.source.evidence.insert("docs".to_owned(), Ok(evidence(vec![customer_fields()])));
+        let envelope = fail(&provider, &argv(&over), 1, "proposal-unresolved").await;
+        assert_message(&envelope, "(REQ-001): docs:customers.create.fields states a default");
+        assert_eq!(corrections(&provider).contains("states a default"), corrected);
+        assert_eq!(last_change(&provider.storage).await, 0, "nothing is saved");
+        provider.model.assert_exhausted();
+    }
+}
+
+// Two inputs sharing a literal are two defaults, whichever way a scenario
+// leaves its input out. A denied default is none, a default `if not
+// supplied` is one, and a quoted value keeps its punctuation.
+#[tokio::test]
+async fn shared_defaults() {
+    const BILLING: &str = r#"{"name": "Create a customer with no billing currency",
+        "when": "a customer is created with no billing currency",
+        "then": ["the billing currency is EUR"]}"#;
+    const BILLING_OMITTED: &str = r#"{"name": "Create a customer with no billing currency",
+        "given": ["the billing currency is omitted"], "when": "a customer is created",
+        "then": ["the billing currency is EUR"]}"#;
+    const SETTLEMENT: &str = r#"{"name": "Create a customer with no settlement currency",
+        "when": "a customer is created with no settlement currency",
+        "then": ["the settlement currency is EUR"]}"#;
+    const PLAN: &str = r#"{"name": "Create a customer with no plan",
+        "when": "a customer is created and no plan is supplied", "then": ["the plan is /basic/"]}"#;
+    let scripted = |answers: &[String]| {
+        let mut provider = Provider::answering(answers.iter().cloned());
+        let currencies = criterion(
+            "customers.create.currencies",
+            "The tier does not default to standard when omitted. The billing currency defaults \
+             to `EUR` when omitted. The settlement currency is optional and defaults to `EUR` \
+             when omitted. The plan, if not supplied, defaults to \"/basic/\".",
+        );
+        provider.source.evidence.insert(
+            "source".into(),
+            Ok(evidence(vec![
+                requirement("customers.create", "Operators create customers."),
+                currencies,
+            ])),
+        );
+        provider
+    };
+    let created = ["emery", "change", SOURCE, "--config", CREATED_CONFIG];
+
+    let bare_plan = PLAN.replace("/basic/", "basic");
+    let both = r#"{"name": "Create a customer with no currency",
+        "when": "a customer is created with no billing currency and no settlement currency",
+        "then": ["the billing currency is EUR"]}"#;
+    let crossed = r#"{"name": "Create a customer with no settlement currency",
+        "when": "a customer is created with no settlement currency",
+        "then": ["the billing currency is EUR"]}"#;
+    let vague = r#"{"name": "Create a customer with no currency",
+        "when": "a customer is created with no currency", "then": ["the currency is EUR"]}"#;
+    for (scenarios, value) in [
+        (&[INVALID, both, PLAN][..], "EUR"),
+        (&[INVALID, BILLING, vague, PLAN], "EUR"),
+        (&[INVALID, BILLING, crossed, PLAN], "EUR"),
+        (&[INVALID, BILLING, PLAN], "EUR"),
+        (&[INVALID, BILLING_OMITTED, PLAN], "EUR"),
+        (&[INVALID, BILLING, SETTLEMENT], "/basic/"),
+        (&[INVALID, BILLING, SETTLEMENT, &bare_plan], "/basic/"),
+    ] {
+        let provider = scripted(&[customer_draft(scenarios)]);
+        let envelope = fail(&provider, &created, 1, "proposal-unresolved").await;
+        let demand = format!("default of `{value}`");
+        assert_eq!(corrections(&provider).matches("states a default").count(), 1);
+        assert!(corrections(&provider).contains(&demand), "{}", corrections(&provider));
+        assert_message(&envelope, &demand);
+        provider.model.assert_exhausted();
+    }
+
+    let provider = scripted(&[customer_draft(&[INVALID, BILLING_OMITTED, SETTLEMENT, PLAN])]);
+    cli_ok(&provider, &created).await;
+    let spec = parsed(&proposal(&provider).await.1);
+    let names: Vec<&Value> = spec["requirements"][0]["scenarios"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| &s["name"])
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Refuse an unknown tier",
+            "Create a customer with no billing currency",
+            "Create a customer with no settlement currency",
+            "Create a customer with no plan"
+        ]
+    );
+    provider.model.assert_exhausted();
+}
+
+// The winning claim's default is demanded exactly as spelled, and the
+// losing claim's is not.
+#[tokio::test]
+async fn competing_defaults() {
+    const GOLD: &str = r#"{"name": "Create a customer with no tier",
+        "when": "a customer is created with no tier", "then": ["the customer has the tier gold"]}"#;
+    let held = json!({"requirements": [{"id": "REQ-001", "subject": "customers.create",
+        "statement": "Operators create customers.", "scenarios": [{"id": "SCN-001",
+        "name": "Refuse an unknown tier", "given": [],
+        "when": "a customer is created with the tier bronze", "then": ["the customer is not created"]}]}]})
+    .to_string();
+    let grouping = r#"{"groups":[{"claims":[0,1,2],"classes":[[0],[1],[2]]}]}"#;
+    let over = over_current(&["intent", "docs"]);
+    for (omission, refused) in
+        [(OMITTED, true), (&*GOLD.replace("tier gold", "tier Gold"), true), (GOLD, false)]
+    {
+        let answer = customer_draft(&[omission]);
+        let mut provider = holding(&[grouping, &answer], held.as_bytes(), CURRENT_DESIGN);
+        for (source, tier) in [("intent", "gold"), ("docs", "standard")] {
+            let statement =
+                format!("Operators create customers, the tier defaulting to {tier} when omitted.");
+            let mut claims = vec![requirement("customers.create", &statement)];
+            // the winner restates its default in other words in a claim of its own
+            if source == "intent" {
+                claims
+                    .push(criterion("customers.create.tier", "An omitted tier defaults to gold."));
+            }
+            provider.source.evidence.insert(source.to_owned(), Ok(evidence(claims)));
+        }
+        if refused {
+            let envelope = fail(&provider, &argv(&over), 1, "proposal-unresolved").await;
+            assert_message(
+                &envelope,
+                "(REQ-001): intent:customers.create states a default of `gold`",
+            );
+            assert!(!corrections(&provider).contains("`standard`"), "{}", corrections(&provider));
+        } else {
+            cli_ok(&provider, &argv(&over)).await;
+            let spec = parsed(&proposal(&provider).await.1);
+            let scenarios = &spec["requirements"][0]["scenarios"];
+            assert_eq!(scenarios[0]["id"], "SCN-001");
+            assert_eq!(scenarios[1]["id"], "SCN-002");
+            assert_eq!(scenarios[1]["then"], json!(["the customer has the tier gold"]));
+        }
+        provider.model.assert_exhausted();
+    }
+}
+
 #[tokio::test]
 async fn chunked_scenarios() {
     let cap = emery_engine::sources::SPEC_CHUNK;
@@ -189,4 +487,102 @@ async fn chunked_scenarios() {
         assert_eq!(record["scenarios"][0]["then"], json!([format!("{subject} is observed")]));
     }
     provider.model.assert_exhausted();
+}
+
+// A customer change whose one source states `criteria` beside its
+// requirement, answering the scenario turn with `answers`.
+fn customer_run(criteria: &[Claim], answers: &[String]) -> Provider {
+    let mut provider = Provider::answering(answers.iter().cloned());
+    let mut claims = vec![requirement("customers.create", "Operators create customers.")];
+    claims.extend_from_slice(criteria);
+    provider.source.evidence.insert("source".into(), Ok(evidence(claims)));
+    provider
+}
+
+// Defaults restated in other words, in one claim or two in either order, and
+// defaults whose sentences open with an unrelated name, are told apart only
+// by names of distinct inputs.
+#[tokio::test]
+async fn restated_defaults() {
+    const GOLD: &str = r#"{"name": "Create a customer with no tier",
+        "given": ["the tier is omitted"], "when": "a customer is created",
+        "then": ["the customer is stored with the tier gold"]}"#;
+    const REGION: &str = r#"{"name": "Create a customer with no region",
+        "given": ["the region is omitted"], "when": "a customer is created",
+        "then": ["the customer is stored with the region standard"]}"#;
+    const VAGUE: &str = r#"{"name": "Create a customer with no currency",
+        "when": "a customer is created with no currency", "then": ["the currency is EUR"]}"#;
+    let created = ["emery", "change", SOURCE, "--config", CREATED_CONFIG];
+
+    // the same default twice in one claim, and two inputs whose sentences
+    // open with other names, each take the ordinary omission scenario
+    for (text, scenarios) in [
+        (
+            "The tier defaults to gold when omitted. An omitted tier defaults to gold.",
+            &[INVALID, GOLD][..],
+        ),
+        (
+            "The billing address is required, and the tier defaults to standard when omitted. \
+             The shipping address is required, and the region defaults to standard when omitted.",
+            &[INVALID, OMITTED, REGION],
+        ),
+    ] {
+        let fields = criterion("customers.create.fields", text);
+        let provider = customer_run(&[fields], &[customer_draft(scenarios)]);
+        cli_ok(&provider, &created).await;
+        let spec = parsed(&proposal(&provider).await.1);
+        assert_eq!(spec["requirements"][0]["scenarios"].as_array().unwrap().len(), scenarios.len());
+        provider.model.assert_exhausted();
+    }
+
+    // two criteria naming distinct currencies, in either order: a scenario
+    // leaving out the shared noun alone shows neither
+    let billing = criterion(
+        "customers.create.billing",
+        "The billing currency defaults to `EUR` when omitted.",
+    );
+    let both = criterion(
+        "customers.create.currencies",
+        "The billing currency defaults to `EUR` when omitted. The settlement currency defaults \
+         to `EUR` when omitted.",
+    );
+    for criteria in [[billing.clone(), both.clone()], [both, billing]] {
+        let provider = customer_run(&criteria, &[customer_draft(&[INVALID, VAGUE])]);
+        fail(&provider, &created, 1, "proposal-unresolved").await;
+        assert_eq!(corrections(&provider).matches("default of `EUR`").count(), 2);
+        provider.model.assert_exhausted();
+    }
+}
+
+// A default closing a list of allowed values, as extraction words it, is
+// demanded and shown by the ordinary omission scenario.
+#[tokio::test]
+async fn enumerated_default() {
+    let created = ["emery", "change", SOURCE, "--config", CREATED_CONFIG];
+    for text in [
+        "A customer needs a valid email and a name, and the tier is one of standard, trade, or \
+         vip defaulting to standard when omitted.",
+        "A customer needs a valid email and a name, and tier as one of standard, trade, or vip \
+         defaulting to standard when omitted.",
+    ] {
+        let fields = criterion("customers.create.fields", text);
+        let provider = customer_run(std::slice::from_ref(&fields), &[customer_draft(&[INVALID])]);
+        let envelope = fail(&provider, &created, 1, "proposal-unresolved").await;
+        assert_message(&envelope, "states a default of `standard`");
+        provider.model.assert_exhausted();
+
+        let answers =
+            [customer_draft(&[SUPPLIED, INVALID]), customer_draft(&[SUPPLIED, INVALID, OMITTED])];
+        let provider = customer_run(&[fields], &answers);
+        cli_ok(&provider, &created).await;
+        let spec = parsed(&proposal(&provider).await.1);
+        let ids: Vec<&Value> = spec["requirements"][0]["scenarios"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|scenario| &scenario["id"])
+            .collect();
+        assert_eq!(ids, ["SCN-001", "SCN-002", "SCN-003"]);
+        provider.model.assert_exhausted();
+    }
 }

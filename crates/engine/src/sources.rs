@@ -171,6 +171,7 @@ pub(crate) async fn draft(
         retired,
         mut citations,
     } = Proposed::of(
+        extracts,
         &changes,
         &drafted_by_id,
         drafts.into_iter().flatten().collect(),
@@ -338,10 +339,11 @@ impl Proposed {
     // takes the scenarios `drafts` hold under its id; one only a scenario
     // withdrawal changes is the base's but for its scenarios. Each
     // withdrawal that wins then removes its scenario. A scenario stating no
-    // evidenced outcome, and a requirement left with none, are gaps, added to
-    // `unresolved`.
+    // evidenced outcome, a stated default no remaining scenario shows, and a
+    // requirement left with no scenario are gaps, added to `unresolved`.
     fn of(
-        changes: &[reconcile::Change<'_>], drafted: &BTreeMap<Key<ReqId>, &basis::Basis<'_>>,
+        extracts: &[Extract], changes: &[reconcile::Change<'_>],
+        drafted: &BTreeMap<Key<ReqId>, &basis::Basis<'_>>,
         mut drafts: BTreeMap<Key<ReqId>, Redraft>, withdrawn: &Withdrawn<'_>,
         unresolved: &mut Vec<String>,
     ) -> Result<Self, Error> {
@@ -396,6 +398,7 @@ impl Proposed {
                             ));
                         }
                     }
+                    unresolved.extend(spec::unshown_defaults(extracts, basis, &scenarios));
                     let statement = basis.statement().ok_or_else(|| {
                         server_error!("requirement {} was drafted with no statement", change.id)
                     })?;
