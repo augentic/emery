@@ -269,9 +269,14 @@ impl Brief for SpecBrief<'_> {
                 }
 
                 // the new examples, none repeating a standing one that stays;
-                // one a withdrawal addresses is removed once the draft applies
-                let withdrawn: BTreeSet<String> =
-                    self.withdrawn.of_requirement(basis.id).map(|(id, _)| id.to_string()).collect();
+                // one a withdrawal addresses and no replacement answers is
+                // removed once the draft applies
+                let withdrawn: BTreeSet<String> = self
+                    .withdrawn
+                    .of_requirement(basis.id)
+                    .map(|(id, _)| id.to_string())
+                    .filter(|id| !restated.contains_key(id))
+                    .collect();
                 for update in additions {
                     let mut scenario = update.into_scenario(String::new());
                     if scenarios.iter().any(|standing| {

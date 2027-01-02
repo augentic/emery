@@ -328,6 +328,25 @@ async fn standing_default() {
     assert_eq!(scenarios[1]["given"], json!(["the tier is omitted"]));
     provider.model.assert_exhausted();
 
+    // beside a replacement that outranks the withdrawal, the same addition
+    // repeats the replacement and adds nothing
+    let outranking = OMITTED.replace(
+        r#""name""#,
+        r#""replaces": {"scenario": "SCN-001", "source": "intent",
+            "claim": "customers.create.fields"}, "name""#,
+    );
+    let answer = customer_draft(&[INVALID, &outranking, OMITTED]);
+    let mut provider = holding(&[&answer], held.as_bytes(), CURRENT_DESIGN);
+    let withdrawal = retire("customers.create-untiered", "Withdraw REQ-001/SCN-001.");
+    provider.source.evidence.insert("docs".to_owned(), Ok(evidence(vec![withdrawal])));
+    provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![customer_fields()])));
+    cli_ok(&provider, &argv(&over)).await;
+    let spec = parsed(&proposal(&provider).await.1);
+    let ids: Vec<&Value> =
+        spec["requirements"][0]["scenarios"].as_array().unwrap().iter().map(|s| &s["id"]).collect();
+    assert_eq!(ids, ["SCN-001", "SCN-002"]);
+    provider.model.assert_exhausted();
+
     for (scenarios, corrected) in [(&[INVALID][..], true), (&[INVALID, &restating], false)] {
         let answer = customer_draft(scenarios);
         let mut provider = holding(&[&answer], held.as_bytes(), CURRENT_DESIGN);
