@@ -18,7 +18,7 @@ use std::fmt::{self, Display, Formatter};
 
 use emery_adapter::source::{Claim, ClaimKind, SourceKind};
 
-use crate::sources::Extract;
+use crate::sources::{Cited, Extract};
 
 // The clauses that end a `FROM` list.
 const FROM_ENDS: &[&str] = &[
@@ -76,42 +76,66 @@ const RESERVED: &[&str] = &[
     "VALUES",
 ];
 
-// One code claim's stored columns, as a decision claim at the call's path.
+// One source's stored columns for one table, as a decision claim at the
+// first call naming it, cited by every such call.
 pub struct Observed<'a> {
     pub extract: &'a Extract,
     pub claim: Claim,
     pub stored: Stored,
+    pub cited: Vec<Cited>,
 }
 
 impl<'a> Observed<'a> {
-    // Each distinct call of `extracts` whose synopsis names stored
-    // columns, in source order.
+    // One entry per table each source's queries name, in source order, so
+    // the decision turn grows with tables rather than calls.
     pub fn all(extracts: &'a [Extract]) -> Vec<Self> {
         let mut observed: Vec<Self> = Vec::new();
         for extract in extracts.iter().filter(|e| e.kind == SourceKind::Behaviour) {
+            let first = observed.len();
             for call in extract.evidence.claims.iter().filter(|c| c.kind == ClaimKind::Call) {
-                let Some(stored) = call.synopsis.as_deref().and_then(Stored::read) else {
+                let Some(read) = call.synopsis.as_deref().and_then(Stored::read) else {
                     continue;
                 };
-                let mut claim = Claim::new(ClaimKind::Decision).with_extra(
-                    Claim::DECISION,
-                    format!(
-                        "Where the service reads or writes these stored tables, it uses the names \
-                         the source's queries give: {stored}. A column no query names is unknown."
-                    ),
-                );
-                claim.id.clone_from(&call.id);
-                claim.path.clone_from(&call.path);
-                let seen =
-                    observed.iter().any(|o| o.extract.source == extract.source && o.claim == claim);
-                if !seen {
-                    observed.push(Self {
-                        extract,
-                        claim,
-                        stored,
-                    });
+                let cited = Cited {
+                    source: extract.source.clone(),
+                    claim: call.id.clone().unwrap_or_else(|| "-".to_owned()),
+                    path: call.path.clone(),
+                };
+                for (table, columns) in read.0 {
+                    let group = observed[first..]
+                        .iter()
+                        .position(|o| o.stored.0.first().is_some_and(|(t, _)| *t == table));
+                    let group = group.map_or_else(
+                        || {
+                            let mut claim = Claim::new(ClaimKind::Decision);
+                            claim.path.clone_from(&call.path);
+                            observed.push(Self {
+                                extract,
+                                claim,
+                                stored: Stored(vec![(table.clone(), Vec::new())]),
+                                cited: Vec::new(),
+                            });
+                            observed.len() - 1
+                        },
+                        |at| first + at,
+                    );
+                    let group = &mut observed[group];
+                    for column in &columns {
+                        group.stored.push(&table, column);
+                    }
+                    if !group.cited.contains(&cited) {
+                        group.cited.push(cited.clone());
+                    }
                 }
             }
+        }
+        for o in &mut observed {
+            let text = format!(
+                "Where the service reads or writes this stored table, it uses the names the \
+                 source's queries give: {}. A column no query names is unknown.",
+                o.stored
+            );
+            o.claim.extras.insert(Claim::DECISION.to_owned(), text.into());
         }
         observed
     }

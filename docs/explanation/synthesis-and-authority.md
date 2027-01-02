@@ -175,7 +175,7 @@ Instead of being lost, concrete technologies become design decisions in `design.
   - A new decision states no consequence either. Consequences are never acceptance criteria.
 - A decision names no requirement. One no claim touches is kept byte for byte, and retiring a requirement retires no decision.
 
-Code sources' `call` and `excerpt` claims stay evidence for the scenarios; they author no decision, with one exception. Where a code source's `call` synopsis is a query, code reads each table and the stored columns it names, and that reading joins the decision turn as a claim at the call's path, ranked as its source. The decision it supports names the tables and columns the service uses where it reads or writes them, and keeps every one. It is an observation, never a schema: a column no query names is unknown, and no contract is drafted from it. See [What changes and what is kept](../reference/cli/change.md#what-changes-and-what-is-kept) for the shapes Emery reads.
+Code sources' `call` and `excerpt` claims stay evidence for the scenarios; they author no decision, with one exception. Where a code source's `call` synopsis is a query, code reads each table and the stored columns it names, and that reading joins the decision turn as one claim per table and source, cited by every call naming the table and ranked as its source. The decision it supports names the tables and columns the service uses where it reads or writes them, and keeps every one. It is an observation, never a schema: a column no query names is unknown, and no contract is drafted from it. See [What changes and what is kept](../reference/cli/change.md#what-changes-and-what-is-kept) for the shapes Emery reads.
 
 ---
 

@@ -4,7 +4,7 @@ You draft the design decisions the change sources state, as a JSON answer agains
 
 ## Inputs
 
-1. **Decision claims** — every `decision` claim of the run, with its index, source, anchor and directive. A code source's query that names stored columns is listed here too, at its call site: the engine read each table and its columns from the query, spelled `` `table` (`column`, …) ``.
+1. **Decision claims** — every `decision` claim of the run, with its index, source, anchor and directive. The stored columns a code source's queries name are listed here too, one claim per table, at the first call naming it: the engine read the table and every column its queries name there, spelled `` `table` (`column`, …) ``.
 2. **Standing decisions** — the decisions the current design holds and the change may revise, each with its id, title, context, and decision.
 
 ## What you draft

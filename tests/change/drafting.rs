@@ -275,8 +275,8 @@ async fn assigned(provider: &Provider, change: &str) -> emery_adapter::target::A
 }
 
 // The stored columns a code source's queries name reach the decision turn
-// as code read them, one entry per distinct call, and a draft dropping one
-// is corrected. The decision holding them is proposed beside an explicit
+// as code read them, one entry per table, and a draft dropping one is
+// corrected. The decision holding them is proposed beside an explicit
 // decision and an untouched standing one, cited by each call's path, and
 // the build is assigned it and judges it.
 #[tokio::test]
@@ -287,7 +287,7 @@ async fn query_columns() {
         json!({"decisions": [
             {"claims": [0], "title": "Money in minor units",
              "context": "Amounts are exchanged in minor units.", "decision": money},
-            {"claims": [1, 2, 3, 4], "title": "Stored order tables",
+            {"claims": [1, 2, 3], "title": "Stored order tables",
              "context": "The service reads and writes orders and the catalogue.",
              "decision": stored(catalogue)}
         ]})
@@ -296,7 +296,7 @@ async fn query_columns() {
     let complete = "`catalogue` (`sku`, `unit_cents`)";
     let kept = json!({"decisions": [
         {"claims": [0], "id": "ADR-NEW-1", "decision": money},
-        {"claims": [1, 2, 3, 4], "id": "ADR-NEW-2", "decision": stored(complete)}]})
+        {"claims": [1, 2, 3], "id": "ADR-NEW-2", "decision": stored(complete)}]})
     .to_string();
     let answers = [draft("`catalogue` (`sku`)"), draft(complete), kept];
     let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
@@ -312,7 +312,7 @@ async fn query_columns() {
 
     let brief = &provider.model.seen()[0].messages[0];
     let listed: Vec<&str> = brief.lines().filter(|line| line.starts_with("- ")).collect();
-    assert_eq!(listed.len(), 5, "{brief}");
+    assert_eq!(listed.len(), 4, "{brief}");
     assert!(listed[0].ends_with(money), "{brief}");
     let read = [
         ("1: `code` src/store/catalogue.ts#L12", "`catalogue` (`sku`, `unit_cents`)"),
@@ -320,8 +320,7 @@ async fn query_columns() {
             "2: `code` src/store/orders.ts#L30-L34",
             "`orders` (`id`, `sku`, `quantity`, `placed_at`)",
         ),
-        ("3: `code` src/store/orders.ts#L41", "`orders` (`id`), `catalogue` (`sku`)"),
-        ("4: `code` src/store/shipments.ts#L20-L28", "`shipments` (`id`, `order_id`, `carrier`)"),
+        ("3: `code` src/store/shipments.ts#L20-L28", "`shipments` (`id`, `order_id`, `carrier`)"),
     ];
     for (line, (entry, relations)) in listed[1..].iter().zip(read) {
         assert!(line.starts_with(&format!("- {entry} — ")), "{line}");
@@ -355,8 +354,8 @@ async fn query_columns() {
         cited,
         [
             r#""code"@"src/store/catalogue.ts#L12""#,
-            r#""code"@"src/store/orders.ts#L30-L34""#,
             r#""code"@"src/store/orders.ts#L41""#,
+            r#""code"@"src/store/orders.ts#L30-L34""#,
             r#""code"@"src/store/shipments.ts#L20-L28""#
         ]
     );
@@ -378,6 +377,38 @@ async fn query_columns() {
     assert_eq!(assigned.last().map(|d| d.decision.clone()), Some(stored(complete)));
     let judged: Vec<String> = assignment.judged().iter().map(ToString::to_string).collect();
     assert!(judged.contains(&format!("`{}`", assigned[2].id)), "{judged:?}");
+}
+
+// Many calls over few tables give one decision claim per table, cited by
+// every call, so the turn grows with tables rather than calls.
+#[tokio::test]
+async fn query_columns_grouped() {
+    let mut calls: Vec<Claim> = (1..=40)
+        .map(|line| query(&format!("src/store/orders.ts#L{line}"), "SELECT id, sku FROM orders"))
+        .collect();
+    calls.push(query("src/store/catalogue.ts#L5", "SELECT sku FROM catalogue"));
+    let answer = json!({"decisions": [{"claims": [0, 1], "title": "Stored tables",
+        "context": "The service reads orders and the catalogue.",
+        "decision": "It reads `orders` (`id`, `sku`) and `catalogue` (`sku`)."}]});
+    let mut provider = holding(&[&answer.to_string()], CURRENT_SPEC, CURRENT_DESIGN);
+    provider.source.evidence.insert("code".to_owned(), Ok(evidence(calls)));
+
+    cli_ok(&provider, &argv(&over_current(&["code"]))).await;
+
+    let brief = &provider.model.seen()[0].messages[0];
+    let listed: Vec<&str> = brief.lines().filter(|line| line.starts_with("- ")).collect();
+    assert_eq!(listed.len(), 2, "{brief}");
+    assert!(listed[0].starts_with("- 0: `code` src/store/orders.ts#L1 — "), "{brief}");
+    assert!(listed[1].starts_with("- 1: `code` src/store/catalogue.ts#L5 — "), "{brief}");
+    let document = review(&provider).await;
+    let paths = document["citations"]
+        .as_array()
+        .expect("citations")
+        .iter()
+        .filter(|cited| cited["record-id"] == "ADR-NEW-1")
+        .count();
+    assert_eq!(paths, 41, "every call is cited: {document}");
+    provider.model.assert_exhausted();
 }
 
 // A query's stored columns compete by rank like any decision claim: an

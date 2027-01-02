@@ -7,7 +7,8 @@
 //! consequence, since no source names them.
 //!
 //! The stored columns a code source's queries name are decision evidence
-//! too, one claim per call, and a draft they support keeps every one.
+//! too, one claim per table and source, and a draft they support keeps
+//! every one.
 
 mod tables;
 
@@ -78,6 +79,7 @@ pub struct Intents<'a> {
     claims: Vec<Support<'a>>,
     // the stored columns each claim reads, by the claim's index
     stored: Vec<Option<&'a Stored>>,
+    observed: &'a [Observed<'a>],
     withdrawals: BTreeMap<Key<AdrId>, Vec<Support<'a>>>,
     pub unresolved: Vec<String>,
 }
@@ -89,6 +91,7 @@ impl<'a> Intents<'a> {
         let mut intents = Self {
             claims: Vec::new(),
             stored: Vec::new(),
+            observed,
             withdrawals: BTreeMap::new(),
             unresolved: Vec::new(),
         };
@@ -155,6 +158,7 @@ impl<'a> Intents<'a> {
         self, base: &[Decision], edits: Vec<DecisionDraft>, citations: &mut Citations,
         unresolved: &mut Vec<String>,
     ) -> Result<Vec<Decision>, Error> {
+        let observed = self.observed;
         let mut choices: BTreeMap<Key<AdrId>, Vec<Choice<'_, Fate>>> = self
             .withdrawals
             .into_iter()
@@ -229,7 +233,7 @@ impl<'a> Intents<'a> {
                     (
                         winner.record,
                         if changed {
-                            winner.support.into_iter().map(Support::cited).collect()
+                            winner.support.into_iter().flat_map(|s| cited(observed, s)).collect()
                         } else {
                             Vec::new()
                         },
@@ -250,12 +254,23 @@ impl<'a> Intents<'a> {
         {
             let id = free.next().ok_or_else(|| server_error!("the decision ids are exhausted"))?;
             replacement.id = id.to_string();
-            citations
-                .insert(replacement.id.clone(), support.into_iter().map(Support::cited).collect());
+            citations.insert(
+                replacement.id.clone(),
+                support.into_iter().flat_map(|s| cited(observed, s)).collect(),
+            );
             decisions.push(replacement);
         }
         Ok(decisions)
     }
+}
+
+// What explains `support`: each call an observed table gathers, else the
+// claim itself.
+fn cited(observed: &[Observed<'_>], support: Support<'_>) -> Vec<Cited> {
+    observed
+        .iter()
+        .find(|o| std::ptr::eq(&raw const o.claim, support.claim))
+        .map_or_else(|| vec![support.cited()], |o| o.cited.clone())
 }
 
 // What a choice leaves of one standing decision. A supersession's
