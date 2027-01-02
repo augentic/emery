@@ -70,6 +70,7 @@ const GRAMMAR: &[&[&str]] = &[
     SUPPLIED,
     LEAVING,
     &["with", "of", "to", "in", "by", "at", "from", "it", "they", "them", "has", "have"],
+    &["left", "out"],
 ];
 
 // A default one claim states: its value, and the sentence it is stated in,

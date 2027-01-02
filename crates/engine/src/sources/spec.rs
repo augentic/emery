@@ -138,10 +138,43 @@ impl<'a> SpecBrief<'a> {
                 !superseded.contains(standing.id.as_str()) && !withdrawn.contains(&standing.id)
             })
             .map(example);
+        let drafted = draft.scenarios.iter().filter(|scenario| {
+            scenario.replaces.is_some()
+                || !basis.scenarios.iter().any(|standing| example(standing) == scenario.example())
+        });
         let examples: Vec<Example<'_>> =
-            standing.chain(draft.scenarios.iter().map(DraftScenario::example)).collect();
+            standing.chain(drafted.map(DraftScenario::example)).collect();
         for gap in unshown(self.extracts, &self.lexicon, basis, &examples) {
             review.gap(gap);
+        }
+    }
+
+    // An addition repeating a standing scenario adds nothing. Where a
+    // withdrawal addresses that scenario and no replacement answers it, the
+    // addition would only be lost with it, so the draft restates it through
+    // `replaces`, which the withdrawal's rank contest decides, or leaves it
+    // out.
+    fn withdrawn_repeats(&self, draft: &Draft, basis: &Basis<'_>, review: &mut Review) {
+        let superseded: BTreeSet<&str> = draft
+            .scenarios
+            .iter()
+            .filter_map(|scenario| Some(scenario.replaces.as_ref()?.scenario.as_str()))
+            .collect();
+        for (id, _) in self.withdrawn.of_requirement(basis.id) {
+            let id = id.to_string();
+            let Some(standing) = basis.scenarios.iter().find(|standing| standing.id == id) else {
+                continue;
+            };
+            let repeated = draft.scenarios.iter().any(|scenario| {
+                scenario.replaces.is_none() && scenario.example() == example(standing)
+            });
+            if repeated && !superseded.contains(id.as_str()) {
+                review.note(format_args!(
+                    "`{}`: an added scenario repeats `{id}`, which a source withdraws; restate \
+                     it with `replaces` citing the claim that states it, or leave it out",
+                    draft.subject
+                ));
+            }
         }
     }
 }
@@ -214,6 +247,7 @@ impl Brief for SpecBrief<'_> {
             };
             draft.verify(basis, &self.lexicon, review);
             self.defaults(draft, basis, review);
+            self.withdrawn_repeats(draft, basis, review);
         }
 
         // requirements no draft covers
@@ -268,20 +302,10 @@ impl Brief for SpecBrief<'_> {
                     *old = update.into_scenario(replaced);
                 }
 
-                // the new examples, none repeating a standing one that stays;
-                // one a withdrawal addresses and no replacement answers is
-                // removed once the draft applies
-                let withdrawn: BTreeSet<String> = self
-                    .withdrawn
-                    .of_requirement(basis.id)
-                    .map(|(id, _)| id.to_string())
-                    .filter(|id| !restated.contains_key(id))
-                    .collect();
+                // the new examples
                 for update in additions {
                     let mut scenario = update.into_scenario(String::new());
-                    if scenarios.iter().any(|standing| {
-                        !withdrawn.contains(&standing.id) && example(standing) == example(&scenario)
-                    }) {
+                    if scenarios.iter().any(|standing| example(standing) == example(&scenario)) {
                         continue;
                     }
                     let id = free.next().ok_or_else(|| {

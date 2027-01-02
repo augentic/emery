@@ -314,18 +314,23 @@ async fn standing_default() {
     );
     let over = over_current(&["intent", "docs"]);
 
-    // a drafted addition repeating the withdrawn scenario takes a new id
-    let answer = customer_draft(&[INVALID, OMITTED]);
-    let mut provider = holding(&[&answer], held.as_bytes(), CURRENT_DESIGN);
+    // a drafted addition repeating the withdrawn scenario is returned to the
+    // draft, and the restatement it is answered with loses to the withdrawal
+    let restating_docs = OMITTED.replace(
+        r#""name""#,
+        r#""replaces": {"scenario": "SCN-001", "source": "docs",
+            "claim": "customers.create.fields"}, "name""#,
+    );
+    let answers =
+        [customer_draft(&[INVALID, OMITTED]), customer_draft(&[INVALID, &restating_docs])];
+    let mut provider = holding(&[&answers[0], &answers[1]], held.as_bytes(), CURRENT_DESIGN);
     let withdrawal = retire("customers.create-untiered", "Withdraw REQ-001/SCN-001.");
     provider.source.evidence.insert("intent".to_owned(), Ok(evidence(vec![withdrawal])));
     provider.source.evidence.insert("docs".to_owned(), Ok(evidence(vec![customer_fields()])));
-    cli_ok(&provider, &argv(&over)).await;
-    let spec = parsed(&proposal(&provider).await.1);
-    let scenarios = &spec["requirements"][0]["scenarios"];
-    assert_eq!(scenarios[0]["id"], "SCN-002");
-    assert_eq!(scenarios[1]["id"], "SCN-003");
-    assert_eq!(scenarios[1]["given"], json!(["the tier is omitted"]));
+    let envelope = fail(&provider, &argv(&over), 1, "proposal-unresolved").await;
+    assert_message(&envelope, "(REQ-001): docs:customers.create.fields states a default");
+    assert!(corrections(&provider).contains("an added scenario repeats `SCN-001`"));
+    assert_eq!(last_change(&provider.storage).await, 0, "nothing is saved");
     provider.model.assert_exhausted();
 
     // beside a replacement that outranks the withdrawal, the same addition
@@ -563,6 +568,7 @@ async fn restated_defaults() {
         // a default whose sentence names no input, or whose value is a
         // technology no scenario line may name, demands nothing
         ("The tier is optional. If omitted, it defaults to standard.", &[SUPPLIED, INVALID]),
+        ("The tier is optional. If left out, it defaults to standard.", &[SUPPLIED, INVALID]),
         ("The notification channel defaults to slack when not set.", &[SUPPLIED, INVALID]),
     ] {
         let fields = criterion("customers.create.fields", text);
