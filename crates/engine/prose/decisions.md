@@ -4,7 +4,7 @@ You draft the design decisions the change sources state, as a JSON answer agains
 
 ## Inputs
 
-1. **Decision claims** — every `decision` claim of the run, with its index, source, anchor and directive.
+1. **Decision claims** — every `decision` claim of the run, with its index, source, anchor and directive. The stored columns a code source's queries name are listed here too, one claim per table, at the first call naming it: the engine read the table and every column its queries name there, spelled `` `table` (`column`, …) ``.
 2. **Standing decisions** — the decisions the current design holds and the change may revise, each with its id, title, context, and decision.
 
 ## What you draft
@@ -21,7 +21,8 @@ A decision claim that explicitly keeps a standing decision is a choice too: give
 
 ## Conventions
 
-- **An actual choice, from a source.** A decision records a choice a claim makes — `Return the count as an integer named orderCount alongside orders`. Never invent alternatives, rationale, or a choice no claim makes to fill a template; what a surveyed type or call site happens to do is the code's, not a decision.
+- **An actual choice, from a source.** A decision records a choice a claim makes — `Return the count as an integer named orderCount alongside orders`. Never invent alternatives, rationale, or a choice no claim makes to fill a template; what a surveyed type or call site happens to do is the code's, not a decision. The one exception is the stored columns the engine read from a query: they say which names the service uses where it reads or writes those tables, and ask for no behaviour of their own.
+- **Stored columns stay whole.** A decision a stored-column claim supports spells every table and column of that claim in the same form, `` `table` (`column`, …) ``, so each column stays under its table. Several claims may share one decision, one table's columns listed once. A clarification those claims alone support keeps every table and column the standing decision spells in that form and adds the claims' columns, since a query shows only the columns it reads. Never add a column or table no claim or standing decision names, or turn them into a complete schema: a column no query names is unknown.
 - **The technology is the decision's.** Unlike a requirement, a decision names the product, protocol, format, or field the sources prescribe, spelled as they spell it.
 - **Plain text.** `title` is one line. `context` and `decision` are paragraphs whose lines do not open with `#`.
-- **No exact definitions.** A table, a schema, or a message format the implementation must match exactly is a contract, which the operator states; a decision states the choice, never the definition.
+- **No exact definitions.** A table, a schema, or a message format the implementation must match exactly is a contract, which the operator states; a decision states the choice, never the definition. The stored columns a query names are an observation, never the whole table.

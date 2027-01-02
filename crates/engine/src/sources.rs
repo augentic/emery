@@ -31,6 +31,11 @@
 //!   name and description are those the top-ranked claims behind that content
 //!   give, or the standing contract's.
 //!
+//! A behaviour source's `call` claim whose query names stored columns is
+//! evidence for a decision: code reads each table and the columns it
+//! names, and the decision a draft makes of them keeps every one.
+//! Reconciliation reads none.
+//!
 //! An `endpoint` or `type` claim is evidence of what a source does and binds
 //! nothing. Silence retires nothing, except under a behaviour source
 //! configured with [`Scope::Whole`], for the stems its requirement claims
@@ -66,7 +71,7 @@ pub(crate) use self::contracts::ContractBrief;
 use self::contracts::{Coverage, Definitions};
 #[cfg(test)]
 pub(crate) use self::decisions::DecisionBrief;
-use self::decisions::Intents;
+use self::decisions::{Intents, Observed};
 use self::reconcile::{ChangeSet, Class};
 use self::scenarios::Withdrawn;
 use self::spec::Redraft;
@@ -123,7 +128,8 @@ pub(crate) async fn draft(
 ) -> Result<Drafted, Error> {
     let selected = conflicts.map(|ids| conflicting(all, extracts, ids)).transpose()?;
     let base = selected.as_ref().unwrap_or(all);
-    let mut intents = Intents::of(extracts, &base.decisions)?;
+    let observed = if conflicts.is_none() { Observed::all(extracts) } else { Vec::new() };
+    let mut intents = Intents::of(extracts, &observed, &base.decisions)?;
     let mut definitions = Definitions::of(extracts, &base.contracts)?;
 
     // the requirements, each claim matched to what it lands on
