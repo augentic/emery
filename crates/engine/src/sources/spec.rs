@@ -10,9 +10,12 @@
 //! addresses is listed as withdrawn, and the claim a replacement of it
 //! cites is kept for the rank contest [`Withdrawn`] decides.
 
+mod defaults;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
 
+use defaults::Stated;
 use emery_adapter::source::{CLAIM_ID_REGEX, Claim, ClaimKind};
 use emery_adapter::spec::Scenario;
 use emery_lexicon::Lexicon;
@@ -58,6 +61,12 @@ pub struct Redraft {
 }
 
 impl<'a> SpecBrief<'a> {
+    // The names no scenario line may hold: the fixed names, and the packages
+    // the run's `call` claims spell.
+    fn lexicon(extracts: &[Extract]) -> Lexicon {
+        Lexicon::from_packages(sections::packages(extracts).into_keys())
+    }
+
     // Returns the briefs `bases` are drafted under, in requirement order:
     // one per chunk of at most `SPEC_CHUNK` requirements, grouped by stem —
     // a stem past the cap split, smaller ones merged up to it. Every chunk
@@ -69,7 +78,7 @@ impl<'a> SpecBrief<'a> {
         extracts: &'a [Extract], bases: &'a [Basis<'a>], bootstrap: bool,
         withdrawn: &'a Withdrawn<'a>,
     ) -> Vec<Self> {
-        let lexicon = Lexicon::from_packages(sections::packages(extracts).into_keys());
+        let lexicon = Self::lexicon(extracts);
         let mut stems: Vec<(&str, Vec<&'a Basis<'a>>)> = Vec::new();
         for basis in bases {
             let stem = basis.stem();
@@ -109,6 +118,96 @@ impl<'a> SpecBrief<'a> {
             })
             .collect()
     }
+
+    // Each default a claim states must be shown by a scenario that stands
+    // once the draft applies: a drafted one, or a standing one the draft
+    // does not supersede and no withdrawal addresses. Whether a withdrawal
+    // wins is decided after the draft, so one it addresses never counts here.
+    fn defaults(&self, draft: &Draft, basis: &Basis<'_>, review: &mut Review) {
+        let superseded: BTreeSet<&str> = draft
+            .scenarios
+            .iter()
+            .filter_map(|scenario| Some(scenario.replaces.as_ref()?.scenario.as_str()))
+            .collect();
+        let withdrawn: BTreeSet<String> =
+            self.withdrawn.of_requirement(basis.id).map(|(id, _)| id.to_string()).collect();
+        let standing = basis
+            .scenarios
+            .iter()
+            .filter(|standing| {
+                !superseded.contains(standing.id.as_str()) && !withdrawn.contains(&standing.id)
+            })
+            .map(example);
+        let drafted = draft.scenarios.iter().filter(|scenario| {
+            scenario.replaces.is_some()
+                || !basis.scenarios.iter().any(|standing| example(standing) == scenario.example())
+        });
+        let examples: Vec<Example<'_>> =
+            standing.chain(drafted.map(DraftScenario::example)).collect();
+        for gap in unshown(self.extracts, &self.lexicon, basis, &examples) {
+            review.gap(gap);
+        }
+    }
+
+    // An addition repeating a standing scenario adds nothing. Where a
+    // withdrawal addresses that scenario and no replacement answers it, the
+    // addition would only be lost with it, so the draft restates it through
+    // `replaces`, which the withdrawal's rank contest decides, or leaves it
+    // out.
+    fn withdrawn_repeats(&self, draft: &Draft, basis: &Basis<'_>, review: &mut Review) {
+        let superseded: BTreeSet<&str> = draft
+            .scenarios
+            .iter()
+            .filter_map(|scenario| Some(scenario.replaces.as_ref()?.scenario.as_str()))
+            .collect();
+        for (id, _) in self.withdrawn.of_requirement(basis.id) {
+            let id = id.to_string();
+            let Some(standing) = basis.scenarios.iter().find(|standing| standing.id == id) else {
+                continue;
+            };
+            let repeated = draft.scenarios.iter().any(|scenario| {
+                scenario.replaces.is_none() && scenario.example() == example(standing)
+            });
+            if repeated && !superseded.contains(id.as_str()) {
+                review.note(format_args!(
+                    "`{}`: an added scenario repeats `{id}`, which a source withdraws; restate \
+                     it with `replaces` citing the claim that states it, or leave it out",
+                    draft.subject
+                ));
+            }
+        }
+    }
+}
+
+// The gap for each default a claim of `basis` states that none of
+// `examples` shows.
+fn unshown(
+    extracts: &[Extract], lexicon: &Lexicon, basis: &Basis<'_>, examples: &[Example<'_>],
+) -> Vec<String> {
+    let defaults = Stated::of(extracts, lexicon, basis);
+    defaults
+        .iter()
+        .filter(|stated| {
+            !examples.iter().any(|(given, when, then)| stated.shown(&defaults, given, when, then))
+        })
+        .map(|stated| {
+            format!(
+                "`{}` ({}): {} states a default of `{stated}` for an input left out, and no \
+                 scenario shows it; add one whose conditions leave that input out and whose \
+                 outcome names the input with `{stated}`",
+                basis.subject, basis.id, stated.by
+            )
+        })
+        .collect()
+}
+
+// The gap for each default a claim of `basis` states that none of the
+// requirement's resolved `scenarios` shows.
+pub fn unshown_defaults(
+    extracts: &[Extract], basis: &Basis<'_>, scenarios: &[Scenario],
+) -> Vec<String> {
+    let examples: Vec<Example<'_>> = scenarios.iter().map(example).collect();
+    unshown(extracts, &SpecBrief::lexicon(extracts), basis, &examples)
 }
 
 impl Brief for SpecBrief<'_> {
@@ -147,6 +246,8 @@ impl Brief for SpecBrief<'_> {
                 continue;
             };
             draft.verify(basis, &self.lexicon, review);
+            self.defaults(draft, basis, review);
+            self.withdrawn_repeats(draft, basis, review);
         }
 
         // requirements no draft covers
