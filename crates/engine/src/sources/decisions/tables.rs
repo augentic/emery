@@ -7,11 +7,11 @@
 //! - a `SELECT` whose items are plain columns, each under the one table
 //!   its `FROM` names or under the table its qualifier names, over plain
 //!   tables, each under an alias or none, joined on a condition or listed;
-//! - an `INSERT` with an explicit column list.
+//! - an `INSERT` with an explicit column list, whatever follows it.
 //!
 //! An alias, a computed item, a wildcard, a literal, a quoted name, a
-//! reserved word, a subquery, a function in `FROM`, and any query
-//! abbreviated or built from interpolation name no column.
+//! reserved word, a subquery, a function in `FROM`, a list abbreviated,
+//! and any query built from interpolation name no column.
 
 use std::collections::BTreeSet;
 use std::fmt::{self, Display, Formatter};
@@ -141,6 +141,9 @@ impl Stored {
         }
         let (from, _) = top_level(tokens).find(|(_, t)| t.capital("FROM"))?;
         let (items, rest) = (&tokens[..from], &tokens[from + 1..]);
+        if items.contains(&Token::Punct('…')) {
+            return None;
+        }
         let end = top_level(rest).find(|(_, t)| FROM_ENDS.iter().any(|w| t.is(w)));
         let scope = Scope::of(&rest[..end.map_or(rest.len(), |(i, _)| i)])?;
         for item in split(items) {
@@ -400,20 +403,22 @@ impl Token {
 }
 
 // The statement's tokens up to its end, a `;` or a `→` the synopsis
-// reads a result after, or `None` where it is abbreviated, interpolated,
-// or leaves a quote open. What a quote holds names nothing: no dialect
-// tells a quoted name from a string.
+// reads a result after, or `None` where it is interpolated or leaves a
+// quote open. An elision (`…` or `...`) is its own token, so only a list
+// it cuts is refused. What a quote holds names nothing: no dialect tells a
+// quoted name from a string.
 fn tokens(synopsis: &str) -> Option<Vec<Token>> {
     let statement = synopsis.split([';', '→']).next().unwrap_or_default();
-    if statement.contains(['{', '}', '…']) || statement.contains("...") {
+    if statement.contains(['{', '}']) {
         return None;
     }
+    let statement = statement.replace("...", "…");
     let mut tokens = Vec::new();
     let mut chars = statement.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             c if c.is_whitespace() => {}
-            '.' | ',' | '(' | ')' | '*' => tokens.push(Token::Punct(c)),
+            '.' | ',' | '(' | ')' | '*' | '…' => tokens.push(Token::Punct(c)),
             '"' | '`' | '\'' => {
                 chars.by_ref().find(|&next| next == c)?;
                 tokens.push(Token::Other);

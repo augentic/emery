@@ -168,12 +168,12 @@ fn query(path: &str, query: &str) -> Claim {
         .with_extra(Claim::CALLEE, "pg:Pool.query")
 }
 
-// A code source's store calls: three that name stored columns, one of
+// A code source's store calls: four that name stored columns, one of
 // them twice, then calls that name none code can be sure of.
 fn store_calls() -> Vec<Claim> {
     let catalogue = query(
         "src/store/catalogue.ts#L12",
-        "SELECT c.sku, c.unit_cents AS price FROM catalogue c WHERE c.sku = $1 → price",
+        "SELECT c.sku, c.unit_cents AS price FROM catalogue c WHERE c.sku = ANY($1) → price",
     );
     vec![
         catalogue.clone(),
@@ -187,6 +187,10 @@ fn store_calls() -> Vec<Claim> {
             "SELECT o.id, o.quantity * c.unit_cents AS total, c.sku FROM orders o JOIN catalogue \
              c ON c.sku = o.sku",
         ),
+        query(
+            "src/store/shipments.ts#L20-L28",
+            "INSERT INTO shipments (id, order_id, carrier) VALUES (...)",
+        ),
         query("src/store/orders.ts#L50", "SELECT SUM(quantity) AS units FROM orders"),
         query("src/store/orders.ts#L51", "SELECT * FROM catalogue"),
         query(
@@ -196,6 +200,10 @@ fn store_calls() -> Vec<Claim> {
         query("src/store/orders.ts#L53", "SELECT ${columns} FROM orders WHERE id = $1"),
         query("src/store/orders.ts#L54", "INSERT INTO orders VALUES ('ord-1', 'sku-9', 2)"),
         query("src/store/orders.ts#L55", "INSERT INTO orders (id, sku, …) VALUES (…)"),
+        query(
+            "src/store/orders.ts#L65",
+            "INSERT INTO orders (id, customer_id, ... monetary columns ...) VALUES (...)",
+        ),
         query("src/store/orders.ts#L56", "read an order by its id"),
         query("src/store/orders.ts#L57", "SELECT NOT active FROM orders"),
         query("src/store/orders.ts#L58", "SELECT CURRENT_USER AS owner FROM orders"),
@@ -228,6 +236,8 @@ const UNREAD: &[&str] = &[
     "${",
     "rates",
     "…",
+    "customer_id",
+    "monetary",
     "`NOT`",
     "CURRENT_USER",
     "json_each",
@@ -245,7 +255,8 @@ const UNREAD: &[&str] = &[
 fn stored_names(catalogue: &str) -> String {
     format!(
         "Where the service reads or writes these tables it uses the stored names: {catalogue}, \
-         `orders` (`id`, `sku`, `quantity`, `placed_at`)."
+         `orders` (`id`, `sku`, `quantity`, `placed_at`), `shipments` (`id`, `order_id`, \
+         `carrier`)."
     )
 }
 
@@ -276,7 +287,7 @@ async fn query_columns() {
         json!({"decisions": [
             {"claims": [0], "title": "Money in minor units",
              "context": "Amounts are exchanged in minor units.", "decision": money},
-            {"claims": [1, 2, 3], "title": "Stored order tables",
+            {"claims": [1, 2, 3, 4], "title": "Stored order tables",
              "context": "The service reads and writes orders and the catalogue.",
              "decision": stored(catalogue)}
         ]})
@@ -285,7 +296,7 @@ async fn query_columns() {
     let complete = "`catalogue` (`sku`, `unit_cents`)";
     let kept = json!({"decisions": [
         {"claims": [0], "id": "ADR-NEW-1", "decision": money},
-        {"claims": [1, 2, 3], "id": "ADR-NEW-2", "decision": stored(complete)}]})
+        {"claims": [1, 2, 3, 4], "id": "ADR-NEW-2", "decision": stored(complete)}]})
     .to_string();
     let answers = [draft("`catalogue` (`sku`)"), draft(complete), kept];
     let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
@@ -301,7 +312,7 @@ async fn query_columns() {
 
     let brief = &provider.model.seen()[0].messages[0];
     let listed: Vec<&str> = brief.lines().filter(|line| line.starts_with("- ")).collect();
-    assert_eq!(listed.len(), 4, "{brief}");
+    assert_eq!(listed.len(), 5, "{brief}");
     assert!(listed[0].ends_with(money), "{brief}");
     let read = [
         ("1: `code` src/store/catalogue.ts#L12", "`catalogue` (`sku`, `unit_cents`)"),
@@ -310,6 +321,7 @@ async fn query_columns() {
             "`orders` (`id`, `sku`, `quantity`, `placed_at`)",
         ),
         ("3: `code` src/store/orders.ts#L41", "`orders` (`id`), `catalogue` (`sku`)"),
+        ("4: `code` src/store/shipments.ts#L20-L28", "`shipments` (`id`, `order_id`, `carrier`)"),
     ];
     for (line, (entry, relations)) in listed[1..].iter().zip(read) {
         assert!(line.starts_with(&format!("- {entry} — ")), "{line}");
@@ -344,7 +356,8 @@ async fn query_columns() {
         [
             r#""code"@"src/store/catalogue.ts#L12""#,
             r#""code"@"src/store/orders.ts#L30-L34""#,
-            r#""code"@"src/store/orders.ts#L41""#
+            r#""code"@"src/store/orders.ts#L41""#,
+            r#""code"@"src/store/shipments.ts#L20-L28""#
         ]
     );
 
